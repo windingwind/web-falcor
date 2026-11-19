@@ -1,7 +1,25 @@
 # Hit-stop timeline
 
-HitStopTimeline extends ShotTimeline for a bounded shot with disjoint frame/holdFrames events. The impact source pose repeats for holdFrames extra presentation frames, then resumes without skipping source time. Use sourceTime for characters, presentationTime for camera/flash/lines, and sourceDeltaTime to decide solver advance. Seek/cut replay remains caller-owned.
+`HitStopTimeline` extends `ShotTimeline` with bounded presentation-frame holds.
+An event at frame F freezes its source pose through F+holdFrames inclusive,
+then source time resumes one frame at a time without skipping animation.
 
-Original implementation under the project licence. No Shadertoy/NC code or
-protected test material was used. GPU behavior tests are under tests/gpu/suites.
-This is a local candidate; no push or PR is authorised.
+```ts
+const timeline = new HitStopTimeline({
+    frameRate: 30, frameCount: 60, seed: 17,
+    events: [{ frame: 12, holdFrames: 4 }],
+});
+const shot = timeline.sample(frameIndex);
+scene.animate(shot.sourceTime);
+zoom.apply(scene.camera, shot.presentationTime);
+impact.setProperties(new Properties({ frameIndex: shot.frameIndex }));
+```
+
+Frame rate is finite and positive; frame count is a positive safe integer.
+Events are ordered, disjoint and contained in the shot. `holdFrames` is a
+positive safe integer. Seek/cut notifications remain those of ShotTimeline.
+Use `sourceDeltaTime` to skip simulation advances during holds; stateful solvers
+still require caller-owned replay after seeks. This is a source clock, not an
+image cache. No GPU work or retained frame buffers.
+
+Dependency: shot-timeline. Original MIT implementation; no source copied.
