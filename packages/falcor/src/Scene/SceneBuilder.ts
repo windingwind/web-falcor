@@ -18,6 +18,7 @@ import { KeyframeAnimation, type Keyframe } from "./Animation/KeyframeAnimation.
 import { eulerAngles, matrixFromQuat, quatFromEulerAngles, quatFromLookAt, quatf } from "../Utils/Math/Quaternion.js";
 import { getRegisteredImporter } from "./Importer/ImporterRegistry.js";
 import { GltfImporter } from "./Importer/GltfImporter.js";
+import { applyImportPlacement, validateImportPlacement } from "./Importer/SceneImportPlacement.js";
 import { FbxImporter, kAssimpSceneExtensions, objMaterialLibraries, type ImportedCamera } from "./Importer/FbxImporter.js";
 import { UsdImporter } from "./Importer/UsdImporter.js";
 import { convertToLinearSweptSphere, convertToPolytube } from "./Curves/CurveTessellation.js";
@@ -1229,7 +1230,7 @@ interface EnvMapRef {
 }
 
 type Command =
-    | { kind: "import"; path: string; animationClip?: string | number | null }
+    | { kind: "import"; path: string; animationClip?: string | number | null; transform?: float4x4 }
     | { kind: "mesh"; mesh: TriangleMeshDesc; material: MaterialBridge; nodeTransform: float4x4 };
 
 export class SceneBuilderBridge {
@@ -1395,7 +1396,7 @@ export class SceneBuilderBridge {
     }
 
     /** Select a glTF clip by declaration index/name; null requests the bind pose. */
-    importScene(path: string, options: { animationClip?: string | number | null } = {}): void {
+    importScene(path: string, options: { animationClip?: string | number | null; transform?: float4x4 | TransformBridge } = {}): void {
         const bridge = options as typeof options & { toJs?: (configuration: object) => typeof options };
         const values = typeof bridge.toJs === "function" ? bridge.toJs({ dict_converter: Object.fromEntries }) : options;
         const selection = values.animationClip;
@@ -1406,7 +1407,9 @@ export class SceneBuilderBridge {
         if (selection !== undefined && !/\.(gltf|glb)(?:[?#].*)?$/i.test(path)) {
             throw new RuntimeError("SceneBuilder.importScene: animationClip selection currently requires glTF/GLB");
         }
-        this.commands.push({ kind: "import", path, animationClip: selection });
+        const transform = values.transform !== undefined ? transformMatrix(values.transform).clone() : undefined;
+        if (transform) validateImportPlacement(transform);
+        this.commands.push({ kind: "import", path, animationClip: selection, transform });
     }
 
     addTriangleMesh(mesh: TriangleMeshDesc, material: MaterialBridge): number {
@@ -1758,6 +1761,9 @@ export class SceneBuilderBridge {
                 if (!res.ok) throw new RuntimeError(`SceneBuilder: Can't find scene file '${cmd.path}' (tried '${url}', ${res.status})`);
                 const bytes = new Uint8Array(await res.arrayBuffer());
                 const materialOffset = materials.length;
+                const placementRange = { nodeStart: nodes.length, meshStart: meshes.length,
+                    lightStart: importedLights.length, cameraStart: this.importedCameras.length };
+                const curveStart = curves.length;
                 // Importer plugins (registerImporter) take precedence, as native picks the importer by extension.
                 const plugin = getRegisteredImporter(cmd.path);
                 if (!plugin && /\.usd[acz]?$/.test(cmd.path.toLowerCase())) {
@@ -1782,7 +1788,7 @@ export class SceneBuilderBridge {
                         });
                     }
                     // UsdLux lights, UsdGeom cameras and the dome light (native ImporterContext).
-                    importedLights.push(...parsed.lights);
+                    importedLights.push(...parsed.lights.map((light) => ({ ...light, nodeID: light.nodeID !== undefined ? light.nodeID + nodeOffset : undefined })));
                     for (const c of parsed.cameras) {
                         this.importedCameras.push({
                             name: c.name,
@@ -1911,7 +1917,7 @@ export class SceneBuilderBridge {
                         animations.push({ ...ch, nodeID: ch.nodeID + nodeOffset, clip: ch.clip !== undefined ? ch.clip + clipOffset : undefined });
                     clipOffset += parsed.animations.reduce((mx, c) => Math.max(mx, (c.clip ?? -1) + 1), 0);
                     for (const c of parsed.cameras) this.importedCameras.push({ ...c, nodeID: c.nodeID !== undefined ? c.nodeID + nodeOffset : undefined });
-                    importedLights.push(...parsed.lights);
+                    importedLights.push(...parsed.lights.map((light) => ({ ...light, nodeID: light.nodeID !== undefined ? light.nodeID + nodeOffset : undefined })));
                     for (const m of parsed.meshes)
                         meshes.push({
                             ...m,
@@ -1942,6 +1948,12 @@ export class SceneBuilderBridge {
                             skin: m.skin ? { ...m.skin, boneNodeIDs: m.skin.boneNodeIDs.map((n) => n + nodeOffset) } : undefined,
                             morph: m.morph ? { ...m.morph, nodeID: m.morph.nodeID + nodeOffset } : undefined,
                         });
+                }
+                if (cmd.transform) {
+                    if (curves.length !== curveStart) {
+                        throw new RuntimeError("SceneBuilder.importScene: placement of swept-sphere curves is not supported; use triangle geometry");
+                    }
+                    applyImportPlacement({ nodes, meshes, lights: importedLights, cameras: this.importedCameras }, placementRange, cmd.transform);
                 }
             }
         }
