@@ -1765,8 +1765,12 @@ export class SceneBuilderBridge {
                 if (!res.ok) throw new RuntimeError(`SceneBuilder: Can't find scene file '${cmd.path}' (tried '${url}', ${res.status})`);
                 const bytes = new Uint8Array(await res.arrayBuffer());
                 const materialOffset = materials.length;
-                const placementRange = { nodeStart: nodes.length, meshStart: meshes.length,
-                    lightStart: importedLights.length, cameraStart: this.importedCameras.length };
+                const placementRange = {
+                    nodeStart: nodes.length,
+                    meshStart: meshes.length,
+                    lightStart: importedLights.length,
+                    cameraStart: this.importedCameras.length,
+                };
                 const curveStart = curves.length;
                 // Importer plugins (registerImporter) take precedence, as native picks the importer by extension.
                 const plugin = getRegisteredImporter(cmd.path);
@@ -1792,7 +1796,12 @@ export class SceneBuilderBridge {
                         });
                     }
                     // UsdLux lights, UsdGeom cameras and the dome light (native ImporterContext).
-                    importedLights.push(...parsed.lights.map((light) => ({ ...light, nodeID: light.nodeID !== undefined ? light.nodeID + nodeOffset : undefined })));
+                    importedLights.push(
+                        ...parsed.lights.map((light) => ({
+                            ...light,
+                            nodeID: light.nodeID !== undefined ? light.nodeID + nodeOffset : undefined,
+                        })),
+                    );
                     for (const c of parsed.cameras) {
                         this.importedCameras.push({
                             name: c.name,
@@ -1920,8 +1929,14 @@ export class SceneBuilderBridge {
                     for (const ch of parsed.animations)
                         animations.push({ ...ch, nodeID: ch.nodeID + nodeOffset, clip: ch.clip !== undefined ? ch.clip + clipOffset : undefined });
                     clipOffset += parsed.animations.reduce((mx, c) => Math.max(mx, (c.clip ?? -1) + 1), 0);
-                    for (const c of parsed.cameras) this.importedCameras.push({ ...c, nodeID: c.nodeID !== undefined ? c.nodeID + nodeOffset : undefined });
-                    importedLights.push(...parsed.lights.map((light) => ({ ...light, nodeID: light.nodeID !== undefined ? light.nodeID + nodeOffset : undefined })));
+                    for (const c of parsed.cameras)
+                        this.importedCameras.push({ ...c, nodeID: c.nodeID !== undefined ? c.nodeID + nodeOffset : undefined });
+                    importedLights.push(
+                        ...parsed.lights.map((light) => ({
+                            ...light,
+                            nodeID: light.nodeID !== undefined ? light.nodeID + nodeOffset : undefined,
+                        })),
+                    );
                     for (const m of parsed.meshes)
                         meshes.push({
                             ...m,
@@ -1955,9 +1970,15 @@ export class SceneBuilderBridge {
                 }
                 if (cmd.transform) {
                     if (curves.length !== curveStart) {
-                        throw new RuntimeError("SceneBuilder.importScene: placement of swept-sphere curves is not supported; use triangle geometry");
+                        throw new RuntimeError(
+                            "SceneBuilder.importScene: placement of swept-sphere curves is not supported; use triangle geometry",
+                        );
                     }
-                    applyImportPlacement({ nodes, meshes, lights: importedLights, cameras: this.importedCameras }, placementRange, cmd.transform);
+                    applyImportPlacement(
+                        { nodes, meshes, lights: importedLights, cameras: this.importedCameras },
+                        placementRange,
+                        cmd.transform,
+                    );
                 }
             }
         }
