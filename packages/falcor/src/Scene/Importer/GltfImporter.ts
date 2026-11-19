@@ -130,7 +130,13 @@ export class GltfImporter {
         return GltfImporter.importFromBytes(device, bytes, url, lights, options);
     }
 
-    static async importFromBytes(device: Device, bytes: Uint8Array, baseUrl = "", lights: AnalyticLight[] = [], options: GltfImportOptions = {}): Promise<Scene> {
+    static async importFromBytes(
+        device: Device,
+        bytes: Uint8Array,
+        baseUrl = "",
+        lights: AnalyticLight[] = [],
+        options: GltfImportOptions = {},
+    ): Promise<Scene> {
         const textureManager = new TextureManager();
         const parsed = await GltfImporter.parseToDescs(bytes, baseUrl, textureManager, options);
         const scene = new Scene(device, parsed.meshes, parsed.materials, [...lights, ...parsed.lights], textureManager, [], parsed.nodes, parsed.animations, parsed.cameraNodeID, parsed.weightTracks);

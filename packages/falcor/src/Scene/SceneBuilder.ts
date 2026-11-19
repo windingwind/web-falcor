@@ -1399,8 +1399,12 @@ export class SceneBuilderBridge {
         const bridge = options as typeof options & { toJs?: (configuration: object) => typeof options };
         const values = typeof bridge.toJs === "function" ? bridge.toJs({ dict_converter: Object.fromEntries }) : options;
         const selection = values.animationClip;
-        if (selection !== undefined && selection !== null && typeof selection !== "string" &&
-            !(typeof selection === "number" && Number.isSafeInteger(selection) && selection >= 0)) {
+        if (
+            selection !== undefined &&
+            selection !== null &&
+            typeof selection !== "string" &&
+            !(typeof selection === "number" && Number.isSafeInteger(selection) && selection >= 0)
+        ) {
             throw new RuntimeError("SceneBuilder.importScene: animationClip must be an index, unique name or null");
         }
         if (selection !== undefined && !/\.(gltf|glb)(?:[?#].*)?$/i.test(path)) {
