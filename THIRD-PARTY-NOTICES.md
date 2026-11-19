@@ -89,5 +89,5 @@ Their unmodified licence texts ship in `licenses/`.
 | Component | Version | Licence | Source |
 |---|---|---|---|
 | fast-png | 8.0.0 | MIT (`licenses/fast-png-MIT.txt`) | https://github.com/image-js/fast-png |
-| fflate | 0.8.2 | MIT (`licenses/fflate-MIT.txt`) | https://github.com/101arrowz/fflate |
+| fflate | 0.8.3 | MIT (`licenses/fflate-MIT.txt`) | https://github.com/101arrowz/fflate |
 | iobuffer | 6.0.1 | MIT (`licenses/iobuffer-MIT.txt`) | https://github.com/cheminfo/iobuffer |
