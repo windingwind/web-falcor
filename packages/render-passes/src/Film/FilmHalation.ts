@@ -24,6 +24,14 @@ const kShaderFile = "RenderPasses/Film/FilmHalation.cs.slang";
 const kScratchNames = ["extracted", "horizontal", "scattered"] as const;
 const kMaximumRadiusPixels = 16;
 
+/** Named dispatch stages keep the host/shader contract visible. */
+enum HalationStage {
+    Extract = "extract",
+    Horizontal = "blurHorizontal",
+    Vertical = "blurVertical",
+    Composite = "composite",
+}
+
 /** Warm, energy-redistributing highlight halo for linear HDR input. */
 export class FilmHalation extends RenderPass {
     private mStrength = 0.35;
@@ -31,7 +39,7 @@ export class FilmHalation extends RenderPass {
     private mKnee = 0.5;
     private mRadiusPixels = 6;
     private mTint: [number, number, number] = [1, 0.2, 0.04];
-    private readonly mKernels = new Map<string, ComputePass>();
+    private readonly mKernels = new Map<HalationStage, ComputePass>();
 
     constructor(device: Device, properties: Properties) {
         super(device);
@@ -88,6 +96,9 @@ export class FilmHalation extends RenderPass {
         const source = renderData.getTexture("src");
         const destination = renderData.getTexture("dst");
         if (!source || !destination) return;
+        if (source.width !== destination.width || source.height !== destination.height) {
+            throw new Error("FilmHalation source dimensions must match the graph output");
+        }
         if (this.mStrength === 0) {
             context.blit(source, destination);
             return;
@@ -96,15 +107,18 @@ export class FilmHalation extends RenderPass {
         const horizontal = renderData.getTexture("horizontal")!;
         const scattered = renderData.getTexture("scattered")!;
         const mask = renderData.getTexture("mask");
-        this.dispatch("extract", context, source, source, extracted, extracted, mask);
-        this.dispatch("blurHorizontal", context, source, extracted, horizontal, extracted, mask);
-        this.dispatch("blurVertical", context, source, horizontal, scattered, extracted, mask);
-        this.dispatch("composite", context, source, scattered, destination, extracted, mask);
+        if (mask && (mask.width !== destination.width || mask.height !== destination.height)) {
+            throw new Error("FilmHalation mask dimensions must match the graph output");
+        }
+        this.dispatch(HalationStage.Extract, context, source, source, extracted, extracted, mask);
+        this.dispatch(HalationStage.Horizontal, context, source, extracted, horizontal, extracted, mask);
+        this.dispatch(HalationStage.Vertical, context, source, horizontal, scattered, extracted, mask);
+        this.dispatch(HalationStage.Composite, context, source, scattered, destination, extracted, mask);
     }
 
     /** Entry-specific reflection prunes unused resources; active reads never alias writes. */
     private dispatch(
-        entry: string,
+        entry: HalationStage,
         context: RenderContext,
         source: Texture,
         input: Texture,
