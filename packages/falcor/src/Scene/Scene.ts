@@ -1285,8 +1285,9 @@ export class Scene {
             this.displacedBvhOffset = base / 4;
             this.displacedPrimOffset = this.displacedBvhOffset + displacedNodeWords;
         }
-        // A scene animates if it has keyframe channels, morph-weight tracks, or
-        // morph meshes (weights may be static-but-nonzero) — all rebuild per frame.
+        // A scene animates if it has keyframe channels, morph-weight tracks, morph
+        // meshes (weights may be static-but-nonzero) or skinned meshes (posed even
+        // without clips) — all rebuild per frame.
         const hasAnimation = Scene.hasAnimationOf(meshes, nodes, animations, weightTracks, curves);
         if (hasAnimation) {
             // Animated scenes rebuild the BVH every frame; over-allocate to the
@@ -2540,8 +2541,12 @@ export class Scene {
         return Scene.meshDynamics(this.sourceMeshes!, anim.nodes, anim.channels, anim.weightTracks ?? []);
     }
 
+    /**
+     * Whether animate() must pose the scene. Morph and skinned meshes need it even without clips: their vertices hold
+     * the undeformed mesh, and animate() applies the base weights and the bind pose (native skins at scene init).
+     */
     private static hasAnimationOf(meshes: SceneMeshDesc[], nodes: SceneNode[], animations: AnimationChannel[], weightTracks: WeightTrack[], curves: SceneCurveDesc[]): boolean {
-        return ((animations.length > 0 || weightTracks.length > 0 || meshes.some((m) => m.morph)) && nodes.length > 0) || meshes.some((m) => m.vertexCache || m.polytubeCache) || curves.some((c) => c.vertexCache);
+        return ((animations.length > 0 || weightTracks.length > 0 || meshes.some((m) => m.morph || m.skin)) && nodes.length > 0) || meshes.some((m) => m.vertexCache || m.polytubeCache) || curves.some((c) => c.vertexCache);
     }
 
     /** Per mesh: whether animate() poses it per frame (skinned, morphed, cached, or under an animated node). */

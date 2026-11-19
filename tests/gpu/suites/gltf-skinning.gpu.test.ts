@@ -3,10 +3,11 @@
  * scripts/gen-skinning-reference.mjs). Each case renders G.posW from the front through the SceneBuilder import path
  * that pyscenes use and compares the visible world-space x/y extents with the reference model's bounds:
  * RobotExpressive (two skins over the same 43 joints, unnormalized hand weights) at several Walking times, a pyscene's
- * {"animationClip": None} as a static bind pose, and the single-skin synthetic rig.
+ * {"animationClip": None} as a static bind pose, the same skins with no clip or morph target animating the scene, and
+ * the single-skin synthetic rig.
  */
 
-import { SceneBuilderBridge, float3, fovYToFocalLength, initScripting, runSceneScript, type Device, type RenderGraph, type Scene } from "@web-falcor/falcor";
+import { GltfImporter, Scene, SceneBuilderBridge, TextureManager, float3, fovYToFocalLength, initScripting, runSceneScript, type Device, type RenderGraph } from "@web-falcor/falcor";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { buildGraph } from "./fx-helpers.js";
 import { read } from "./stylize-helpers.js";
@@ -37,6 +38,7 @@ interface Extents {
     max: [number, number];
 }
 
+/** The three.js reference poses recorded for one asset. */
 async function loadReferencePoses(file: string): Promise<ReferencePose[]> {
     const reference = (await (await fetch(`${kAssetBase}/skinning-reference.json`)).json()) as SkinningReference;
     const asset = reference.assets.find((candidate) => candidate.file === file);
@@ -94,6 +96,7 @@ async function renderedExtents(device: Device, scene: Scene, graph: RenderGraph,
     return extents;
 }
 
+/** Each rendered extent lies within kExtentTolerance of the reference one. */
 function expectExtents(actual: Extents, expected: Extents, what: string): void {
     const axes = ["x", "y"];
     for (const axis of [0, 1]) {
@@ -121,6 +124,19 @@ gpuTest("GltfSkinning.pythonNoneImportsBindPose", async ({ device }) => {
     const graph = positionGraph(device, scene);
     // Every clip used to play here; the bind pose must hold at any time.
     for (const time of [0, 0.5]) expectExtents(await renderedExtents(device, scene, graph, time), referenceExtents(bindPose), `None at ${time} s`);
+});
+
+gpuTest("GltfSkinning.unanimatedSkinRendersBindPose", async ({ device }) => {
+    // Without its head's morph targets nothing animates RobotExpressive, yet its skins must still take the bind pose:
+    // the hands' unskinned vertices under their node transform lie 2.5 units away from it.
+    const bindPose = (await loadReferencePoses("RobotExpressive.glb")).find((pose) => pose.clip === null)!;
+    const bytes = new Uint8Array(await (await fetch(`${kAssetBase}/RobotExpressive.glb`)).arrayBuffer());
+    const textureManager = new TextureManager();
+    const parsed = await GltfImporter.parseToDescs(bytes, "", textureManager, { animationClip: null });
+    for (const mesh of parsed.meshes) mesh.morph = undefined;
+    const scene = new Scene(device, parsed.meshes, parsed.materials, parsed.lights, textureManager, [], parsed.nodes, parsed.animations, parsed.cameraNodeID, parsed.weightTracks);
+    frameFront(scene, [bindPose]);
+    expectExtents(await renderedExtents(device, scene, positionGraph(device, scene), 0), referenceExtents(bindPose), "unanimated skins");
 });
 
 gpuTest("GltfSkinning.singleSkinMatchesReference", async ({ device }) => {
