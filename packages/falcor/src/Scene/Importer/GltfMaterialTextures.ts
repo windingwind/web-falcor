@@ -103,7 +103,7 @@ export function convertGltfTexturePixels(
     srgb: boolean,
     normalScale = 1,
     opaque = false,
-): Uint8ClampedArray {
+): Uint8ClampedArray<ArrayBuffer> {
     const output = new Uint8ClampedArray(source.length);
     for (let pixel = 0; pixel < source.length; pixel += 4) {
         if (role === GltfTextureRole.Normal) {
