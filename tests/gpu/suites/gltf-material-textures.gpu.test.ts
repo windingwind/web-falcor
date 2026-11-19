@@ -1,0 +1,101 @@
+/** Actual browser bitmap conversion, material packing and geometry alpha tests. */
+import { Scene, TextureManager, float2, float3, float4 } from "@web-falcor/falcor";
+import { buildGltfMaterials } from "../../../packages/falcor/src/Scene/Importer/GltfMaterialTextures.js";
+import { gpuTest, expectEq } from "../harness/registry.js";
+import { buildGraph } from "./fx-helpers.js";
+import { read } from "./stylize-helpers.js";
+
+// The packed handle reserves its low 29 bits for the texture-manager index.
+const kTextureIDMask = 0x1fffffff;
+
+/** One opaque plane with standard tangent/UV orientation, viewed from +Z. */
+function panel() {
+    return {
+        materialID: 0,
+        vertices: [new float3(-1, -1, 0), new float3(1, -1, 0), new float3(1, 1, 0), new float3(-1, 1, 0)].map((position, index) => ({
+            position,
+            normal: new float3(0, 0, 1),
+            tangent: new float4(1, 0, 0, 1),
+            texCrd: new float2(index === 1 || index === 2 ? 1 : 0, index >= 2 ? 1 : 0),
+        })),
+        indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+    };
+}
+
+gpuTest("GltfMaterialTextures.rolesFactorsAndIgnoredAlpha", async ({ device }) => {
+    // Transparent source alpha must not erase the RGB used by normal/MR/emission.
+    const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray([255, 128, 240, 0]), 1, 1), {
+        premultiplyAlpha: "none",
+        colorSpaceConversion: "none",
+    });
+    const manager = new TextureManager();
+    const materials = await buildGltfMaterials(
+        [
+            {
+                pbrMetallicRoughness: {
+                    baseColorTexture: { index: 0 },
+                    baseColorFactor: [0.5, 1, 1, 1],
+                    metallicRoughnessTexture: { index: 0 },
+                    roughnessFactor: 0.5,
+                    metallicFactor: 0.25,
+                },
+                normalTexture: { index: 0, scale: 0 },
+                emissiveTexture: { index: 0 },
+                emissiveFactor: [0.5, 1, 1],
+            },
+        ],
+        [bitmap],
+        manager,
+    );
+    const basic = materials[0]!.basic!;
+    expectEq(manager.getSource(basic.texBaseColor! & kTextureIDMask)!.srgb, true, "base color is sRGB");
+    expectEq(manager.getSource(basic.texEmissive! & kTextureIDMask)!.srgb, true, "emission is sRGB");
+    expectEq(manager.getSource(basic.texSpecular! & kTextureIDMask)!.srgb, false, "metal/rough is linear");
+    expectEq(manager.getSource(basic.texNormalMap! & kTextureIDMask)!.srgb, false, "normal data is linear");
+    const rough = manager.readLinearPixels(basic.texSpecular! & kTextureIDMask)!;
+    expectEq(Math.abs(rough.rgb[1]! - 64 / 255) < 1e-5, true, "roughness factor is baked without sRGB conversion");
+    expectEq(Math.abs(rough.rgb[2]! - 60 / 255) < 1e-5, true, "metallic blue channel is preserved behind ignored alpha");
+    const scene = new Scene(device, [panel()], materials, [], manager);
+    scene.camera.setPosition(new float3(0, 0, 5));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    const graph = buildGraph(device, scene, [], [], ["G.diffuseOpacity", "G.emissive", "G.specRough"], 64, 64);
+    graph.execute(device.renderContext);
+    const emission = await read(device, graph.getOutput("G.emissive")!);
+    const center = (32 * 64 + 32) * 4;
+    expectEq(Math.abs(emission[center]! - 0.5) < 0.01, true, "emission texture and color factor reach the real material shader");
+    const normal = manager.readLinearPixels(basic.texNormalMap! & kTextureIDMask)!;
+    expectEq(normal.rgb[2], 1, "normal scale zero produces a flat tangent-space normal");
+});
+
+gpuTest("GltfMaterialTextures.maskDiscardsGeometry", async ({ device }) => {
+    const manager = new TextureManager();
+    const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray([255, 255, 255, 0, 255, 255, 255, 255]), 2, 1), {
+        premultiplyAlpha: "none",
+        colorSpaceConversion: "none",
+    });
+    const materials = await buildGltfMaterials(
+        [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0 }, alphaMode: "MASK", alphaCutoff: 0.5 }],
+        [bitmap],
+        manager,
+    );
+    const scene = new Scene(device, [panel()], materials, [], manager);
+    scene.camera.setPosition(new float3(0, 0, 5));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    const graph = buildGraph(device, scene, [], [], ["G.posW"], 64, 64);
+    graph.execute(device.renderContext);
+    const position = await read(device, graph.getOutput("G.posW")!);
+    let left = 0,
+        right = 0;
+    for (let pixel = 0; pixel < 64 * 64; pixel++) {
+        if (position[pixel * 4 + 3] === 0) continue;
+        if (pixel % 64 < 32) left++;
+        else right++;
+    }
+    expectEq(
+        Math.min(left, right) < Math.max(left, right) * 0.1 && Math.max(left, right) > 100,
+        true,
+        "alpha cutout removes half the actual surface",
+    );
+});
