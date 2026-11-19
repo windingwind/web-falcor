@@ -72,3 +72,40 @@ gpuTest("FilmHalation.identityUniformAndLiveUpdate", async ({ device }) => {
     graph.execute(device.renderContext);
     expectEq(bitwiseEqual(await read(device, graph.getOutput("Halo.dst")!), data), true, "empty extraction mask is identity");
 });
+
+gpuTest("FilmHalation.resizeAndColdReplay", async ({ device }) => {
+    const width = 17;
+    const height = 11;
+    const data = Float32Array.from({ length: width * height * 4 }, (_, index) => {
+        if (index % 4 === 3) return 0.8;
+        return Math.floor(index / 4) % 7 === 0 ? 4 : 0.1;
+    });
+    const properties = new Properties({ strength: 0.7, radiusPixels: 1.5, threshold: 1 });
+    const cold = makeGraph(device, data, width, height, properties);
+    cold.graph.execute(device.renderContext);
+    const target = await read(device, cold.graph.getOutput("Halo.dst")!);
+    const reused = makeGraph(device, new Float32Array(9 * 7 * 4).fill(8), 9, 7, properties);
+    reused.graph.execute(device.renderContext);
+    // A new extent must allocate fresh graph scratch; every texel is overwritten.
+    reused.graph.onResize(width, height);
+    reused.graph.setInput("Halo.src", rgbaTexture(device, width, height, data));
+    reused.graph.execute(device.renderContext);
+    expectEq(
+        bitwiseEqual(await read(device, reused.graph.getOutput("Halo.dst")!), target),
+        true,
+        "resized reused graph equals cold output",
+    );
+    let rejected = false;
+    try {
+        reused.pass.setProperties(new Properties({ strength: 0.1, radiusPixels: 100 }));
+    } catch {
+        rejected = true;
+    }
+    expectEq(rejected, true, "invalid radius is rejected");
+    reused.graph.execute(device.renderContext);
+    expectEq(
+        bitwiseEqual(await read(device, reused.graph.getOutput("Halo.dst")!), target),
+        true,
+        "rejected update retains the complete prior state",
+    );
+});
