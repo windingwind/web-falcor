@@ -603,6 +603,10 @@
       "url": "/packages/render-passes/src/FXAA/FXAA.cs.slang"
     },
     {
+      "path": "RenderPasses/Film/FilmLightLeak.cs.slang",
+      "url": "/packages/render-passes/src/Film/FilmLightLeak.cs.slang"
+    },
+    {
       "path": "RenderPasses/Focus/SelectiveBloom.cs.slang",
       "url": "/packages/render-passes/src/Focus/SelectiveBloom.cs.slang"
     },
