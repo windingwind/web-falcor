@@ -19,6 +19,8 @@ const kShaderFile = "RenderPasses/Anime/MotionSpeedLines.cs.slang";
 // Keep authoring values bounded while allowing fine comic-style rays at 1080p.
 const kMaximumLineCount = 512;
 const kUint32Maximum = 0xffffffff;
+// One streak-length of travel takes eight presentation frames.
+const kFramesPerStreakLength = 8;
 
 /** Radial rays surround a focal point; directional streaks follow motion. */
 export enum SpeedLineMode {
@@ -64,8 +66,10 @@ export class MotionSpeedLines extends RenderPass {
         const center = properties.get("center", this.mCenter);
         const color = properties.get("color", this.mColor);
         if (
+            !Array.isArray(center) ||
             center.length !== 2 ||
             !center.every((value) => Number.isFinite(value) && value >= 0 && value <= 1) ||
+            !Array.isArray(color) ||
             color.length !== 3 ||
             !color.every((value) => Number.isFinite(value) && value >= 0 && value <= 16)
         ) {
@@ -117,7 +121,13 @@ export class MotionSpeedLines extends RenderPass {
         const source = renderData.getTexture("src");
         const destination = renderData.getTexture("dst");
         if (!source || !destination) return;
+        if (source.width !== destination.width || source.height !== destination.height) {
+            throw new Error("MotionSpeedLines source dimensions must match the graph output");
+        }
         const motion = renderData.getTexture("motion");
+        if (motion && (motion.width !== destination.width || motion.height !== destination.height)) {
+            throw new Error("MotionSpeedLines motion dimensions must match the graph output");
+        }
         const age = this.mFrameIndex - this.mEventFrame;
         const envelope = age >= 0 && age < this.mDurationFrames ? (1 - age / this.mDurationFrames) ** 2 : 0;
         this.mPass ??= ComputePass.create(this.device, { path: kShaderFile });
@@ -133,7 +143,7 @@ export class MotionSpeedLines extends RenderPass {
         constants["gDirection"] = [Math.cos(this.mDirectionRadians), Math.sin(this.mDirectionRadians)];
         constants["gCenter"] = this.mCenter;
         constants["gColor"] = this.mColor;
-        constants["gPhase"] = age * 0.125; // One streak-length of travel in eight presentation frames.
+        constants["gPhase"] = age / kFramesPerStreakLength;
         constants["gHasMotion"] = motion ? 1 : 0;
         root["gSource"] = source;
         root["gMotion"] = motion ?? dummyTexture(this.device, "in:speed-motion");

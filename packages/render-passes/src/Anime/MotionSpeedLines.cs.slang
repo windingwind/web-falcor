@@ -22,10 +22,13 @@ static const float kTwoPi = 6.28318530718f;
 static const float kMinimumRadiusPixels = 1.f;
 static const float kAntialiasPixels = 0.75f;
 static const uint kRadial = 0;
+// This positive bias covers signed stripe cells at supported device dimensions.
+static const int kDirectionalCellBias = 65536;
 
 float radialCoverage(float2 offset, float shortSide)
 {
     const float radius = length(offset);
+    if (radius < kMinimumRadiusPixels) return 0.f;
     const float coordinate = (atan2(offset.y, offset.x) / kTwoPi + 0.5f) * float(gLineCount);
     const uint sector = uint(floor(coordinate)) % gLineCount;
     const float width = gWidthPixels * lerp(0.6f, 1.4f, seededUniform(gSeed, sector, 0));
@@ -42,7 +45,7 @@ float directionalCoverage(float2 offset, float2 direction, float shortSide)
     const float spacing = max(shortSide / float(gLineCount), 2.f);
     const float coordinate = dot(offset, float2(-direction.y, direction.x)) / spacing;
     // Bias the signed cell into uint space without relying on negative conversion.
-    const uint cell = uint(int(floor(coordinate)) + 65536);
+    const uint cell = uint(int(floor(coordinate)) + kDirectionalCellBias);
     const float width = gWidthPixels * lerp(0.5f, 1.5f, seededUniform(gSeed, cell, 3));
     const float across = abs(frac(coordinate) - 0.5f) * spacing;
     const float line = 1.f - smoothstep(width, width + kAntialiasPixels, across);
