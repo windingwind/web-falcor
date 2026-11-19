@@ -783,6 +783,18 @@
       "url": "/packages/render-passes/src/Stylize/WorldRevealMask.cs.slang"
     },
     {
+      "path": "RenderPasses/Temporal/BlockMotionDatamosh.cs.slang",
+      "url": "/packages/render-passes/src/Temporal/BlockMotionDatamosh.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Temporal/BlockMotionEstimate.cs.slang",
+      "url": "/packages/render-passes/src/Temporal/BlockMotionEstimate.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Temporal/BlockMotionField.slang",
+      "url": "/packages/render-passes/src/Temporal/BlockMotionField.slang"
+    },
+    {
       "path": "RenderPasses/Utils/HiZBuild.cs.slang",
       "url": "/packages/render-passes/src/Utils/HiZBuild.cs.slang"
     },
