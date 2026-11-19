@@ -259,3 +259,24 @@ export function compositeFeedback(mode: FeedbackComposite, live: Rgb, feedback: 
         return liveChannel * (1 - amount) + feedbackChannel;
     }) as Rgb;
 }
+
+// ---- CPU restatement of KaleidoscopeFold.slang ----
+
+/** The shader's KaleidoscopeFold: centre in pixels, first mirror line direction in radians, rotational copies. */
+export interface PixelFold {
+    readonly center: Vec2;
+    readonly rotation: number;
+    readonly segments: number;
+}
+
+/** Maps a position into the fundamental wedge (pi / segments wide, counter-clockwise from the first mirror line). */
+export function foldIntoWedge(fold: PixelFold, position: Vec2): Vec2 {
+    const offset: Vec2 = [position[0] - fold.center[0], position[1] - fold.center[1]];
+    const radius = Math.hypot(offset[0], offset[1]);
+    if (radius === 0) return [fold.center[0], fold.center[1]];
+    const segmentAngle = (2 * Math.PI) / fold.segments;
+    const angle = Math.atan2(-offset[1], offset[0]) - fold.rotation;
+    const withinSegment = angle - segmentAngle * Math.floor(angle / segmentAngle);
+    const folded = Math.min(withinSegment, segmentAngle - withinSegment) + fold.rotation;
+    return [fold.center[0] + radius * Math.cos(folded), fold.center[1] - radius * Math.sin(folded)];
+}
