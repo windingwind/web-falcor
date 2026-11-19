@@ -465,7 +465,9 @@
     "WebFalcor/PixelStatsResolve.cs.slang",
     "WebFalcor/PixelStatsSum.cs.slang",
     "WebFalcor/ReloadTest.cs.slang",
-    "WebFalcor/SHTest.cs.slang"
+    "WebFalcor/SHTest.cs.slang",
+    "WebFalcor/SeededNoise.slang",
+    "WebFalcor/SeededNoiseTest.cs.slang"
   ],
   "testFiles": [
     "Tests/Core/AftermathTests.cs.slang",
