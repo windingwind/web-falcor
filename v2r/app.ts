@@ -206,7 +206,7 @@ const V2R = {
             if (f.bind) for (const [k, v] of Object.entries(f.bind)) alias.set(k, v);
             if (f.cut) res.epoch = tclock().cut();
             const frameTime = f.time ?? seq.t / tclock().fps;
-            if (scene && seq.o.withScene !== false) res.posed = poseScene(scene, frameTime);
+            if (scene && seq.o.withScene !== false) res.posed = poseScene(scene, frameTime, f.cut === true);
             sampleFrame(seq.g, frameTime);
             const t1 = performance.now();
             seq.g.execute(ctx); await ctx.submitAndWait();
@@ -256,7 +256,7 @@ const V2R = {
             const t0 = performance.now();
             const g = new RenderGraph(device, "V2R");
             if (scene) restoreLighting(scene);
-            if (scene && o.withScene !== false) res.posed = poseScene(scene, o.time ?? 0);
+            if (scene && o.withScene !== false) res.posed = poseScene(scene, o.time ?? 0, true);
             g.onResize(o.width, o.height);
             for (const p of ir.passes) g.addPass(createPass(device, p.type, p.params ?? {}), p.id);
             for (const e of ir.edges) { const [a, b] = parseEdge(e); g.addEdge(a, b); }

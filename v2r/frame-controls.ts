@@ -63,10 +63,17 @@ export function sampleFrame(graph: RenderGraph, time: number): void {
 /**
  * Pose keyframe/skinned animation and the scene update callback at an explicit time.
  * Static scenes are left untouched, so their renders do not depend on this call.
- * Returns true when animated geometry was posed.
+ * `settle` poses twice, so the previous-frame pose equals the current one: a still
+ * or the first frame after a camera cut then has no geometry motion vectors left
+ * over from whatever was rendered before. Returns true when geometry was posed.
  */
-export function poseScene(scene: Scene, time: number): boolean {
+export function poseScene(scene: Scene, time: number, settle = false): boolean {
     if (!Number.isFinite(time)) throw new Error("Scene animation time must be finite.");
     scene.runUpdateCallback(time);
-    return scene.isAnimated() ? scene.animate(time) : false;
+    if (!scene.isAnimated()) return false;
+    const posed = scene.animate(time);
+    // Scene.animate re-poses once more at an unchanged time so the previous
+    // frame's matrices and vertices catch up (AnimationController semantics).
+    if (settle) scene.animate(time);
+    return posed;
 }
