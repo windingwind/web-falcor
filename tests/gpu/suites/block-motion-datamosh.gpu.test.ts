@@ -1,7 +1,8 @@
 /**
  * BlockMotionDatamosh tests on synthetic colour and motion-vector textures whose expected output is computed on the CPU:
  * I-frames, block motion quantisation and direction, sub-pixel prediction, seeded intra refresh, residual, motion hold,
- * the presentation clock (seek), replay determinism, resize, property validation and the shot-cut mode.
+ * the presentation clock (seek), replay determinism, resize, property validation and the shot-cut mode. One end-to-end
+ * test feeds real GBufferRaster motion vectors to confirm the mvec direction convention against its producer.
  *
  * Most fixtures use a "coordinate image" (red = x, green = y of every pixel), so a readback states where every output
  * pixel was copied from. Fixture sizes are powers of two wherever a test needs exact UV <-> pixel conversion.
@@ -12,12 +13,14 @@ import {
     RenderGraph,
     ResourceBindFlags,
     ResourceFormat,
+    float3,
     type Device,
     type PropertyValue,
     type Texture,
 } from "@web-falcor/falcor";
 import { BlockMotionDatamosh, isIntraRefreshedBlock, resetGraphHistory } from "@web-falcor/render-passes";
 import { gpuTest, expectArrayClose, expectArrayEq, expectEq, saveArtifact } from "../harness/registry.js";
+import { buildGraph, warmUp } from "./fx-helpers.js";
 import { bitwiseEqual, makeScene, read } from "./stylize-helpers.js";
 
 const kWidth = 64;
@@ -31,7 +34,7 @@ const kHistoryTexelBytes = 16;
 const kHistorySlots = 2;
 // A blend of exactly representable fixture values; leaves room for a lerp evaluated as a*(1-t)+b*t or a+(b-a)*t.
 const kBlendTolerance = 1e-6;
-// Block means of the gradient fixture must stay this far (in motion steps) from a rounding tie to be unambiguous.
+// Block means must stay this far (in motion steps) from a rounding tie for the CPU float64 estimate to be unambiguous.
 const kMinimumTieDistance = 1e-3;
 
 type Rgba = [number, number, number, number];
@@ -169,9 +172,18 @@ function pixelAt(pixels: Float32Array, width: number, x: number, y: number): Rgb
     return [pixels[offset]!, pixels[offset + 1]!, pixels[offset + 2]!, pixels[offset + 3]!];
 }
 
+/** CPU block motion estimate, with how close each block mean came to a rounding tie (in motion steps). */
+interface BlockMotionEstimate {
+    motionOfBlock: (blockX: number, blockY: number) => Motion;
+    /** A block closer to a tie than kMinimumTieDistance may legitimately round the other way in float32 on the GPU. */
+    tieDistanceOfBlock: (blockX: number, blockY: number) => number;
+    /** Smallest tie distance of any block. */
+    tieDistance: number;
+}
+
 /**
  * Host mirror of BlockMotionEstimate.cs.slang: the mean mvec of every block in pixels, rounded to 1/stepsPerPixel with
- * halves away from zero. Also reports how close any block mean came to a rounding tie, in steps.
+ * halves away from zero. `channelsPerPixel` is the readback stride of the motion vectors (2 for RG32Float).
  */
 function estimateBlockMotion(
     motionVectors: Float32Array,
@@ -179,16 +191,17 @@ function estimateBlockMotion(
     height: number,
     blockSize: number,
     stepsPerPixel: number,
-): { motionOfBlock: (blockX: number, blockY: number) => Motion; tieDistance: number } {
+    channelsPerPixel = kMotionChannelsPerPixel,
+): BlockMotionEstimate {
     const blocksX = Math.ceil(width / blockSize);
     const blocksY = Math.ceil(height / blockSize);
     const motions: Motion[] = [];
-    let tieDistance = Infinity;
-    const quantise = (motion: number): number => {
+    const tieDistances: number[] = [];
+    const distanceToTie = (motion: number): number => {
         const steps = Math.abs(motion) * stepsPerPixel;
-        tieDistance = Math.min(tieDistance, Math.abs(steps - Math.floor(steps) - 0.5));
-        return (Math.sign(motion) * Math.floor(steps + 0.5)) / stepsPerPixel;
+        return Math.abs(steps - Math.floor(steps) - 0.5);
     };
+    const quantise = (motion: number): number => (Math.sign(motion) * Math.floor(Math.abs(motion) * stepsPerPixel + 0.5)) / stepsPerPixel;
     for (let blockY = 0; blockY < blocksY; blockY++) {
         for (let blockX = 0; blockX < blocksX; blockX++) {
             let sumX = 0;
@@ -196,15 +209,21 @@ function estimateBlockMotion(
             let count = 0;
             for (let y = blockY * blockSize; y < Math.min((blockY + 1) * blockSize, height); y++) {
                 for (let x = blockX * blockSize; x < Math.min((blockX + 1) * blockSize, width); x++) {
-                    sumX += motionVectors[(y * width + x) * kMotionChannelsPerPixel]!;
-                    sumY += motionVectors[(y * width + x) * kMotionChannelsPerPixel + 1]!;
+                    sumX += motionVectors[(y * width + x) * channelsPerPixel]!;
+                    sumY += motionVectors[(y * width + x) * channelsPerPixel + 1]!;
                     count++;
                 }
             }
-            motions.push([quantise((sumX / count) * width), quantise((sumY / count) * height)]);
+            const meanMotion: Motion = [(sumX / count) * width, (sumY / count) * height];
+            motions.push([quantise(meanMotion[0]), quantise(meanMotion[1])]);
+            tieDistances.push(Math.min(distanceToTie(meanMotion[0]), distanceToTie(meanMotion[1])));
         }
     }
-    return { motionOfBlock: (blockX, blockY) => motions[blockY * blocksX + blockX]!, tieDistance };
+    return {
+        motionOfBlock: (blockX, blockY) => motions[blockY * blocksX + blockX]!,
+        tieDistanceOfBlock: (blockX, blockY) => tieDistances[blockY * blocksX + blockX]!,
+        tieDistance: Math.min(...tieDistances),
+    };
 }
 
 /**
@@ -651,5 +670,96 @@ gpuTest("BlockMotionDatamosh.moshCutModeCarriesPictureAcrossCameraReset", async 
             const visible = Array.from(output, (value) => Math.round(Math.min(Math.max(value, 0), 1) * 255));
             await saveArtifact("block-motion-datamosh-across-cut", visible, size, size, false);
         });
+    }
+});
+
+gpuTest("BlockMotionDatamosh.gbufferMotionVectorsPredictSceneMotion", async ({ device }) => {
+    // End to end with the real producer: GBufferRaster's RG32Float mvec drives the pass. The source is G.posW, because a
+    // static surface keeps its world position from frame to frame: correct motion compensation nearly reproduces the
+    // next frame, while motion in the opposite direction roughly doubles the change.
+    const size = 64;
+    const blockSize = 4;
+    // World units the camera slides along x per frame: about 3.5 px of screen motion at this size and distance.
+    const panPerFrame = 0.3;
+    // Measured on vp12: the prediction leaves ~14% of the change and the flipped direction ~190%.
+    const maximumResidualShare = 0.5;
+    const scene = makeScene(device);
+    await warmUp(device, scene);
+    /** A camera looking down on both boxes, translated (position and target together) by `offsetX`. */
+    const placeCamera = (offsetX: number): void => {
+        scene.camera.setPosition(new float3(0.2 + offsetX, 3.6, 2.6));
+        scene.camera.setTarget(new float3(0.2 + offsetX, 0, -0.6));
+        scene.camera.setUpVector(new float3(0, 1, 0));
+        scene.camera.setAspectRatio(1);
+    };
+    placeCamera(0);
+    scene.camera.resetHistory();
+    const graph = buildGraph(
+        device,
+        scene,
+        [["BlockMotionDatamosh", "D", { blockSize }]],
+        [
+            ["G.posW", "D.src"],
+            ["G.mvec", "D.mvec"],
+        ],
+        ["D.dst", "G.mvec"],
+        size,
+        size,
+    );
+    const pass = graph.getPass("D") as BlockMotionDatamosh;
+    const renderFrame = async (
+        frameIndex: number,
+    ): Promise<{ output: Float32Array; source: Float32Array; motionVectors: Float32Array }> => {
+        placeCamera(panPerFrame * frameIndex);
+        pass.setProperties(new Properties({ frameIndex }));
+        graph.execute(device.renderContext);
+        return {
+            output: await read(device, graph.getOutput("D.dst")!),
+            source: await read(device, graph.getOutput("G.posW")!),
+            motionVectors: await read(device, graph.getOutput("G.mvec")!),
+        };
+    };
+    try {
+        const keyframe = await renderFrame(0);
+        expectEq(bitwiseEqual(keyframe.output, keyframe.source), true, "frame 0 is an I-frame");
+        const next = await renderFrame(1);
+        const motionChannels = next.motionVectors.length / (size * size);
+        const estimate = estimateBlockMotion(next.motionVectors, size, size, blockSize, 1, motionChannels);
+        const expected = predictFullPixel(keyframe.output, next.source, size, size, blockSize, estimate.motionOfBlock);
+        let comparedPixels = 0;
+        for (let y = 0; y < size; y++) {
+            for (let x = 0; x < size; x++) {
+                if (estimate.tieDistanceOfBlock(Math.floor(x / blockSize), Math.floor(y / blockSize)) <= kMinimumTieDistance) continue;
+                comparedPixels++;
+                expectArrayEq(
+                    pixelAt(next.output, size, x, y),
+                    pixelAt(expected, size, x, y),
+                    `pixel (${x}, ${y}) matches the CPU prediction`,
+                );
+            }
+        }
+        expectEq(comparedPixels > 0.9 * size * size, true, `most blocks are away from rounding ties (${comparedPixels} px)`);
+
+        const flippedMotion = (blockX: number, blockY: number): Motion => {
+            const [motionX, motionY] = estimate.motionOfBlock(blockX, blockY);
+            return [-motionX, -motionY];
+        };
+        const flipped = predictFullPixel(keyframe.output, next.source, size, size, blockSize, flippedMotion);
+        const colorDifference = (first: Float32Array, second: Float32Array): number => {
+            let sum = 0;
+            for (let index = 0; index < first.length; index++)
+                if (index % kChannelsPerPixel !== 3) sum += Math.abs(first[index]! - second[index]!);
+            return sum;
+        };
+        const sceneChange = colorDifference(keyframe.source, next.source);
+        const predictionError = colorDifference(next.output, next.source);
+        const flippedError = colorDifference(flipped, next.source);
+        console.error(
+            `# datamosh e2e: scene change ${sceneChange.toFixed(1)}, prediction ${predictionError.toFixed(1)}, flipped ${flippedError.toFixed(1)}`,
+        );
+        expectEq(predictionError < maximumResidualShare * sceneChange, true, "block motion follows the scene's real motion");
+        expectEq(flippedError > sceneChange, true, "negative control: the opposite direction makes the prediction worse");
+    } finally {
+        pass.dispose(device.renderContext);
     }
 });
