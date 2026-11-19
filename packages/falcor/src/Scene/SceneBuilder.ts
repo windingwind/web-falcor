@@ -1229,6 +1229,26 @@ interface EnvMapRef {
     tint?: [number, number, number];
 }
 
+/** SceneBuilder.importScene options: a plain object from JS, a dict from a pyscene. */
+export interface ImportSceneOptions {
+    /** glTF clip by declaration index or unique name; null (Python None) imports the bind pose; omitted keeps every clip. */
+    animationClip?: string | number | null;
+    transform?: float4x4 | TransformBridge;
+}
+
+/**
+ * importScene's options as plain JS values. Pyodide converts a Python dict's None values to undefined, so
+ * {"animationClip": None} arrives as a key without a value: that requests the bind pose (null), while a dict
+ * without the key keeps every clip, like an omitted JS option. Exported for tests.
+ */
+export function importSceneOptionsFromBridge(options: ImportSceneOptions): ImportSceneOptions {
+    const dict = options as ImportSceneOptions & { toJs?: (configuration: object) => ImportSceneOptions };
+    if (typeof dict.toJs !== "function") return options;
+    const values = dict.toJs({ dict_converter: Object.fromEntries });
+    if ("animationClip" in values && values.animationClip === undefined) return { ...values, animationClip: null };
+    return values;
+}
+
 type Command =
     | { kind: "import"; path: string; animationClip?: string | number | null; transform?: float4x4 }
     | { kind: "mesh"; mesh: TriangleMeshDesc; material: MaterialBridge; nodeTransform: float4x4 };
@@ -1401,10 +1421,9 @@ export class SceneBuilderBridge {
         });
     }
 
-    /** Select a glTF clip by declaration index/name; null requests the bind pose. */
-    importScene(path: string, options: { animationClip?: string | number | null; transform?: float4x4 | TransformBridge } = {}): void {
-        const bridge = options as typeof options & { toJs?: (configuration: object) => typeof options };
-        const values = typeof bridge.toJs === "function" ? bridge.toJs({ dict_converter: Object.fromEntries }) : options;
+    /** Select a glTF clip by declaration index/name; null (Python None) requests the bind pose. */
+    importScene(path: string, options: ImportSceneOptions = {}): void {
+        const values = importSceneOptionsFromBridge(options);
         const selection = values.animationClip;
         if (
             selection !== undefined &&
