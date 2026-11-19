@@ -1229,7 +1229,7 @@ interface EnvMapRef {
 }
 
 type Command =
-    | { kind: "import"; path: string }
+    | { kind: "import"; path: string; animationClip?: string | number | null }
     | { kind: "mesh"; mesh: TriangleMeshDesc; material: MaterialBridge; nodeTransform: float4x4 };
 
 export class SceneBuilderBridge {
@@ -1394,8 +1394,19 @@ export class SceneBuilderBridge {
         });
     }
 
-    importScene(path: string): void {
-        this.commands.push({ kind: "import", path });
+    /** Select a glTF clip by declaration index/name; null requests the bind pose. */
+    importScene(path: string, options: { animationClip?: string | number | null } = {}): void {
+        const bridge = options as typeof options & { toJs?: (configuration: object) => typeof options };
+        const values = typeof bridge.toJs === "function" ? bridge.toJs({ dict_converter: Object.fromEntries }) : options;
+        const selection = values.animationClip;
+        if (selection !== undefined && selection !== null && typeof selection !== "string" &&
+            !(typeof selection === "number" && Number.isSafeInteger(selection) && selection >= 0)) {
+            throw new RuntimeError("SceneBuilder.importScene: animationClip must be an index, unique name or null");
+        }
+        if (selection !== undefined && !/\.(gltf|glb)(?:[?#].*)?$/i.test(path)) {
+            throw new RuntimeError("SceneBuilder.importScene: animationClip selection currently requires glTF/GLB");
+        }
+        this.commands.push({ kind: "import", path, animationClip: selection });
     }
 
     addTriangleMesh(mesh: TriangleMeshDesc, material: MaterialBridge): number {
@@ -1909,7 +1920,11 @@ export class SceneBuilderBridge {
                             skin: m.skin ? { ...m.skin, boneNodeIDs: m.skin.boneNodeIDs.map((n) => n + nodeOffset) } : undefined,
                         });
                 } else {
-                    const parsed = await (plugin ?? GltfImporter.parseToDescs)(bytes, url, textureManager, { ...this.importOptions, useOriginalTangentSpace: this.hasFlag(SceneBuilderFlags.UseOriginalTangentSpace) });
+                    const parsed = await (plugin ?? GltfImporter.parseToDescs)(bytes, url, textureManager, {
+                        ...this.importOptions,
+                        useOriginalTangentSpace: this.hasFlag(SceneBuilderFlags.UseOriginalTangentSpace),
+                        animationClip: cmd.animationClip,
+                    });
                     materials.push(...parsed.materials);
                     importedMaterialNames.push(...parsed.materials.map(() => ""));
                     // Offset the imported node graph so multiple imports don't collide.

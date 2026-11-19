@@ -7,6 +7,8 @@
  * Textures land with the TextureManager packing work; skinning in M7.
  */
 
+import { selectGltfAnimationIndices, type GltfAnimationSelection } from "./GltfAnimationSelection.js";
+
 import type { Device } from "../../Core/API/Device.js";
 import { Scene, type SceneMaterialDesc, type SceneMeshDesc } from "../Scene.js";
 import { float2, float3, float4, normalize3 } from "../../Utils/Math/Vector.js";
@@ -47,6 +49,7 @@ interface GltfJson {
     extensions?: { KHR_lights_punctual?: { lights: GltfLight[] } };
     skins?: { joints: number[]; inverseBindMatrices?: number }[];
     animations?: {
+        name?: string;
         channels: { target: { node?: number; path: string }; sampler: number }[];
         samplers: { input: number; output: number; interpolation?: string }[];
     }[];
@@ -111,18 +114,25 @@ async function decodeDracoPrimitive(
 const kComponentSize: Record<number, number> = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 };
 const kTypeComponents: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
 
+/** Opt-in controls for one glTF import; unspecified clip keeps legacy behavior. */
+export interface GltfImportOptions {
+    readonly assumeLinearSpaceTextures?: boolean;
+    readonly useOriginalTangentSpace?: boolean;
+    readonly animationClip?: GltfAnimationSelection;
+}
+
 export class GltfImporter {
     /** Imports a .gltf (JSON, embedded/external buffers) or .glb from a URL. */
-    static async importFromUrl(device: Device, url: string, lights: AnalyticLight[] = []): Promise<Scene> {
+    static async importFromUrl(device: Device, url: string, lights: AnalyticLight[] = [], options: GltfImportOptions = {}): Promise<Scene> {
         const response = await fetch(url);
         if (!response.ok) throw new RuntimeError(`GltfImporter: failed to fetch '${url}' (${response.status})`);
         const bytes = new Uint8Array(await response.arrayBuffer());
-        return GltfImporter.importFromBytes(device, bytes, url, lights);
+        return GltfImporter.importFromBytes(device, bytes, url, lights, options);
     }
 
-    static async importFromBytes(device: Device, bytes: Uint8Array, baseUrl = "", lights: AnalyticLight[] = []): Promise<Scene> {
+    static async importFromBytes(device: Device, bytes: Uint8Array, baseUrl = "", lights: AnalyticLight[] = [], options: GltfImportOptions = {}): Promise<Scene> {
         const textureManager = new TextureManager();
-        const parsed = await GltfImporter.parseToDescs(bytes, baseUrl, textureManager);
+        const parsed = await GltfImporter.parseToDescs(bytes, baseUrl, textureManager, options);
         const scene = new Scene(device, parsed.meshes, parsed.materials, [...lights, ...parsed.lights], textureManager, [], parsed.nodes, parsed.animations, parsed.cameraNodeID, parsed.weightTracks);
         if (parsed.camera) {
             scene.camera.setPosition(parsed.camera.position);
@@ -139,7 +149,7 @@ export class GltfImporter {
         bytes: Uint8Array,
         baseUrl = "",
         textureManager = new TextureManager(),
-        options: { assumeLinearSpaceTextures?: boolean; useOriginalTangentSpace?: boolean } = {},
+        options: GltfImportOptions = {},
     ): Promise<{ meshes: SceneMeshDesc[]; materials: SceneMaterialDesc[]; nodes: SceneNode[]; animations: AnimationChannel[]; lights: AnalyticLight[]; cameraNodeID?: number; camera?: GltfCameraPose; weightTracks: WeightTrack[] }> {
         let json: GltfJson;
         let binChunk: Uint8Array | null = null;
@@ -309,7 +319,9 @@ export class GltfImporter {
         // plus morph "weights" tracks (numTargets weights per keyframe).
         const animations: AnimationChannel[] = [];
         const weightTracks: WeightTrack[] = [];
-        for (const anim of json.animations ?? []) {
+        const clips = json.animations ?? [];
+        for (const clipIndex of selectGltfAnimationIndices(clips, options.animationClip)) {
+            const anim = clips[clipIndex]!;
             for (const ch of anim.channels) {
                 const path = ch.target.path;
                 if (ch.target.node === undefined) continue;
