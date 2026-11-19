@@ -17,6 +17,8 @@ static const float kSecondaryFraction = 0.35f;
 static const float kEdgeOffset = -0.08f;
 static const float kAlongStretch = 2.2f;
 static const float kDriftAmplitude = 0.2f;
+// Keep seeded lobe centres away from the top and bottom corners.
+static const float2 kAnchorRange = float2(0.15f, 0.85f);
 static const uint kRight = 1;
 static const uint kTop = 2;
 static const uint kBottom = 3;
@@ -33,7 +35,7 @@ void main(uint3 thread : SV_DispatchThreadID)
     if (gEdge == kRight) edgeCoordinates.x = 1.f - uv.x;
     else if (gEdge == kTop) edgeCoordinates = uv.yx;
     else if (gEdge == kBottom) edgeCoordinates = float2(1.f - uv.y, uv.x);
-    const float anchor = lerp(0.15f, 0.85f, seededUniform(gSeed, 0, 0));
+    const float anchor = lerp(kAnchorRange.x, kAnchorRange.y, seededUniform(gSeed, 0, 0));
     const float drift = (seededValueNoise1D(gTime, gSeed, 1) - 0.5f) * kDriftAmplitude;
     const float2 delta = float2(edgeCoordinates.x - kEdgeOffset, (edgeCoordinates.y - anchor - drift) / kAlongStretch);
     const float distanceSquared = dot(delta, delta) / (gRadius * gRadius);
