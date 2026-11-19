@@ -781,6 +781,22 @@
       "url": "/packages/render-passes/src/Stylize/WorldRevealMask.cs.slang"
     },
     {
+      "path": "RenderPasses/Temporal/EchoProjection.slang",
+      "url": "/packages/render-passes/src/Temporal/EchoProjection.slang"
+    },
+    {
+      "path": "RenderPasses/Temporal/TimeEchoCapture.cs.slang",
+      "url": "/packages/render-passes/src/Temporal/TimeEchoCapture.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Temporal/TimeEchoComposite.cs.slang",
+      "url": "/packages/render-passes/src/Temporal/TimeEchoComposite.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Temporal/TimeEchoSplat.cs.slang",
+      "url": "/packages/render-passes/src/Temporal/TimeEchoSplat.cs.slang"
+    },
+    {
       "path": "RenderPasses/Utils/HiZBuild.cs.slang",
       "url": "/packages/render-passes/src/Utils/HiZBuild.cs.slang"
     },
