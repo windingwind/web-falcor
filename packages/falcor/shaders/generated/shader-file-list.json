@@ -781,6 +781,18 @@
       "url": "/packages/render-passes/src/Stylize/WorldRevealMask.cs.slang"
     },
     {
+      "path": "RenderPasses/Temporal/FeedbackTransform.slang",
+      "url": "/packages/render-passes/src/Temporal/FeedbackTransform.slang"
+    },
+    {
+      "path": "RenderPasses/Temporal/FrameSampling.slang",
+      "url": "/packages/render-passes/src/Temporal/FrameSampling.slang"
+    },
+    {
+      "path": "RenderPasses/Temporal/TransformVideoFeedback.cs.slang",
+      "url": "/packages/render-passes/src/Temporal/TransformVideoFeedback.cs.slang"
+    },
+    {
       "path": "RenderPasses/Utils/HiZBuild.cs.slang",
       "url": "/packages/render-passes/src/Utils/HiZBuild.cs.slang"
     },
