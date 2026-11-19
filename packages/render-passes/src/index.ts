@@ -92,3 +92,4 @@ export * from "./Stylize/HoldFrames.js";
 export * from "./EdgeAwareFilter/EdgeAwareFilter.js";
 export * from "./Temporal/FeedbackTransform.js";
 export * from "./Temporal/TransformVideoFeedback.js";
+export * from "./Temporal/RecursiveKaleidoscope.js";
