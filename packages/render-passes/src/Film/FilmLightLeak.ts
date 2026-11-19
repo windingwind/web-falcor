@@ -101,6 +101,9 @@ export class FilmLightLeak extends RenderPass {
         const source = renderData.getTexture("src");
         const destination = renderData.getTexture("dst");
         if (!source || !destination) return;
+        if (source.width !== destination.width || source.height !== destination.height) {
+            throw new Error("FilmLightLeak source dimensions must match the graph output");
+        }
         const phase = (this.mTime - this.mStartTime) / this.mDuration;
         const envelope = phase > 0 && phase < 1 ? Math.sin(Math.PI * phase) ** 2 : 0;
         this.mPass ??= ComputePass.create(this.device, { path: kShaderFile });
