@@ -72,11 +72,11 @@ const kSeekResetReason = "seek";
 
 /** Sub-pixel resolution of the quantised block motion; the value is the number of motion steps per pixel. */
 export enum MotionPrecision {
-    /** Whole pixels (MPEG-1 style); the prediction is a bit-exact copy of reference texels. */
+    /** Whole pixels (H.261 style); the prediction is a bit-exact copy of reference texels. */
     FullPixel = 1,
-    /** Half pixels (MPEG-2 style), bilinearly interpolated. */
+    /** Half pixels (MPEG-1 / MPEG-2 style), bilinearly interpolated. */
     HalfPixel = 2,
-    /** Quarter pixels (H.264 style), bilinearly interpolated. */
+    /** Quarter pixels (MPEG-4 ASP / H.264 style), bilinearly interpolated. */
     QuarterPixel = 4,
 }
 
@@ -252,8 +252,8 @@ export class BlockMotionDatamosh extends RenderPass {
         const frame = this.beginHistoryFrame(width, height);
         const blocksX = Math.ceil(width / this.mBlockSize);
         const blocksY = Math.ceil(height / this.mBlockSize);
-        const outputTargets = this.mOutputRing.beginFrame(context, width, height, frame);
         try {
+            const outputTargets = this.mOutputRing.beginFrame(context, width, height, frame);
             const motionTargets = this.mMotionRing.beginFrame(context, blocksX, blocksY, frame);
             // No retained reference picture (after any reset, resize or dispose) means an I-frame.
             const reference = outputTargets.history[0]?.textures[kOutputChannel];
