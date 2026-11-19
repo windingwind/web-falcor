@@ -56,7 +56,7 @@ const kHistoryChannel = "echo";
 // depth bias), at half the memory of RGBA32Float; Delayed timing stores many frames.
 const kHistoryFormat = ResourceFormat.RGBA16Float;
 const kBytesPerMiB = 1024 * 1024;
-// 512 MiB holds 61 Delayed frames at 1920 x 1080; the budget is an explicit ceiling, not an allocation.
+// 512 MiB holds 32 history frames (write slot included) at 1920 x 1080; it is a ceiling, not an allocation.
 const kDefaultHistoryBudgetMiB = 512;
 const kMaximumHistoryBudgetMiB = 16384;
 // One 32-bit atomic per pixel and echo slot in each world-reprojection buffer (depth key, winning texel).
