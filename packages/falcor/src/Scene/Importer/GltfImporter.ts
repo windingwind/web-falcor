@@ -8,6 +8,13 @@
  */
 
 import { selectGltfAnimationIndices, type GltfAnimationSelection } from "./GltfAnimationSelection.js";
+import { decodeGltfTextureImage, type GltfDecodedTexture } from "./GltfTextureImage.js";
+import {
+    buildGltfMaterials,
+    getGltfMaterialUvTransform,
+    applyGltfMaterialUvTransform,
+    type GltfMaterialInput,
+} from "./GltfMaterialTextures.js";
 
 import type { Device } from "../../Core/API/Device.js";
 import { Scene, type SceneMaterialDesc, type SceneMeshDesc } from "../Scene.js";
@@ -19,7 +26,6 @@ import { Logger } from "../../Utils/Logger.js";
 import { LightType, createPackedVertices, kPackedVertexFloats, type AnalyticLight, type StaticVertex } from "../SceneData.js";
 import { decomposeTRS, type SceneNode, type AnimationChannel, type AnimationPath, type SkinDesc, type MorphDesc, type WeightTrack } from "../Animation/SceneAnimation.js";
 import { TextureManager } from "../Material/TextureManager.js";
-import { TextureHandleMode, packTextureHandle } from "../Material/MaterialData.js";
 import { fovYToFocalLength } from "../Camera/Camera.js";
 
 interface GltfLight {
@@ -57,17 +63,7 @@ interface GltfJson {
     accessors?: { bufferView?: number; byteOffset?: number; componentType: number; count: number; type: string; normalized?: boolean }[];
     bufferViews?: { buffer: number; byteOffset?: number; byteLength: number; byteStride?: number }[];
     buffers?: { uri?: string; byteLength: number }[];
-    materials?: {
-        name?: string;
-        pbrMetallicRoughness?: {
-            baseColorFactor?: number[];
-            metallicFactor?: number;
-            roughnessFactor?: number;
-            baseColorTexture?: { index: number; extensions?: { KHR_texture_transform?: { offset?: number[]; scale?: number[]; rotation?: number } } };
-        };
-        emissiveFactor?: number[];
-        doubleSided?: boolean;
-    }[];
+    materials?: GltfMaterialInput[];
     textures?: { source?: number; sampler?: number }[];
     images?: { uri?: string; bufferView?: number; mimeType?: string }[];
     cameras?: { type?: string; perspective?: { yfov?: number; aspectRatio?: number; znear?: number } }[];
@@ -139,6 +135,15 @@ export class GltfImporter {
     ): Promise<Scene> {
         const textureManager = new TextureManager();
         const parsed = await GltfImporter.parseToDescs(bytes, baseUrl, textureManager, options);
+        if (parsed.materials.some((material) => material.basic.texNormalMap !== undefined)) {
+            // The direct importer must use the same seam/skeleton remapping as
+            // SceneBuilder, rather than the placeholder tangent in parsed data.
+            const { SceneBuilderBridge, SceneBuilderFlags } = await import("../SceneBuilder.js");
+            const builder = new SceneBuilderBridge(
+                options.useOriginalTangentSpace ? SceneBuilderFlags.UseOriginalTangentSpace : SceneBuilderFlags.Default,
+            );
+            await builder.prepareImportedMeshTangents(parsed.meshes);
+        }
         const scene = new Scene(device, parsed.meshes, parsed.materials, [...lights, ...parsed.lights], textureManager, [], parsed.nodes, parsed.animations, parsed.cameraNodeID, parsed.weightTracks);
         if (parsed.camera) {
             scene.camera.setPosition(parsed.camera.position);
@@ -256,8 +261,7 @@ export class GltfImporter {
         // Each image is an independent fetch + decode, so they run concurrently;
         // registration stays in declaration order, which keeps texture IDs (and
         // the material handles built from them) independent of completion order.
-        const textureIDs = new Map<number, number>();
-        const decodeTexture = async (t: number): Promise<ImageBitmap | null> => {
+        const decodeTexture = async (t: number): Promise<GltfDecodedTexture | null> => {
             const tex = json.textures![t]!;
             if (tex.source === undefined) return null;
             const img = json.images![tex.source]!;
@@ -276,32 +280,10 @@ export class GltfImporter {
                 const imgUrl = new URL(img.uri!, new URL(baseUrl, "http://x/")).pathname;
                 blob = await (await fetch(imgUrl)).blob();
             }
-            return createImageBitmap(blob, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+            return decodeGltfTextureImage(blob);
         };
         const decoded = await Promise.all(Array.from({ length: (json.textures ?? []).length }, (_v, t) => decodeTexture(t)));
-        decoded.forEach((bitmap, t) => {
-            if (bitmap) textureIDs.set(t, textureManager.addTexture({ bitmap, srgb: !options.assumeLinearSpaceTextures }));
-        });
-
-        // Materials (pbrMetallicRoughness factors; MetalRough encoding: specular = (occlusion, roughness, metallic)).
-        const materials: SceneMaterialDesc[] = (json.materials ?? []).map((m) => {
-            const pbr = m.pbrMetallicRoughness ?? {};
-            const bc = pbr.baseColorFactor ?? [1, 1, 1, 1];
-            const emissive = m.emissiveFactor ?? [0, 0, 0];
-            const baseColorTex = pbr.baseColorTexture !== undefined ? textureIDs.get(pbr.baseColorTexture.index) : undefined;
-            return {
-                ...(m.name !== undefined ? { name: m.name } : {}),
-                // Emissive flag mirrors BasicMaterial::updateEmissiveFlag (factor defaults to 1).
-                header: { doubleSided: m.doubleSided ?? false, emissive: emissive.some((c) => c !== 0) },
-                basic: {
-                    baseColor: new float4(bc[0]!, bc[1]!, bc[2]!, bc[3]!),
-                    // specular.r stays 0 as natively (Assimp's glTF path sets roughness and metallic only).
-                    specular: new float4(0, pbr.roughnessFactor ?? 1, pbr.metallicFactor ?? 1, 0),
-                    emissive: new float3(emissive[0]!, emissive[1]!, emissive[2]!),
-                    texBaseColor: baseColorTex !== undefined ? packTextureHandle(TextureHandleMode.Texture, baseColorTex) : undefined,
-                },
-            };
-        });
+        const materials = await buildGltfMaterials(json.materials ?? [], decoded, textureManager, options.assumeLinearSpaceTextures);
         if (materials.length === 0) materials.push({ basic: { baseColor: new float4(1, 1, 1, 1) } });
 
         // Retained node graph (indexed by glTF node index) for animation: parent
@@ -436,16 +418,8 @@ export class GltfImporter {
                     // KHR_texture_transform: bake the material's uv transform into the
                     // vertices. Quantized assets rely on it to rescale integer uvs, and
                     // a primitive has exactly one material, so baking is exact.
-                    const uvTransform = prim.material !== undefined ? json.materials?.[prim.material]?.pbrMetallicRoughness?.baseColorTexture?.extensions?.KHR_texture_transform : undefined;
-                    if (uvs && uvTransform) {
-                        if (uvTransform.rotation) Logger.warning("GltfImporter: KHR_texture_transform rotation is not supported");
-                        const scale = uvTransform.scale ?? [1, 1];
-                        const offset = uvTransform.offset ?? [0, 0];
-                        for (let i = 0; i < uvs.length; i += 2) {
-                            uvs[i] = uvs[i]! * scale[0]! + offset[0]!;
-                            uvs[i + 1] = uvs[i + 1]! * scale[1]! + offset[1]!;
-                        }
-                    }
+                    const material = prim.material !== undefined ? json.materials?.[prim.material] : undefined;
+                    if (uvs && material) applyGltfMaterialUvTransform(uvs, getGltfMaterialUvTransform(material));
 
                     // Packed f32 vertices (glTF's data is f32): large scenes stay within the JS heap.
                     const data = new Float32Array(count * kPackedVertexFloats);

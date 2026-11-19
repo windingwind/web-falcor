@@ -1322,9 +1322,15 @@ export class SceneBuilderBridge {
     }
 
     /**
-     * Mirrors the tangent part of SceneBuilder::addMesh for every mesh with a tangentSpace mode:
-     * new vertices/indices, with skin, morph and vertex-cache data remapped to the split vertices.
+     * Share the builder's tangent/seam preparation with direct importers. Skin,
+     * morph and vertex-cache attributes follow any vertices split by MikkTSpace.
      */
+    async prepareImportedMeshTangents(meshes: SceneMeshDesc[]): Promise<void> {
+        await loadMikkTSpace();
+        await this.generateMeshTangents(meshes);
+    }
+
+    /** Prepare each mesh using its declared tangent mode, preserving vertex side data. */
     private async generateMeshTangents(meshes: SceneMeshDesc[]): Promise<void> {
         const keepAsset = this.hasFlag(SceneBuilderFlags.UseOriginalTangentSpace);
         const done = new Map<StaticVertex[], { indices: Uint32Array; result: ReturnType<typeof generateTangentsAndMerge> }[]>();
@@ -1951,7 +1957,7 @@ export class SceneBuilderBridge {
                         animationClip: cmd.animationClip,
                     });
                     materials.push(...parsed.materials);
-                    importedMaterialNames.push(...parsed.materials.map(() => ""));
+                    importedMaterialNames.push(...parsed.materials.map((material) => material.name ?? ""));
                     // Offset the imported node graph so multiple imports don't collide.
                     const nodeOffset = nodes.length;
                     for (const n of parsed.nodes) nodes.push({ ...n, parent: n.parent >= 0 ? n.parent + nodeOffset : -1 });

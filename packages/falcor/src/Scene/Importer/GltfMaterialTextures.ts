@@ -1,0 +1,226 @@
+/**
+ * glTF material texture roles mapped to Falcor's texture-or-constant slots.
+ * glTF multipliers are baked once at import because those slots replace, rather
+ * than multiply, their fallback constants. No shader or packed-material ABI changes.
+ */
+import type { GltfDecodedTexture } from "./GltfTextureImage.js";
+import { float3, float4 } from "../../Utils/Math/Vector.js";
+import { AlphaMode, TextureHandleMode, packTextureHandle } from "../Material/MaterialData.js";
+import type { TextureManager } from "../Material/TextureManager.js";
+import type { SceneMaterialDesc } from "../Scene.js";
+
+/** Single texture reference; the renderer currently retains one vertex UV set. */
+export interface GltfMaterialTextureInfo {
+    readonly index: number;
+    readonly texCoord?: number;
+    readonly scale?: number;
+    readonly extensions?: { KHR_texture_transform?: { offset?: number[]; scale?: number[]; rotation?: number; texCoord?: number } };
+}
+
+/** Core metallic/roughness material fields supported by this adapter. */
+export interface GltfMaterialInput {
+    readonly name?: string;
+    readonly pbrMetallicRoughness?: {
+        baseColorFactor?: number[];
+        roughnessFactor?: number;
+        metallicFactor?: number;
+        baseColorTexture?: GltfMaterialTextureInfo;
+        metallicRoughnessTexture?: GltfMaterialTextureInfo;
+    };
+    readonly normalTexture?: GltfMaterialTextureInfo;
+    readonly emissiveTexture?: GltfMaterialTextureInfo;
+    readonly emissiveFactor?: number[];
+    readonly doubleSided?: boolean;
+    readonly alphaMode?: "OPAQUE" | "MASK" | "BLEND";
+    readonly alphaCutoff?: number;
+    readonly extensions?: { KHR_materials_emissive_strength?: { emissiveStrength?: number } };
+}
+
+/** Sampling semantics are explicit, including linear data versus encoded color. */
+export enum GltfTextureRole {
+    BaseColor,
+    MetalRough,
+    Emissive,
+    Normal,
+}
+
+/** A common UV transform can be baked into the renderer's one retained UV set. */
+export interface GltfMaterialUvTransform {
+    readonly offset: readonly [number, number];
+    readonly scale: readonly [number, number];
+    readonly rotation: number;
+}
+
+const kByteMaximum = 255;
+// IEC sRGB transfer breakpoints; glTF 2.0 defines base/emissive textures as sRGB.
+const kSrgbEncodedBreakpoint = 0.04045;
+const kSrgbLinearBreakpoint = 0.0031308;
+
+/** Reject UV mappings the current single-UV material ABI cannot represent. */
+export function getGltfMaterialUvTransform(material: GltfMaterialInput): GltfMaterialUvTransform {
+    const references = [
+        material.pbrMetallicRoughness?.baseColorTexture,
+        material.pbrMetallicRoughness?.metallicRoughnessTexture,
+        material.normalTexture,
+        material.emissiveTexture,
+    ];
+    let common: GltfMaterialUvTransform | undefined;
+    for (const reference of references) {
+        if (!reference) continue;
+        const transform = reference.extensions?.KHR_texture_transform;
+        if ((transform?.texCoord ?? reference.texCoord ?? 0) !== 0) throw new Error("glTF material textures currently require TEXCOORD_0");
+        const offset = transform?.offset ?? [0, 0];
+        const scale = transform?.scale ?? [1, 1];
+        const rotation = transform?.rotation ?? 0;
+        if (offset.length !== 2 || scale.length !== 2 || ![...offset, ...scale, rotation].every(Number.isFinite)) {
+            throw new Error("glTF texture transform must contain finite offset, scale and rotation");
+        }
+        const current: GltfMaterialUvTransform = { offset: [offset[0]!, offset[1]!], scale: [scale[0]!, scale[1]!], rotation };
+        if (common && JSON.stringify(current) !== JSON.stringify(common)) {
+            throw new Error("glTF material texture slots need the same UV transform with the current single-UV renderer");
+        }
+        common = current;
+    }
+    return common ?? { offset: [0, 0], scale: [1, 1], rotation: 0 };
+}
+
+/** Apply KHR_texture_transform in its specified scale, rotation, offset order. */
+export function applyGltfMaterialUvTransform(uvs: Float32Array, transform: GltfMaterialUvTransform): void {
+    const cosine = Math.cos(transform.rotation),
+        sine = Math.sin(transform.rotation);
+    for (let index = 0; index < uvs.length; index += 2) {
+        const u = uvs[index]! * transform.scale[0],
+            v = uvs[index + 1]! * transform.scale[1];
+        uvs[index] = transform.offset[0] + cosine * u - sine * v;
+        uvs[index + 1] = transform.offset[1] + sine * u + cosine * v;
+    }
+}
+
+/** Bake a role's factors in its correct color space, retaining unassociated RGB. */
+export function convertGltfTexturePixels(
+    source: Uint8Array,
+    role: GltfTextureRole,
+    factors: readonly number[],
+    srgb: boolean,
+    normalScale = 1,
+    opaque = false,
+): Uint8ClampedArray<ArrayBuffer> {
+    const output = new Uint8ClampedArray(source.length);
+    for (let pixel = 0; pixel < source.length; pixel += 4) {
+        if (role === GltfTextureRole.Normal) {
+            let x = ((source[pixel]! / kByteMaximum) * 2 - 1) * normalScale;
+            let y = ((source[pixel + 1]! / kByteMaximum) * 2 - 1) * normalScale;
+            let z = (source[pixel + 2]! / kByteMaximum) * 2 - 1;
+            const length = Math.hypot(x, y, z);
+            if (length > 0) {
+                x /= length;
+                y /= length;
+                z /= length;
+            } else {
+                x = 0;
+                y = 0;
+                z = 1;
+            }
+            output[pixel] = Math.round((x * 0.5 + 0.5) * kByteMaximum);
+            output[pixel + 1] = Math.round((y * 0.5 + 0.5) * kByteMaximum);
+            output[pixel + 2] = Math.round((z * 0.5 + 0.5) * kByteMaximum);
+        } else {
+            for (let channel = 0; channel < 3; channel++) {
+                const encoded = source[pixel + channel]! / kByteMaximum;
+                const linear = srgb ? (encoded <= kSrgbEncodedBreakpoint ? encoded / 12.92 : ((encoded + 0.055) / 1.055) ** 2.4) : encoded;
+                const multiplied = linear * (factors[channel] ?? 1);
+                const result = srgb
+                    ? multiplied <= kSrgbLinearBreakpoint
+                        ? multiplied * 12.92
+                        : 1.055 * multiplied ** (1 / 2.4) - 0.055
+                    : multiplied;
+                output[pixel + channel] = Math.round(result * kByteMaximum);
+            }
+        }
+        output[pixel + 3] =
+            role === GltfTextureRole.BaseColor && !opaque ? Math.round(source[pixel + 3]! * (factors[3] ?? 1)) : kByteMaximum;
+    }
+    return output;
+}
+
+/**
+ * Build material descriptors in declaration order. Shared encoded/data images
+ * get distinct role handles; identical role/factor variants reuse an allocation.
+ */
+export async function buildGltfMaterials(
+    materials: readonly GltfMaterialInput[],
+    textures: readonly (GltfDecodedTexture | null)[],
+    manager: TextureManager,
+    assumeLinearSpaceTextures = false,
+): Promise<SceneMaterialDesc[]> {
+    const cache = new Map<string, number>();
+    const results: SceneMaterialDesc[] = [];
+    const texture = async (
+        reference: GltfMaterialTextureInfo | undefined,
+        role: GltfTextureRole,
+        factors: readonly number[],
+        opaque = false,
+    ): Promise<number | undefined> => {
+        if (!reference) return undefined;
+        const source = textures[reference.index];
+        if (!source) throw new Error(`glTF material references missing texture ${reference.index}`);
+        const normalScale = role === GltfTextureRole.Normal ? (reference.scale ?? 1) : 1;
+        if (!Number.isFinite(normalScale) || normalScale < 0) throw new Error("glTF normal texture scale must be finite and nonnegative");
+        const srgb = !assumeLinearSpaceTextures && (role === GltfTextureRole.BaseColor || role === GltfTextureRole.Emissive);
+        const key = JSON.stringify([reference.index, role, factors, normalScale, srgb, opaque]);
+        const cached = cache.get(key);
+        if (cached !== undefined) return cached;
+        let bitmap = source.bitmap;
+        if (role !== GltfTextureRole.BaseColor || opaque || factors.some((value) => value !== 1) || normalScale !== 1) {
+            const converted = convertGltfTexturePixels(source.pixels, role, factors, srgb, normalScale, opaque);
+            bitmap = await createImageBitmap(new ImageData(converted, source.bitmap.width, source.bitmap.height), {
+                premultiplyAlpha: "none",
+                colorSpaceConversion: "none",
+            });
+        }
+        const handle = packTextureHandle(TextureHandleMode.Texture, manager.addTexture({ bitmap, srgb }));
+        cache.set(key, handle);
+        return handle;
+    };
+    for (const material of materials) {
+        getGltfMaterialUvTransform(material);
+        const pbr = material.pbrMetallicRoughness ?? {};
+        const baseColor = material.pbrMetallicRoughness?.baseColorFactor ?? [1, 1, 1, 1];
+        const emissive = material.emissiveFactor ?? [0, 0, 0];
+        const roughness = pbr.roughnessFactor ?? 1,
+            metallic = pbr.metallicFactor ?? 1;
+        const cutoff = material.alphaCutoff ?? 0.5;
+        const strength = material.extensions?.KHR_materials_emissive_strength?.emissiveStrength ?? 1;
+        if (
+            baseColor.length !== 4 ||
+            emissive.length !== 3 ||
+            ![...baseColor, ...emissive, roughness, metallic, cutoff].every(
+                (value) => Number.isFinite(value) && value >= 0 && value <= 1,
+            ) ||
+            !Number.isFinite(strength) ||
+            strength < 0
+        )
+            throw new Error("glTF material factors must be finite and in their specification ranges");
+        const opaque = material.alphaMode === undefined || material.alphaMode === "OPAQUE";
+        results.push({
+            name: material.name,
+            header: {
+                doubleSided: material.doubleSided ?? false,
+                emissive: emissive.some((value) => value > 0) && strength > 0,
+                alphaMode: material.alphaMode === "MASK" ? AlphaMode.Mask : opaque ? AlphaMode.Opaque : undefined,
+                alphaThreshold: cutoff,
+            },
+            basic: {
+                baseColor: new float4(baseColor[0]!, baseColor[1]!, baseColor[2]!, opaque ? 1 : baseColor[3]!),
+                specular: new float4(0, roughness, metallic, 0),
+                emissive: new float3(emissive[0]!, emissive[1]!, emissive[2]!),
+                emissiveFactor: strength,
+                texBaseColor: await texture(pbr.baseColorTexture, GltfTextureRole.BaseColor, baseColor, opaque),
+                texSpecular: await texture(pbr.metallicRoughnessTexture, GltfTextureRole.MetalRough, [0, roughness, metallic, 1]),
+                texEmissive: await texture(material.emissiveTexture, GltfTextureRole.Emissive, emissive),
+                texNormalMap: await texture(material.normalTexture, GltfTextureRole.Normal, [1, 1, 1, 1]),
+            },
+        });
+    }
+    return results;
+}
