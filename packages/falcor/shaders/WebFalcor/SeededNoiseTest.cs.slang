@@ -1,5 +1,5 @@
 /** CPU/GPU parity probe for the seeded utility, not a render-pass effect. */
-import WebFalcor.Utils.SeededNoise;
+import WebFalcor.SeededNoise;
 
 cbuffer TestParameters
 {

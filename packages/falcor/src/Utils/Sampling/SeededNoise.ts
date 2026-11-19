@@ -1,5 +1,5 @@
 /**
- * Stateless seeded samples shared with WebFalcor/Utils/SeededNoise.slang.
+ * Stateless seeded samples shared with WebFalcor/SeededNoise.slang.
  * These are counter-based utilities for authored animation and VFX controls;
  * they do not replace Falcor's path-tracing SampleGenerator or use Math.random.
  */

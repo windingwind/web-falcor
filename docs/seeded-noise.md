@@ -2,7 +2,7 @@
 
 TypeScript exports `seededHash(seed, index, stream)`, `seededUniform(...)` and
 `seededValueNoise1D(position, seed, stream)`. Slang callers import
-`WebFalcor.Utils.SeededNoise` and use the same names. All integer inputs are
+`WebFalcor.SeededNoise` and use the same names. All integer inputs are
 uint32. A stream is an independent control channel; a sample index can be a
 presentation-frame index, emitter ID or other stable counter.
 
@@ -24,3 +24,6 @@ history-reset count or render order. The utilities have no global state, GPU
 allocations, hidden timestep or effect implementation. They complement the
 existing path-tracing `SampleGenerator`. All code is original under the project's
 licence; the cited PCG paper is an algorithm reference, not copied source.
+
+The module lives directly under `WebFalcor`: a local `WebFalcor/Utils` directory
+would hide the native `Utils` import root used by other shader probes.
