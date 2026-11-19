@@ -15,7 +15,7 @@ import {
     type Scene, type CompileData, type RenderContext, type RenderData,
 } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
-import { restoreLighting, sampleFrame, snapshotLighting } from "./frame-controls.js";
+import { poseScene, restoreLighting, sampleFrame, snapshotLighting } from "./frame-controls.js";
 
 type Cam = { origin: number[]; target: number[]; up?: number[]; fov: number };
 type IRPass = { id: string; type: string; params?: Record<string, unknown> };
@@ -203,7 +203,9 @@ const V2R = {
             if (f.camera) V2R.setCamera(f.camera, f.aspect ?? seq.o.width / seq.o.height);
             if (f.bind) for (const [k, v] of Object.entries(f.bind)) alias.set(k, v);
             if (f.cut) res.epoch = tclock().cut();
-            sampleFrame(seq.g, f.time ?? seq.t / tclock().fps);
+            const frameTime = f.time ?? seq.t / tclock().fps;
+            if (scene && seq.o.withScene !== false) res.posed = poseScene(scene, frameTime);
+            sampleFrame(seq.g, frameTime);
             const t1 = performance.now();
             seq.g.execute(ctx); await ctx.submitAndWait();
             res.frameMs = performance.now() - t1;
@@ -241,7 +243,8 @@ const V2R = {
         if (clear) pm.clearProgramCache?.();
         return { supported: "programCacheEnabled" in pm, enabled: pm.programCacheEnabled ?? false, size: pm.programCacheSize ?? 0, stats: pm.getCompilationStats() };
     },
-    async run(ir: IR, o: { width: number; height: number; frames?: number; warmup?: number; readback?: string[]; withScene?: boolean }) {
+    /** Independent still: the scene is posed at `time` (default 0, the load-time pose), so a preceding sequence never leaks its last pose. */
+    async run(ir: IR, o: { width: number; height: number; frames?: number; warmup?: number; readback?: string[]; withScene?: boolean; time?: number }) {
         logs.length = 0;
         const res: Record<string, unknown> = { ok: false };
         const ctx = device.renderContext;
@@ -251,6 +254,7 @@ const V2R = {
             const t0 = performance.now();
             const g = new RenderGraph(device, "V2R");
             if (scene) restoreLighting(scene);
+            if (scene && o.withScene !== false) res.posed = poseScene(scene, o.time ?? 0);
             g.onResize(o.width, o.height);
             for (const p of ir.passes) g.addPass(createPass(device, p.type, p.params ?? {}), p.id);
             for (const e of ir.edges) { const [a, b] = parseEdge(e); g.addEdge(a, b); }

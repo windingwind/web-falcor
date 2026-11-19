@@ -2,6 +2,8 @@
  * Explicit frame sampling and scene-light restoration for the stack/2 driver.
  * Restoring the load-time light state prevents a target graph from contaminating
  * a later base render or pass-ablation graph in the same browser page.
+ * Scene animation is posed from the same explicit time, as Mogwai's frame loop
+ * does from its clock (runUpdateCallback, then animate), never from wall time.
  */
 import { Properties, float3, type RenderGraph, type RenderPass, type Scene } from "@web-falcor/falcor";
 
@@ -43,4 +45,15 @@ export function sampleFrame(graph: RenderGraph, time: number): void {
             }
         }
     }
+}
+
+/**
+ * Pose keyframe/skinned animation and the scene update callback at an explicit time.
+ * Static scenes are left untouched, so their renders do not depend on this call.
+ * Returns true when animated geometry was posed.
+ */
+export function poseScene(scene: Scene, time: number): boolean {
+    if (!Number.isFinite(time)) throw new Error("Scene animation time must be finite.");
+    scene.runUpdateCallback(time);
+    return scene.isAnimated() ? scene.animate(time) : false;
 }
