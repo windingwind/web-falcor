@@ -15,7 +15,7 @@ import {
     type Scene, type CompileData, type RenderContext, type RenderData,
 } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
-import { poseScene, restoreLighting, sampleFrame, snapshotLighting } from "./frame-controls.js";
+import { freezeCameraAndLightAnimation, poseScene, restoreLighting, sampleFrame, snapshotLighting } from "./frame-controls.js";
 
 type Cam = { origin: number[]; target: number[]; up?: number[]; fov: number };
 type IRPass = { id: string; type: string; params?: Record<string, unknown> };
@@ -77,6 +77,7 @@ const V2R = {
         const t0 = performance.now();
         scene = await GltfImporter.importFromUrl(device, url);
         if (sky) scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([sky[0]!, sky[1]!, sky[2]!, 1]) } as never));
+        freezeCameraAndLightAnimation(scene);
         snapshotLighting(scene);
         return { ms: performance.now() - t0, instances: scene.getGeometryInstanceCount() };
     },
@@ -140,6 +141,7 @@ const V2R = {
         }
         if (sky) scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([sky[0]!, sky[1]!, sky[2]!, 1]) } as never));
         scene.camera.setAspectRatio(aspect);
+        freezeCameraAndLightAnimation(scene);
         snapshotLighting(scene);
         return { ms: performance.now() - t0, ...V2R.sceneInfo() };
     },

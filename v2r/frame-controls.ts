@@ -4,6 +4,8 @@
  * a later base render or pass-ablation graph in the same browser page.
  * Scene animation is posed from the same explicit time, as Mogwai's frame loop
  * does from its clock (runUpdateCallback, then animate), never from wall time.
+ * Only geometry animates: the camera is always explicit and lighting edits are
+ * render-graph passes, so imported camera/light animation stays at its load pose.
  */
 import { Properties, float3, type RenderGraph, type RenderPass, type Scene } from "@web-falcor/falcor";
 
@@ -17,6 +19,17 @@ export function snapshotLighting(scene: Scene): void {
         intensities: scene.lights.map((light) => [light.intensity.x, light.intensity.y, light.intensity.z]),
         environment: scene.getEnvMap()?.intensity ?? 1,
     });
+}
+
+/**
+ * Keep imported camera and light animation at the load-time pose (t=0).
+ * Scene.animate() would otherwise move an animated camera away from the explicit
+ * one and re-pose animated lights, and its same-time skip makes the result depend
+ * on call history (BistroExterior, SunTemple and EmeraldSquare carry such tracks).
+ */
+export function freezeCameraAndLightAnimation(scene: Scene): void {
+    for (const camera of scene.getCameras()) camera.animated = false;
+    for (const light of scene.analyticLights) (light as { animated?: boolean }).animated = false;
 }
 
 /** Restore load-time values before constructing an independent graph. */
