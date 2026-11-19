@@ -601,6 +601,10 @@
       "url": "/packages/render-passes/src/FXAA/FXAA.cs.slang"
     },
     {
+      "path": "RenderPasses/Film/FilmHalation.cs.slang",
+      "url": "/packages/render-passes/src/Film/FilmHalation.cs.slang"
+    },
+    {
       "path": "RenderPasses/Focus/SelectiveBloom.cs.slang",
       "url": "/packages/render-passes/src/Focus/SelectiveBloom.cs.slang"
     },
