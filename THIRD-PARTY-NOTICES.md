@@ -77,3 +77,17 @@ redistributed. The prebuilt viewer fetches them at runtime from the vendors'
 repositories (the URLs above, at the same pinned versions) and applies
 web-falcor's WGSL patches to NRD's shaders in the browser
 (`packages/render-passes/src/NRDPass/NRDShaderPatch.js`).
+
+
+## glTF PNG decoding
+
+PNG decoding preserves RGB behind zero alpha, which remains meaningful for
+glTF data maps and emissive textures. The following JavaScript packages are
+bundled in the viewer and installed as dependencies of the core npm package.
+Their unmodified licence texts ship in `licenses/`.
+
+| Component | Version | Licence | Source |
+|---|---|---|---|
+| fast-png | 8.0.0 | MIT (`licenses/fast-png-MIT.txt`) | https://github.com/image-js/fast-png |
+| fflate | 0.8.2 | MIT (`licenses/fflate-MIT.txt`) | https://github.com/101arrowz/fflate |
+| iobuffer | 6.0.1 | MIT (`licenses/iobuffer-MIT.txt`) | https://github.com/cheminfo/iobuffer |

@@ -85,7 +85,7 @@ mkdirSync(outRoot, { recursive: true });
             exports: { ".": { types: "./dist/index.d.ts", import: "./dist/index.js" } },
             files: ["dist", "wasm", "licenses", "THIRD-PARTY-NOTICES.md"],
             sideEffects: true,
-            dependencies: { "parse-exr": src.dependencies["parse-exr"] },
+            dependencies: { "parse-exr": src.dependencies["parse-exr"], "fast-png": src.dependencies["fast-png"] },
         },
         libraryReadme("falcor", "The core library: device, render graph, scene, materials and the Slang shader system."),
     );
