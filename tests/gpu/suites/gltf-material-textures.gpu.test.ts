@@ -60,11 +60,15 @@ gpuTest("GltfMaterialTextures.rolesFactorsAndIgnoredAlpha", async ({ device }) =
     scene.camera.setPosition(new float3(0, 0, 5));
     scene.camera.setTarget(new float3(0, 0, 0));
     scene.camera.setAspectRatio(1);
-    const graph = buildGraph(device, scene, [], [], ["G.diffuseOpacity", "G.emissive", "G.specRough"], 64, 64);
+    const graph = buildGraph(device, scene, [], [], ["G.diffuseOpacity", "G.emissive", "G.specRough", "G.normW"], 64, 64);
     graph.execute(device.renderContext);
     const emission = await read(device, graph.getOutput("G.emissive")!);
     const center = (32 * 64 + 32) * 4;
     expectEq(Math.abs(emission[center]! - 0.5) < 0.01, true, "emission texture and color factor reach the real material shader");
+    const packedMaterial = await read(device, graph.getOutput("G.specRough")!);
+    expectEq(Math.abs(packedMaterial[center + 3]! - 64 / 255) < 0.01, true, "roughness map reaches the actual material shader");
+    const worldNormal = await read(device, graph.getOutput("G.normW")!);
+    expectEq(worldNormal[center + 2]! > 0.99, true, "normal scale zero leaves the rendered normal facing +Z");
     const normal = manager.readLinearPixels(basic.texNormalMap! & kTextureIDMask)!;
     expectEq(normal.rgb[2], 1, "normal scale zero produces a flat tangent-space normal");
 });
