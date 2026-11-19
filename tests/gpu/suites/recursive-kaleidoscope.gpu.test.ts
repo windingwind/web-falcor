@@ -358,29 +358,41 @@ gpuTest("RecursiveKaleidoscope.recursiveBloomArtifact", async ({ device }) => {
     const width = 160;
     const height = 120;
     const frames = 40;
-    // Eight segments contain all square-grid symmetries, so the final frame can be checked like the 4-fold case.
+    const framesPerSecond = 30;
+    const segments = 8;
+    const angularSpeed = 0.5;
     const { harness, pass } = newHarness(
         device,
-        { segments: 8, angularSpeed: 0.5, feedbackAmount: 0.75, feedbackZoom: 0.96, feedbackRotation: 0.03, feedbackHueRotation: 0.12 },
+        { segments, angularSpeed, feedbackAmount: 0.8, feedbackZoom: 1.04, feedbackRotation: 0.05, feedbackHueRotation: 0.12 },
         width,
         height,
     );
     let output: Frame | null = null;
     for (let frameIndex = 0; frameIndex < frames; frameIndex++) {
-        pass.setProperties(new Properties({ time: frameIndex / 30 }));
-        // A bright blob wanders through the source; the fold multiplies it and the feedback leaves blooming echoes.
-        const blob: Vec2 = [width * (0.6 + 0.15 * Math.cos(0.3 * frameIndex)), height * (0.4 + 0.15 * Math.sin(0.2 * frameIndex))];
+        const time = frameIndex / framesPerSecond;
+        pass.setProperties(new Properties({ time }));
+        // Only the source wedge (pi / segments wide, starting at the turning first mirror line) is visible, so the bright
+        // blob travels in and out along the wedge's centre line; the growing feedback (zoom > 1) blooms its echoes
+        // outwards while their hue turns. The colored ramps give the fold structure everywhere else.
+        const wedgeCentreAngle = angularSpeed * time + Math.PI / (2 * segments);
+        const blobDistance = height * (0.12 + 0.25 * (0.5 + 0.5 * Math.sin(0.35 * frameIndex)));
+        const blob: Vec2 = [width / 2 + blobDistance * Math.cos(wedgeCentreAngle), height / 2 - blobDistance * Math.sin(wedgeCentreAngle)];
+        const blobRadiusSquared = 20;
+        const backdrop = rampFrame(width, height, 0.1 * frameIndex);
         const live = makeFrame(width, height, (x, y) => {
-            const distance = Math.hypot(x + 0.5 - blob[0], y + 0.5 - blob[1]);
-            const glow = 3 * Math.exp(-(distance * distance) / 60);
-            return [0.05 + glow, 0.03 + 0.6 * glow, 0.1 + 0.2 * (x / width), 1];
+            const distanceSquared = (x + 0.5 - blob[0]) ** 2 + (y + 0.5 - blob[1]) ** 2;
+            const glow = 4 * Math.exp(-distanceSquared / blobRadiusSquared);
+            const [red, green, blue, alpha] = texelAt(backdrop, x, y);
+            return [0.25 * red + glow, 0.25 * green + 0.7 * glow, 0.25 * blue + 0.2 * glow, alpha];
         });
         output = await harness.render(live);
     }
     await saveArtifact("recursive-kaleidoscope-bloom", displayBytes(output!), width, height, false);
+    // With a turning fold the mirror lines leave the grid axes, but eight segments always contain the quarter turns.
     const center: Vec2 = [width / 2, height / 2];
-    const largest = Math.max(...Object.values(kSquareSymmetries).map((symmetry) => symmetryError(output!, center, symmetry)));
-    log(`RecursiveKaleidoscope bloom: largest square-symmetry error ${largest.toExponential(1)}`);
+    const quarterTurns = ["turn90", "turn180", "turn270"].map((name) => symmetryError(output!, center, kSquareSymmetries[name]!));
+    const largest = Math.max(...quarterTurns);
+    log(`RecursiveKaleidoscope bloom: largest quarter-turn symmetry error ${largest.toExponential(1)}`);
     expectEq(output!.data.every(Number.isFinite), true, "all values finite");
-    expectEq(largest < kSymmetryTolerance, true, "the evolving pattern stays symmetric");
+    expectEq(largest < kSymmetryTolerance, true, "the evolving pattern keeps its rotational symmetry");
 });
