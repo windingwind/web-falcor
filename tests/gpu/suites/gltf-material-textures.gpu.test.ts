@@ -1,7 +1,7 @@
 /** Actual browser bitmap conversion, material packing and geometry alpha tests. */
 import { encode } from "fast-png";
 import { decodeGltfTextureImage } from "../../../packages/falcor/src/Scene/Importer/GltfTextureImage.js";
-import { Scene, TextureManager, float2, float3, float4 } from "@web-falcor/falcor";
+import { LightType, Scene, TextureManager, float2, float3, float4 } from "@web-falcor/falcor";
 import { buildGltfMaterials } from "../../../packages/falcor/src/Scene/Importer/GltfMaterialTextures.js";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { buildGraph } from "./fx-helpers.js";
@@ -106,4 +106,54 @@ gpuTest("GltfMaterialTextures.maskDiscardsGeometry", async ({ device }) => {
         true,
         "alpha cutout removes half the actual surface",
     );
+});
+
+gpuTest("GltfMaterialTextures.normalMapChangesActualLighting", async ({ device }) => {
+    const texture = await decodeGltfTextureImage(
+        new Blob([new Uint8Array(encode({ width: 1, height: 1, channels: 4, depth: 8, data: new Uint8Array([255, 128, 240, 0]) }))]),
+    );
+    // A frontal directional light has a known response: tilting +Z away from it
+    // must lower diffuse lighting. GBuffer.normW alone is geometric, so it cannot
+    // establish that the material actually sampled its normal map.
+    const renderNormalScale = async (scale: number): Promise<number> => {
+        const manager = new TextureManager();
+        const materials = await buildGltfMaterials(
+            [
+                {
+                    pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 1], metallicFactor: 0, roughnessFactor: 1 },
+                    normalTexture: { index: 0, scale },
+                },
+            ],
+            [texture],
+            manager,
+        );
+        const scene = new Scene(
+            device,
+            [panel()],
+            materials,
+            [{ type: LightType.Directional, dirW: new float3(0, 0, -1), intensity: new float3(3, 3, 3) }],
+            manager,
+        );
+        scene.camera.setPosition(new float3(0, 0, 5));
+        scene.camera.setTarget(new float3(0, 0, 0));
+        scene.camera.setAspectRatio(1);
+        const graph = buildGraph(
+            device,
+            scene,
+            [["DeferredLighting", "Lighting", { brdf: "Material", shadowMode: "None", envLighting: false, emissive: false }]],
+            [
+                ["G.vbuffer", "Lighting.vbuffer"],
+                ["G.viewW", "Lighting.viewW"],
+            ],
+            ["Lighting.color"],
+            64,
+            64,
+        );
+        graph.execute(device.renderContext);
+        const color = await read(device, graph.getOutput("Lighting.color")!);
+        return color[(32 * 64 + 32) * 4]!;
+    };
+    const flat = await renderNormalScale(0);
+    const tilted = await renderNormalScale(1);
+    expectEq(flat > 0.1 && tilted > flat * 0.3 && tilted < flat * 0.9, true, "mapped normal changes the actual material-light response");
 });
