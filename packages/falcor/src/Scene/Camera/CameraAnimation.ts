@@ -114,7 +114,7 @@ export function bindCameraAnimation(scene: Scene, animation: CameraAnimation): C
         disposed = true;
         if (scene.updateCallback === update) scene.updateCallback = previousCallback;
         camera.animated = previousAnimated;
-        scene.cameraControlsEnabled = previousControls;
+        scene.setCameraControlsEnabled(previousControls);
     };
     const update = (updatedScene: Scene, time: number): void => {
         try {
@@ -136,7 +136,9 @@ export function bindCameraAnimation(scene: Scene, animation: CameraAnimation): C
     };
 
     camera.animated = false;
-    scene.cameraControlsEnabled = false;
+    // Use the setter: it clears held keys/gamepad input, so an existing camera
+    // controller cannot keep moving the authored camera with stale input.
+    scene.setCameraControlsEnabled(false);
     scene.updateCallback = update;
     return Object.freeze({ dispose });
 }

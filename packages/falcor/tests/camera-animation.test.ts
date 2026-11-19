@@ -74,7 +74,17 @@ describe("CameraAnimation", () => {
             callbackCount++;
         };
         // Only the callback/controls/camera contract is needed; no GPU Scene is constructed.
-        const scene = { camera, updateCallback: originalCallback, cameraControlsEnabled: true, animated: true } as unknown as Scene;
+        let controlsResetCount = 0;
+        const scene = {
+            camera,
+            updateCallback: originalCallback,
+            cameraControlsEnabled: true,
+            animated: true,
+            setCameraControlsEnabled(enabled: boolean): void {
+                this.cameraControlsEnabled = enabled;
+                if (!enabled) controlsResetCount++;
+            },
+        } as unknown as Scene;
         const animation = new CameraAnimation({ focalLength: new ScalarCurve([{ time: 0, value: 50 }]) });
         const binding = bindCameraAnimation(scene, animation);
         scene.updateCallback!(scene, 0);
@@ -83,6 +93,7 @@ describe("CameraAnimation", () => {
         expect(scene.animated).toBe(true);
         expect(camera.animated).toBe(false);
         expect(scene.cameraControlsEnabled).toBe(false);
+        expect(controlsResetCount).toBe(1);
         binding.dispose();
         binding.dispose();
         expect(scene.updateCallback).toBe(originalCallback);
