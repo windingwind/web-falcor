@@ -1,4 +1,6 @@
 /** Actual browser bitmap conversion, material packing and geometry alpha tests. */
+import { encode } from "fast-png";
+import { decodeGltfTextureImage } from "../../../packages/falcor/src/Scene/Importer/GltfTextureImage.js";
 import { Scene, TextureManager, float2, float3, float4 } from "@web-falcor/falcor";
 import { buildGltfMaterials } from "../../../packages/falcor/src/Scene/Importer/GltfMaterialTextures.js";
 import { gpuTest, expectEq } from "../harness/registry.js";
@@ -24,10 +26,9 @@ function panel() {
 
 gpuTest("GltfMaterialTextures.rolesFactorsAndIgnoredAlpha", async ({ device }) => {
     // Transparent source alpha must not erase the RGB used by normal/MR/emission.
-    const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray([255, 128, 240, 0]), 1, 1), {
-        premultiplyAlpha: "none",
-        colorSpaceConversion: "none",
-    });
+    const texture = await decodeGltfTextureImage(
+        new Blob([new Uint8Array(encode({ width: 1, height: 1, channels: 4, depth: 8, data: new Uint8Array([255, 128, 240, 0]) }))]),
+    );
     const manager = new TextureManager();
     const materials = await buildGltfMaterials(
         [
@@ -44,7 +45,7 @@ gpuTest("GltfMaterialTextures.rolesFactorsAndIgnoredAlpha", async ({ device }) =
                 emissiveFactor: [0.5, 1, 1],
             },
         ],
-        [bitmap],
+        [texture],
         manager,
     );
     const basic = materials[0]!.basic!;
@@ -70,13 +71,16 @@ gpuTest("GltfMaterialTextures.rolesFactorsAndIgnoredAlpha", async ({ device }) =
 
 gpuTest("GltfMaterialTextures.maskDiscardsGeometry", async ({ device }) => {
     const manager = new TextureManager();
-    const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray([255, 255, 255, 0, 255, 255, 255, 255]), 2, 1), {
-        premultiplyAlpha: "none",
-        colorSpaceConversion: "none",
-    });
+    const texture = await decodeGltfTextureImage(
+        new Blob([
+            new Uint8Array(
+                encode({ width: 2, height: 1, channels: 4, depth: 8, data: new Uint8Array([255, 255, 255, 0, 255, 255, 255, 255]) }),
+            ),
+        ]),
+    );
     const materials = await buildGltfMaterials(
         [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0 }, alphaMode: "MASK", alphaCutoff: 0.5 }],
-        [bitmap],
+        [texture],
         manager,
     );
     const scene = new Scene(device, [panel()], materials, [], manager);

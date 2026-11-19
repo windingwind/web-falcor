@@ -7,6 +7,7 @@
  * Textures land with the TextureManager packing work; skinning in M7.
  */
 
+import { decodeGltfTextureImage, type GltfDecodedTexture } from "./GltfTextureImage.js";
 import { buildGltfMaterials, getGltfMaterialUvTransform, applyGltfMaterialUvTransform, type GltfMaterialInput } from "./GltfMaterialTextures.js";
 
 import type { Device } from "../../Core/API/Device.js";
@@ -244,7 +245,7 @@ export class GltfImporter {
         // Each image is an independent fetch + decode, so they run concurrently;
         // registration stays in declaration order, which keeps texture IDs (and
         // the material handles built from them) independent of completion order.
-        const decodeTexture = async (t: number): Promise<ImageBitmap | null> => {
+        const decodeTexture = async (t: number): Promise<GltfDecodedTexture | null> => {
             const tex = json.textures![t]!;
             if (tex.source === undefined) return null;
             const img = json.images![tex.source]!;
@@ -263,7 +264,7 @@ export class GltfImporter {
                 const imgUrl = new URL(img.uri!, new URL(baseUrl, "http://x/")).pathname;
                 blob = await (await fetch(imgUrl)).blob();
             }
-            return createImageBitmap(blob, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+            return decodeGltfTextureImage(blob);
         };
         const decoded = await Promise.all(Array.from({ length: (json.textures ?? []).length }, (_v, t) => decodeTexture(t)));
         const materials = await buildGltfMaterials(json.materials ?? [], decoded, textureManager, options.assumeLinearSpaceTextures);

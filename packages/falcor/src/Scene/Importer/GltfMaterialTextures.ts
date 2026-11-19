@@ -3,6 +3,7 @@
  * glTF multipliers are baked once at import because those slots replace, rather
  * than multiply, their fallback constants. No shader or packed-material ABI changes.
  */
+import type { GltfDecodedTexture } from "./GltfTextureImage.js";
 import { float3, float4 } from "../../Utils/Math/Vector.js";
 import { AlphaMode, TextureHandleMode, packTextureHandle } from "../Material/MaterialData.js";
 import type { TextureManager } from "../Material/TextureManager.js";
@@ -148,7 +149,7 @@ export function convertGltfTexturePixels(
  */
 export async function buildGltfMaterials(
     materials: readonly GltfMaterialInput[],
-    bitmaps: readonly (ImageBitmap | null)[],
+    textures: readonly (GltfDecodedTexture | null)[],
     manager: TextureManager,
     assumeLinearSpaceTextures = false,
 ): Promise<SceneMaterialDesc[]> {
@@ -161,7 +162,7 @@ export async function buildGltfMaterials(
         opaque = false,
     ): Promise<number | undefined> => {
         if (!reference) return undefined;
-        const source = bitmaps[reference.index];
+        const source = textures[reference.index];
         if (!source) throw new Error(`glTF material references missing texture ${reference.index}`);
         const normalScale = role === GltfTextureRole.Normal ? (reference.scale ?? 1) : 1;
         if (!Number.isFinite(normalScale) || normalScale < 0) throw new Error("glTF normal texture scale must be finite and nonnegative");
@@ -169,22 +170,13 @@ export async function buildGltfMaterials(
         const key = JSON.stringify([reference.index, role, factors, normalScale, srgb, opaque]);
         const cached = cache.get(key);
         if (cached !== undefined) return cached;
-        let bitmap = source;
+        let bitmap = source.bitmap;
         if (role !== GltfTextureRole.BaseColor || opaque || factors.some((value) => value !== 1) || normalScale !== 1) {
-            // VideoFrame reads unassociated RGBA. A Canvas2D draw/read roundtrip
-            // would erase meaningful emissive/data RGB behind an ignored alpha=0.
-            const frame = new VideoFrame(source, { timestamp: 0 });
-            try {
-                const pixels = new Uint8Array(frame.allocationSize({ format: "RGBA" }));
-                await frame.copyTo(pixels, { format: "RGBA" });
-                const converted = convertGltfTexturePixels(pixels, role, factors, srgb, normalScale, opaque);
-                bitmap = await createImageBitmap(new ImageData(converted, source.width, source.height), {
-                    premultiplyAlpha: "none",
-                    colorSpaceConversion: "none",
-                });
-            } finally {
-                frame.close();
-            }
+            const converted = convertGltfTexturePixels(source.pixels, role, factors, srgb, normalScale, opaque);
+            bitmap = await createImageBitmap(new ImageData(converted, source.bitmap.width, source.bitmap.height), {
+                premultiplyAlpha: "none",
+                colorSpaceConversion: "none",
+            });
         }
         const handle = packTextureHandle(TextureHandleMode.Texture, manager.addTexture({ bitmap, srgb }));
         cache.set(key, handle);
