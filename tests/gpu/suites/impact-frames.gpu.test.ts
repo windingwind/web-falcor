@@ -59,4 +59,10 @@ gpuTest("ImpactFrames.geometrySilhouetteAndAtomicControls", async ({ device }) =
     }
     expectEq(rejected, true, "invalid mode rejected");
     expectEq(pass.getProperties().get("intensity", 0), 1, "a rejected update changes nothing");
+    const matte = Float32Array.from(coverage, (_value, index) => (index % 4 === 0 && Math.floor(index / 4) % width >= 6 ? 1 : 0));
+    graph.setInput("Impact.mask", rgbaTexture(device, width, height, matte));
+    graph.execute(device.renderContext);
+    const masked = await read(device, graph.getOutput("Impact.dst")!);
+    expectEq(masked[0], 1, "explicit matte overrides full-scene position coverage");
+    expectEq(masked[12 * 4], 0, "matte selects the intended foreground");
 });

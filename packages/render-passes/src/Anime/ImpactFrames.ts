@@ -80,6 +80,7 @@ export class ImpactFrames extends RenderPass {
     override reflect(compileData: CompileData): RenderPassReflection {
         const reflection = new RenderPassReflection();
         addTexInput(reflection, "src", "Scene color");
+        addTexInput(reflection, "mask", "Optional foreground matte in red [0,1]; takes precedence over posW", true);
         addTexInput(reflection, "posW", "Optional GBuffer position; nonzero alpha marks foreground", true);
         addColorOutput(reflection, "dst", "Event-accented scene color", ...compileData.defaultTexDims);
         return reflection;
@@ -90,22 +91,34 @@ export class ImpactFrames extends RenderPass {
         const source = renderData.getTexture("src");
         const destination = renderData.getTexture("dst");
         if (!source || !destination) return;
+        if (source.width !== destination.width || source.height !== destination.height) {
+            throw new Error("ImpactFrames source dimensions must match the graph output");
+        }
         const position = renderData.getTexture("posW");
+        const mask = renderData.getTexture("mask");
+        for (const input of [position, mask]) {
+            if (input && (input.width !== destination.width || input.height !== destination.height)) {
+                throw new Error("ImpactFrames foreground inputs must match the graph output dimensions");
+            }
+        }
         const active = this.mFrameIndex >= this.mEventFrame && this.mFrameIndex - this.mEventFrame < this.mDurationFrames;
         if (
             active &&
             this.mIntensity > 0 &&
             (this.mMode === ImpactFrameMode.BlackOnWhite || this.mMode === ImpactFrameMode.WhiteOnBlack) &&
-            !position
+            !position &&
+            !mask
         ) {
-            throw new Error("ImpactFrames silhouette modes require posW coverage");
+            throw new Error("ImpactFrames silhouette modes require a mask or posW coverage");
         }
         this.mPass ??= ComputePass.create(this.device, { path: kShaderFile });
         const root = this.mPass.getRootVar();
         root["CB"]["gDimensions"] = [destination.width, destination.height];
         root["CB"]["gMode"] = this.mMode;
+        root["CB"]["gHasMask"] = mask ? 1 : 0;
         root["CB"]["gIntensity"] = active ? this.mIntensity : 0;
         root["gSource"] = source;
+        root["gMask"] = mask ?? dummyTexture(this.device, "in:impact-mask");
         root["gPosition"] = position ?? dummyTexture(this.device, "in:impact-position");
         root["gDestination"] = destination;
         this.mPass.execute(context, destination.width, destination.height);

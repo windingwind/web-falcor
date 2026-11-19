@@ -4,9 +4,11 @@ cbuffer CB
     uint2 gDimensions;
     uint gMode;
     float gIntensity;
+    uint gHasMask;
 };
 Texture2D<float4> gSource;
 Texture2D<float4> gPosition;
+Texture2D<float4> gMask;
 RWTexture2D<float4> gDestination;
 
 static const uint kWhiteFlash = 0;
@@ -29,8 +31,8 @@ void main(uint3 thread : SV_DispatchThreadID)
     float3 accent = float3(1.f);
     if (gMode == kBlackOnWhite || gMode == kWhiteOnBlack)
     {
-        const bool foreground = gPosition[pixel].w != 0.f;
-        const float level = gMode == kBlackOnWhite ? (foreground ? 0.f : 1.f) : (foreground ? 1.f : 0.f);
+        const float foreground = gHasMask != 0 ? saturate(gMask[pixel].r) : (gPosition[pixel].w != 0.f ? 1.f : 0.f);
+        const float level = gMode == kBlackOnWhite ? 1.f - foreground : foreground;
         accent = float3(level);
     }
     else if (gMode == kInvert) accent = 1.f - saturate(source.rgb);
