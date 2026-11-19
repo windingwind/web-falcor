@@ -157,3 +157,5 @@ export * from "./Scene/Material/MaterialParamLayout.js";
 export * from "./DiffRendering/SceneGradients.js";
 export * from "./RenderPasses/Shared/Denoising/NRDLibrary.js";
 export * from "./Scene/Importer/ImporterRegistry.js";
+
+export * from "./Scene/Camera/DollyZoom.js";
