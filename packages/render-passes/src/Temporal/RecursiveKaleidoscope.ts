@@ -85,11 +85,12 @@ const kFeedbackPropertyNames: FeedbackPropertyNames = {
     ceiling: "feedbackCeiling",
 };
 
-/** A slow inward drift with a slight turn, so the folded pattern blooms from the centre. */
+/** A slow inward pull with a slight turn: echoes of the folded pattern stream into the centre and fade. */
 const kDefaultKaleidoscopeFeedback: FeedbackTransformSettings = { zoom: 0.98, rotation: 0.01, translation: [0, 0] };
 
 /** Kaleidoscope fold with optional recursive feedback; stateless when feedback is off. */
 export class RecursiveKaleidoscope extends RenderPass {
+    // Defaults: a six-segment kaleidoscope at rest (no spin) with gentle recursive feedback.
     private mEnabled = true;
     private mSegments = 6;
     private mRotation = 0;
