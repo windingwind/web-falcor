@@ -16,7 +16,9 @@ async function centroid(device: Device, selection: string | null): Promise<[numb
     const graph = buildGraph(device, scene, [], [], ["G.posW"], 96, 96);
     graph.execute(device.renderContext);
     const position = await read(device, graph.getOutput("G.posW")!);
-    let x = 0, y = 0, count = 0;
+    let x = 0,
+        y = 0,
+        count = 0;
     for (let pixel = 0; pixel < position.length / 4; pixel++) {
         if (position[pixel * 4 + 3] === 0) continue;
         x += position[pixel * 4]!;
