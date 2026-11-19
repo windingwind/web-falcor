@@ -48,8 +48,7 @@ class DatamoshFixture {
     readonly graph: RenderGraph;
     private mSource!: Texture;
     private mMotionVectors!: Texture;
-    private mWidth = 0;
-    private mHeight = 0;
+    private mHasInputs = false;
 
     constructor(
         private readonly mDevice: Device,
@@ -76,26 +75,11 @@ class DatamoshFixture {
     /** Changes the graph size and binds new src (RGBA32Float) and mvec (RG32Float, as GBufferRaster) textures. */
     resize(width: number, height: number): void {
         this.destroyInputs();
-        this.mWidth = width;
-        this.mHeight = height;
-        this.mSource = this.mDevice.createTexture2D(
-            width,
-            height,
-            ResourceFormat.RGBA32Float,
-            1,
-            1,
-            undefined,
-            ResourceBindFlags.ShaderResource,
-        );
-        this.mMotionVectors = this.mDevice.createTexture2D(
-            width,
-            height,
-            ResourceFormat.RG32Float,
-            1,
-            1,
-            undefined,
-            ResourceBindFlags.ShaderResource,
-        );
+        const createInput = (format: ResourceFormat): Texture =>
+            this.mDevice.createTexture2D(width, height, format, 1, 1, undefined, ResourceBindFlags.ShaderResource);
+        this.mSource = createInput(ResourceFormat.RGBA32Float);
+        this.mMotionVectors = createInput(ResourceFormat.RG32Float);
+        this.mHasInputs = true;
         this.graph.onResize(width, height);
         this.graph.setInput(`${kPassName}.src`, this.mSource);
         this.graph.setInput(`${kPassName}.mvec`, this.mMotionVectors);
@@ -108,9 +92,10 @@ class DatamoshFixture {
     }
 
     private destroyInputs(): void {
-        if (this.mWidth === 0) return;
+        if (!this.mHasInputs) return;
         this.mSource.destroy();
         this.mMotionVectors.destroy();
+        this.mHasInputs = false;
     }
 }
 
@@ -410,7 +395,8 @@ gpuTest("BlockMotionDatamosh.seededIntraRefreshIsRepeatable", async ({ device })
 
 gpuTest("BlockMotionDatamosh.residualAndBlockSizeApplyLive", async ({ device }) => {
     const motionVectors = uniformMotionVectors(kWidth, kHeight, [2, 0]);
-    const shiftLeftByTwo: Motion = [-2, 0];
+    // Block motion vector of content moving right by 2 px (it points back into the reference picture).
+    const rightByTwo: Motion = [-2, 0];
     await withFixture(device, kWidth, kHeight, { residual: 1 }, async (fixture) => {
         let output: Float32Array = new Float32Array();
         for (let frameIndex = 0; frameIndex <= 2; frameIndex++) {
@@ -421,14 +407,14 @@ gpuTest("BlockMotionDatamosh.residualAndBlockSizeApplyLive", async ({ device }) 
 
         fixture.pass.setProperties(new Properties({ residual: 0.5 }));
         const source = coordinateImage(kWidth, kHeight, 3, 1);
-        const prediction = predictUniform(output, source, kWidth, kHeight, shiftLeftByTwo);
+        const prediction = predictUniform(output, source, kWidth, kHeight, rightByTwo);
         const halfway = prediction.map((value, index) => (value + source[index]!) / 2);
         output = await fixture.render(3, source, motionVectors);
         expectArrayClose(output, halfway, kBlendTolerance, "residual 0.5 averages prediction and source");
 
         // A block size change re-estimates on the new grid without resetting the moshed picture.
         fixture.pass.setProperties(new Properties({ residual: 0, blockSize: 16 }));
-        const expected = predictUniform(output, source, kWidth, kHeight, shiftLeftByTwo);
+        const expected = predictUniform(output, source, kWidth, kHeight, rightByTwo);
         output = await fixture.render(4, source, motionVectors);
         expectArrayEq(output, expected, "residual 0 and 16-pixel blocks continue the mosh");
         const historyTexels = kWidth * kHeight + (kWidth / 16) * (kHeight / 16);
