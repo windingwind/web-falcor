@@ -8,7 +8,12 @@
  */
 
 import { decodeGltfTextureImage, type GltfDecodedTexture } from "./GltfTextureImage.js";
-import { buildGltfMaterials, getGltfMaterialUvTransform, applyGltfMaterialUvTransform, type GltfMaterialInput } from "./GltfMaterialTextures.js";
+import {
+    buildGltfMaterials,
+    getGltfMaterialUvTransform,
+    applyGltfMaterialUvTransform,
+    type GltfMaterialInput,
+} from "./GltfMaterialTextures.js";
 
 import type { Device } from "../../Core/API/Device.js";
 import { Scene, type SceneMaterialDesc, type SceneMeshDesc } from "../Scene.js";
@@ -118,14 +123,22 @@ export class GltfImporter {
         return GltfImporter.importFromBytes(device, bytes, url, lights, options);
     }
 
-    static async importFromBytes(device: Device, bytes: Uint8Array, baseUrl = "", lights: AnalyticLight[] = [], options: GltfImportOptions = {}): Promise<Scene> {
+    static async importFromBytes(
+        device: Device,
+        bytes: Uint8Array,
+        baseUrl = "",
+        lights: AnalyticLight[] = [],
+        options: GltfImportOptions = {},
+    ): Promise<Scene> {
         const textureManager = new TextureManager();
         const parsed = await GltfImporter.parseToDescs(bytes, baseUrl, textureManager, options);
         if (parsed.materials.some((material) => material.basic.texNormalMap !== undefined)) {
             // The direct importer must use the same seam/skeleton remapping as
             // SceneBuilder, rather than the placeholder tangent in parsed data.
             const { SceneBuilderBridge, SceneBuilderFlags } = await import("../SceneBuilder.js");
-            const builder = new SceneBuilderBridge(options.useOriginalTangentSpace ? SceneBuilderFlags.UseOriginalTangentSpace : SceneBuilderFlags.Default);
+            const builder = new SceneBuilderBridge(
+                options.useOriginalTangentSpace ? SceneBuilderFlags.UseOriginalTangentSpace : SceneBuilderFlags.Default,
+            );
             await builder.prepareImportedMeshTangents(parsed.meshes);
         }
         const scene = new Scene(device, parsed.meshes, parsed.materials, [...lights, ...parsed.lights], textureManager, [], parsed.nodes, parsed.animations, parsed.cameraNodeID, parsed.weightTracks);
