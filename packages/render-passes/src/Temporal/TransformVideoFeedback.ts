@@ -92,6 +92,8 @@ export enum FeedbackKey {
 
 /** Recursive affine video feedback with a keyed live foreground. */
 export class TransformVideoFeedback extends RenderPass {
+    // Defaults: a visible but fading centred tunnel with a black bezel; together with the 0.97 gain each nested copy
+    // keeps about 82% of the previous one.
     private mAmount = 0.85;
     private mComposite = FeedbackComposite.Mix;
     private mTransform: FeedbackTransformSettings = kDefaultFeedbackTransform;
@@ -99,6 +101,7 @@ export class TransformVideoFeedback extends RenderPass {
     private mEdge = FeedbackEdge.Black;
     private mColor: FeedbackColorSettings = kDefaultFeedbackColor;
     private mKey = FeedbackKey.None;
+    /** Scene-referred white: with the Luminance key, highlights above diffuse white stay live. */
     private mKeyThreshold = 1;
     private mPass: ComputePass | null = null;
     /** Bound to inputs the shader does not read this frame (WebGPU needs every binding filled). */
