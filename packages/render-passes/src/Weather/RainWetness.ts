@@ -55,6 +55,7 @@ const kDefaults = {
     time: 0,
     seed: 0,
     upAxis: [0, 1, 0] as number[],
+    skyOcclusion: "None" as "None" | "RayTraced",
 };
 export type RainWetnessParams = typeof kDefaults;
 
@@ -76,6 +77,11 @@ export class RainWetness extends RenderPass {
     private p: RainWetnessParams = JSON.parse(JSON.stringify(kDefaults));
     private cp: ComputePass | null = null;
 
+    override setScene(scene: typeof this.scene): void {
+        super.setScene(scene);
+        this.cp = null;
+    }
+
     constructor(device: Device, props: Properties) {
         super(device);
         for (const k of Object.keys(kDefaults) as (keyof RainWetnessParams)[]) (this.p as Record<string, unknown>)[k] = props.get(k, kDefaults[k] as never);
@@ -83,6 +89,12 @@ export class RainWetness extends RenderPass {
 
     override getProperties(): Properties {
         return new Properties(JSON.parse(JSON.stringify(this.p)));
+    }
+
+    /** Sample ripple animation at a fixed time without rebuilding the graph. */
+    setTime(time: number): void {
+        if (!Number.isFinite(time)) throw new Error("RainWetness time must be finite.");
+        this.p.time = time;
     }
 
     override renderUI(ui: UIWidgets): void {
@@ -118,8 +130,13 @@ export class RainWetness extends RenderPass {
         const W = dst.width, H = dst.height;
         const diffuse = rd.getTexture("diffuse"), specular = rd.getTexture("specular");
         const { up, t1, t2 } = planarBasis(this.p.upAxis);
-        this.cp ??= ComputePass.create(this.device, { path: kShaderFile, csEntry: "main" });
+        const skyOcclusion = this.p.skyOcclusion === "RayTraced" && this.scene !== null;
+        const defines = skyOcclusion
+            ? this.scene!.getSceneDefines().add("WET_SKY_OCCLUSION", 1).add("VIS_MODE", 2)
+            : { WET_SKY_OCCLUSION: 0 };
+        this.cp ??= ComputePass.create(this.device, { path: kShaderFile, csEntry: "main", defines });
         const root = this.cp.getRootVar();
+        if (skyOcclusion) this.scene!.bindShaderData(root);
         const cb = root["CB"]!;
         const n = (k: keyof RainWetnessParams) => Number(this.p[k]);
         const vals: Record<string, unknown> = {

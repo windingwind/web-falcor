@@ -99,6 +99,12 @@ export class RainLayer extends RenderPass {
         return new Properties(JSON.parse(JSON.stringify(this.p)));
     }
 
+    /** Sample an explicit animation time without rebuilding the pass. */
+    setTime(time: number): void {
+        if (!Number.isFinite(time)) throw new Error("RainLayer time must be finite.");
+        this.p.time = time;
+    }
+
     override renderUI(ui: UIWidgets): void {
         ui.slider("Opacity", this.p.opacity, 0, 1, 0.01, (v) => (this.p.opacity = v));
         ui.slider("Intensity", this.p.intensity, 0, 10, 0.01, (v) => (this.p.intensity = v));

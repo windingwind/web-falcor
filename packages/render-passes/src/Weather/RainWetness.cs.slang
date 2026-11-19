@@ -16,6 +16,12 @@
  * Written for this pass. Ideas: wet-surface darkening and gloss after S. Lagarde, "Water drop 2b - Dynamic rain and its
  * effects" (2013 blog series); no code copied.
  */
+#if WET_SKY_OCCLUSION
+#include "Scene/SceneDefines.slangh"
+import Scene.Shading;
+#include "RenderPasses/RasterLighting/Visibility.slangh"
+#endif
+
 cbuffer CB
 {
     uint2 gFrameDim;
@@ -156,6 +162,13 @@ void main(uint3 tid: SV_DispatchThreadID)
             const float lo = 1.f - gPuddleCoverage;
             puddle = smoothstep01(gPuddleUpMin, 1.f, u) * smoothstep01(lo, lo + gPuddleEdge, n);
         }
+#if WET_SKY_OCCLUSION
+        // Roofed surfaces stay dry, using the same upward visibility convention
+        // as the existing RainLayer sky-occlusion test.
+        const float exposed = visibility(pos.xyz, N, gUp, 1e30f);
+        wet *= exposed;
+        puddle *= exposed;
+#endif
     }
     const float w = max(wet, puddle);
     if (w == 0.f)

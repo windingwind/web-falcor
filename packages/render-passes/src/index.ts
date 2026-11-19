@@ -89,3 +89,8 @@ export * from "./Stylize/CRT.js";
 export * from "./Stylize/VHS.js";
 export * from "./Stylize/HoldFrames.js";
 export * from "./EdgeAwareFilter/EdgeAwareFilter.js";
+export * from "./Lightning/LightningLayer.js";
+export * from "./Lightning/LightningLight.js";
+export * from "./Stylize/PaperOverlay.js";
+export * from "./SensorNoise/SensorNoise.js";
+export * from "./Lighting/SceneLighting.js";

@@ -154,6 +154,12 @@ export class FroxelFog extends RenderPass {
         return new Properties({ ...this.p } as unknown as Record<string, PropertyValue>);
     }
 
+    /** Sample the wind/noise field at a known time, preserving temporal history. */
+    setTime(time: number): void {
+        if (!Number.isFinite(time)) throw new Error("FroxelFog time must be finite.");
+        this.p.time = time;
+    }
+
     override renderUI(ui: UIWidgets): void {
         ui.slider("Density", this.p.density, 0, 0.5, 0.001, (v) => (this.p.density = v));
         ui.slider("Height falloff", this.p.heightFalloff, 0, 2, 0.01, (v) => (this.p.heightFalloff = v));

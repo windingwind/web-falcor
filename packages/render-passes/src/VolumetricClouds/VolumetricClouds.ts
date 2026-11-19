@@ -419,6 +419,12 @@ export class VolumetricClouds extends RenderPass {
         return new Properties({ ...this.p } as unknown as Record<string, PropertyValue>);
     }
 
+    /** Sample cloud advection at a fixed time without resetting reprojection. */
+    setTime(time: number): void {
+        if (!Number.isFinite(time)) throw new Error("VolumetricClouds time must be finite.");
+        this.p.time = time;
+    }
+
     override setProperties(props: Properties): void {
         for (const k of Object.keys(this.p) as (keyof VolumetricCloudsParams)[]) (this.p as unknown as Record<string, unknown>)[k] = props.get(k, this.p[k] as PropertyValue);
         resolveVolumetricCloudsParams(this.p);

@@ -645,6 +645,14 @@
       "url": "/packages/render-passes/src/LensFlare/LensFlare.cs.slang"
     },
     {
+      "path": "RenderPasses/Lightning/LightningLayer.cs.slang",
+      "url": "/packages/render-passes/src/Lightning/LightningLayer.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Lightning/LightningLight.cs.slang",
+      "url": "/packages/render-passes/src/Lightning/LightningLight.cs.slang"
+    },
+    {
       "path": "RenderPasses/MotionBlur/MotionBlur.cs.slang",
       "url": "/packages/render-passes/src/MotionBlur/MotionBlur.cs.slang"
     },
@@ -697,6 +705,10 @@
       "url": "/packages/render-passes/src/SSR/SSR.cs.slang"
     },
     {
+      "path": "RenderPasses/SensorNoise/SensorNoise.cs.slang",
+      "url": "/packages/render-passes/src/SensorNoise/SensorNoise.cs.slang"
+    },
+    {
       "path": "RenderPasses/Sky/Clouds2D.cs.slang",
       "url": "/packages/render-passes/src/Sky/Clouds2D.cs.slang"
     },
@@ -731,6 +743,10 @@
     {
       "path": "RenderPasses/Stylize/PaletteQuant.cs.slang",
       "url": "/packages/render-passes/src/Stylize/PaletteQuant.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Stylize/PaperOverlay.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/PaperOverlay.cs.slang"
     },
     {
       "path": "RenderPasses/Stylize/PixelateV2.cs.slang",

@@ -1,0 +1,51 @@
+/** Procedural paper fibres and warm paper tint for composed ink-wash recipes. */
+import {
+    ComputePass, Properties, RenderData, RenderPass, RenderPassReflection,
+    registerRenderPass, type CompileData, type Device, type RenderContext,
+} from "@web-falcor/falcor";
+import { addColorOutput, addTexInput } from "./StyleCommon.js";
+
+const kShaderFile = "RenderPasses/Stylize/PaperOverlay.cs.slang";
+const kDefaults = { strength: 0.25, scale: 1, seed: 73, tint: [0.98, 0.95, 0.86] };
+
+/** Add deterministic paper texture after the ink colour and soft-wash stages. */
+export class PaperOverlay extends RenderPass {
+    private mParameters = { ...kDefaults };
+    private mPass: ComputePass | null = null;
+
+    constructor(device: Device, properties: Properties) {
+        super(device);
+        for (const key of Object.keys(kDefaults) as (keyof typeof kDefaults)[]) {
+            (this.mParameters as Record<string, unknown>)[key] = properties.get(key, kDefaults[key]);
+        }
+    }
+
+    override getProperties(): Properties { return new Properties({ ...this.mParameters }); }
+
+    override reflect(compileData: CompileData): RenderPassReflection {
+        const reflection = new RenderPassReflection();
+        addTexInput(reflection, "src", "Ink/wash colour");
+        addColorOutput(reflection, "dst", "Ink on procedural paper", ...compileData.defaultTexDims);
+        return reflection;
+    }
+
+    override execute(context: RenderContext, data: RenderData): void {
+        const source = data.getTexture("src"), destination = data.getTexture("dst");
+        if (!source || !destination) return;
+        if (this.mParameters.strength === 0) { context.copyTexture(destination, source); return; }
+        this.mPass ??= ComputePass.create(this.device, { path: kShaderFile });
+        const root = this.mPass.getRootVar();
+        root["CB"]!["gFrameDim"] = [destination.width, destination.height];
+        root["CB"]!["gStrength"] = Math.min(Math.max(this.mParameters.strength, 0), 1);
+        root["CB"]!["gScale"] = Math.max(this.mParameters.scale, 0.1);
+        root["CB"]!["gSeed"] = Math.max(0, Math.round(this.mParameters.seed));
+        root["CB"]!["gTint"] = this.mParameters.tint;
+        root["gSrc"] = source;
+        root["gDst"] = destination;
+        this.mPass.execute(context, destination.width, destination.height);
+    }
+}
+
+registerRenderPass("PaperOverlay", (device, properties) => new PaperOverlay(device, properties), {
+    desc: "Seeded procedural paper fibres and tint for composed ink and watercolour looks",
+});

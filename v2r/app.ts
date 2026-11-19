@@ -1,0 +1,293 @@
+/**
+ * V2R unified driver, browser side (integration INT, 2026-11-13). Served by driver.mjs from the web-falcor checkout (v2r/).
+ * One driver for single-shot graphs and frame sequences (merged from driver/app.ts + driver_temporal/app.ts; all old calls keep
+ * their signatures):
+ *   init / loadScene / setCamera / setInputs / clearInputs / loadPass / passes / programCache / run(IR)   (spike API)
+ *   beginSeq / stepSeq / endSeq / cameraCut / setFps / adapterReport                                       (sequence API)
+ *   catalog()   registered pass types with default params and typed I/O fields from reflect() (pass catalog source)
+ * run() takes the typed graph IR (graph.json, see ir/) and returns images, per-pass GPU ms, timings and errors.
+ */
+import {
+    Device, Profiler, initProgramSystem, GltfImporter, EnvMap, RenderGraph, createPass, float3, fovYToFocalLength,
+    RenderPass, RenderPassReflection, ResourceBindFlags, ResourceFormat, registerRenderPass, Properties,
+    loadPluginLibrary, getRegisteredRenderPasses, PluginManager, FieldVisibility, FieldType,
+    initScripting, runSceneScript, runPbrtScene, runMitsubaScene,
+    type Scene, type CompileData, type RenderContext, type RenderData,
+} from "@web-falcor/falcor";
+import "@web-falcor/render-passes";
+import { restoreLighting, sampleFrame, snapshotLighting } from "./frame-controls.js";
+
+type Cam = { origin: number[]; target: number[]; up?: number[]; fov: number };
+type IRPass = { id: string; type: string; params?: Record<string, unknown> };
+type IR = { passes: IRPass[]; edges: (string | { src: string; dst: string })[]; outputs: string[] };
+
+let device: Device;
+let profiler: Profiler;
+let scene: Scene | null = null;
+let seq: { g: RenderGraph; ir: IR; o: { width: number; height: number; withScene?: boolean }; marked: Set<string>; t: number } | null = null;
+const inputs = new Map<string, { w: number; h: number; data: Float32Array; ver: number }>();
+const alias = new Map<string, string>();   // V2RInput key -> stored input key (per-frame binding)
+let inputVer = 0;
+type TClock = { epoch: number; fps: number; cut(): number };
+const tclock = (): TClock => ((globalThis as unknown as { __v2rTemporalClock?: TClock }).__v2rTemporalClock ??= { epoch: 0, fps: 24, cut() { return ++this.epoch; } });
+const logs: string[] = [];
+for (const k of ["log", "warn", "error"] as const) {
+    const orig = console[k].bind(console);
+    console[k] = (...a: unknown[]) => { logs.push(`[${k}] ${a.map(String).join(" ")}`.slice(0, 2000)); orig(...a); };
+}
+
+/** Source pass: uploads a host-provided RGBA32F image (same inputs for torch-vs-Slang comparisons). */
+class V2RInput extends RenderPass {
+    private key: string;
+    private uploaded = "";
+    constructor(dev: Device, props: Properties) { super(dev); this.key = props.get("key", ""); }
+    override getProperties(): Properties { return new Properties({ key: this.key }); }
+    override reflect(cd: CompileData): RenderPassReflection {
+        const r = new RenderPassReflection();
+        const [w, h] = cd.defaultTexDims;
+        r.addOutput("dst", "host image").texture2D(w, h).format(ResourceFormat.RGBA32Float)
+            .bindFlags(ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess);
+        return r;
+    }
+    override execute(_ctx: RenderContext, rd: RenderData): void {
+        const k = alias.get(this.key) ?? this.key;
+        const dst = rd.getTexture("dst"); const img = inputs.get(k);
+        if (!dst || !img) return;
+        const tag = `${k}:${img.ver}:${dst.width}`;
+        if (this.uploaded === tag) return;
+        dst.setSubresourceBlob(0, 0, img.data); this.uploaded = tag;
+    }
+}
+registerRenderPass("V2RInput", (d, p) => new V2RInput(d, p), { desc: "host image source (V2R)" });
+
+const b64 = (u8: Uint8Array) => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
+const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const parseEdge = (e: string | { src: string; dst: string }) => typeof e === "string" ? e.split(/\s*(?:->|→)\s*/) as [string, string] : [e.src, e.dst] as [string, string];
+
+const V2R = {
+    async init() {
+        const t0 = performance.now();
+        device = await Device.create();
+        profiler = new Profiler(device);
+        if (profiler.available) device.enableProfiler(profiler);
+        await initProgramSystem(device);
+        return { ms: performance.now() - t0, timestamp: profiler.available, adapter: (device as unknown as { adapterInfo?: unknown }).adapterInfo ?? null };
+    },
+    async loadScene(url: string, sky: number[] | null) {
+        const t0 = performance.now();
+        scene = await GltfImporter.importFromUrl(device, url);
+        if (sky) scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([sky[0]!, sky[1]!, sky[2]!, 1]) } as never));
+        snapshotLighting(scene);
+        return { ms: performance.now() - t0, instances: scene.getGeometryInstanceCount() };
+    },
+    setCamera(c: Cam, aspect: number) {
+        const cam = scene!.camera;
+        cam.setPosition(new float3(c.origin[0]!, c.origin[1]!, c.origin[2]!));
+        cam.setTarget(new float3(c.target[0]!, c.target[1]!, c.target[2]!));
+        const up = c.up ?? [0, 1, 0]; cam.setUpVector(new float3(up[0]!, up[1]!, up[2]!));
+        cam.setAspectRatio(aspect);
+        // Mitsuba fov is horizontal (fov_axis x); Falcor focal length is w.r.t. the vertical frame height.
+        const fovX = (c.fov * Math.PI) / 180; const fovY = 2 * Math.atan(Math.tan(fovX / 2) / aspect);
+        cam.setFocalLength(fovYToFocalLength(fovY, cam.getFrameHeight()));
+    },
+    setInputs(map: Record<string, { w: number; h: number; b64: string }>) {
+        for (const [k, v] of Object.entries(map)) { const u = unb64(v.b64); inputs.set(k, { w: v.w, h: v.h, data: new Float32Array(u.buffer), ver: ++inputVer }); }
+        return [...inputs.keys()];
+    },
+    async loadPass(url: string) {
+        const t0 = performance.now();
+        const r = await loadPluginLibrary(url);
+        return { ms: performance.now() - t0, ...r };
+    },
+    passes() { return getRegisteredRenderPasses(); },
+    /** Pass catalog from code: every registered pass type, its registration desc, default properties (getProperties of a
+     *  default-constructed instance) and reflect() fields at 512x512 without connected inputs. Passes that need a scene to
+     *  construct or reflect report the error instead. */
+    catalog(types?: string[]) {
+        const infos = new Map(PluginManager.instance().getInfos<{ desc?: string }>(RenderPass));
+        const vis = (v: number) => [(v & FieldVisibility.Input) && "in", (v & FieldVisibility.Output) && "out", (v & FieldVisibility.Internal) && "internal"].filter(Boolean).join("+");
+        const out: Record<string, unknown>[] = [];
+        for (const t of types ?? getRegisteredRenderPasses()) {
+            const rec: Record<string, unknown> = { type: t, desc: infos.get(t)?.desc ?? "" };
+            try {
+                const p = createPass(device, t, {});
+                try { rec.params = p.getProperties().toJSON(); } catch (e) { rec.paramsError = String(e).slice(0, 300); }
+                try {
+                    const r = p.reflect({ defaultTexDims: [512, 512] });
+                    rec.fields = r.fields.map((f) => ({ name: f.name_, desc: f.desc_, io: vis(f.visibility_), type: FieldType[f.type_],
+                        format: ResourceFormat[f.format_], optional: f.isOptional(), persistent: f.isPersistent(), w: f.width, h: f.height }));
+                } catch (e) { rec.reflectError = String(e).slice(0, 300); }
+            } catch (e) { rec.createError = String(e).slice(0, 300); }
+            out.push(rec);
+        }
+        return out;
+    },
+    /** WebGPU adapter/device report (feature check on a new GPU type, e.g. Turing). */
+    /** SCN spike only (not in the pinned driver): load any scene format the way Mogwai does (pyscene runs, pbrt/Mitsuba
+     *  parse, other extensions go through the importers via sceneBuilder.importScene); glb/gltf keep the pinned path.
+     *  keepCamera: the file's camera stays (aspect set); env/sky from the file unless `sky` is given. */
+    async loadSceneAny(url: string, sky: number[] | null, aspect = 1, route: string | null = null) {
+        const t0 = performance.now();
+        const lower = url.toLowerCase(); const base = url.slice(0, url.lastIndexOf("/"));
+        if (/\.(gltf|glb)$/.test(lower) && route !== "importer") scene =await GltfImporter.importFromUrl(device, url);
+        else {
+            if (!(globalThis as unknown as { __scnPy?: boolean }).__scnPy) { await initScripting("/node_modules/pyodide"); (globalThis as unknown as { __scnPy?: boolean }).__scnPy = true; }
+            const src = async () => (await fetch(url)).text();
+            if (lower.endsWith(".pyscene")) scene = await runSceneScript(device, await src(), base, { path: url });
+            else if (lower.endsWith(".pbrt")) scene = await runPbrtScene(device, await src(), base, {});
+            else if (lower.endsWith(".xml")) scene = await runMitsubaScene(device, await src(), base);
+            else scene = await runSceneScript(device, `sceneBuilder.importScene(${JSON.stringify(url.slice(base.length + 1))})`, base);
+        }
+        if (sky) scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([sky[0]!, sky[1]!, sky[2]!, 1]) } as never));
+        scene.camera.setAspectRatio(aspect);
+        snapshotLighting(scene);
+        return { ms: performance.now() - t0, ...V2R.sceneInfo() };
+    },
+    /** SCN spike: bounds, file camera pose, light/env counts and the scene statistics. */
+    sceneInfo() {
+        const s = scene!; const b = s.bounds; const c = s.camera; const v = (x: { x: number; y: number; z: number }) => [x.x, x.y, x.z];
+        const st = s.getSceneStats() as unknown as Record<string, number>;
+        const keep = ["meshCount", "meshInstanceCount", "uniqueTriangleCount", "instancedTriangleCount", "materialCount", "textureCount",
+            "textureMemoryInBytes", "geometryMemoryInBytes", "indexMemoryInBytes", "vertexMemoryInBytes", "envMapMemoryInBytes", "emissiveMemoryInBytes", "totalLightCount"];
+        return { instances: s.getGeometryInstanceCount(), bounds: { min: v(b.minPoint), max: v(b.maxPoint) },
+            camera: { origin: v(c.getPosition()), target: v(c.getTarget()), up: v(c.getUpVector()), focalLength: c.getFocalLength(), frameHeight: c.getFrameHeight() },
+            lights: s.getLightCount(), env: !!s.getEnvMap(), cameras: s.getCameras().length, viewpoints: s.getViewpointCount(), stats: Object.fromEntries(keep.map((k) => [k, st[k]])) };
+    },
+    /** SCN spike: camera with a vertical fov in degrees (no Mitsuba x-fov conversion), keeps the scene's lens. */
+    setCameraY(c: Cam, aspect: number) {
+        const cam = scene!.camera;
+        cam.setPosition(new float3(c.origin[0]!, c.origin[1]!, c.origin[2]!));
+        cam.setTarget(new float3(c.target[0]!, c.target[1]!, c.target[2]!));
+        const up = c.up ?? [0, 1, 0]; cam.setUpVector(new float3(up[0]!, up[1]!, up[2]!));
+        cam.setAspectRatio(aspect); cam.setFocalLength(fovYToFocalLength((c.fov * Math.PI) / 180, cam.getFrameHeight()));
+        return true;
+    },
+    adapterReport() {
+        const gd = device.gpuDevice as unknown as { features: Set<string>; limits: Record<string, number>; adapterInfo?: Record<string, string> };
+        const ai = gd.adapterInfo ?? {};
+        const L = gd.limits;
+        return { adapterInfo: { vendor: ai.vendor, architecture: ai.architecture, device: ai.device, description: ai.description },
+            features: [...gd.features].sort(),
+            limits: Object.fromEntries(["maxStorageBufferBindingSize", "maxBufferSize", "maxComputeWorkgroupStorageSize", "maxComputeInvocationsPerWorkgroup",
+                "maxStorageTexturesPerShaderStage", "maxSampledTexturesPerShaderStage", "maxTextureDimension2D", "maxBindGroups"].map((k) => [k, L[k]])) };
+    },
+    clearInputs(prefix = "") { for (const k of [...inputs.keys()]) if (k.startsWith(prefix)) inputs.delete(k); alias.clear(); return inputs.size; },
+    /** Temporal clip clock shared with the temporal plugins (plugins_temporal/TemporalHistory.ts). */
+    setFps(fps: number) { tclock().fps = fps; return tclock().fps; },
+    cameraCut() { return tclock().cut(); },
+    /** Builds the graph once; later stepSeq calls execute it frame by frame. */
+    beginSeq(ir: IR, o: { width: number; height: number; withScene?: boolean; fps?: number }) {
+        logs.length = 0;
+        if (o.fps) tclock().fps = o.fps;
+        seq?.g && (seq = null);
+        const t0 = performance.now();
+        const g = new RenderGraph(device, "V2R-seq");
+        if (scene) restoreLighting(scene);
+        g.onResize(o.width, o.height);
+        for (const p of ir.passes) g.addPass(createPass(device, p.type, p.params ?? {}), p.id);
+        for (const e of ir.edges) { const [a, b] = parseEdge(e); g.addEdge(a, b); }
+        for (const n of ir.outputs) g.markOutput(n);
+        if (scene && o.withScene !== false) g.setScene(scene);
+        seq = { g, ir, o, marked: new Set(ir.outputs), t: 0 };
+        return { ok: true, buildMs: performance.now() - t0, epoch: tclock().epoch };
+    },
+    /** One frame: optional camera, input aliases ({V2RInput key: stored key}), camera cut; returns readbacks + per-pass GPU ms. */
+    async stepSeq(f: { camera?: Cam; aspect?: number; bind?: Record<string, string>; cut?: boolean; time?: number; readback?: string[]; state?: string[] }) {
+        const res: Record<string, unknown> = { ok: false, t: seq?.t };
+        if (!seq) { res.errors = ["no sequence (call beginSeq)"]; return res; }
+        logs.length = 0;
+        const ctx = device.renderContext, errs: string[] = [];
+        device.gpuDevice.pushErrorScope("validation");
+        try {
+            for (const n of f.readback ?? []) if (!seq.marked.has(n)) { seq.g.markOutput(n); seq.marked.add(n); }
+            if (f.camera) V2R.setCamera(f.camera, f.aspect ?? seq.o.width / seq.o.height);
+            if (f.bind) for (const [k, v] of Object.entries(f.bind)) alias.set(k, v);
+            if (f.cut) res.epoch = tclock().cut();
+            sampleFrame(seq.g, f.time ?? seq.t / tclock().fps);
+            const t1 = performance.now();
+            seq.g.execute(ctx); await ctx.submitAndWait();
+            res.frameMs = performance.now() - t1;
+            await new Promise((r) => setTimeout(r, 30));
+            res.gpuPassMs = Object.fromEntries(profiler.getStats());
+            const imgs: Record<string, unknown> = {};
+            for (const name of f.readback ?? []) {
+                const t = seq.g.getOutput(name);
+                if (!t) { imgs[name] = null; continue; }
+                const bytes = await ctx.readTextureSubresource(t);
+                imgs[name] = { w: t.width, h: t.height, format: t.gpuFormat, b64: b64(bytes) };
+            }
+            res.images = imgs;
+            const st: Record<string, unknown> = {};
+            for (const id of f.state ?? []) {
+                const p = (seq.g as unknown as { getPass(n: string): unknown }).getPass?.(id) as { temporalState?: () => unknown } | undefined;
+                st[id] = p?.temporalState?.() ?? null;
+            }
+            res.state = st;
+            res.ok = true;
+            seq.t++;
+        } catch (e) {
+            errs.push(String((e as Error)?.stack ?? e).slice(0, 60000));
+        }
+        const ve = await device.gpuDevice.popErrorScope();
+        if (ve) errs.push(`WebGPU validation: ${ve.message.slice(0, 2000)}`);
+        res.errors = errs; res.logs = [...logs];
+        return res;
+    },
+    endSeq() { const n = seq?.t ?? 0; seq = null; alias.clear(); return { frames: n }; },
+    /** Program cache control/stats (web-falcor branch program-cache; absent on upstream e969701). */
+    programCache(enabled?: boolean, clear?: boolean) {
+        const pm = device.programManager as unknown as { programCacheEnabled?: boolean; clearProgramCache?: () => void; programCacheSize?: number; getCompilationStats(): unknown };
+        if (enabled !== undefined && enabled !== null && "programCacheEnabled" in pm) pm.programCacheEnabled = enabled;
+        if (clear) pm.clearProgramCache?.();
+        return { supported: "programCacheEnabled" in pm, enabled: pm.programCacheEnabled ?? false, size: pm.programCacheSize ?? 0, stats: pm.getCompilationStats() };
+    },
+    async run(ir: IR, o: { width: number; height: number; frames?: number; warmup?: number; readback?: string[]; withScene?: boolean }) {
+        logs.length = 0;
+        const res: Record<string, unknown> = { ok: false };
+        const ctx = device.renderContext;
+        let errs: string[] = [];
+        device.gpuDevice.pushErrorScope("validation");
+        try {
+            const t0 = performance.now();
+            const g = new RenderGraph(device, "V2R");
+            if (scene) restoreLighting(scene);
+            g.onResize(o.width, o.height);
+            for (const p of ir.passes) g.addPass(createPass(device, p.type, p.params ?? {}), p.id);
+            for (const e of ir.edges) { const [a, b] = parseEdge(e); g.addEdge(a, b); }
+            const outs = [...new Set([...ir.outputs, ...(o.readback ?? [])])];
+            for (const n of outs) g.markOutput(n);
+            if (scene && o.withScene !== false) g.setScene(scene);
+            res.buildMs = performance.now() - t0;
+            const t1 = performance.now();
+            g.execute(ctx); await ctx.submitAndWait();
+            res.firstFrameMs = performance.now() - t1; // includes Slang->WGSL compile + pipeline creation (+ BVH build)
+            for (let i = 0; i < (o.warmup ?? 3); i++) { g.execute(ctx); ctx.submit(); }
+            await ctx.submitAndWait();
+            const n = o.frames ?? 30;
+            const t2 = performance.now();
+            for (let i = 0; i < n; i++) { g.execute(ctx); ctx.submit(); }
+            await ctx.submitAndWait();
+            const wall = performance.now() - t2;
+            res.frames = n; res.msPerFrame = wall / n; res.fps = (1000 * n) / wall;
+            await new Promise((r) => setTimeout(r, 100)); // profiler timestamps commit asynchronously
+            res.gpuPassMs = Object.fromEntries(profiler.getStats());
+            const imgs: Record<string, unknown> = {};
+            for (const name of o.readback ?? []) {
+                const t = g.getOutput(name);
+                if (!t) { imgs[name] = null; continue; }
+                const bytes = await ctx.readTextureSubresource(t);
+                imgs[name] = { w: t.width, h: t.height, format: t.gpuFormat, b64: b64(bytes) };
+            }
+            res.images = imgs;
+            res.ok = true;
+        } catch (e) {
+            errs.push(String((e as Error)?.stack ?? e).slice(0, 60000));
+        }
+        const ve = await device.gpuDevice.popErrorScope();
+        if (ve) errs.push(`WebGPU validation: ${ve.message.slice(0, 2000)}`);
+        res.errors = errs; res.logs = [...logs];
+        return res;
+    },
+};
+(window as unknown as { V2R: typeof V2R }).V2R = V2R;
+(window as unknown as { V2R_READY: boolean }).V2R_READY = true;

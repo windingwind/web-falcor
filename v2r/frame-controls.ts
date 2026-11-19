@@ -1,0 +1,46 @@
+/**
+ * Explicit frame sampling and scene-light restoration for the stack/2 driver.
+ * Restoring the load-time light state prevents a target graph from contaminating
+ * a later base render or pass-ablation graph in the same browser page.
+ */
+import { Properties, float3, type RenderGraph, type RenderPass, type Scene } from "@web-falcor/falcor";
+
+interface LightingSnapshot { intensities: number[][]; environment: number; }
+interface TimeSampledPass extends RenderPass { setTime?(time: number): void; }
+const kLightingSnapshots = new WeakMap<Scene, LightingSnapshot>();
+
+/** Remember the authored illumination immediately after importing a scene. */
+export function snapshotLighting(scene: Scene): void {
+    kLightingSnapshots.set(scene, {
+        intensities: scene.lights.map((light) => [light.intensity.x, light.intensity.y, light.intensity.z]),
+        environment: scene.getEnvMap()?.intensity ?? 1,
+    });
+}
+
+/** Restore load-time values before constructing an independent graph. */
+export function restoreLighting(scene: Scene): void {
+    const snapshot = kLightingSnapshots.get(scene);
+    if (!snapshot) throw new Error("Scene has no stack/2 lighting snapshot.");
+    for (let index = 0; index < scene.lights.length; index++) {
+        const original = snapshot.intensities[index]!;
+        scene.lights[index]!.intensity = new float3(original[0]!, original[1]!, original[2]!);
+    }
+    if (scene.lights.length) scene.updateLights();
+    const environment = scene.getEnvMap();
+    if (environment) environment.intensity = snapshot.environment;
+}
+
+/** Update only explicit time parameters; persistent pass history remains intact. */
+export function sampleFrame(graph: RenderGraph, time: number): void {
+    if (!Number.isFinite(time)) throw new Error("Frame time must be finite.");
+    for (const { pass } of graph.getPasses()) {
+        const sampled = pass as TimeSampledPass;
+        if (sampled.setTime) sampled.setTime(time);
+        else if (pass.getProperties().has("time")) {
+            pass.setProperties(new Properties({ time }));
+            if (Number(pass.getProperties().get("time", Number.NaN)) !== time) {
+                throw new Error(`${pass.name}: explicit time update was not applied.`);
+            }
+        }
+    }
+}
