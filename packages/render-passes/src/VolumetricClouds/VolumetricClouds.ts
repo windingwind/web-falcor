@@ -61,6 +61,7 @@ import {
 } from "@web-falcor/falcor";
 import { HistoryTracker, PingPongTextures } from "../Utils/History.js";
 import { addColorOutput, addTexInput, dummyTexture, keyLightDir, parseColour } from "../Stylize/StyleCommon.js";
+import { lightningFlash } from "../Lightning/FlashEnvelope.js";
 
 const kShaderFile = "RenderPasses/VolumetricClouds/VolumetricClouds.cs.slang";
 const kResolutions = ["full", "half", "quarter"] as const;
@@ -87,6 +88,11 @@ export interface VolumetricCloudsParams {
     upAxis: number[];
     wind: number[];
     time: number;
+    /** Extra scattering illumination driven by the shared explicit-time flash; zero preserves native lighting. */
+    flashStrength: number;
+    flashPeriod: number;
+    flashDuration: number;
+    flashOffset: number;
     seed: number;
     lightDir: number[];
     lightColor: number[];
@@ -112,6 +118,10 @@ export interface VolumetricCloudsParams {
 }
 
 export const kDefaultVolumetricClouds: VolumetricCloudsParams = {
+    flashStrength: 0,
+    flashPeriod: 0.5,
+    flashDuration: 0.09,
+    flashOffset: 0,
     coverage: 0.5,
     cloudType: 0.6,
     density: 0.03,
@@ -204,6 +214,10 @@ export function resolveVolumetricCloudsParams(p: Partial<VolumetricCloudsParams>
     r.fadeDistance = Math.max(0, Number(r.fadeDistance));
     r.seed = Math.max(0, Math.floor(Number(r.seed))) >>> 0;
     r.temporalBlend = cl(r.temporalBlend, 0, 0.99);
+    for (const name of ["flashStrength", "flashPeriod", "flashDuration", "flashOffset"] as const) {
+        if (!Number.isFinite(r[name])) throw new Error(`VolumetricClouds: ${name} must be finite`);
+    }
+    r.flashStrength = Math.max(0, r.flashStrength);
     if (!(kResolutions as readonly string[]).includes(r.resolution)) throw new Error(`VolumetricClouds: resolution must be one of ${kResolutions.join("|")} (got ${r.resolution})`);
     r.temporal = !!r.temporal;
     return r;
@@ -234,6 +248,10 @@ export interface CloudFrame {
 
 export function cloudFrameConstants(params: Partial<VolumetricCloudsParams>, cam: CloudCamera, light: readonly number[]): CloudFrame {
     const p = resolveVolumetricCloudsParams(params);
+    // Cloud lighting uses its own lightRgb constants rather than scene light
+    // intensities. Couple scattering here, using the bolt's exact envelope;
+    // changing scene lights alone would leave cloud illumination unchanged.
+    const flash = p.flashStrength > 0 ? p.flashStrength * lightningFlash(p.time, p.flashPeriod, p.flashDuration, p.flashOffset) : 0;
     const up = norm3(p.upAxis);
     const ref: V3 = Math.abs(up[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1];
     const e2 = norm3(cross(ref, up)), e1 = cross(up, e2);
@@ -241,7 +259,7 @@ export function cloudFrameConstants(params: Partial<VolumetricCloudsParams>, cam
         p, cam, up, e1, e2,
         altitude: dot(cam.pos, up) - p.groundHeight,
         light: norm3(light),
-        lightRgb: p.lightColor.map((c) => c * p.lightIntensity) as V3,
+        lightRgb: p.lightColor.map((c) => c * p.lightIntensity * (1 + flash)) as V3,
         offset: p.wind.map((w) => w * p.time) as V3,
         salt: Math.imul(p.seed, 0x2545f491) >>> 0,
     };

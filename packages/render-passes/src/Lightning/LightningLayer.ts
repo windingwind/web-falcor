@@ -9,6 +9,8 @@ import {
     type CompileData, type Device, type RenderContext,
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, cameraData } from "../Stylize/StyleCommon.js";
+import { lightningFlash } from "./FlashEnvelope.js";
+export { lightningFlash } from "./FlashEnvelope.js";
 
 const kShaderFile = "RenderPasses/Lightning/LightningLayer.cs.slang";
 // A short polyline resolves a visible bolt at 512 pixels without dense geometry.
@@ -37,17 +39,6 @@ const kDefaults: LightningParameters = {
     seed: 17, time: 0, period: 0.5, duration: 0.09, offset: 0,
     width: 0.04, intensity: 12, jaggedness: 0.07,
 };
-
-/** The same bounded two-pulse envelope is used for bolt, light and diagnostics. */
-export function lightningFlash(time: number, period: number, duration: number, offset: number): number {
-    const cycle = Math.max(period, 0.1);
-    const phase = ((time - offset) % cycle + cycle) % cycle;
-    const width = Math.min(Math.max(duration, 0.01), cycle * 0.45);
-    if (phase >= width * 1.5) return 0;
-    const first = Math.exp(-phase / (width * 0.24));
-    const second = phase >= width * 0.45 ? 0.6 * Math.exp(-(phase - width * 0.45) / (width * 0.16)) : 0;
-    return Math.min(1, first + second);
-}
 
 /** Deterministic integer hash used only to generate event geometry on the CPU. */
 function hashUnit(value: number): number {

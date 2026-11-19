@@ -8,7 +8,7 @@ import {
     registerRenderPass, type CompileData, type Device, type RenderContext,
 } from "@web-falcor/falcor";
 import { addColorOutput } from "../Stylize/StyleCommon.js";
-import { lightningFlash } from "../Lightning/LightningLayer.js";
+import { lightningFlash } from "../Lightning/FlashEnvelope.js";
 
 const kDefaults = {
     sunScale: 1, environmentScale: 1, tint: [1, 1, 1],

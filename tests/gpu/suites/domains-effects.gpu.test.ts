@@ -1,6 +1,6 @@
 /** Acceptance controls for the new domain-build effects, independent of item data. */
 import { type RenderGraph } from "@web-falcor/falcor";
-import { lightningFlash, type LightningLayer } from "@web-falcor/render-passes";
+import { lightningFlash, type LightningLayer, type SceneLighting } from "@web-falcor/render-passes";
 import { gpuTest } from "../harness/registry.js";
 import { buildGraph, kPoseA, renderShot, warmUp } from "./fx-helpers.js";
 import { bitwiseEqual, kSize, makeScene, type PassDecl } from "./stylize-helpers.js";
@@ -62,4 +62,43 @@ gpuTest("Domains2.sensorNoiseIdentityAndResidual", async ({ device }) => {
         if (amount > 0 && changedPixels(result[0]!, result[1]!) < 100) throw new Error("Sensor noise was invisible.");
         if (!result[2]!.every(Number.isFinite)) throw new Error("Noise residual was non-finite.");
     }
+});
+
+gpuTest("Domains2.cloudFlashCoupling", async ({ device }) => {
+    const scene = makeScene(device, [0.15, 0.2, 0.25]);
+    await warmUp(device, scene);
+    const render = async (strength: number, time: number): Promise<Float32Array> => {
+        const graph = buildGraph(device, scene, [kLighting, ["VolumetricClouds", "C", {
+            cloudBottom: 1, cloudTop: 5, planetRadius: 0, coverage: 0.9, density: 0.3,
+            temporal: false, wind: [0, 0, 0], lightDir: [0.4, 0.7, 0.1],
+            lightIntensity: 0.5, ambientTop: [0, 0, 0], ambientBottom: [0, 0, 0],
+            flashStrength: strength, time, steps: 32, lightSteps: 4,
+        }]], [...kLightingEdges, ["L.color", "C.color"], ["G.posW", "C.posW"]], ["C.layer"], kSize, kSize);
+        const [frame] = await renderShot(device, scene, graph, { ...kPoseA, target: [0, 5, 0] }, 1, ["C.layer"]);
+        if (!frame) throw new Error("Cloud flash control did not render.");
+        return frame[0]!;
+    };
+    const baseline = await render(0, 0);
+    const peak = await render(5, 0);
+    const inactive = await render(5, 0.3);
+    if (!bitwiseEqual(baseline, inactive)) throw new Error("An inactive cloud flash changed native cloud scattering.");
+    if (changedPixels(baseline, peak) < 100) throw new Error("The shared flash did not illuminate the cloud layer.");
+});
+
+gpuTest("Domains2.fogFlashCoupling", async ({ device }) => {
+    const scene = makeScene(device, [0.15, 0.2, 0.25]);
+    await warmUp(device, scene);
+    const graph = buildGraph(device, scene, [
+        ["SceneLighting", "S", { sunScale: 1, pulseStrength: 3, time: 0 }], kLighting,
+        ["FroxelFog", "F", { density: 0.08, far: 15, temporal: false, visMode: "None", ambient: [0, 0, 0] }],
+    ], [...kLightingEdges, ["S.state", "L.lightingState"], ["L.color", "F.color"], ["G.posW", "F.posW"]], ["F.fog"], kSize, kSize);
+    const render = async (): Promise<Float32Array> => {
+        const [frame] = await renderShot(device, scene, graph, kPoseA, 1, ["F.fog"]);
+        if (!frame) throw new Error("Fog flash control did not render.");
+        return frame[0]!;
+    };
+    const peak = await render();
+    (graph.getPass("S") as SceneLighting).setTime(0.3);
+    const inactive = await render();
+    if (changedPixels(peak, inactive) < 100) throw new Error("The shared scene-light pulse did not reach fog scattering.");
 });
