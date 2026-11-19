@@ -585,6 +585,10 @@
       "upstream": "https://raw.githubusercontent.com/NVIDIAGameWorks/RTXDI/v1.3.0/rtxdi-sdk/include/rtxdi/RtxdiTypes.h"
     },
     {
+      "path": "RenderPasses/Anime/ImpactFrames.cs.slang",
+      "url": "/packages/render-passes/src/Anime/ImpactFrames.cs.slang"
+    },
+    {
       "path": "RenderPasses/DepthOfField/DepthOfField.cs.slang",
       "url": "/packages/render-passes/src/DepthOfField/DepthOfField.cs.slang"
     },
