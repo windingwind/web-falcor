@@ -47,9 +47,13 @@ const kShadingTolerance = 2e-4;
 const kSteepRay = 0.45;
 const kOutputs = ["W.dst", "W.mask", "W.viewDepth", "W.waterNormW", "W.waterPosW", "G.diffuseOpacity"];
 
+// Half the water's edge: a 40 m square around the origin, larger than the 12 m floor.
+const kHalfExtent = 20;
+
 /** Flat water at y = 0.5, no shore effects, so only the tested term is active. */
 const kFlatWater: Record<string, unknown> = {
     height: kLevel,
+    extent: [2 * kHalfExtent, 2 * kHalfExtent],
     waveSource: "Explicit",
     waves: [],
     shoreFadeDepth: 0,
@@ -138,6 +142,24 @@ function planeDistance(camera: RayCamera, direction: V3, level = kLevel): number
     return (level - camera.origin[1]) / direction[1];
 }
 
+/** Distance along the ray to the flat water: the mean plane hit, if it lies inside the extent. */
+function waterDistance(camera: RayCamera, direction: V3): number | null {
+    const distance = planeDistance(camera, direction);
+    if (distance === null) return null;
+    const x = camera.origin[0] + distance * direction[0];
+    const z = camera.origin[2] + distance * direction[2];
+    return Math.abs(x) <= kHalfExtent && Math.abs(z) <= kHalfExtent ? distance : null;
+}
+
+/** True when the plane hit lies on the extent's border, where float32 rounding decides inside or outside. */
+function extentTie(camera: RayCamera, direction: V3): boolean {
+    const distance = planeDistance(camera, direction);
+    if (distance === null) return false;
+    const x = camera.origin[0] + distance * direction[0];
+    const z = camera.origin[2] + distance * direction[2];
+    return Math.abs(Math.abs(x) - kHalfExtent) < 1e-3 || Math.abs(Math.abs(z) - kHalfExtent) < 1e-3;
+}
+
 /** Schlick Fresnel at the water's F0. */
 function fresnel(cosine: number): number {
     const clamped = Math.min(Math.max(cosine, 0), 1);
@@ -170,7 +192,7 @@ function referenceFlatPixel(
     pixel: number,
 ): V3 | null {
     const direction = pixelRay(camera, pixel);
-    const distance = planeDistance(camera, direction);
+    const distance = waterDistance(camera, direction);
     const scene = sceneDistance(camera, position, pixel);
     if (distance === null || distance >= scene) return null;
     const verticalDepth = position[pixel * 4 + 3] === 0 ? kNoDepth : kLevel - position[pixel * 4 + 1]!;
@@ -255,8 +277,9 @@ function isWater(frame: WaterFrame, pixel: number): boolean {
     return frame.hit[pixel * 4 + 3] === 1;
 }
 
-/** True when the scene point and the plane hit are too close to call the depth test on the CPU. */
+/** True when the scene point and the plane hit (or the extent border) are too close to call on the CPU. */
 function depthTie(camera: RayCamera, frame: WaterFrame, pixel: number): boolean {
+    if (extentTie(camera, pixelRay(camera, pixel))) return true;
     const distance = planeDistance(camera, pixelRay(camera, pixel));
     if (distance === null) return false;
     return Math.abs(sceneDistance(camera, frame.position, pixel) - distance) <= kDepthTieTolerance * distance;
@@ -289,7 +312,7 @@ gpuTest("WaterSurface.flatPlaneIntersectionMatchesCpu", async ({ device }) => {
         if (depthTie(camera, frame, pixel)) continue;
         classified++;
         const direction = pixelRay(camera, pixel);
-        const distance = planeDistance(camera, direction);
+        const distance = waterDistance(camera, direction);
         const expectWater = distance !== null && distance < sceneDistance(camera, frame.position, pixel);
         if (expectWater !== isWater(frame, pixel)) classificationErrors++;
         if (!expectWater) {
@@ -330,8 +353,9 @@ gpuTest("WaterSurface.fresnelMatchesSchlickAtNormalAndGrazing", async ({ device 
     await warmUp(device, scene);
     const results: string[] = [];
     let worstError = 0;
-    let smallestCosineFresnel = 0;
-    let largestCosineFresnel = 1;
+    // F at the steepest pixel of each pose and at its most grazing pixel.
+    const atSteepest: number[] = [];
+    const atGrazing: number[] = [];
     for (const pose of poses) {
         placeCamera(scene, pose.position, pose.target);
         const camera = rayCamera(scene);
@@ -340,6 +364,8 @@ gpuTest("WaterSurface.fresnelMatchesSchlickAtNormalAndGrazing", async ({ device 
         let error = 0;
         let minimumCosine = 1;
         let maximumCosine = 0;
+        let smallestCosineFresnel = 0;
+        let largestCosineFresnel = 1;
         for (let pixel = 0; pixel < kSize * kSize; pixel++) {
             if (!isWater(frame, pixel)) continue;
             const distance = planeDistance(camera, pixelRay(camera, pixel))!;
@@ -359,17 +385,19 @@ gpuTest("WaterSurface.fresnelMatchesSchlickAtNormalAndGrazing", async ({ device 
             count++;
         }
         worstError = Math.max(worstError, error);
+        atSteepest.push(largestCosineFresnel);
+        atGrazing.push(smallestCosineFresnel);
         results.push(
             `${pose.name}: ${count} px, cos ${minimumCosine.toFixed(4)}..${maximumCosine.toFixed(4)}, max err ${error.toExponential(2)}`,
         );
         expectEq(count > 1000, true, `${pose.name}: the water fills the view`);
     }
     log(
-        `WaterSurface Fresnel (F0 ${kWaterF0.toFixed(6)}): ${results.join("; ")}; F at the steepest pixel ${largestCosineFresnel.toFixed(5)}, at the most grazing ${smallestCosineFresnel.toFixed(4)}`,
+        `WaterSurface Fresnel (F0 ${kWaterF0.toFixed(6)}): ${results.join("; ")}; F at the steepest near-normal pixel ${atSteepest[0]!.toFixed(5)}, at the most grazing pixel ${atGrazing[1]!.toFixed(4)}`,
     );
     expectEq(worstError < kShadingTolerance, true, "F = Schlick(F0 = 0.0201, cos) per pixel");
-    expectEq(Math.abs(largestCosineFresnel - kWaterF0) < 1e-3, true, "near-normal incidence reflects about 2 %");
-    expectEq(smallestCosineFresnel > 0.5, true, "grazing incidence reflects most of the light");
+    expectEq(Math.abs(atSteepest[0]! - kWaterF0) < 1e-3, true, "near-normal incidence reflects about 2 %");
+    expectEq(atGrazing[1]! > 0.5, true, "grazing incidence reflects most of the light");
 
     // The env map in the reflected direction: a constant env map gives F x env colour.
     const sky: V3 = [0.3, 0.5, 0.9];
