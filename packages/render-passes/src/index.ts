@@ -94,3 +94,6 @@ export * from "./WorldDistortion/WorldDistortion.js";
 export * from "./WorldDistortion/WorldHeatHazeSettings.js";
 export * from "./WorldDistortion/HeatHazeField.js";
 export * from "./WorldDistortion/WorldHeatHaze.js";
+export * from "./WorldDistortion/WorldShockwaveSettings.js";
+export * from "./WorldDistortion/ShockwaveShell.js";
+export * from "./WorldDistortion/WorldShockwave.js";
