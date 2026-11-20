@@ -159,3 +159,5 @@ export * from "./RenderPasses/Shared/Denoising/NRDLibrary.js";
 export * from "./Scene/Importer/ImporterRegistry.js";
 
 export * from "./Utils/Timing/HitStopTimeline.js";
+export * from "./Utils/Timing/ShutterSampling.js";
+export * from "./Utils/Timing/ShutterSceneDriver.js";
