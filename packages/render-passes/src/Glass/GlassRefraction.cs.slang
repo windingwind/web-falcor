@@ -268,7 +268,10 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
     {
         cosTransmitted = max(cosTransmitted, kMinCosine);
         // Slab: the ray leaves the back face along its original direction, displaced (GlassOptics.slabLateralShift).
-        const float3 shift = glass.thin ? float3(0.f) : gThickness * (transmitted / cosTransmitted - incident / cosIncident);
+        // An index-matched slab displaces nothing; it is excluded explicitly because the compiler may contract the
+        // difference below into an FMA, which leaves a one-ulp residual instead of an exact zero.
+        const bool displaces = !glass.thin && glass.eta != 1.f;
+        const float3 shift = displaces ? gThickness * (transmitted / cosTransmitted - incident / cosIncident) : float3(0.f);
         bool onScreen;
         samplePosition = refractedSamplePosition(pixel, glass, incident, shift, onScreen);
         float3 background;
