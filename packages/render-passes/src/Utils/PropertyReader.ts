@@ -12,6 +12,9 @@ import type { Properties } from "@web-falcor/falcor";
 /** Two-component value, e.g. a position in UV units or a per-frame translation. */
 export type Vector2 = [number, number];
 
+/** Three-component value, e.g. a world-space position or direction. */
+export type Vector3 = [number, number, number];
+
 /** Numeric TypeScript enum object, e.g. `FeedbackEdge`; values are read and reported by member name. */
 export type NamedEnum<Value extends number> = Readonly<Record<string, Value | string>>;
 
@@ -75,6 +78,33 @@ export class PropertyReader {
         return [value[0] as number, value[1] as number];
     }
 
+    /** Three finite numbers, each in [minimum, maximum]. */
+    vector3(name: string, current: Vector3, minimum: number, maximum: number): Vector3 {
+        const value = this.take(name);
+        if (value === undefined) return [current[0], current[1], current[2]];
+        if (!isNumberList(value, minimum, maximum) || value.length !== 3) {
+            throw this.invalid(name, `three finite numbers, each in [${minimum}, ${maximum}]`, value);
+        }
+        return [value[0]!, value[1]!, value[2]!];
+    }
+
+    /** A list of finite numbers, each in [minimum, maximum], with a length in [minimumLength, maximumLength]. */
+    numberList(
+        name: string,
+        current: readonly number[],
+        minimum: number,
+        maximum: number,
+        minimumLength: number,
+        maximumLength: number,
+    ): number[] {
+        const value = this.take(name);
+        if (value === undefined) return [...current];
+        if (!isNumberList(value, minimum, maximum) || value.length < minimumLength || value.length > maximumLength) {
+            throw this.invalid(name, `${minimumLength} to ${maximumLength} finite numbers, each in [${minimum}, ${maximum}]`, value);
+        }
+        return [...value];
+    }
+
     /** Throws when the update holds a property that none of the reads asked for. */
     rejectUnknown(): void {
         for (const [name] of this.mProperties.entries()) {
@@ -93,6 +123,14 @@ export class PropertyReader {
     private invalid(name: string, expected: string, value: unknown): Error {
         return new Error(`${this.mPassName}: property '${name}' must be ${expected}, got ${JSON.stringify(value)}`);
     }
+}
+
+/** True for an array whose elements are all finite numbers in [minimum, maximum]. */
+function isNumberList(value: unknown, minimum: number, maximum: number): value is number[] {
+    return (
+        Array.isArray(value) &&
+        value.every((element) => typeof element === "number" && Number.isFinite(element) && element >= minimum && element <= maximum)
+    );
 }
 
 /** Member names of a numeric enum (its object also maps values back to names). */
