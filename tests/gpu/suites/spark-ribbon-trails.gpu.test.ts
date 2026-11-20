@@ -50,20 +50,20 @@ const kLayerOutputs = ["S.color", "S.depth"];
 const kMinimumSegmentPixels = 1e-3;
 
 /**
- * A burst of 60 sparks fired upwards from behind box B (as seen from the camera), observed 0.2 s after the burst with a
+ * A burst of 120 sparks fired upwards from behind box B (as seen from the camera), observed 0.2 s after the burst with a
  * 0.04 s exposure: curved trails rising out from behind box B, partly hidden by it. No collision. The sparks are 8 cm wide so their ribbons are
  * about a pixel wide at this distance (real sparks are sub-pixel and drawn at the minimum radius).
  */
 const kFountain: Readonly<Record<string, unknown>> = {
     shape: "Point",
-    position: [-0.1, 1.4, -1.9],
+    position: [-0.1, 1.3, -1.9],
     axis: [0.3, 1, 0.2],
     spreadAngle: 55,
     speed: 4,
     speedVariation: 0.3,
     rate: 0,
     burstTimes: [1.0],
-    burstCount: 60,
+    burstCount: 120,
     lifetime: 2,
     lifetimeVariation: 0,
     gravity: [0, -9.81, 0],
