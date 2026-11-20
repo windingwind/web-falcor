@@ -641,6 +641,14 @@
       "url": "/packages/render-passes/src/Layers/VfxLayer.cs.slang"
     },
     {
+      "path": "RenderPasses/Lens/TrueWideAngleProjection.cs.slang",
+      "url": "/packages/render-passes/src/Lens/TrueWideAngleProjection.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Lens/WideAngleProjection.slang",
+      "url": "/packages/render-passes/src/Lens/WideAngleProjection.slang"
+    },
+    {
       "path": "RenderPasses/LensFlare/LensFlare.cs.slang",
       "url": "/packages/render-passes/src/LensFlare/LensFlare.cs.slang"
     },
