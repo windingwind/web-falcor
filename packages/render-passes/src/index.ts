@@ -90,3 +90,4 @@ export * from "./Stylize/VHS.js";
 export * from "./Stylize/HoldFrames.js";
 export * from "./EdgeAwareFilter/EdgeAwareFilter.js";
 export * from "./Camera/ApertureBokeh.js";
+export * from "./Camera/SpatialFocusField.js";

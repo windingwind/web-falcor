@@ -44,6 +44,19 @@ export class PropertyReader {
         return value;
     }
 
+    /** Two finite numbers, each in [minimum, maximum]. */
+    pair(name: string, current: readonly [number, number], minimum: number, maximum: number): [number, number] {
+        const value = this.mProperties.get(name, [...current]);
+        const valid =
+            Array.isArray(value) &&
+            value.length === 2 &&
+            value.every(
+                (component) => typeof component === "number" && Number.isFinite(component) && component >= minimum && component <= maximum,
+            );
+        if (!valid) this.fail(`'${name}' must be two numbers in [${minimum}, ${maximum}], got ${JSON.stringify(value)}`);
+        return [value[0] as number, value[1] as number];
+    }
+
     /** An enum member given by name (`names` is the TypeScript enum object). */
     enumeration<Value extends number>(name: string, names: Record<string, string | number>, current: Value): Value {
         const value = this.mProperties.getOpt(name);
