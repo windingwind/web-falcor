@@ -6,8 +6,8 @@
  *    doubles the length), and a ray through the origin no longer meets the volume.
  *  - debuggerShowsPlacedVolume: SceneDebugger, the renderer that draws grid volumes, darkens only pixels inside the
  *    projected placed box.
- *  - defaultUnchanged: smoke.pyscene (no node) uploads the same GridVolumeData, bit for bit, as before placement
- *    existed; the reference hash was recorded on the pre-placement engine (see kSmokeVolumeDataHash).
+ *  - defaultUnchanged: volumes added without a node upload the same GridVolumeData, bit for bit, as before
+ *    placement existed; the reference hash was recorded on the pre-placement engine (see kUnplacedVolumeDataHash).
  *  - animatedNodeRejected: placement is static; a volume on an animated node fails the build with a clear error.
  *
  * Note: Falcor's PathTracer does not sample grid volumes (TracePass maps HitType::Volume to a miss and PathTracer.slang
@@ -160,8 +160,13 @@ gpuTest("GridVolumeTransform.debuggerShowsPlacedVolume", async ({ device }) => {
     const halfX = Math.max(-local.min[0], local.max[0]);
     const halfZ = Math.max(-local.min[2], local.max[2]);
     const [nx, ny, nz] = kNodeTranslation;
-    const box = { min: [nx - halfZ, ny + local.min[1], nz - 2 * halfX] as const, max: [nx + halfZ, ny + local.max[1], nz + 2 * halfX] as const };
-    const corners = [0, 1, 2, 3, 4, 5, 6, 7].map((c) => project(placed, [c & 1 ? box.max[0] : box.min[0], c & 2 ? box.max[1] : box.min[1], c & 4 ? box.max[2] : box.min[2]]));
+    const box = {
+        min: [nx - halfZ, ny + local.min[1], nz - 2 * halfX] as const,
+        max: [nx + halfZ, ny + local.max[1], nz + 2 * halfX] as const,
+    };
+    const corners = [0, 1, 2, 3, 4, 5, 6, 7].map((c) =>
+        project(placed, [c & 1 ? box.max[0] : box.min[0], c & 2 ? box.max[1] : box.min[1], c & 4 ? box.max[2] : box.min[2]]),
+    );
     const margin = 1;
     const rect = {
         x0: Math.min(...corners.map((p) => p[0])) - margin,
@@ -187,7 +192,11 @@ gpuTest("GridVolumeTransform.debuggerShowsPlacedVolume", async ({ device }) => {
         `# debugger: ${changed} px changed, ${outside} outside the projected box ${JSON.stringify(rect)}; node at ${nodeCentre}, origin at ${origin}; ` +
             `centre ${without[centreIndex]} -> ${withVolume[centreIndex]}`,
     );
-    expectEq(origin[0] < rect.x0 || origin[0] > rect.x1 || origin[1] < rect.y0 || origin[1] > rect.y1, true, "the origin projects outside the box (setup)");
+    expectEq(
+        origin[0] < rect.x0 || origin[0] > rect.x1 || origin[1] < rect.y0 || origin[1] > rect.y1,
+        true,
+        "the origin projects outside the box (setup)",
+    );
     expectEq(changed > 50, true, "the placed volume shows");
     expectEq(outside, 0, "only pixels inside the placed box change");
     expectEq(withVolume[centreIndex]! < without[centreIndex]!, true, "the node centre is attenuated");
@@ -208,26 +217,52 @@ function fnv1a(values: Float32Array): string {
     return hash.toString(16).padStart(8, "0");
 }
 
-// FNV-1a of smoke.pyscene's GridVolumeData as GridVolumeDataProbe reads it, recorded on the engine before volume
-// placement existed (run vol-iter1). An unplaced volume must upload exactly these bytes.
-const kSmokeVolumeDataHash = "unrecorded";
+/** Two unplaced volumes with every GridVolumeData field set: a box, and a sphere with an emission grid. */
+const kUnplacedScript = `
+a = GridVolume('box')
+a.densityGrid = Grid.createBox(1.0, 0.5, 0.25, 0.05)
+a.densityScale = 0.8
+a.albedo = float3(0.5, 0.6, 0.7)
+a.anisotropy = 0.3
+sceneBuilder.addGridVolume(a)
+b = GridVolume('sphere')
+b.densityGrid = Grid.createSphere(0.5, 0.02)
+b.emissionGrid = Grid.createSphere(0.3, 0.02)
+b.emissionScale = 2.0
+b.emissionTemperature = 1500.0
+sceneBuilder.addGridVolume(b)
+`;
+// FNV-1a of both volumes' GridVolumeData as GridVolumeDataProbe reads it, recorded on the engine before volume placement
+// existed (commit ca21494b with this scene, run vol-iter2). Unplaced volumes must upload exactly these bytes.
+const kUnplacedVolumeDataHash = "ed05fc27";
+const kVolumeDataFloats = 48;
 
 gpuTest("GridVolumeTransform.defaultUnchanged", async ({ device }) => {
     await initScripting("/node_modules/pyodide");
-    const scene = await runSceneScript(device, await (await fetch("/Falcor/media/test_scenes/smoke.pyscene")).text(), "/Falcor/media/test_scenes");
+    const scene = await runSceneScript(device, kUnplacedScript, "");
+    expectEq(scene.gridVolumes.length, 2, "both volumes load");
     const storage = ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess;
-    const output = new Buffer(device, { size: 48 * 4, structSize: 4, bindFlags: storage, memoryType: MemoryType.DeviceLocal });
     const pass = ComputePass.create(device, { path: "WebFalcor/GridVolumeDataProbe.cs.slang", defines: scene.getSceneDefines() });
-    const root = pass.getRootVar();
-    scene.bindShaderData(root);
-    root["CB"]["gVolumeIndex"] = 0;
-    root["gOut"] = output;
-    pass.execute(device.renderContext, 1, 1);
-    const data = new Float32Array((await device.renderContext.readBuffer(output)).buffer).slice();
+    const data = new Float32Array(2 * kVolumeDataFloats);
+    for (let volume = 0; volume < 2; volume++) {
+        const output = new Buffer(device, {
+            size: kVolumeDataFloats * 4,
+            structSize: 4,
+            bindFlags: storage,
+            memoryType: MemoryType.DeviceLocal,
+        });
+        const root = pass.getRootVar();
+        scene.bindShaderData(root);
+        root["CB"]["gVolumeIndex"] = volume;
+        root["gOut"] = output;
+        pass.execute(device.renderContext, 1, 1);
+        data.set(new Float32Array((await device.renderContext.readBuffer(output)).buffer), volume * kVolumeDataFloats);
+        output.destroy();
+    }
     const hash = fnv1a(data);
-    console.error(`# smoke GridVolumeData hash ${hash}: ${Array.from(data.slice(0, 40)).join(",")}`);
-    expectEq(hash, kSmokeVolumeDataHash, "smoke.pyscene's volume data is unchanged");
-    output.destroy();
+    console.error(`# unplaced GridVolumeData hash ${hash}: ${Array.from(data).join(",")}`);
+    expectEq(data[kVolumeDataFloats + 32 + 3], 1, "the probe reads the second volume (densityScale 1)");
+    expectEq(hash, kUnplacedVolumeDataHash, "unplaced volumes upload the same bytes as before placement");
     scene.destroy();
 });
 
