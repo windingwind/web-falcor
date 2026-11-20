@@ -6,6 +6,7 @@
 import { float2, float3, float4, length3 } from "../Utils/Math/Vector.js";
 import { float4x4, inverse, matrixFromRotationAxisAngle, transformPoint, transformVector, transpose } from "../Utils/Math/Matrix.js";
 import { f32tof16 } from "./Material/MaterialData.js";
+import type { LightPropertyAnimation } from "./Animation/LightAnimation.js";
 
 export interface StaticVertex {
     position: float3;
@@ -250,6 +251,8 @@ export interface AnalyticLight {
     /** Animated scenes: node whose global matrix drives this light each frame
      *  (Animatable::updateFromAnimation). Position/direction/transform follow it. */
     nodeID?: number;
+    /** Keyframed color/intensity/cone (glTF KHR_animation_pointer); sampled with the scene animation. */
+    propertyAnimation?: LightPropertyAnimation;
 }
 
 /**
@@ -263,6 +266,8 @@ export class SceneLight implements AnalyticLight {
     nodeID?: number;
     /** Mirrors Animatable::setIsAnimated: whether the scene's animation drives this light. */
     animated = true;
+    /** Keyframed color/intensity/cone; applied while `animated` is true. */
+    readonly propertyAnimation?: LightPropertyAnimation;
     private _active = true;
     private _posW?: float3;
     private _dirW?: float3;
@@ -276,6 +281,7 @@ export class SceneLight implements AnalyticLight {
         this.type = desc.type;
         this.name = desc.name;
         this.nodeID = desc.nodeID;
+        this.propertyAnimation = desc.propertyAnimation;
         this._posW = desc.posW;
         this._dirW = desc.dirW;
         this._intensity = desc.intensity;

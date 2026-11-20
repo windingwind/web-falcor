@@ -118,6 +118,8 @@ export * from "./Scene/Volume/VDBLoader.js";
 export * from "./Rendering/RTXDI/RTXDI.js";
 export * from "./Scene/SceneBuilder.js";
 export * from "./Scene/Importer/GltfImporter.js";
+export * from "./Scene/Importer/GltfAnimationPointer.js";
+export * from "./Scene/Animation/LightAnimation.js";
 export * from "./Scene/Importer/UsdImporter.js";
 export * from "./Scene/Importer/UsdaScene.js";
 export * from "./Scene/Importer/PbrtImporter.js";

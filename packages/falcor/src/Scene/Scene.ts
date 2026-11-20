@@ -26,6 +26,7 @@ import { TextureManager, kMaxTextureBuckets } from "./Material/TextureManager.js
 import type { EnvMap } from "./Lights/EnvMap.js";
 import { buildLightCollection } from "./Lights/LightCollection.js";
 import { evaluateGlobals, computeSkinMatrices, skinVertices, sampleMorphWeights, applyMorph, quantizeTime, resolveNodeQuantization, type TimeQuantization, type SceneAnimations, type SceneNode, type AnimationChannel, type SkinDesc, type MorphDesc, type WeightTrack } from "./Animation/SceneAnimation.js";
+import { lightPropertyTimeRange, sampleLightProperties } from "./Animation/LightAnimation.js";
 export type { TimeQuantization } from "./Animation/SceneAnimation.js";
 import { decodeNormal2x16Host, type Vec3 } from "../Rendering/Lights/LightBVHTypes.js";
 import type { EmissiveTriangleInput } from "../Rendering/Lights/LightBVHBuilder.js";
@@ -565,7 +566,7 @@ export class Scene {
         this.addViewpoint();
         if (this.cameraNodeID !== undefined && cameras[animated]) cameras[animated]!.hasAnimation = true;
         // Native's first scene update poses animated cameras and lights at time 0.
-        if (this.animData && this.hasAnimatedCameraOrLights && this.animationEnabled) this.updateAnimatedCameraAndLights(evaluateGlobals(this.animData, 0));
+        if (this.animData && this.hasAnimatedCameraOrLights && this.animationEnabled) this.updateAnimatedCameraAndLights(evaluateGlobals(this.animData, 0), 0);
     }
     readonly gridVolumes: import("./Volume/GridVolume.js").GridVolume[] = [];
 
@@ -1287,7 +1288,9 @@ export class Scene {
         }
         // A scene animates if it has keyframe channels, morph-weight tracks, or
         // morph meshes (weights may be static-but-nonzero) — all rebuild per frame.
-        const hasAnimation = Scene.hasAnimationOf(meshes, nodes, animations, weightTracks, curves);
+        // Lights whose color/intensity/cone is keyframed animate even when no node or mesh does.
+        const lightPropertyRanges = lights.flatMap((light) => (light.propertyAnimation ? [lightPropertyTimeRange(light.propertyAnimation)] : []));
+        const hasAnimation = Scene.hasAnimationOf(meshes, nodes, animations, weightTracks, curves) || lightPropertyRanges.length > 0;
         if (hasAnimation) {
             // Animated scenes rebuild the BVH every frame; over-allocate to the
             // worst-case size (≤2N nodes + N tris) so animate() setBlobs in place —
@@ -1320,8 +1323,14 @@ export class Scene {
             this.buffers["prevVertices"] = prevBuf;
 
             const allTimes = [...animations, ...weightTracks];
-            const start = allTimes.reduce((s, ch) => Math.min(s, ch.times[0] ?? 0), Infinity);
-            const duration = allTimes.reduce((d, ch) => Math.max(d, ch.times[ch.times.length - 1] ?? 0), 0);
+            const start = Math.min(
+                allTimes.reduce((s, ch) => Math.min(s, ch.times[0] ?? 0), Infinity),
+                ...lightPropertyRanges.map((range) => range.start),
+            );
+            const duration = Math.max(
+                allTimes.reduce((d, ch) => Math.max(d, ch.times[ch.times.length - 1] ?? 0), 0),
+                ...lightPropertyRanges.map((range) => range.end),
+            );
             this.sourceMeshes = meshes;
             this.animData = { nodes, channels: animations, start: Number.isFinite(start) ? start : 0, duration, weightTracks };
             this.animNodeCount = nodeCount;
@@ -1332,7 +1341,7 @@ export class Scene {
         this.lightCount = this.activeLights.length;
         make("lights", packLights(this.activeLights), 224);
         // Camera/light Animatable: recompute their pose from node globals each frame.
-        this.hasAnimatedCameraOrLights = cameraNodeID !== undefined || lights.some((l) => l.nodeID !== undefined);
+        this.hasAnimatedCameraOrLights = cameraNodeID !== undefined || lights.some((l) => l.nodeID !== undefined || l.propertyAnimation !== undefined);
         this.addViewpoint(); // the default viewpoint (setCameraList redoes it for the scene's cameras)
 
         // Emissive geometry (LightCollection); inputs retained so runtime
@@ -2144,7 +2153,7 @@ export class Scene {
 
         // Animatable camera/lights: rederive their pose from the node globals
         // (glTF cameras/lights aim down local -Z; up is local +Y).
-        if (this.hasAnimatedCameraOrLights) this.updateAnimatedCameraAndLights(globals);
+        if (this.hasAnimatedCameraOrLights) this.updateAnimatedCameraAndLights(globals, sampleTime);
         // Only the camera/lights animate (EmeraldSquare, BistroInterior): geometry, matrices and the BVH stay as built.
         this.dynamicMeshes ??= this.computeDynamicMeshes();
         this.hasDynamicGeometry ??= this.dynamicMeshes.some((d) => d) || this.sceneCurves.some((c) => c.vertexCache);
@@ -2359,7 +2368,7 @@ export class Scene {
      * lights look down local -Z with local +Y up; point-light position is the node
      * origin. Area lights (Rect/Disc/Sphere) ride the full node transform.
      */
-    private updateAnimatedCameraAndLights(globals: float4x4[]): void {
+    private updateAnimatedCameraAndLights(globals: float4x4[], sampleTime: number): void {
         const ZERO = new float3(0, 0, 0);
         const FWD = new float3(0, 0, -1);
         const UP = new float3(0, 1, 0);
@@ -2379,7 +2388,16 @@ export class Scene {
         }
         let lightsDirty = false;
         for (const light of this.analyticLights) {
-            if (light.nodeID === undefined || !globals[light.nodeID] || (light as SceneLight).animated === false) continue;
+            if ((light as SceneLight).animated === false) continue;
+            if (light.propertyAnimation) {
+                // KHR_animation_pointer tracks: color/intensity/cone at the same (looped) time as the node transforms.
+                const sampled = sampleLightProperties(light.propertyAnimation, sampleTime);
+                light.intensity = sampled.intensity;
+                if (sampled.openingAngle !== undefined) light.openingAngle = sampled.openingAngle;
+                if (sampled.penumbraAngle !== undefined) light.penumbraAngle = sampled.penumbraAngle;
+                lightsDirty = true;
+            }
+            if (light.nodeID === undefined || !globals[light.nodeID]) continue;
             const g = globals[light.nodeID]!;
             const isArea = light.type === LightType.Rect || light.type === LightType.Disc || light.type === LightType.Sphere;
             if (isArea) {
