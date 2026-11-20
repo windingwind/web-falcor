@@ -148,7 +148,7 @@ function localContrast(buffer: Float32Array, include: (x: number, y: number) => 
     return sum / count;
 }
 
-/** A 2 x 2 pixel grey checker: every horizontal neighbour pair differs by 0.6 in the source. */
+/** A 2 x 2 pixel grey checker: half of the horizontal neighbour pairs differ by 0.6 in the source. */
 function checker(x: number, y: number): V3 {
     const value = (Math.floor(x / 2) + Math.floor(y / 2)) % 2 === 0 ? 0.2 : 0.8;
     return [value, value, value];
@@ -328,7 +328,8 @@ gpuTest("SpatialFocusField.splitBoundaryFollowsDocumentedProfile", async ({ devi
     const scene = cameraScene(device, kWidth, kHeight);
     const kWallDepth = 8;
     const kDiopterDistance = 1.6;
-    const frame = paintFrame(scene, () => ({ color: [0.5, 0.5, 0.5], depth: kWallDepth }), kWidth, kHeight);
+    // The checker only makes the saved images show the blur transition; the assertions read the field.
+    const frame = paintFrame(scene, (x, y) => ({ color: checker(x, y), depth: kWallDepth }), kWidth, kHeight);
     const lens = { ...lensProperties(scene, kCocScale, kHeight), focalDistance: kWallDepth };
     // CoC of the wall without and with the diopter's full added power.
     const mainLensCoc = 0;
