@@ -101,6 +101,8 @@ export * from "./Stylize/VHS.js";
 export * from "./Stylize/HoldFrames.js";
 export * from "./Stylize/CharcoalErasure.js";
 export * from "./Stylize/CharcoalErasureModel.js";
+export * from "./Stylize/PaintCanvasAdvection.js";
+export * from "./Stylize/PaintCanvasAdvectionModel.js";
 export * from "./EdgeAwareFilter/EdgeAwareFilter.js";
 export * from "./Lightning/LightningLayer.js";
 export * from "./Lightning/LightningLight.js";
