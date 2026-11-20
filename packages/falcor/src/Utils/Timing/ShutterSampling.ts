@@ -448,10 +448,15 @@ class FixedStepEvaluator<Name extends string> {
         if (presentationTime < this.mOriginTime) return { steps: 0, interpolation: 0 };
         const position = (this.mDrivingClock(presentationTime) - this.mOriginValue) * this.mStepsPerSecond;
         const steps = Math.floor(position + kStepBoundaryTolerance);
-        if (steps < 0 || !Number.isSafeInteger(steps)) {
+        if (steps < 0) {
             throw new Error(
                 `MultiClockShutter fixed-step clock '${this.mName}' fell before its cut origin at frame ${this.mFrameIndex}; ` +
                     "drive solvers from a non-decreasing clock",
+            );
+        }
+        if (!Number.isSafeInteger(steps)) {
+            throw new Error(
+                `MultiClockShutter fixed-step clock '${this.mName}' step count is not a safe integer at frame ${this.mFrameIndex}`,
             );
         }
         // The tolerance can put position a hair below steps; the solver is then exactly on its step.
