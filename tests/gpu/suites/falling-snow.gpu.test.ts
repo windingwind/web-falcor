@@ -3,7 +3,7 @@
  * reference in FallingSnowModel.ts (flakeSprite, spriteProfile) evaluated in float64 for the same settings and camera;
  * the GPU evaluates the same closed form in float32 and sums 16.16 fixed-point weights. Stated bounds:
  *  - per-pixel coverage within 2e-4 of the CPU sum (float32 positions move a sprite by ~1e-5 px; rounding 1.5e-5 per flake);
- * *  - sprite centroid within 0.1 px of the projected flake position (still or defocused) or of the streak midpoint (motion blur);
+ *  - sprite centroid within 0.1 px of the projected flake position (still or defocused) or of the streak midpoint (motion blur);
  *  - field shift between two times within 0.1 px of the analytic wind + gust displacement, measured on the GPU layer alone;
  *  - full-frame depth-tested layers: at most 0.5% of the lit pixels off (pixels whose flake depth ties the scene depth).
  * Determinism: the layer has no history, so a time rendered directly, after other times, on fresh graphs or after
