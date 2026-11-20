@@ -107,12 +107,23 @@ export interface MorphDesc {
 export function sampleMorphWeights(morph: MorphDesc, tracks: WeightTrack[] | undefined, time: number): number[] {
     const track = tracks?.find((t) => t.nodeID === morph.nodeID);
     if (!track) return morph.baseWeights;
-    const { i0, i1, f } = findSpan(track.times, time);
-    const N = track.numTargets;
-    if (track.interp === "CUBICSPLINE") return cubicSplineN(track.values, track.times, i0, i1, f, N);
-    const at = (k: number) => Array.from({ length: N }, (_v, c) => track.values[k * N + c]!);
+    return sampleKeyframes(track.times, track.values, track.numTargets, track.interp, time);
+}
+
+/** glTF keyframe interpolation modes (animation sampler `interpolation`). */
+export type KeyframeInterpolation = "LINEAR" | "STEP" | "CUBICSPLINE";
+
+/**
+ * Samples a `components`-wide keyframe track at `time`, clamped to its first and last key (glTF samplers hold their
+ * end values). LINEAR interpolates per component, STEP holds the earlier key, CUBICSPLINE evaluates the glTF Hermite
+ * spline from the [inTangent, value, outTangent] blocks stored per key.
+ */
+export function sampleKeyframes(times: Float32Array, values: Float32Array, components: number, interp: KeyframeInterpolation, time: number): number[] {
+    const { i0, i1, f } = findSpan(times, time);
+    if (interp === "CUBICSPLINE") return cubicSplineN(values, times, i0, i1, f, components);
+    const at = (k: number) => Array.from({ length: components }, (_v, c) => values[k * components + c]!);
     const a = at(i0);
-    if (track.interp === "STEP" || i0 === i1) return a;
+    if (interp === "STEP" || i0 === i1) return a;
     const b = at(i1);
     return a.map((v, c) => v + (b[c]! - v) * f);
 }

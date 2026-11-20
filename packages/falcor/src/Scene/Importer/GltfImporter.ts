@@ -25,6 +25,8 @@ import { RuntimeError } from "../../Core/Error.js";
 import { Logger } from "../../Utils/Logger.js";
 import { LightType, createPackedVertices, kPackedVertexFloats, type AnalyticLight, type StaticVertex } from "../SceneData.js";
 import { decomposeTRS, type SceneNode, type AnimationChannel, type AnimationPath, type SkinDesc, type MorphDesc, type WeightTrack } from "../Animation/SceneAnimation.js";
+import { validateLightPropertyTrack, type LightPropertyAnimation, type LightPropertyTrack } from "../Animation/LightAnimation.js";
+import { parseAnimationPointer } from "./GltfAnimationPointer.js";
 import { TextureManager } from "../Material/TextureManager.js";
 import { fovYToFocalLength } from "../Camera/Camera.js";
 
@@ -56,7 +58,7 @@ interface GltfJson {
     skins?: { joints: number[]; inverseBindMatrices?: number }[];
     animations?: {
         name?: string;
-        channels: { target: { node?: number; path: string }; sampler: number }[];
+        channels: { target: { node?: number; path: string; extensions?: { KHR_animation_pointer?: { pointer: string } } }; sampler: number }[];
         samplers: { input: number; output: number; interpolation?: string }[];
     }[];
     meshes?: { primitives: GltfPrimitive[]; weights?: number[] }[];
@@ -309,25 +311,47 @@ export class GltfImporter {
         // plus morph "weights" tracks (numTargets weights per keyframe).
         const animations: AnimationChannel[] = [];
         const weightTracks: WeightTrack[] = [];
+        // KHR_animation_pointer: node pointers join the channels above; light pointers become per-light property
+        // tracks (keyed by the KHR_lights_punctual light index) attached where the lights are created below.
+        // Only the selected clips contribute, light pointer tracks included.
+        const lightTracks = new Map<number, LightPropertyTrack[]>();
+        const unsupportedPointers = new Set<string>();
         const clips = json.animations ?? [];
         for (const clipIndex of selectGltfAnimationIndices(clips, options.animationClip)) {
             const anim = clips[clipIndex]!;
             for (const ch of anim.channels) {
-                const path = ch.target.path;
-                if (ch.target.node === undefined) continue;
+                let path = ch.target.path;
+                let nodeID = ch.target.node;
                 const sampler = anim.samplers[ch.sampler]!;
                 const interp = sampler.interpolation === "STEP" ? "STEP" : sampler.interpolation === "CUBICSPLINE" ? "CUBICSPLINE" : "LINEAR";
+                if (path === "pointer") {
+                    const target = parseAnimationPointer(ch.target.extensions?.KHR_animation_pointer?.pointer ?? "");
+                    if (target.kind === "unsupported") {
+                        unsupportedPointers.add(target.pointer);
+                        continue;
+                    }
+                    if (target.kind === "light") {
+                        const track: LightPropertyTrack = { property: target.property, times: toFloats(readAccessor(sampler.input)), values: toFloats(readAccessor(sampler.output)), interp };
+                        validateLightPropertyTrack(track);
+                        lightTracks.set(target.light, [...(lightTracks.get(target.light) ?? []), track]);
+                        continue;
+                    }
+                    path = target.path;
+                    nodeID = target.node;
+                }
+                if (nodeID === undefined) continue;
                 if (path === "translation" || path === "rotation" || path === "scale") {
-                    animations.push({ nodeID: ch.target.node, path: path as AnimationPath, times: readAccessor(sampler.input) as Float32Array, values: readAccessor(sampler.output) as Float32Array, interp });
+                    animations.push({ nodeID, path: path as AnimationPath, times: readAccessor(sampler.input) as Float32Array, values: readAccessor(sampler.output) as Float32Array, interp });
                 } else if (path === "weights") {
-                    const meshIdx = gltfNodes[ch.target.node]?.mesh;
+                    const meshIdx = gltfNodes[nodeID]?.mesh;
                     const numTargets = meshIdx !== undefined ? (json.meshes![meshIdx]!.primitives[0]?.targets?.length ?? 0) : 0;
                     if (numTargets > 0) {
-                        weightTracks.push({ nodeID: ch.target.node, times: readAccessor(sampler.input) as Float32Array, values: readAccessor(sampler.output) as Float32Array, numTargets, interp });
+                        weightTracks.push({ nodeID, times: readAccessor(sampler.input) as Float32Array, values: readAccessor(sampler.output) as Float32Array, numTargets, interp });
                     }
                 }
             }
         }
+        for (const pointer of unsupportedPointers) Logger.warning(`GltfImporter: KHR_animation_pointer target '${pointer}' is not supported; its channels are ignored`);
 
         // Flatten the node hierarchy, collecting world transforms per mesh instance.
         const meshDescs: SceneMeshDesc[] = [];
@@ -364,11 +388,12 @@ export class GltfImporter {
                 const color = L.color ?? [1, 1, 1];
                 const intensity = new float3(color[0]! * (L.intensity ?? 1), color[1]! * (L.intensity ?? 1), color[2]! * (L.intensity ?? 1));
                 const dirW = normalize3(transformVector(world, new float3(0, 0, -1)));
+                const propertyAnimation = lightPropertyAnimation(L, lightTracks.get(lightRef));
                 if (L.type === "directional") {
-                    lights.push({ type: LightType.Directional, dirW, intensity, nodeID: nodeIndex });
+                    lights.push({ type: LightType.Directional, dirW, intensity, nodeID: nodeIndex, propertyAnimation });
                 } else {
                     // point and spot are both Falcor PointLight (spot = cone cutoff).
-                    const light: AnalyticLight = { type: LightType.Point, posW: transformPoint(world, new float3(0, 0, 0)), dirW, intensity, nodeID: nodeIndex };
+                    const light: AnalyticLight = { type: LightType.Point, posW: transformPoint(world, new float3(0, 0, 0)), dirW, intensity, nodeID: nodeIndex, propertyAnimation };
                     if (L.type === "spot") {
                         light.openingAngle = L.spot?.outerConeAngle ?? Math.PI / 4;
                         light.penumbraAngle = Math.max(0, (L.spot?.outerConeAngle ?? Math.PI / 4) - (L.spot?.innerConeAngle ?? 0));
@@ -518,6 +543,22 @@ function gather<T extends Float32Array | Uint32Array>(data: T, source: Uint32Arr
  * touch its position (vertices that share a position but differ in other attributes get the same normal). Degenerate
  * faces contribute nothing; a vertex whose faces are all degenerate gets (0, 0, 1).
  */
+/**
+ * The authored values of a KHR_lights_punctual light plus its KHR_animation_pointer tracks, or undefined when nothing
+ * animates its color, intensity or cone. Several nodes may reference one light; they share the tracks.
+ */
+function lightPropertyAnimation(light: GltfLight, tracks: LightPropertyTrack[] | undefined): LightPropertyAnimation | undefined {
+    if (!tracks?.length) return undefined;
+    const color = light.color ?? [1, 1, 1];
+    const animation: LightPropertyAnimation = {
+        color: [color[0]!, color[1]!, color[2]!],
+        intensity: light.intensity ?? 1,
+        spot: light.type === "spot" ? { innerConeAngle: light.spot?.innerConeAngle ?? 0, outerConeAngle: light.spot?.outerConeAngle ?? Math.PI / 4 } : undefined,
+        tracks,
+    };
+    return animation;
+}
+
 export function generateSmoothNormals(indices: Uint32Array, pos: Float32Array): Float32Array {
     const count = pos.length / 3;
     const key = (v: number) => `${pos[v * 3]},${pos[v * 3 + 1]},${pos[v * 3 + 2]}`;
