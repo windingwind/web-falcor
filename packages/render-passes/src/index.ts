@@ -105,3 +105,4 @@ export * from "./Temporal/DepthAwareTimeEcho.js";
 export * from "./Temporal/FeedbackTransform.js";
 export * from "./Temporal/TransformVideoFeedback.js";
 export * from "./Temporal/RecursiveKaleidoscope.js";
+export * from "./Temporal/BlockMotionDatamosh.js";
