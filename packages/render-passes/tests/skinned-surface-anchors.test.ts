@@ -20,7 +20,7 @@ import {
     orthonormalBasisTangent,
     transferDirection,
     type SurfaceTriangle,
-    type Vec3,
+    type SurfaceVec3,
 } from "../src/SurfaceAnchors/SurfaceFrame.js";
 
 /** The unit right triangle in the xy plane facing +z, UVs equal to xy. */
@@ -54,15 +54,15 @@ function expectClose(actual: readonly number[], expected: readonly number[], dig
 }
 
 /** Rotation by `angle` about the unit `axis` (Rodrigues). */
-function rotate(vector: Vec3, axis: Vec3, angle: number): Vec3 {
+function rotate(vector: SurfaceVec3, axis: SurfaceVec3, angle: number): SurfaceVec3 {
     const [c, s] = [Math.cos(angle), Math.sin(angle)];
     const along = axis[0] * vector[0] + axis[1] * vector[1] + axis[2] * vector[2];
-    const across: Vec3 = [
+    const across: SurfaceVec3 = [
         axis[1] * vector[2] - axis[2] * vector[1],
         axis[2] * vector[0] - axis[0] * vector[2],
         axis[0] * vector[1] - axis[1] * vector[0],
     ];
-    return [0, 1, 2].map((i) => vector[i]! * c + across[i]! * s + axis[i]! * along * (1 - c)) as unknown as Vec3;
+    return [0, 1, 2].map((i) => vector[i]! * c + across[i]! * s + axis[i]! * along * (1 - c)) as unknown as SurfaceVec3;
 }
 
 describe("SkinnedSurfaceAnchors anchor list", () => {
@@ -239,13 +239,13 @@ describe("SurfaceFrame CPU reference", () => {
 
     it("carries a direction exactly with a rigidly moved triangle, and not at all when it did not move", () => {
         const triangle = kFlatTriangle.positions;
-        const axis: Vec3 = [0.6, 0, 0.8];
+        const axis: SurfaceVec3 = [0.6, 0, 0.8];
         const angle = 1.1;
         const moved = triangle.map((corner) => {
             const turned = rotate(corner, axis, angle);
-            return [turned[0] + 2, turned[1] - 1, turned[2] + 0.5] as Vec3;
-        }) as unknown as [Vec3, Vec3, Vec3];
-        const direction: Vec3 = [0.3, -0.5, 0.81];
+            return [turned[0] + 2, turned[1] - 1, turned[2] + 0.5] as SurfaceVec3;
+        }) as unknown as [SurfaceVec3, SurfaceVec3, SurfaceVec3];
+        const direction: SurfaceVec3 = [0.3, -0.5, 0.81];
         expectClose(transferDirection(direction, triangle, moved), rotate(direction, axis, angle), 12);
         expect(transferDirection(direction, triangle, triangle)).toBe(direction);
     });
