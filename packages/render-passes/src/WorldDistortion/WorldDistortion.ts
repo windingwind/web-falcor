@@ -38,7 +38,7 @@ export enum DistortionChannel {
 }
 
 /** A world-space 3-vector property, e.g. a position or a velocity. */
-export type Vector3 = [number, number, number];
+export type WorldVector3 = [number, number, number];
 
 /** Composite settings shared by the distortion passes; see docs/world-heat-haze.md. */
 export interface DistortionCompositeSettings {
@@ -102,10 +102,10 @@ export function readVector3(
     passName: string,
     vectors: ReadonlyMap<string, PropertyValue>,
     name: string,
-    current: Vector3,
+    current: WorldVector3,
     minimum: number,
     maximum: number,
-): Vector3 {
+): WorldVector3 {
     const value = vectors.get(name);
     if (value === undefined) return [current[0], current[1], current[2]];
     const valid =
@@ -193,9 +193,9 @@ export function bindDistortionView(
     composite: DistortionCompositeSettings,
 ): void {
     const camera = scene?.camera.getData();
-    const u: Vector3 = camera ? [camera.cameraU.x, camera.cameraU.y, camera.cameraU.z] : [1, 0, 0];
-    const v: Vector3 = camera ? [camera.cameraV.x, camera.cameraV.y, camera.cameraV.z] : [0, 1, 0];
-    const w: Vector3 = camera ? [camera.cameraW.x, camera.cameraW.y, camera.cameraW.z] : [0, 0, -1];
+    const u: WorldVector3 = camera ? [camera.cameraU.x, camera.cameraU.y, camera.cameraU.z] : [1, 0, 0];
+    const v: WorldVector3 = camera ? [camera.cameraV.x, camera.cameraV.y, camera.cameraV.z] : [0, 1, 0];
+    const w: WorldVector3 = camera ? [camera.cameraW.x, camera.cameraW.y, camera.cameraW.z] : [0, 0, -1];
     variable["cameraPosition"] = camera ? [camera.posW.x, camera.posW.y, camera.posW.z] : [0, 0, 0];
     variable["focalPixels"] = (0.5 * height * Math.hypot(...w)) / Math.hypot(...v);
     variable["cameraU"] = u;
@@ -209,7 +209,7 @@ export function bindDistortionView(
     variable["screenUp"] = normalized(v);
 }
 
-function normalized(vector: Vector3): Vector3 {
+function normalized(vector: WorldVector3): WorldVector3 {
     const length = Math.hypot(...vector);
     return [vector[0] / length, vector[1] / length, vector[2] / length];
 }

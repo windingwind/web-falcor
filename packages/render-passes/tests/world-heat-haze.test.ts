@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { Properties } from "@web-falcor/falcor";
 import { heatHazeEnvelope, heatHazeNoise, heatHazeRegionInterval, integrateHeatHaze } from "../src/WorldDistortion/HeatHazeField.js";
-import type { Vector3 } from "../src/WorldDistortion/WorldDistortion.js";
+import type { WorldVector3 } from "../src/WorldDistortion/WorldDistortion.js";
 import {
     HeatHazeShape,
     kDefaultWorldHeatHazeSettings,
@@ -63,11 +63,11 @@ describe("WorldHeatHaze field mirror", () => {
             [0.13, 0.4, -0.27],
             [-0.71, 0.05, 0.66],
             [0.537, 0.9, 0.31], // off the lattice: value noise is only C1 at cell faces
-        ] as Vector3[]) {
+        ] as WorldVector3[]) {
             const { gradient } = heatHazeNoise(field, position);
             for (let axis = 0; axis < 3; axis++) {
-                const ahead = [...position] as Vector3;
-                const behind = [...position] as Vector3;
+                const ahead = [...position] as WorldVector3;
+                const behind = [...position] as WorldVector3;
                 ahead[axis] += kStep;
                 behind[axis] -= kStep;
                 const centralDifference = (heatHazeNoise(field, ahead).value - heatHazeNoise(field, behind).value) / (2 * kStep);
@@ -79,8 +79,8 @@ describe("WorldHeatHaze field mirror", () => {
     it("drifts with the flow velocity at explicit time", () => {
         const single = settingsWith({ octaves: 1, flowVelocity: [0.2, 0.8, -0.1] });
         const later = { ...single, time: 2 };
-        const position: Vector3 = [0.3, 0.6, 0.2];
-        const upstream: Vector3 = [0.3 - 0.4, 0.6 - 1.6, 0.2 + 0.2];
+        const position: WorldVector3 = [0.3, 0.6, 0.2];
+        const upstream: WorldVector3 = [0.3 - 0.4, 0.6 - 1.6, 0.2 + 0.2];
         expect(heatHazeNoise(later, position).value).toBeCloseTo(heatHazeNoise(single, upstream).value, 12);
     });
 
@@ -89,7 +89,7 @@ describe("WorldHeatHaze field mirror", () => {
         expect(heatHazeEnvelope(flat, [0, 1, 0])).toBe(1);
         expect(heatHazeEnvelope(flat, [2.01, 1, 0])).toBe(0);
         // A box corner is inside the box but outside the inscribed ellipsoid.
-        const corner: Vector3 = [1.9, 1.9, 1.9];
+        const corner: WorldVector3 = [1.9, 1.9, 1.9];
         expect(heatHazeEnvelope(flat, corner)).toBeGreaterThan(0);
         expect(heatHazeEnvelope({ ...flat, shape: HeatHazeShape.Ellipsoid }, corner)).toBe(0);
         // The vertical fade thins the haze towards the top of the region.
@@ -100,8 +100,8 @@ describe("WorldHeatHaze field mirror", () => {
     it("clips the ray to the region and to the visible surface", () => {
         const sphere = settingsWith({ shape: "Ellipsoid", center: [0, 0, -10], halfExtent: [2, 2, 2] });
         const box = settingsWith({ center: [0, 0, -10], halfExtent: [2, 2, 2] });
-        const origin: Vector3 = [0, 0, 0];
-        const forward: Vector3 = [0, 0, -1];
+        const origin: WorldVector3 = [0, 0, 0];
+        const forward: WorldVector3 = [0, 0, -1];
         expect(heatHazeRegionInterval(sphere, origin, forward)).toEqual({ enter: 8, exit: 12 });
         expect(heatHazeRegionInterval(box, origin, forward)).toEqual({ enter: 8, exit: 12 });
         expect(heatHazeRegionInterval(box, origin, [0, 1, 0])).toEqual({ enter: 0, exit: 0 });
@@ -111,9 +111,9 @@ describe("WorldHeatHaze field mirror", () => {
     });
 
     it("deflects the ray only across its direction", () => {
-        const direction: Vector3 = [0.6, -0.1, -0.8];
+        const direction: WorldVector3 = [0.6, -0.1, -0.8];
         const norm = Math.hypot(...direction);
-        const unit = direction.map((value) => value / norm) as Vector3;
+        const unit = direction.map((value) => value / norm) as WorldVector3;
         const sample = integrateHeatHaze(field, [-3, 0.6, 4], unit, Infinity);
         const along = sample.deflection.reduce((sum, value, axis) => sum + value * unit[axis]!, 0);
         expect(sample.length).toBeGreaterThan(0);

@@ -6,7 +6,7 @@
  */
 
 import { seededHash, seededUniform } from "@web-falcor/falcor";
-import type { Vector3 } from "./WorldDistortion.js";
+import type { WorldVector3 } from "./WorldDistortion.js";
 import {
     HeatHazeShape,
     kHeatHazeGain,
@@ -24,13 +24,13 @@ export interface RayInterval {
 /** Noise value and its gradient (per world unit) at one position. */
 export interface NoiseSample {
     readonly value: number;
-    readonly gradient: Vector3;
+    readonly gradient: WorldVector3;
 }
 
 /** The deflection WorldHeatHaze integrates along one ray. */
 export interface HeatHazeRaySample {
     /** World-space change of the ray direction, radians (the `deflection` output's xyz). */
-    readonly deflection: Vector3;
+    readonly deflection: WorldVector3;
     /** Length of the visible ray inside the region (the `deflection` output's w). */
     readonly length: number;
     /** The visible interval inside the region; empty when the ray misses it or it lies behind the visible surface. */
@@ -40,7 +40,7 @@ export interface HeatHazeRaySample {
 const kEmptyInterval: RayInterval = { enter: 0, exit: 0 };
 
 /** The part of a ray (unit direction) inside the region, clipped to start at the origin. */
-export function heatHazeRegionInterval(settings: WorldHeatHazeSettings, origin: Vector3, direction: Vector3): RayInterval {
+export function heatHazeRegionInterval(settings: WorldHeatHazeSettings, origin: WorldVector3, direction: WorldVector3): RayInterval {
     const { center, halfExtent } = settings;
     if (settings.shape === HeatHazeShape.Ellipsoid) {
         const localOrigin = componentwise(origin, (value, axis) => (value - center[axis]!) / halfExtent[axis]!);
@@ -71,7 +71,7 @@ export function heatHazeRegionInterval(settings: WorldHeatHazeSettings, origin: 
 }
 
 /** Envelope in [0, 1]: smooth edge falloff times the vertical fade; 0 outside the region. */
-export function heatHazeEnvelope(settings: WorldHeatHazeSettings, position: Vector3): number {
+export function heatHazeEnvelope(settings: WorldHeatHazeSettings, position: WorldVector3): number {
     const local = componentwise(position, (value, axis) => (value - settings.center[axis]!) / settings.halfExtent[axis]!);
     const radius = settings.shape === HeatHazeShape.Box ? Math.max(...local.map((value) => Math.abs(value))) : Math.hypot(...local);
     const edge = saturate((1 - radius) / settings.edgeSoftness);
@@ -80,9 +80,9 @@ export function heatHazeEnvelope(settings: WorldHeatHazeSettings, position: Vect
 }
 
 /** Advected fractal value noise N(x, t) at the settings' time, with its world-space gradient. */
-export function heatHazeNoise(settings: WorldHeatHazeSettings, position: Vector3): NoiseSample {
+export function heatHazeNoise(settings: WorldHeatHazeSettings, position: WorldVector3): NoiseSample {
     let value = 0;
-    let gradient: Vector3 = [0, 0, 0];
+    let gradient: WorldVector3 = [0, 0, 0];
     let frequency = settings.frequency;
     let amplitude = 1;
     for (let octave = 0; octave < settings.octaves; octave++) {
@@ -106,13 +106,13 @@ export function heatHazeNoise(settings: WorldHeatHazeSettings, position: Vector3
  */
 export function integrateHeatHaze(
     settings: WorldHeatHazeSettings,
-    origin: Vector3,
-    direction: Vector3,
+    origin: WorldVector3,
+    direction: WorldVector3,
     visibleDistance: number,
 ): HeatHazeRaySample {
     const region = heatHazeRegionInterval(settings, origin, direction);
     const interval = { enter: region.enter, exit: Math.min(region.exit, visibleDistance) };
-    let deflection: Vector3 = [0, 0, 0];
+    let deflection: WorldVector3 = [0, 0, 0];
     if (settings.strength === 0 || !(interval.exit > interval.enter)) return { deflection, length: 0, interval: kEmptyInterval };
     const steps = settings.composite.stepCount;
     const stepLength = (interval.exit - interval.enter) / steps;
@@ -129,15 +129,15 @@ export function integrateHeatHaze(
 }
 
 /** Cubic value noise on the octave's H09 seeded lattice, gradient per noise cell (mirrors valueNoiseGradient). */
-function valueNoise(position: Vector3, seed: number, octave: number): NoiseSample {
-    const cell = position.map(Math.floor) as Vector3;
+function valueNoise(position: WorldVector3, seed: number, octave: number): NoiseSample {
+    const cell = position.map(Math.floor) as WorldVector3;
     const fraction = componentwise(position, (value, axis) => value - cell[axis]!);
     const weight = fraction.map((value) => value * value * (3 - 2 * value));
     const weightSlope = fraction.map((value) => 6 * value * (1 - value));
     const corner = (x: number, y: number, z: number): number => latticeValue(cell[0] + x, cell[1] + y, cell[2] + z, seed, octave);
     const [c000, c100, c010, c110] = [corner(0, 0, 0), corner(1, 0, 0), corner(0, 1, 0), corner(1, 1, 0)];
     const [c001, c101, c011, c111] = [corner(0, 0, 1), corner(1, 0, 1), corner(0, 1, 1), corner(1, 1, 1)];
-    const [wx, wy, wz] = weight as Vector3;
+    const [wx, wy, wz] = weight as WorldVector3;
     const a00 = lerp(c000, c100, wx);
     const a10 = lerp(c010, c110, wx);
     const a01 = lerp(c001, c101, wx);
@@ -157,11 +157,11 @@ function latticeValue(x: number, y: number, z: number, seed: number, octave: num
 }
 
 /** a + scale * b. */
-function addScaled(a: Vector3, b: Vector3, scale: number): Vector3 {
+function addScaled(a: WorldVector3, b: WorldVector3, scale: number): WorldVector3 {
     return [a[0] + scale * b[0], a[1] + scale * b[1], a[2] + scale * b[2]];
 }
 
-function componentwise(vector: Vector3, map: (value: number, axis: number) => number): Vector3 {
+function componentwise(vector: WorldVector3, map: (value: number, axis: number) => number): WorldVector3 {
     return [map(vector[0], 0), map(vector[1], 1), map(vector[2], 2)];
 }
 
