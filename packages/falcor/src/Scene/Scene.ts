@@ -470,13 +470,40 @@ export class Scene {
     /** Index of the camera bound to cameraNodeID (the imported, animated one). */
     private animatedCameraIndex = 0;
 
+    /**
+     * Cameras rendering in place of the selected one while withCameraOverride() runs, innermost last. They never join
+     * the camera list, so the selected camera, its pose, jitter and previous-frame matrix stay untouched.
+     */
+    private readonly cameraOverrides: Camera[] = [];
+
+    /** The selected camera, or the innermost override while withCameraOverride() runs. */
     get camera(): Camera {
-        return this.cameraList[this.activeCameraIndex]!;
+        return this.cameraOverrides[this.cameraOverrides.length - 1] ?? this.cameraList[this.activeCameraIndex]!;
     }
 
     /** Mirrors the Python `scene.camera = cam` property: selects `cam` from the camera list. */
     set camera(camera: Camera) {
         this.selectCamera(camera);
+    }
+
+    /**
+     * Runs `render` with `camera` as the scene camera and restores the previous one afterwards, also when `render`
+     * throws. Everything that reads `scene.camera` meanwhile sees `camera`: passes, bindShaderData and
+     * RenderGraph.execute, whose beginFrame() then advances `camera`, so a derived view keeps its own previous-frame
+     * matrix. Calls nest (a portal view inside a cube face). Web addition for MultiViewSubgraph; no native counterpart.
+     */
+    withCameraOverride<T>(camera: Camera, render: () => T): T {
+        this.cameraOverrides.push(camera);
+        try {
+            return render();
+        } finally {
+            this.cameraOverrides.pop();
+        }
+    }
+
+    /** True while withCameraOverride() runs, i.e. `camera` is a derived view rather than the selected camera. */
+    hasCameraOverride(): boolean {
+        return this.cameraOverrides.length > 0;
     }
 
     /** Mirrors Scene::getCameras. */
@@ -491,6 +518,8 @@ export class Scene {
 
     /** Mirrors Scene::selectCamera (by index or instance); the new camera keeps the frame's aspect ratio. */
     selectCamera(camera: Camera | number): void {
+        // Selecting would copy the override's aspect ratio and change the camera the override returns to.
+        if (this.hasCameraOverride()) throw new RuntimeError("Scene.selectCamera: not allowed while a camera override renders");
         const index = typeof camera === "number" ? camera : this.cameraList.indexOf(camera);
         if (index < 0 || index >= this.cameraList.length) throw new RuntimeError(`Scene.selectCamera: camera ${typeof camera === "number" ? camera : "instance"} is not in the scene`);
         if (index === this.activeCameraIndex) return;
