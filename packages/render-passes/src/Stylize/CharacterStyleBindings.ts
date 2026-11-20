@@ -120,6 +120,8 @@ export interface ResolvedCharacterStyles {
     readonly records: Uint32Array;
     /** The resolved style per material index, for CPU consumers and tests. */
     readonly styles: readonly CharacterMaterialStyle[];
+    /** Per material index: true when at least one binding selects the material (its style may still equal the defaults). */
+    readonly bound: readonly boolean[];
 }
 
 /** Immutable set of material and head bindings; see the file comment. */
@@ -200,6 +202,7 @@ export class CharacterStyleBindings {
     /** As resolve(), for a list of material names indexed by material id (scene-free, used by tests and tools). */
     resolveNames(materialNames: readonly string[]): ResolvedCharacterStyles {
         const styles: CharacterMaterialStyle[] = materialNames.map(() => kDefaultMaterialStyle);
+        const bound: boolean[] = materialNames.map(() => false);
         for (const binding of this.mMaterials) {
             const selected = selectMaterials(binding, materialNames);
             if (selected.length === 0) {
@@ -207,9 +210,12 @@ export class CharacterStyleBindings {
                     `CharacterStyleBindings: ${MaterialMatch[binding.match]} selector ${JSON.stringify(binding.material)} matches no material`,
                 );
             }
-            for (const index of selected) styles[index] = binding.style;
+            for (const index of selected) {
+                styles[index] = binding.style;
+                bound[index] = true;
+            }
         }
-        return { materialCount: materialNames.length, records: packRecords(styles), styles };
+        return { materialCount: materialNames.length, records: packRecords(styles), styles, bound };
     }
 }
 
