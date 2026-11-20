@@ -1454,7 +1454,9 @@ export class SceneBuilderBridge {
         const animated = new Set(this.builderAnimations.map((a) => a.nodeID));
         for (let n = nodeID; n >= 0; n = this.nodeParents[n] ?? -1) {
             if (animated.has(n)) {
-                throw new RuntimeError(`GridVolume '${volume.name}': node ${nodeID} is animated; volume placement supports static nodes only`);
+                throw new RuntimeError(
+                    `GridVolume '${volume.name}': node ${nodeID} is animated; volume placement supports static nodes only`,
+                );
             }
         }
         return this.nodes[nodeID]!;
