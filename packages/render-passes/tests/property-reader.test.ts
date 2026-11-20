@@ -1,0 +1,52 @@
+/** PropertyReader: validated, atomic property updates for render passes (read everything, then assign). */
+import { describe, expect, it } from "vitest";
+import { Properties } from "@web-falcor/falcor";
+import { PropertyReader, enumNames } from "../src/Utils/PropertyReader.js";
+
+enum Edge {
+    Black,
+    Clamp,
+    Mirror,
+}
+
+const kPass = "ExamplePass";
+
+describe("PropertyReader", () => {
+    it("returns the current value for absent properties and the incoming value otherwise", () => {
+        const reader = new PropertyReader(kPass, new Properties({ amount: 0.25, enabled: false, edge: "Mirror", pivot: [0.2, 0.8] }));
+        expect(reader.number("amount", 1, 0, 1)).toBe(0.25);
+        expect(reader.number("gain", 0.5, 0, 2)).toBe(0.5);
+        expect(reader.integer("count", 3, 1, 8)).toBe(3);
+        expect(reader.boolean("enabled", true)).toBe(false);
+        expect(reader.enumeration("edge", Edge.Black, Edge)).toBe(Edge.Mirror);
+        expect(reader.vector2("pivot", [0.5, 0.5], 0, 1)).toEqual([0.2, 0.8]);
+        expect(() => reader.rejectUnknown()).not.toThrow();
+    });
+
+    it("names the pass, the property and the accepted range when a value is invalid", () => {
+        expect(() => new PropertyReader(kPass, new Properties({ amount: 2 })).number("amount", 1, 0, 1)).toThrow(
+            "ExamplePass: property 'amount' must be a finite number in [0, 1], got 2",
+        );
+        expect(() => new PropertyReader(kPass, new Properties({ count: 2.5 })).integer("count", 1, 1, 8)).toThrow(/an integer in \[1, 8\]/);
+        expect(() => new PropertyReader(kPass, new Properties({ enabled: 1 })).boolean("enabled", true)).toThrow(/true or false/);
+        expect(() => new PropertyReader(kPass, new Properties({ pivot: [0.5] })).vector2("pivot", [0, 0], 0, 1)).toThrow(
+            /two finite numbers/,
+        );
+    });
+
+    it("reads enums by member name only, so scripts stay readable", () => {
+        expect(() => new PropertyReader(kPass, new Properties({ edge: 2 })).enumeration("edge", Edge.Black, Edge)).toThrow(
+            /one of Black, Clamp, Mirror/,
+        );
+        expect(() => new PropertyReader(kPass, new Properties({ edge: "Wrap" })).enumeration("edge", Edge.Black, Edge)).toThrow(
+            /got "Wrap"/,
+        );
+        expect(enumNames(Edge)).toEqual(["Black", "Clamp", "Mirror"]);
+    });
+
+    it("rejects properties that no read asked for, so a misspelt name cannot be ignored", () => {
+        const reader = new PropertyReader(kPass, new Properties({ amount: 0.5, amonut: 0.7 }));
+        reader.number("amount", 1, 0, 1);
+        expect(() => reader.rejectUnknown()).toThrow("ExamplePass: unknown property 'amonut' (known: amount)");
+    });
+});
