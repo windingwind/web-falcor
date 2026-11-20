@@ -73,8 +73,8 @@ const kMaximumLightIndex = 1023;
  * (CausticsOptics.ts) a map cell's 32-bit counter cannot overflow even if every photon lands in it.
  */
 export const kMaxPhotonGrid = 2047;
-// Caustic maps beyond 4096^2 cells exceed any useful receiver detail and the 64 MB of a counter buffer.
-const kMaxResolution = 4096;
+// Beyond 2048^2 cells the counter buffer (12 bytes per cell) passes 50 MB, for cells far finer than receiver detail.
+const kMaxResolution = 2048;
 // Sixteen interfaces: a photon through four nested glass shells and a water surface, with total internal reflections.
 const kMaxSpecularEvents = 16;
 const kMaximumSeed = 0xffffffff;

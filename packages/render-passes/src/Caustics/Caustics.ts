@@ -33,12 +33,12 @@
 import {
     ComputePass,
     FieldFlags,
+    LightType,
     Properties,
     RenderPass,
     RenderPassReflection,
     ResourceBindFlags,
     ResourceFormat,
-    LightType,
     registerRenderPass,
     type Buffer,
     type CompileData,
@@ -261,11 +261,8 @@ export class Caustics extends RenderPass {
             const water = settings.water;
             const basis = waterPlaneBasis(water.upAxis);
             const crest = water.height + this.mWaves.reduce((total, wave) => total + wave.amplitude, 0);
-            const aimHeight = settings.center.reduce((total, value, axis) => total + value * basis.up[axis]!, 0);
-            const cosine = Math.max(
-                -light.direction.reduce((total, value, axis) => total + value * basis.up[axis]!, 0),
-                kMinimumWaterCosine,
-            );
+            const aimHeight = dot(settings.center, basis.up);
+            const cosine = Math.max(-dot(light.direction, basis.up), kMinimumWaterCosine);
             distance = Math.max(distance, (crest - aimHeight + emissionHalfDiagonal) / cosine);
         }
         return distance + kEmissionClearance;
@@ -416,6 +413,10 @@ function bindWaveSet(variable: ShaderVar, waves: readonly WaterWave[], time: num
     variable["motion"] = motion;
     variable["count"] = waves.length;
     variable["time"] = time;
+}
+
+function dot(a: readonly number[], b: readonly number[]): number {
+    return a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
 }
 
 /** Every input must match the output size: the composite addresses all of them by the same pixel. */
