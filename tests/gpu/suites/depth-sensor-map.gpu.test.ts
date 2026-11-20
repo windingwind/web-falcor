@@ -16,6 +16,11 @@ import { buildGraph, coldVsConsecutive } from "./fx-helpers.js";
 // and the float32 rebuild of the hit point lose a few float32 steps of the triangle's extent (DepthWrite measured
 // 2.7e-7 for its view depth; the ray factor adds a few ULP).
 const kAnalyticTolerance = 2e-5;
+// The rasteriser snaps vertex positions to a sub-pixel grid (8 bits in D3D / Vulkan, 1/256 px), which moves a tilted
+// surface's depth at a pixel centre by a fraction of its per-pixel depth change (4.9e-5 relative on the grazing floor of
+// the stylize scene without this term). A quarter of the per-pixel change is many snapping steps of headroom and still
+// far below the step itself, so an off-by-one pixel or a wrong ray factor would fail.
+const kSubpixelSnapShare = 0.25;
 // The visualisation is 8-bit: rounding gives half a step, the GPU's float32 log / division a little more.
 const kVisualizationStepTolerance = 1;
 // Walls of the known-distance scene (view depths along -z from a camera at the origin).
@@ -240,14 +245,40 @@ function modeName(mode: DepthSensorMode): string {
     return DepthSensorMode[mode]!;
 }
 
-/** Interior pixels compared with the analytic expectation of `mode`: worst relative error and coverage mismatches. */
+/** The analytic value of `mode` at a hit. */
+function analyticValue(hit: AnalyticHit, mode: DepthSensorMode): number {
+    return mode === DepthSensorMode.RayDistance ? hit.rayDistance : hit.viewDepth;
+}
+
+/** Largest change of the analytic value from a pixel to one of its 4-neighbours on the same surface. */
+function analyticStep(hits: readonly AnalyticHit[], pixel: number, mode: DepthSensorMode): number {
+    const x = pixel % kSize;
+    const y = Math.floor(pixel / kSize);
+    const value = analyticValue(hits[pixel]!, mode);
+    let step = 0;
+    for (const [dx, dy] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+    ] as const) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= kSize || ny >= kSize) continue;
+        step = Math.max(step, Math.abs(analyticValue(hits[ny * kSize + nx]!, mode) - value));
+    }
+    return step;
+}
+
+/** Interior pixels against the analytic expectation of `mode`: worst error as a share of its bound, coverage mismatches. */
 function compareWithAnalytic(
     frame: SensorFrame,
     hits: readonly AnalyticHit[],
     mode: DepthSensorMode,
-): { compared: number; worst: number; wrongCoverage: number } {
+): { compared: number; worstRelative: number; worstShareOfBound: number; wrongCoverage: number } {
     let compared = 0;
-    let worst = 0;
+    let worstRelative = 0;
+    let worstShareOfBound = 0;
     let wrongCoverage = 0;
     for (let pixel = 0; pixel < kSize * kSize; pixel++) {
         if (!isInterior(hits, pixel)) continue;
@@ -257,12 +288,40 @@ function compareWithAnalytic(
             if (actual !== kBackgroundSensorDepth) wrongCoverage++;
             continue;
         }
-        const expected = mode === DepthSensorMode.RayDistance ? hit.rayDistance : hit.viewDepth;
         compared++;
-        if (!Number.isFinite(actual)) wrongCoverage++;
-        else worst = Math.max(worst, Math.abs(actual - expected) / expected);
+        if (!Number.isFinite(actual)) {
+            wrongCoverage++;
+            continue;
+        }
+        const expected = analyticValue(hit, mode);
+        const error = Math.abs(actual - expected);
+        const bound = kAnalyticTolerance * expected + kSubpixelSnapShare * analyticStep(hits, pixel, mode);
+        worstRelative = Math.max(worstRelative, error / expected);
+        worstShareOfBound = Math.max(worstShareOfBound, error / bound);
     }
-    return { compared, worst, wrongCoverage };
+    return { compared, worstRelative, worstShareOfBound, wrongCoverage };
+}
+
+/** Compares both modes with the ray cast of `surfaces` and asserts coverage and the per-pixel bound. */
+async function expectAnalyticDepth(
+    device: Device,
+    scene: Scene,
+    surfaces: readonly Slab[],
+    label: string,
+    minCoverage: number,
+): Promise<void> {
+    const hits = castRays(scene, surfaces);
+    for (const mode of kModes) {
+        const frame = await renderSensor(device, scene, { mode: modeName(mode) });
+        const { compared, worstRelative, worstShareOfBound, wrongCoverage } = compareWithAnalytic(frame, hits, mode);
+        log(
+            `${label} ${modeName(mode)}: ${compared} px against the ray cast, worst relative error ${worstRelative.toExponential(2)}, ` +
+                `worst error ${worstShareOfBound.toFixed(3)} of its bound`,
+        );
+        expectEq(compared > minCoverage * kSize * kSize, true, `${label} ${modeName(mode)}: geometry covers the frame`);
+        expectEq(wrongCoverage, 0, `${label} ${modeName(mode)}: coverage matches the ray cast`);
+        expectEq(worstShareOfBound <= 1, true, `${label} ${modeName(mode)}: analytic depth within the per-pixel bound`);
+    }
 }
 
 function throws(action: () => void): boolean {
@@ -276,15 +335,7 @@ function throws(action: () => void): boolean {
 
 gpuTest("DepthSensorMap.wallsAtKnownDistances", async ({ device }) => {
     const { scene, surfaces } = makeWallScene(device);
-    const hits = castRays(scene, surfaces);
-    for (const mode of kModes) {
-        const frame = await renderSensor(device, scene, { mode: modeName(mode) });
-        const { compared, worst, wrongCoverage } = compareWithAnalytic(frame, hits, mode);
-        log(`walls ${modeName(mode)}: ${compared} px against the ray cast, worst relative error ${worst.toExponential(2)}`);
-        expectEq(compared > 0.95 * kSize * kSize, true, `${modeName(mode)}: walls fill the frame`);
-        expectEq(wrongCoverage, 0, `${modeName(mode)}: every interior pixel hits a wall`);
-        expectEq(worst <= kAnalyticTolerance, true, `${modeName(mode)}: analytic depth within ${kAnalyticTolerance}`);
-    }
+    await expectAnalyticDepth(device, scene, surfaces, "walls", 0.95);
     // ViewDepth is the wall distance itself; ray distance grows off-axis (corner of the far wall).
     const view = await renderSensor(device, scene, { mode: "ViewDepth" });
     const ray = await renderSensor(device, scene, { mode: "RayDistance" });
@@ -297,16 +348,7 @@ gpuTest("DepthSensorMap.wallsAtKnownDistances", async ({ device }) => {
 });
 
 gpuTest("DepthSensorMap.boxesAndFloorMatchRayCast", async ({ device }) => {
-    const scene = makeScene(device);
-    const hits = castRays(scene, stylizeSurfaces());
-    for (const mode of kModes) {
-        const frame = await renderSensor(device, scene, { mode: modeName(mode) });
-        const { compared, worst, wrongCoverage } = compareWithAnalytic(frame, hits, mode);
-        log(`floor + boxes ${modeName(mode)}: ${compared} px against the ray cast, worst relative error ${worst.toExponential(2)}`);
-        expectEq(compared > 0.5 * kSize * kSize, true, `${modeName(mode)}: the scene covers the frame`);
-        expectEq(wrongCoverage, 0, `${modeName(mode)}: coverage matches the ray cast`);
-        expectEq(worst <= kAnalyticTolerance, true, `${modeName(mode)}: analytic depth within ${kAnalyticTolerance}`);
-    }
+    await expectAnalyticDepth(device, makeScene(device), stylizeSurfaces(), "floor + boxes", 0.5);
 });
 
 gpuTest("DepthSensorMap.viewDepthIsDepthWriteBitwise", async ({ device }) => {
