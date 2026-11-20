@@ -480,6 +480,7 @@ gpuTest("SkinnedSurfaceAnchors.staticMeshPosesAgreeBitwise", async ({ device }) 
     const graph = buildGraph(device, scene, { anchors: [{ instance: 0, triangle: 1, barycentrics: [0.2, 0.7] }] });
     graph.execute(device.renderContext);
     const [record] = await readAnchors(graph);
+    expectEq(hasFlag(record!.flags, SurfaceFrameFlags.TangentFromVertex), true, `a valid frame with the vertex tangent (${record!.flags})`);
     const current = [...record!.positionW, ...record!.normalW, ...record!.faceNormalW, ...record!.tangentW];
     const previous = [...record!.prevPositionW, ...record!.prevNormalW, ...record!.prevFaceNormalW, ...record!.prevTangentW];
     expectEq(sameBits(current, previous), true, "a static mesh gives the same frame at both poses, bit for bit");

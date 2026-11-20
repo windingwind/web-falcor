@@ -84,6 +84,16 @@ struct SurfaceFrame
     }
 };
 
+/**
+ * True when the instance is a plain triangle mesh. Reads the instance's own type: Scene.getGeometryInstanceType()
+ * compares against customPrimitiveInstanceOffset, which the web scene leaves at 0, so it reports every instance as
+ * Custom.
+ */
+bool isTriangleMeshInstance(const GeometryInstanceID instanceID)
+{
+    return gScene.getGeometryInstance(instanceID).getType() == GeometryType::TriangleMesh;
+}
+
 /** The frame returned for points that are not on a triangle mesh: all zero, no flag set. */
 SurfaceFrame makeInvalidSurfaceFrame()
 {
@@ -105,7 +115,7 @@ SurfaceFrame makeInvalidSurfaceFrame()
 bool isSurfaceAnchorInRange(const GeometryInstanceID instanceID, const uint triangleIndex, const uint instanceCount)
 {
     if (instanceID.index >= instanceCount) return false;
-    if (gScene.getGeometryInstanceType(instanceID) != GeometryType::TriangleMesh) return false;
+    if (!isTriangleMeshInstance(instanceID)) return false;
     return triangleIndex < gScene.getMeshDesc(instanceID).getTriangleCount();
 }
 
@@ -237,7 +247,7 @@ float3 interpolate3(const float3 a, const float3 b, const float3 c, const float3
  */
 SurfaceFrame evalSurfaceFrame(const GeometryInstanceID instanceID, const uint triangleIndex, const float3 barycentrics, const bool previous)
 {
-    if (gScene.getGeometryInstanceType(instanceID) != GeometryType::TriangleMesh) return makeInvalidSurfaceFrame();
+    if (!isTriangleMeshInstance(instanceID)) return makeInvalidSurfaceFrame();
     const GeometryInstanceData instance = gScene.getGeometryInstance(instanceID);
     const uint3 localIndices = gScene.getLocalIndices(instance.ibOffset, triangleIndex, (instance.flags & uint(GeometryInstanceFlags::Use16BitIndices)) != 0);
     const uint3 indices = localIndices + instance.vbOffset;
