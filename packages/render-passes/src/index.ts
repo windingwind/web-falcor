@@ -125,3 +125,5 @@ export * from "./Lens/WideAngleProjection.js";
 export * from "./Lens/TrueWideAngleProjection.js";
 export * from "./SurfaceAnchors/SurfaceFrame.js";
 export * from "./SurfaceAnchors/SkinnedSurfaceAnchors.js";
+export * from "./SurfaceHatching/TonalArtMap.js";
+export * from "./SurfaceHatching/SurfaceTonalHatching.js";

@@ -899,6 +899,18 @@
       "url": "/packages/render-passes/src/SurfaceAnchors/SurfaceFrame.slang"
     },
     {
+      "path": "RenderPasses/SurfaceHatching/HatchingPassThrough.cs.slang",
+      "url": "/packages/render-passes/src/SurfaceHatching/HatchingPassThrough.cs.slang"
+    },
+    {
+      "path": "RenderPasses/SurfaceHatching/SurfaceTonalHatching.cs.slang",
+      "url": "/packages/render-passes/src/SurfaceHatching/SurfaceTonalHatching.cs.slang"
+    },
+    {
+      "path": "RenderPasses/SurfaceHatching/TonalArtMap.slang",
+      "url": "/packages/render-passes/src/SurfaceHatching/TonalArtMap.slang"
+    },
+    {
       "path": "RenderPasses/Temporal/BlockMotionDatamosh.cs.slang",
       "url": "/packages/render-passes/src/Temporal/BlockMotionDatamosh.cs.slang"
     },
