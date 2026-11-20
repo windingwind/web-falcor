@@ -90,3 +90,5 @@ export * from "./Stylize/CRT.js";
 export * from "./Stylize/VHS.js";
 export * from "./Stylize/HoldFrames.js";
 export * from "./EdgeAwareFilter/EdgeAwareFilter.js";
+export * from "./PlaceableVolume/PlaceableVolume.js";
+export * from "./PlaceableVolume/VolumeField.js";
