@@ -595,6 +595,34 @@
       "url": "/packages/render-passes/src/Anime/MotionSpeedLines.cs.slang"
     },
     {
+      "path": "RenderPasses/Camera/ApertureFootprint.slang",
+      "url": "/packages/render-passes/src/Camera/ApertureFootprint.slang"
+    },
+    {
+      "path": "RenderPasses/Camera/BokehCoc.cs.slang",
+      "url": "/packages/render-passes/src/Camera/BokehCoc.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Camera/BokehDilate.cs.slang",
+      "url": "/packages/render-passes/src/Camera/BokehDilate.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Camera/BokehGather.cs.slang",
+      "url": "/packages/render-passes/src/Camera/BokehGather.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Camera/BokehPrepare.cs.slang",
+      "url": "/packages/render-passes/src/Camera/BokehPrepare.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Camera/BokehTiling.slang",
+      "url": "/packages/render-passes/src/Camera/BokehTiling.slang"
+    },
+    {
+      "path": "RenderPasses/Camera/ThinLens.slang",
+      "url": "/packages/render-passes/src/Camera/ThinLens.slang"
+    },
+    {
       "path": "RenderPasses/DepthOfField/DepthOfField.cs.slang",
       "url": "/packages/render-passes/src/DepthOfField/DepthOfField.cs.slang"
     },
