@@ -93,3 +93,5 @@ export * from "./Stylize/CRT.js";
 export * from "./Stylize/VHS.js";
 export * from "./Stylize/HoldFrames.js";
 export * from "./EdgeAwareFilter/EdgeAwareFilter.js";
+export * from "./Glass/GlassOptics.js";
+export * from "./Glass/GlassRefraction.js";
