@@ -2,12 +2,12 @@
  * GlassSceneRadiance: the scene radiance a ray sees once it has passed through glass, for GlassRefraction's ray-traced
  * background and reflection (GlassRefraction.ts documents when each is used).
  *
- *   float3 glassSceneRadiance(float3 origin, float3 direction, float missLod, float envLodScale, out float3 hitPosW,
- *                             out bool hit)
+ *   float3 glassSceneRadiance(float3 origin, float3 direction, float missLod, float envLodScale, bool envOnMiss,
+ *                             out float3 hitPosW, out bool hit)
  *     Traces a closest-hit ray through the scene's software BVH (the traversal behind SceneRayQuery, as in LidarScan and
  *     DeferredLighting's ray-traced shadows), skipping every transmissive triangle, and returns what the first opaque
- *     hit sends back along the ray, or the env map (at lod missLod) on a miss. envLodScale maps the hit's roughness to
- *     the env map lod of its specular term (as DeferredLighting's gEnvSpecLodScale).
+ *     hit sends back along the ray; on a miss the env map at lod missLod (black without envOnMiss or an env map).
+ *     envLodScale maps the hit's roughness to the env map lod of its specular term (DeferredLighting's gEnvSpecLodScale).
  *   float3 coneRayDirection(float3 direction, float alpha, uint ray, uint rayCount)
  *     One ray of the fixed rough-glass cone (GlassOptics.roughConeOffsets).
  *
@@ -135,8 +135,8 @@ float3 shadeOpaqueHit(const TriangleHit hit, const float3 rayDirection, const fl
 }
 
 /** Radiance arriving at `origin` from `direction` past every glass surface; see the file comment. */
-float3 glassSceneRadiance(const float3 origin, const float3 direction, const float missLod, const float envLodScale, out float3 hitPosW,
-                          out bool hit)
+float3 glassSceneRadiance(const float3 origin, const float3 direction, const float missLod, const float envLodScale, const bool envOnMiss,
+                          out float3 hitPosW, out bool hit)
 {
     TriangleHit triangleHit;
     float hitT;
@@ -144,11 +144,11 @@ float3 glassSceneRadiance(const float3 origin, const float3 direction, const flo
     hitPosW = origin + direction * hitT;
     if (hit) return shadeOpaqueHit(triangleHit, direction, envLodScale);
 #if USE_ENV_MAP
-    return gScene.envMap.eval(direction, missLod);
-#else
-    return float3(0.f);
+    if (envOnMiss) return gScene.envMap.eval(direction, missLod);
 #endif
+    return float3(0.f);
 }
+
 
 /**
  * One ray of the rough-glass cone: direction + alpha * (x t + y b), normalised, where (x, y) is point `ray` of a Vogel

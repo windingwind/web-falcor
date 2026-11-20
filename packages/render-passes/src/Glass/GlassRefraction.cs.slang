@@ -209,7 +209,8 @@ float3 tracedBackground(const GlassSurface glass, const float3 incident, const f
         }
         exitPoint = glass.posW + transmitted * insideLength;
     }
-    if (!hit) radiance = tracedRadiance(exitPoint, exitDirection, glass, hitPosW, hit);
+    // The sky seen through glass is the env map, as in the frame around the glass.
+    if (!hit) radiance = tracedRadiance(exitPoint, exitDirection, glass, true, hitPosW, hit);
 #endif
     float2 projected;
     const bool inFront = hit ? projectToPixel(hitPosW, projected) : projectDirectionToPixel(exitDirection, projected);
@@ -261,21 +262,25 @@ float3 sampleBackgroundBlurred(const float2 position, const float sigma)
 }
 
 /**
- * Mean scene radiance of the rough-glass cone around `direction` (one ray for smooth glass or gRoughRays 1). The
- * central ray's first opaque hit is returned in hitPosW (hit false on a miss).
+ * Mean scene radiance of the rough-glass cone around `direction` (one ray for smooth glass or gRoughRays 1); rays that
+ * miss bring the env map, or black without envOnMiss. The central ray's first opaque hit is returned in hitPosW (hit
+ * false on a miss).
  */
-float3 tracedRadiance(const float3 origin, const float3 direction, const GlassSurface glass, out float3 hitPosW, out bool hit)
+float3 tracedRadiance(const float3 origin, const float3 direction, const GlassSurface glass, const bool envOnMiss, out float3 hitPosW,
+                      out bool hit)
 {
 #if TRACE_SCENE
     const float alpha = glass.roughness * glass.roughness;
     const uint rayCount = alpha > 0.f ? gRoughRays : 1;
     const float envLod = glass.roughness * gEnvLodScale;
-    float3 sum = glassSceneRadiance(origin, coneRayDirection(direction, alpha, 0, rayCount), envLod, gEnvLodScale, hitPosW, hit);
+    const float3 central = coneRayDirection(direction, alpha, 0, rayCount);
+    float3 sum = glassSceneRadiance(origin, central, envLod, gEnvLodScale, envOnMiss, hitPosW, hit);
     for (uint ray = 1; ray < rayCount; ray++)
     {
         float3 position;
         bool rayHit;
-        sum += glassSceneRadiance(origin, coneRayDirection(direction, alpha, ray, rayCount), envLod, gEnvLodScale, position, rayHit);
+        const float3 rayDirection = coneRayDirection(direction, alpha, ray, rayCount);
+        sum += glassSceneRadiance(origin, rayDirection, envLod, gEnvLodScale, envOnMiss, position, rayHit);
     }
     return rayCount == 1 ? sum : sum / float(rayCount);
 #else
@@ -294,9 +299,8 @@ float3 reflectedRadiance(const uint2 pixel, const GlassSurface glass)
     {
         float3 hitPosW;
         bool hit;
-        const float3 radiance = tracedRadiance(glass.posW, mirror, glass, hitPosW, hit);
-        // A miss already returned the env map; without envReflection the sky stays black, as in EnvMap mode.
-        return hit || gEnvReflection != 0 ? radiance : float3(0.f);
+        // Without envReflection a reflected sky stays black, as in EnvMap mode.
+        return tracedRadiance(glass.posW, mirror, glass, gEnvReflection != 0, hitPosW, hit);
     }
 #if USE_ENV_MAP
     if (gEnvReflection != 0)
@@ -337,7 +341,8 @@ float2 refractedSamplePosition(const uint2 pixel, const GlassSurface glass, cons
 }
 
 /** ScreenSpace background: the background image at the displaced ray's pixel, or the env map off-screen (EnvMap). */
-float3 screenSpaceBackground(const uint2 pixel, const GlassSurface glass, const float3 incident, const float3 shift, out float2 samplePosition)
+float3 screenSpaceBackground(const uint2 pixel, const GlassSurface glass, const float3 incident, const float3 shift,
+                             out float2 samplePosition)
 {
     bool onScreen;
     samplePosition = refractedSamplePosition(pixel, glass, incident, shift, onScreen);
