@@ -609,6 +609,10 @@
       "url": "/packages/render-passes/src/Camera/BokehTiling.slang"
     },
     {
+      "path": "RenderPasses/Camera/FocusField.slang",
+      "url": "/packages/render-passes/src/Camera/FocusField.slang"
+    },
+    {
       "path": "RenderPasses/Camera/ThinLens.slang",
       "url": "/packages/render-passes/src/Camera/ThinLens.slang"
     },
