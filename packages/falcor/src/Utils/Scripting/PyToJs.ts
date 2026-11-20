@@ -122,6 +122,8 @@ const kSignatures: Record<string, string[]> = {
     addCustomPrimitive: ["userID", "aabb"],
     addSDFGrid: ["grid", "material"],
     addSDFGridInstance: ["nodeID", "sdfGridID"],
+    addGridVolume: ["gridVolume", "nodeID"],
+    addVolume: ["gridVolume", "nodeID"],
     addPass: ["pass", "name"],
     addEdge: ["src", "dst"],
     markOutput: ["name", "mask"],

@@ -1144,6 +1144,9 @@ async function loadIndexMap(url: string, path: string): Promise<import("./Materi
     return { width, height, indices };
 }
 
+/** Native NodeID::Invalid (the uint32 maximum), addGridVolume's default: no node. */
+const kInvalidNodeID = 0xffffffff;
+
 /** Recorded GridVolume state (eager copies; PyProxies die at script exit). */
 /** A pyscene Grid: procedural (createSphere/createBox) or a file loaded in resolve (createFromFile). */
 type GridRef = { _proceduralGrid?: ParsedFloatGrid; _file?: { path: string; gridname: string } };
@@ -1213,6 +1216,8 @@ export class GridVolumeBridge {
     }
     /** Mirrors GridVolume::EmissionMode (Direct = 0, Blackbody = 1). */
     emissionMode = 0;
+    /** The scene node placing the volume (addGridVolume's nodeID); undefined = no node, identity placement. */
+    nodeID: number | undefined = undefined;
 }
 
 interface EnvMapRef {
@@ -1440,6 +1445,21 @@ export class SceneBuilderBridge {
         return ids;
     }
 
+    /**
+     * The world matrix of a placed volume's node. Volumes are uploaded once (and on grid playback), so a node that
+     * a scripted animation moves would leave the volume behind; that is rejected rather than rendered wrong.
+     */
+    private staticVolumeNodeTransform(volume: GridVolumeBridge): float4x4 {
+        const nodeID = volume.nodeID!;
+        const animated = new Set(this.builderAnimations.map((a) => a.nodeID));
+        for (let n = nodeID; n >= 0; n = this.nodeParents[n] ?? -1) {
+            if (animated.has(n)) {
+                throw new RuntimeError(`GridVolume '${volume.name}': node ${nodeID} is animated; volume placement supports static nodes only`);
+            }
+        }
+        return this.nodes[nodeID]!;
+    }
+
     /** Scripted animations (python Animation / createAnimation), in native addAnimation order. */
     private builderAnimations: AnimationBridge[] = [];
 
@@ -1661,11 +1681,20 @@ export class SceneBuilderBridge {
     }
 
     /** Legacy alias used by some pyscenes (volume_transmittance_test). */
-    addVolume(volume: GridVolumeBridge): void {
-        this.addGridVolume(volume);
+    addVolume(volume: GridVolumeBridge, nodeID?: number | null): void {
+        this.addGridVolume(volume, nodeID);
     }
-    addGridVolume(volume: GridVolumeBridge): void {
+
+    /**
+     * Mirrors SceneBuilder::addGridVolume(gridVolume, nodeID = NodeID::Invalid). With a node, the node's world
+     * matrix becomes the volume transform (applied after the grids' own index -> world maps): translation, rotation
+     * and scale, e.g. a Z-up VDB stood up in a Y-up scene. Without one (or an invalid ID, as native's default) the
+     * volume keeps its grids' maps. Placement is static: a node under a scripted animation is rejected in resolve().
+     */
+    addGridVolume(volume: GridVolumeBridge, nodeID?: number | null): void {
         const v = unwrapGuard(volume);
+        const placed = nodeID !== undefined && nodeID !== null && Number(nodeID) !== kInvalidNodeID;
+        if (placed && !this.nodes[Number(nodeID)]) throw new RuntimeError(`addGridVolume: unknown node ${nodeID}`);
         // Eager-copy scalar props (albedo may be a python float3 proxy).
         const copy = new GridVolumeBridge(v.name);
         copy.densityScale = Number(v.densityScale);
@@ -1681,6 +1710,7 @@ export class SceneBuilderBridge {
         copy.playbackEnabled = v.playbackEnabled !== false;
         copy.gridFrame = Number(v.gridFrame);
         copy.proceduralGrids = v.proceduralGrids.slice();
+        copy.nodeID = placed ? Number(nodeID) : undefined;
         this.gridVolumesList.push(copy);
     }
 
@@ -2253,6 +2283,7 @@ export class SceneBuilderBridge {
                 vol.setGrid(pg.slot as GridSlot, new Grid(device, buildNanoVDBGrid(pg.parsed)));
             }
             vol.gridFrame = v.gridFrame;
+            if (v.nodeID !== undefined) vol.transform = this.staticVolumeNodeTransform(v);
             scene.gridVolumes.push(vol);
         }
         scene.finalizeGridVolumes();

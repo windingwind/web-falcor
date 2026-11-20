@@ -91,6 +91,8 @@ export interface CachedGridVolume {
     albedo: [number, number, number];
     anisotropy: number;
     emissionTemperature: number;
+    /** Row-major volume -> world transform of a placed volume; absent = identity (caches before placement). */
+    transform?: number[];
     grids: { slot: GridSlot; bytes: Uint8Array }[];
 }
 
@@ -103,6 +105,7 @@ export function snapshotGridVolumes(scene: Scene): CachedGridVolume[] {
         albedo: [v.albedo.x, v.albedo.y, v.albedo.z],
         anisotropy: v.anisotropy,
         emissionTemperature: v.emissionTemperature,
+        ...(v.transform ? { transform: Array.from(v.transform.data) } : {}),
         grids: (["density", "emission"] as GridSlot[]).flatMap((slot) => {
             const g = v.getGrid(slot);
             return g ? [{ slot, bytes: g.gridBuffer }] : [];
@@ -582,6 +585,7 @@ export async function buildSceneFromCache(device: Device, cached: CacheableScene
         vol.anisotropy = v.anisotropy;
         vol.emissionTemperature = v.emissionTemperature;
         for (const g of v.grids) vol.setGrid(g.slot, new Grid(device, g.bytes));
+        if (v.transform) vol.transform = new float4x4(new Float32Array(v.transform));
         scene.gridVolumes.push(vol);
     }
     scene.finalizeGridVolumes();
