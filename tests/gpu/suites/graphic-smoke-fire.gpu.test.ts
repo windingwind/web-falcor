@@ -45,7 +45,7 @@ const kLayerOutputs = ["F.color", "F.depth"];
 
 /** A fire rising beside box B, partly behind it, with a burst of extra puffs; continuous time (no drawing hold). */
 const kFire: Readonly<Record<string, unknown>> = {
-    position: [-0.1, 0.2, -1.6],
+    position: [-0.7, 0.2, -1.6],
     seed: 9,
     rate: 25,
     burstTimes: [2.0],
@@ -273,15 +273,14 @@ gpuTest("GraphicSmokeFire.scallopedSilhouetteHasItsLobes", async ({ device }) =>
         }
         return boundary;
     });
-    // Lobes = local maxima of the profile smoothed over 5 degrees.
+    // Lobes = upward crossings of the mean by the profile smoothed over +/-10 degrees (pixel steps make spurious maxima).
     const smoothed = profile.map((_, index) => {
         let sum = 0;
-        for (let offset = -5; offset <= 5; offset++) sum += profile[(index + offset + angles) % angles]!;
-        return sum / 11;
+        for (let offset = -20; offset <= 20; offset++) sum += profile[(index + offset + angles) % angles]!;
+        return sum / 41;
     });
-    const maxima = smoothed.filter(
-        (value, index) => value > smoothed[(index + angles - 1) % angles]! && value >= smoothed[(index + 1) % angles]!,
-    ).length;
+    const mean = smoothed.reduce((total, value) => total + value, 0) / angles;
+    const maxima = smoothed.filter((value, index) => value >= mean && smoothed[(index + angles - 1) % angles]! < mean).length;
     const ratio = Math.min(...profile) / Math.max(...profile);
     log(
         `GraphicSmokeFire silhouette: off ${result.off}, lobes found ${maxima}, min/max boundary ${ratio.toFixed(3)} (expected ${(1 - 0.35).toFixed(3)})`,
