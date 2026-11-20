@@ -827,6 +827,14 @@
       "url": "/packages/render-passes/src/Temporal/FrameSampling.slang"
     },
     {
+      "path": "RenderPasses/Temporal/KaleidoscopeFold.slang",
+      "url": "/packages/render-passes/src/Temporal/KaleidoscopeFold.slang"
+    },
+    {
+      "path": "RenderPasses/Temporal/RecursiveKaleidoscope.cs.slang",
+      "url": "/packages/render-passes/src/Temporal/RecursiveKaleidoscope.cs.slang"
+    },
+    {
       "path": "RenderPasses/Temporal/TimeEchoCapture.cs.slang",
       "url": "/packages/render-passes/src/Temporal/TimeEchoCapture.cs.slang"
     },
