@@ -34,6 +34,22 @@ describe("PropertyReader", () => {
         );
     });
 
+    it("reads three-component vectors and bounded number lists", () => {
+        const reader = new PropertyReader(kPass, new Properties({ position: [1, 2, 3], angles: [10, 0, -10] }));
+        expect(reader.vector3("position", [0, 0, 0], -100, 100)).toEqual([1, 2, 3]);
+        expect(reader.vector3("forward", [0, 0, -1], -1, 1)).toEqual([0, 0, -1]);
+        expect(reader.numberList("angles", [], -90, 90, 1, 4)).toEqual([10, 0, -10]);
+        expect(() => new PropertyReader(kPass, new Properties({ position: [1, 2] })).vector3("position", [0, 0, 0], -1, 1)).toThrow(
+            /three finite numbers/,
+        );
+        expect(() => new PropertyReader(kPass, new Properties({ angles: [] })).numberList("angles", [0], -90, 90, 1, 4)).toThrow(
+            /1 to 4 finite numbers, each in \[-90, 90\]/,
+        );
+        expect(() => new PropertyReader(kPass, new Properties({ angles: [100] })).numberList("angles", [0], -90, 90, 1, 4)).toThrow(
+            /got \[100\]/,
+        );
+    });
+
     it("reads enums by member name only, so scripts stay readable", () => {
         expect(() => new PropertyReader(kPass, new Properties({ edge: 2 })).enumeration("edge", Edge.Black, Edge)).toThrow(
             /one of Black, Clamp, Mirror/,
