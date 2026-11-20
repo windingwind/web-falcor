@@ -1072,6 +1072,7 @@ export function deindexMesh(mesh: SceneMeshDesc): SceneMeshDesc {
                   targets: mesh.morph.targets.map((t) => ({
                       position: expand(t.position, 3) as Float32Array,
                       ...(t.normal ? { normal: expand(t.normal, 3) as Float32Array } : {}),
+                      ...(t.tangent ? { tangent: expand(t.tangent, 3) as Float32Array } : {}),
                   })),
               }
             : undefined,
@@ -1415,7 +1416,7 @@ export class SceneBuilderBridge {
                 vertices: r.vertices,
                 indices: r.indices,
                 skin: m.skin ? { ...m.skin, boneIDs: remap(m.skin.boneIDs, 4), weights: remap(m.skin.weights, 4) } : undefined,
-                morph: m.morph ? { ...m.morph, targets: m.morph.targets.map((t) => ({ position: remap(t.position, 3), normal: t.normal ? remap(t.normal, 3) : undefined })) } : undefined,
+                morph: m.morph ? { ...m.morph, targets: m.morph.targets.map((t) => ({ position: remap(t.position, 3), normal: t.normal ? remap(t.normal, 3) : undefined, tangent: t.tangent ? remap(t.tangent, 3) : undefined })) } : undefined,
                 vertexCache: m.vertexCache ? { ...m.vertexCache, frames: m.vertexCache.frames.map((f) => Array.from(r.source, (src) => f[src]!)) } : undefined,
             };
         });
