@@ -77,6 +77,8 @@ export * from "./FroxelFog/FroxelFog.js";
 export * from "./SSGI/SSGI.js";
 export * from "./Water/Ripples.js";
 export * from "./Layers/RainLayer.js";
+export * from "./Layers/FallingSnowModel.js";
+export * from "./Layers/FallingSnow.js";
 export * from "./Weather/RainWetness.js";
 export * from "./Stylize/SelectiveColour.js";
 export * from "./Stylize/PaletteQuant.js";
