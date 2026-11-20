@@ -108,3 +108,5 @@ export * from "./Temporal/RecursiveKaleidoscope.js";
 export * from "./Temporal/BlockMotionDatamosh.js";
 export * from "./Camera/ApertureBokeh.js";
 export * from "./Camera/SpatialFocusField.js";
+export * from "./Lens/WideAngleProjection.js";
+export * from "./Lens/TrueWideAngleProjection.js";
