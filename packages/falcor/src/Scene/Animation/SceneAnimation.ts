@@ -1,10 +1,12 @@
 // Keyframe animation eval: samples per-node translation/rotation/scale channels
 // (lerp/slerp) over a retained scene graph and composes global matrices down the
 // hierarchy. Ports the core of Falcor's Animation::animate + AnimationController.
-import { float3, lerp3, add3, mul3, normalize3 } from "../../Utils/Math/Vector.js";
+import { float3, float4, lerp3, add3, mul3, normalize3 } from "../../Utils/Math/Vector.js";
 import { quatf, slerp, matrixFromQuat } from "../../Utils/Math/Quaternion.js";
-import { float4x4, mulMat, matrixFromTranslation, matrixFromScaling, transformPoint, transformVector } from "../../Utils/Math/Matrix.js";
+import { type float4x4, mulMat, matrixFromTranslation, matrixFromScaling, transformPoint, transformVector } from "../../Utils/Math/Matrix.js";
 import type { StaticVertex } from "../SceneData.js";
+import { perpStark } from "../TangentSpace.js";
+import type { KeyframeAnimation } from "./KeyframeAnimation.js";
 
 /** "transform": a scripted KeyframeAnimation driving the whole local TRS (native Animation). */
 export type AnimationPath = "translation" | "rotation" | "scale" | "transform";
@@ -31,7 +33,7 @@ export interface AnimationChannel {
     preInfinity?: AnimationBehavior;
     postInfinity?: AnimationBehavior;
     /** path "transform": the keyframes (times then only span [0, duration] for the loop length). */
-    keyframes?: import("./KeyframeAnimation.js").KeyframeAnimation;
+    keyframes?: KeyframeAnimation;
 }
 
 /** Retained scene-graph node with its bind-pose local TRS. Parents precede children. */
@@ -95,10 +97,12 @@ export interface SceneAnimations {
     weightTracks?: WeightTrack[];
 }
 
-/** Morph-target binding for one mesh: per-target position/normal deltas, blended
+/** Morph-target binding for one mesh: per-target position/normal/tangent deltas, blended
  *  by the node's weights (from a WeightTrack, or baseWeights when unanimated). */
 export interface MorphDesc {
-    targets: { position: Float32Array; normal?: Float32Array }[];
+    /** Per-target deltas, 3 floats per vertex each. `tangent` holds glTF TANGENT target deltas (xyz only; glTF
+     *  morph targets never change the handedness). GltfImporter does not read them yet (see docs/skinned-vertex-tangents.md). */
+    targets: { position: Float32Array; normal?: Float32Array; tangent?: Float32Array }[];
     nodeID: number;
     baseWeights: number[];
 }
@@ -117,19 +121,28 @@ export function sampleMorphWeights(morph: MorphDesc, tracks: WeightTrack[] | und
     return a.map((v, c) => v + (b[c]! - v) * f);
 }
 
-/** Applies morph deltas to bind-pose vertices: v' = v + Σ wᵢ·deltaᵢ (pos + normal). */
+/**
+ * Applies morph deltas to bind-pose vertices: v' = v + Σ wᵢ·deltaᵢ for position, normal and (when the
+ * targets carry them) tangent. The tangent of a vertex that has one is then re-orthonormalised against
+ * the morphed normal (deformTangent); vertices without a tangent keep theirs unchanged.
+ */
 export function applyMorph(bind: StaticVertex[], morph: MorphDesc, weights: number[]): StaticVertex[] {
     return bind.map((v, vi) => {
         let px = v.position.x, py = v.position.y, pz = v.position.z;
         let nx = v.normal.x, ny = v.normal.y, nz = v.normal.z;
+        const tangent = v.tangent;
+        const hasTangent = hasVertexTangent(tangent);
+        let tx = tangent.x, ty = tangent.y, tz = tangent.z;
         for (let ti = 0; ti < morph.targets.length; ti++) {
             const w = weights[ti] ?? 0;
             if (w === 0) continue;
             const t = morph.targets[ti]!;
             px += w * t.position[vi * 3]!; py += w * t.position[vi * 3 + 1]!; pz += w * t.position[vi * 3 + 2]!;
             if (t.normal) { nx += w * t.normal[vi * 3]!; ny += w * t.normal[vi * 3 + 1]!; nz += w * t.normal[vi * 3 + 2]!; }
+            if (t.tangent && hasTangent) { tx += w * t.tangent[vi * 3]!; ty += w * t.tangent[vi * 3 + 1]!; tz += w * t.tangent[vi * 3 + 2]!; }
         }
-        return { position: new float3(px, py, pz), normal: normalize3(new float3(nx, ny, nz)), tangent: v.tangent, texCrd: v.texCrd };
+        const normal = normalize3(new float3(nx, ny, nz));
+        return { position: new float3(px, py, pz), normal, tangent: hasTangent ? deformTangent(tx, ty, tz, tangent, normal) : tangent, texCrd: v.texCrd };
     });
 }
 
@@ -147,20 +160,76 @@ export function computeSkinMatrices(skin: SkinDesc, globals: float4x4[]): float4
     return skin.boneNodeIDs.map((nodeID, j) => mulMat(globals[nodeID]!, skin.inverseBind[j]!));
 }
 
-/** Linear-blend-skins bind-pose vertices to world space (position + normal). */
+/**
+ * Linear-blend-skins bind-pose vertices to world space: position and normal, and the tangent of every
+ * vertex that has one (hasVertexTangent). The tangent direction is blended with the upper 3x3 of the skin
+ * matrices like Falcor's Skinning.slang does (tangents are surface directions, so they transform with the
+ * matrix itself), then re-orthonormalised against the skinned normal (deformTangent). Normals use the same
+ * upper 3x3 (not its inverse transpose); this is exact for rotations and uniform scale, which is what
+ * skeletons carry.
+ */
 export function skinVertices(bind: StaticVertex[], skin: SkinDesc, skinMats: float4x4[]): StaticVertex[] {
     return bind.map((v, vi) => {
         let pos = new float3(0, 0, 0);
         let nrm = new float3(0, 0, 0);
+        const tangent = v.tangent;
+        const hasTangent = hasVertexTangent(tangent);
+        let tx = 0, ty = 0, tz = 0;
         for (let k = 0; k < 4; k++) {
             const w = skin.weights[vi * 4 + k]!;
             if (w === 0) continue;
             const M = skinMats[skin.boneIDs[vi * 4 + k]!]!;
             pos = add3(pos, mul3(transformPoint(M, v.position), w));
             nrm = add3(nrm, mul3(transformVector(M, v.normal), w));
+            if (hasTangent) {
+                // transformVector inlined (row-major float4x4 data, w = 0): no temporaries per joint.
+                const m = M.data;
+                tx += w * (m[0]! * tangent.x + m[1]! * tangent.y + m[2]! * tangent.z);
+                ty += w * (m[4]! * tangent.x + m[5]! * tangent.y + m[6]! * tangent.z);
+                tz += w * (m[8]! * tangent.x + m[9]! * tangent.y + m[10]! * tangent.z);
+            }
         }
-        return { position: pos, normal: normalize3(nrm), tangent: v.tangent, texCrd: v.texCrd };
+        const normal = normalize3(nrm);
+        return { position: pos, normal, tangent: hasTangent ? deformTangent(tx, ty, tz, tangent, normal) : tangent, texCrd: v.texCrd };
     });
+}
+
+/**
+ * Smallest sine of the angle between a deformed tangent and the deformed normal that still defines a
+ * tangent direction. Below it the Gram-Schmidt residual is mostly rounding (float32 vertex data carries
+ * ~1e-7 relative error), so deformTangent switches to the deterministic fallback. 1e-3 (~0.06 degrees) is far
+ * above that noise and far below any tangent a real deformation produces from an orthogonal bind frame.
+ */
+export const kMinTangentNormalSine = 1e-3;
+
+/**
+ * True when a vertex carries a tangent: StaticVertex stores w = 0 for "no tangent" (and meshes without
+ * texture coordinates keep all-zero tangents, TangentSpaceMode "noTexCrds"); such tangents are left as they are.
+ */
+export function hasVertexTangent(tangent: float4): boolean {
+    return tangent.w !== 0 && (tangent.x !== 0 || tangent.y !== 0 || tangent.z !== 0);
+}
+
+/**
+ * The tangent of a deformed vertex: the deformed direction (x, y, z) made orthogonal to the unit `normal`
+ * (Gram-Schmidt) and normalised, with the bind tangent's handedness `bind.w` kept. The sign is not flipped
+ * for mirroring deformations (negative determinant): the normal path does not handle mirroring either, and
+ * Falcor's Skinning.slang keeps w too. When the direction is (nearly) parallel to the normal or zero, the
+ * result is perp_stark(normal), the tangent SceneBuilder invents for degenerate MikkTSpace corners; with a
+ * zero normal the bind tangent is returned unchanged.
+ */
+export function deformTangent(x: number, y: number, z: number, bind: float4, normal: float3): float4 {
+    const along = x * normal.x + y * normal.y + z * normal.z;
+    const ox = x - along * normal.x, oy = y - along * normal.y, oz = z - along * normal.z;
+    const orthogonalSq = ox * ox + oy * oy + oz * oz;
+    const lengthSq = x * x + y * y + z * z;
+    if (orthogonalSq > kMinTangentNormalSine * kMinTangentNormalSine * lengthSq && orthogonalSq > 0) {
+        const inv = 1 / Math.sqrt(orthogonalSq);
+        return new float4(ox * inv, oy * inv, oz * inv, bind.w);
+    }
+    if (normal.x === 0 && normal.y === 0 && normal.z === 0) return bind;
+    const [fx, fy, fz] = perpStark(normal);
+    return new float4(fx, fy, fz, bind.w);
 }
 
 /** Bracketing keyframe indices + interpolation fraction for `t`. */

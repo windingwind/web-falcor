@@ -41,8 +41,8 @@ export async function loadMikkTSpace(): Promise<void> {
     mikk._initialize();
 }
 
-/** Mirrors math::perp_stark: a unit vector perpendicular to u. */
-function perpStark(u: float3): [number, number, number] {
+/** Mirrors math::perp_stark: a unit vector perpendicular to u (u non-zero). */
+export function perpStark(u: float3): [number, number, number] {
     const [ax, ay, az] = [Math.abs(u.x), Math.abs(u.y), Math.abs(u.z)];
     const uyx = ax - ay < 0 ? 1 : 0, uzx = ax - az < 0 ? 1 : 0, uzy = ay - az < 0 ? 1 : 0;
     const xm = uyx & uzx;
