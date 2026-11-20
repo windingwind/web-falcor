@@ -58,6 +58,8 @@ const kShakenFrames = [15, 16, 17, 18, 20, 22, 24, 25, 26, 28, 30];
 const kCentroidTolerancePixels = 1;
 // A predicted move of this many pixels must change the marker's raster coverage.
 const kVisibleMovePixels = 1.5;
+// The heavy hit's onset frame is predicted to move the marker by about 11 pixels; require a clearly visible peak.
+const kMinimumPeakDisplacementPixels = 4;
 
 /** Two vertical quads: the red marker (material 0) and the blue backdrop (material 1). */
 function makeShakeScene(device: Device): Scene {
@@ -213,7 +215,11 @@ gpuTest("CameraShake.markerDisplacementWithinMaximaBound", async ({ device }) =>
         expectEq(displacement <= bound + kCentroidTolerancePixels, true, `frame ${frameIndex} displacement stays within the maxima bound`);
         largestDisplacement = Math.max(largestDisplacement, displacement);
     }
-    expectEq(largestDisplacement > 4, true, `the shake displaces the marker by several pixels (largest ${largestDisplacement.toFixed(2)})`);
+    expectEq(
+        largestDisplacement > kMinimumPeakDisplacementPixels,
+        true,
+        `the shake displaces the marker by several pixels (largest ${largestDisplacement.toFixed(2)})`,
+    );
 });
 
 gpuTest("CameraShake.reorderedReplayIsBitwiseIdentical", async ({ device }) => {
