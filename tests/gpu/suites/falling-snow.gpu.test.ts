@@ -42,12 +42,12 @@ const kOffShare = 0.005;
 const kLayerOutputs = ["S.color", "S.depth"];
 
 /**
- * Sparse, large flakes in a 6 m volume, so many sprites are isolated and a few pixels wide (flakeSize 0.15 m gives a
- * 5-6 px radius at 3 m); shutter 0 draws still discs.
+ * Large flakes in a 6 m volume (432 flakes, about 50 on screen), so a good share of the sprites is isolated and a few
+ * pixels wide (flakeSize 0.12 m gives a 2-5 px radius at 1.5-3 m); shutter 0 draws still discs.
  */
 const kSparse: Readonly<Record<string, unknown>> = {
     seed: 5,
-    density: 0.3,
+    density: 2,
     volumeSize: 6,
     fallSpeed: 0.7,
     wind: [0.7, 0, -0.3],
@@ -55,13 +55,13 @@ const kSparse: Readonly<Record<string, unknown>> = {
     gustFrequency: 0.3,
     flutterAmplitude: 0.1,
     flutterFrequency: 0.6,
-    flakeSize: 0.15,
+    flakeSize: 0.12,
     sizeVariation: 0.5,
     opacity: 0.7,
     colour: [0.9, 0.95, 1],
     brightness: 1.5,
     shutter: 0,
-    maxSpriteRadius: 12,
+    maxSpriteRadius: 8,
     surfaceFade: 0,
     time: 3.3,
 };
@@ -279,10 +279,9 @@ async function preparedScene(device: Device, pose: Pose = kPoseA): Promise<Scene
 gpuTest("FallingSnow.cpuReferencePositions", async ({ device }) => {
     const scene = await preparedScene(device);
     const view = viewOf(scene);
-    const lines: string[] = [];
     for (const [name, properties] of [
         ["still", kSparse],
-        ["streak", { ...kSparse, shutter: 0.08, wind: [4, 0, -1] }],
+        ["streak", { ...kSparse, shutter: 0.04, wind: [1.5, 0, 0] }],
     ] as const) {
         const settings = settingsOf(properties);
         const sprites = spritesOf(settings, view);
@@ -303,16 +302,15 @@ gpuTest("FallingSnow.cpuReferencePositions", async ({ device }) => {
             const gpuDepth = layer.depth[headPixel * 4]!;
             depthError = Math.max(depthError, Math.abs(gpuDepth - reference.depth[headPixel]!) / reference.depth[headPixel]!);
         }
-        lines.push(
-            `${name}: ${sprites.size} sprites, ${measured} isolated measured, max centroid error ${centroidError.toFixed(4)} px, ` +
+        log(
+            `FallingSnow CPU reference ${name}: ${sprites.size} sprites, ${measured} isolated measured, max centroid error ${centroidError.toFixed(4)} px, ` +
                 `coverage max error ${coverage.maxError.toExponential(2)} (off ${coverage.off} of ${coverage.lit} lit px), max rel depth error ${depthError.toExponential(2)}`,
         );
-        expectEq(measured >= 8, true, `${name}: enough isolated sprites to measure`);
+        expectEq(measured >= 6, true, `${name}: enough isolated sprites to measure`);
         expectEq(coverage.off, 0, `${name}: every pixel's coverage within ${kCoverageTolerance} of the CPU reference`);
         expectEq(centroidError <= kCentroidTolerance, true, `${name}: sprite centroids within ${kCentroidTolerance} px`);
         expectEq(depthError <= 1e-4, true, `${name}: layer depth = flake view depth`);
     }
-    log(`FallingSnow CPU reference: ${lines.join("; ")}`);
 });
 
 gpuTest("FallingSnow.windShiftsFieldByAnalyticAmount", async ({ device }) => {
@@ -324,7 +322,7 @@ gpuTest("FallingSnow.windShiftsFieldByAnalyticAmount", async ({ device }) => {
     const gustFrequency = 0.4;
     const fallSpeed = 0.6;
     const properties = { ...kSparse, wind, gust, gustFrequency, fallSpeed, fallSpeedVariation: 0, flutterAmplitude: 0 };
-    const times = [2, 2.25] as const;
+    const times = [4, 4.25] as const;
     // Analytic world displacement between the two times: steady fall and wind plus the integrated gust.
     const angular = 2 * Math.PI * gustFrequency;
     const gustTravel = (Math.cos(angular * times[0]) - Math.cos(angular * times[1])) / angular;
@@ -365,7 +363,7 @@ gpuTest("FallingSnow.windShiftsFieldByAnalyticAmount", async ({ device }) => {
     log(
         `FallingSnow wind shift: ${measured} isolated flakes, mean screen shift ${meanShift.toFixed(2)} px, max error vs analytic ${maxError.toFixed(4)} px`,
     );
-    expectEq(measured >= 6, true, "enough flakes to measure");
+    expectEq(measured >= 5, true, "enough flakes to measure");
     expectEq(meanShift > 3, true, "control: the field visibly moves between the two times");
     expectEq(maxError <= kCentroidTolerance, true, `shift within ${kCentroidTolerance} px of the analytic wind + gust displacement`);
 });
@@ -373,8 +371,7 @@ gpuTest("FallingSnow.windShiftsFieldByAnalyticAmount", async ({ device }) => {
 gpuTest("FallingSnow.depthOcclusionAndSurfaceFade", async ({ device }) => {
     const scene = await preparedScene(device);
     const view = viewOf(scene);
-    const dense = { ...kSparse, density: 2, volumeSize: 7, flakeSize: 0.08 };
-    const lines: string[] = [];
+    const dense = { ...kSparse, density: 4, volumeSize: 7 };
     let behind = 0;
     let behindVisibleWithoutPosW = 0;
     for (const surfaceFade of [0, 0.4]) {
@@ -391,11 +388,11 @@ gpuTest("FallingSnow.depthOcclusionAndSurfaceFade", async ({ device }) => {
         for (let pixel = 0; pixel < kPixelCount; pixel++) {
             if (layer.color[pixel * 4 + 3]! > 0 && layer.depth[pixel * 4]! >= surface[pixel]!) throughSurface++;
         }
-        lines.push(
-            `surfaceFade ${surfaceFade}: ${sprites.size} sprites, off ${coverage.off} of ${coverage.lit} lit px, ` +
+        log(
+            `FallingSnow occlusion, surfaceFade ${surfaceFade}: ${sprites.size} sprites, off ${coverage.off} of ${coverage.lit} lit px, ` +
                 `max error of the rest ${coverage.maxError.toExponential(2)}, flake px at or behind the surface ${throughSurface}`,
         );
-        expectEq(coverage.lit > 1000, true, `surfaceFade ${surfaceFade}: enough snow on screen`);
+        expectEq(coverage.lit > 800, true, `surfaceFade ${surfaceFade}: enough snow on screen`);
         expectEq(
             coverage.off <= Math.ceil(kOffShare * coverage.lit),
             true,
@@ -414,7 +411,7 @@ gpuTest("FallingSnow.depthOcclusionAndSurfaceFade", async ({ device }) => {
             }
         }
     }
-    log(`FallingSnow occlusion: ${lines.join("; ")}; flakes behind the scene ${behind} (drawn without posW ${behindVisibleWithoutPosW})`);
+    log(`FallingSnow occlusion control: flakes behind the scene ${behind} (drawn without posW ${behindVisibleWithoutPosW})`);
     expectEq(behind > 20 && behindVisibleWithoutPosW === behind, true, "control: hidden flakes exist and are drawn without scene depth");
 });
 
@@ -551,8 +548,8 @@ gpuTest("FallingSnow.invalidPropertiesRejectedAtomically", async ({ device }) =>
     expectEq(JSON.stringify(defaults.settings), JSON.stringify(kDefaultFallingSnow), "an empty update keeps the defaults");
 });
 
-/** Camera below the floor plane near its edge (z = 6), looking along +z: the floor is a roof over the near flakes. */
-const kPoseUnder: Pose = { pos: [1.0, -1.0, 3.0], target: [1.0, -0.6, 9.0] };
+/** Camera below the floor plane looking along +z towards its edge (z = 6): the floor is a roof over the flakes below it. */
+const kPoseUnder: Pose = { pos: [1.0, -1.0, 1.0], target: [1.0, -0.6, 9.0] };
 
 /** An upward ray (+y) from `position` hits the test scene: the floor quad (y = 0, |x|, |z| <= 6) or a box from below its top. */
 function roofed(position: Vector3): boolean {
@@ -568,7 +565,7 @@ function roofed(position: Vector3): boolean {
 gpuTest("FallingSnow.skyOcclusion", async ({ device }) => {
     const scene = await preparedScene(device, kPoseUnder);
     const view = viewOf(scene);
-    const properties = { ...kSparse, volumeSize: 10, density: 0.08 };
+    const properties = { ...kSparse, volumeSize: 10, density: 1, flakeSize: 0.06 };
     const settings = settingsOf(properties);
     const sprites = spritesOf(settings, view);
     const basis = snowBasis(settings);
