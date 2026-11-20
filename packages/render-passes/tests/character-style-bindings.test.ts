@@ -41,6 +41,7 @@ describe("CharacterStyleBindings", () => {
         expect(resolved.styles[2]).toMatchObject({ part: CharacterPart.Face, outlineWidth: 0.5, head: 0 });
         expect(resolved.styles[3]).toMatchObject({ part: CharacterPart.Hair, hairStrandAxis: HairStrandAxis.Bitangent, hairShift: -0.2 });
         expect(resolved.styles[4]).toMatchObject({ part: CharacterPart.Eye, outlineWidth: 0 });
+        expect(resolved.bound).toEqual([false, true, true, true, true]);
     });
 
     it("packs the records in the CharacterStyle.slang layout", () => {
