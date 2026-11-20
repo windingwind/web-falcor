@@ -114,10 +114,13 @@ bool loadGlassSurface(const HitInfo hit, inout GlassSurface glass)
 #endif
 }
 
-/** Refraction at the interface (GlassOptics.refractDirection); eta exactly 1 passes the ray through unchanged. */
-bool refractDirection(const float3 incident, const float3 normal, const float eta, out float3 transmitted, out float cosTransmitted)
+/**
+ * Refraction at the interface (GlassOptics.refractDirection); false under total internal reflection. eta exactly 1
+ * passes the ray through with cosTransmitted = cosIncident, the very same value, so the slab shift is exactly zero.
+ */
+bool refractDirection(const float3 incident, const float3 normal, const float cosIncident, const float eta, out float3 transmitted,
+                      out float cosTransmitted)
 {
-    const float cosIncident = -dot(incident, normal);
     transmitted = incident;
     cosTransmitted = cosIncident;
     if (eta == 1.f) return true;
@@ -257,7 +260,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
     const float cosIncident = max(dot(glass.normal, glass.viewDir), kMinCosine);
     float3 transmitted;
     float cosTransmitted;
-    const bool refracts = refractDirection(incident, glass.normal, glass.eta, transmitted, cosTransmitted);
+    const bool refracts = refractDirection(incident, glass.normal, cosIncident, glass.eta, transmitted, cosTransmitted);
 
     float3 transmission = float3(0.f);
     float2 samplePosition = float2(pixel) + 0.5f;
