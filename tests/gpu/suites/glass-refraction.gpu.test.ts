@@ -428,7 +428,14 @@ gpuTest("GlassRefraction.unitIorPassesBackgroundThrough", async ({ device }) => 
     const color = uniformImage(kOpaqueColor);
     const frame = await fixture.render({ color, background: layout.background, backgroundPosW: layout.backgroundPosW });
     let different = 0;
-    for (const index of layout.glassPixels) if (!pixelBitwiseEqual(frame.dst, layout.background, index)) different++;
+    for (const index of layout.glassPixels) {
+        if (pixelBitwiseEqual(frame.dst, layout.background, index)) continue;
+        different++;
+        // TODO(diagnostic): remove once the identity holds.
+        if (different <= 6) {
+            log(`diag px ${index % kSize},${Math.floor(index / kSize)} sample ${frame.refractedPixel[index * 2]},${frame.refractedPixel[index * 2 + 1]} dst ${rgbAt(frame.dst, index).join(",")} bg ${rgbAt(layout.background, index).join(",")} w ${frame.transmission[index]}`);
+        }
+    }
     log(`GlassRefraction IoR 1: ${different} of ${layout.glassPixels.length} glass px differ from the background`);
     expectEq(layout.glassPixels.length >= kMinimumGlassPixels, true, "glass covers enough pixels");
     expectEq(different, 0, "glass pixels = background bit for bit");
