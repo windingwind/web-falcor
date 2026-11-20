@@ -57,6 +57,8 @@ export * from "./MotionStats/MotionStats.js";
 export * from "./Stylize/StyleAovs.js";
 export * from "./Stylize/CharacterStyleBindings.js";
 export * from "./Stylize/CharacterStyleMask.js";
+export * from "./Stylize/FaceShadowMap.js";
+export * from "./Stylize/FaceSdfShadow.js";
 export * from "./Dissolve/Dissolve.js";
 export * from "./Stylize/RimLight.js";
 export * from "./Stylize/RampShade.js";
