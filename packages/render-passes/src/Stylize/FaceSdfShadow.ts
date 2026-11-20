@@ -75,6 +75,7 @@ const kMaximumSoftness = 0.25;
 // Face sizes are node-local; 1e-3 to 100 covers rigs in metres, centimetres and scaled-down exports.
 const kMinimumFaceSize = 1e-3;
 const kMaximumFaceSize = 100;
+// Elevation is measured from the head's horizontal plane, so 90 deg (a vertical light) is the largest fade start.
 const kMaximumElevationDegrees = 90;
 
 /** How a face pixel finds its point on the threshold map. Values mirror kMapping* in FaceSdfShadow.cs.slang. */
@@ -115,6 +116,7 @@ export const kDefaultFaceSdfShadowSettings: FaceSdfShadowSettings = {
     faceSize: 0.25,
     light: FaceShadowLight.SceneKeyLight,
     lightDirection: [0, 0, 1],
+    // Up to 60 deg the azimuth is well defined and a high key light still paints the side shadow.
     elevationFadeStart: 60,
 };
 
