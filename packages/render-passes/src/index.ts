@@ -60,6 +60,8 @@ export * from "./Stylize/CharacterStyleMask.js";
 export * from "./Stylize/SkinnedInvertedHull.js";
 export * from "./Stylize/HairHighlightSettings.js";
 export * from "./Stylize/HairHighlights.js";
+export * from "./Stylize/FaceShadowMap.js";
+export * from "./Stylize/FaceSdfShadow.js";
 export * from "./Dissolve/Dissolve.js";
 export * from "./Stylize/RimLight.js";
 export * from "./Stylize/RampShade.js";

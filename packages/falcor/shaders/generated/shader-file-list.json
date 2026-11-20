@@ -795,6 +795,10 @@
       "url": "/packages/render-passes/src/Stylize/DitherV2.cs.slang"
     },
     {
+      "path": "RenderPasses/Stylize/FaceSdfShadow.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/FaceSdfShadow.cs.slang"
+    },
+    {
       "path": "RenderPasses/Stylize/GradientFog.cs.slang",
       "url": "/packages/render-passes/src/Stylize/GradientFog.cs.slang"
     },
