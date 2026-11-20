@@ -98,3 +98,4 @@ export * from "./SensorNoise/SensorNoise.js";
 export * from "./Lighting/SceneLighting.js";
 
 export * from "./Film/FilmHalation.js";
+export * from "./Film/FilmLightLeak.js";
