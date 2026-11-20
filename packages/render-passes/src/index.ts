@@ -95,3 +95,6 @@ export * from "./Stylize/HoldFrames.js";
 export * from "./EdgeAwareFilter/EdgeAwareFilter.js";
 export * from "./Glass/GlassOptics.js";
 export * from "./Glass/GlassRefraction.js";
+export * from "./Caustics/CausticsSettings.js";
+export * from "./Caustics/CausticsOptics.js";
+export * from "./Caustics/Caustics.js";

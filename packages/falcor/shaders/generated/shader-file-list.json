@@ -587,6 +587,18 @@
       "upstream": "https://raw.githubusercontent.com/NVIDIAGameWorks/RTXDI/v1.3.0/rtxdi-sdk/include/rtxdi/RtxdiTypes.h"
     },
     {
+      "path": "RenderPasses/Caustics/CausticComposite.cs.slang",
+      "url": "/packages/render-passes/src/Caustics/CausticComposite.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Caustics/CausticPhotons.cs.slang",
+      "url": "/packages/render-passes/src/Caustics/CausticPhotons.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Caustics/CausticsOptics.slang",
+      "url": "/packages/render-passes/src/Caustics/CausticsOptics.slang"
+    },
+    {
       "path": "RenderPasses/DepthOfField/DepthOfField.cs.slang",
       "url": "/packages/render-passes/src/DepthOfField/DepthOfField.cs.slang"
     },
