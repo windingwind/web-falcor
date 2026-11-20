@@ -18,9 +18,9 @@ import { buildGraph, coldVsConsecutive } from "./fx-helpers.js";
 const kAnalyticTolerance = 2e-5;
 // The rasteriser snaps vertex positions to a sub-pixel grid (8 bits in D3D / Vulkan, 1/256 px), which moves a tilted
 // surface's depth at a pixel centre by a fraction of its per-pixel depth change (4.9e-5 relative on the grazing floor of
-// the stylize scene without this term). A quarter of the per-pixel change is many snapping steps of headroom and still
-// far below the step itself, so an off-by-one pixel or a wrong ray factor would fail.
-const kSubpixelSnapShare = 0.25;
+// the stylize scene, where the 2e-5 term alone fails). 1/32 of the per-pixel change is 8 snapping steps of headroom and
+// still far below the step itself, so an off-by-one pixel or a wrong ray factor fails.
+const kSubpixelSnapShare = 1 / 32;
 // The visualisation is 8-bit: rounding gives half a step, the GPU's float32 log / division a little more.
 const kVisualizationStepTolerance = 1;
 // Walls of the known-distance scene (view depths along -z from a camera at the origin).
