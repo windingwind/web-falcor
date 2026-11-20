@@ -5,11 +5,11 @@ import {
     CanvasBoundary,
     PaintCanvasReference,
     injectPaint,
-    injectionShare,
+    paintInjectionShare,
     kDefaultPaintCanvasAdvection,
     paintCanvasAdvectionProperties,
     readPaintCanvasAdvectionSettings,
-    strokeFactor,
+    paintStrokeFactor,
     type PaintCanvasAdvectionSettings,
     type PaintFrame,
     type PaintInputs,
@@ -95,28 +95,28 @@ describe("PaintCanvasAdvection terms", () => {
     it("the bristle factor stays within 1 +- strokeJitter, is constant along the motion and repeats per seed", () => {
         const settings = { ...kDefaultPaintCanvasAdvection, strokeJitter: 0.4, strokeWidth: 2, seed: 11 };
         const factors: number[] = [];
-        for (let y = 0; y < 64; y++) factors.push(strokeFactor(5, y, 3, 0, settings));
+        for (let y = 0; y < 64; y++) factors.push(paintStrokeFactor(5, y, 3, 0, settings));
         expect(Math.min(...factors)).toBeGreaterThanOrEqual(0.6);
         expect(Math.max(...factors)).toBeLessThanOrEqual(1.4);
         expect(Math.max(...factors) - Math.min(...factors)).toBeGreaterThan(0.3);
         // Horizontal motion: moving along x stays on the same stroke.
-        for (let x = 0; x < 16; x++) expect(strokeFactor(x, 7, 3, 0, settings)).toBe(strokeFactor(0, 7, 3, 0, settings));
-        expect(strokeFactor(5, 9, 3, 0, settings)).toBe(strokeFactor(5, 9, 3, 0, { ...settings }));
-        const otherSeed = factors.filter((factor, y) => factor !== strokeFactor(5, y, 3, 0, { ...settings, seed: 12 }));
+        for (let x = 0; x < 16; x++) expect(paintStrokeFactor(x, 7, 3, 0, settings)).toBe(paintStrokeFactor(0, 7, 3, 0, settings));
+        expect(paintStrokeFactor(5, 9, 3, 0, settings)).toBe(paintStrokeFactor(5, 9, 3, 0, { ...settings }));
+        const otherSeed = factors.filter((factor, y) => factor !== paintStrokeFactor(5, y, 3, 0, { ...settings, seed: 12 }));
         expect(otherSeed.length).toBeGreaterThan(32);
     });
 
     it("the bristle factor is 1 without jitter or without motion", () => {
-        expect(strokeFactor(3, 4, 2, 1, { ...kDefaultPaintCanvasAdvection, strokeJitter: 0 })).toBe(1);
-        expect(strokeFactor(3, 4, 0, 0, kDefaultPaintCanvasAdvection)).toBe(1);
+        expect(paintStrokeFactor(3, 4, 2, 1, { ...kDefaultPaintCanvasAdvection, strokeJitter: 0 })).toBe(1);
+        expect(paintStrokeFactor(3, 4, 0, 0, kDefaultPaintCanvasAdvection)).toBe(1);
     });
 
     it("injection grows with distance and speed mismatch, saturates at 1 and is exact at both ends", () => {
         const settings = { ...kDefaultPaintCanvasAdvection, injectionRate: 0.1, motionInjection: 0.02, disocclusionInjection: 0.5 };
-        expect(injectionShare(0, 0, settings)).toBeCloseTo(0.1, 12);
-        expect(injectionShare(10, 0, settings)).toBeCloseTo(0.3, 12);
-        expect(injectionShare(0, 1, settings)).toBeCloseTo(0.6, 12);
-        expect(injectionShare(10, 4, settings)).toBe(1);
+        expect(paintInjectionShare(0, 0, settings)).toBeCloseTo(0.1, 12);
+        expect(paintInjectionShare(10, 0, settings)).toBeCloseTo(0.3, 12);
+        expect(paintInjectionShare(0, 1, settings)).toBeCloseTo(0.6, 12);
+        expect(paintInjectionShare(10, 4, settings)).toBe(1);
         expect(injectPaint(0.3, 0.7, 0)).toBe(0.3);
         expect(injectPaint(0.3, 0.7, 1)).toBe(0.7);
         expect(injectPaint(0.3, 0.7, 0.25)).toBeCloseTo(0.4, 12);

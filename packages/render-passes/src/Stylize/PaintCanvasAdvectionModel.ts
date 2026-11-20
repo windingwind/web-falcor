@@ -141,7 +141,13 @@ export function paintCanvasAdvectionProperties(settings: PaintCanvasAdvectionSet
  * Bristle factor 1 + strokeJitter * (2 n - 1) at pixel (x, y) for forward velocity (velocityX, velocityY): n is H09 seeded
  * value noise across the motion direction, so the factor is constant along a stroke and varies between strokes.
  */
-export function strokeFactor(x: number, y: number, velocityX: number, velocityY: number, settings: PaintCanvasAdvectionSettings): number {
+export function paintStrokeFactor(
+    x: number,
+    y: number,
+    velocityX: number,
+    velocityY: number,
+    settings: PaintCanvasAdvectionSettings,
+): number {
     const speed = Math.hypot(velocityX, velocityY);
     if (settings.strokeJitter === 0 || speed === 0) return 1;
     // Unit vector across the motion (the motion direction turned by 90 degrees).
@@ -153,7 +159,7 @@ export function strokeFactor(x: number, y: number, velocityX: number, velocityY:
 }
 
 /** Re-injection share r in [0, 1] before the reset and boundary overrides; see the file comment (step 4). */
-export function injectionShare(displacement: number, speedMismatch: number, settings: PaintCanvasAdvectionSettings): number {
+export function paintInjectionShare(displacement: number, speedMismatch: number, settings: PaintCanvasAdvectionSettings): number {
     const rate = settings.injectionRate + settings.motionInjection * displacement + settings.disocclusionInjection * speedMismatch;
     return Math.min(Math.max(rate, 0), 1);
 }
@@ -219,14 +225,14 @@ export class PaintCanvasReference {
                 const offset = (y * this.width + x) * 4;
                 const [velocityX, velocityY] = this.velocity(inputs, x, y);
                 const speed = Math.hypot(velocityX, velocityY);
-                const bristle = strokeFactor(x, y, velocityX, velocityY, settings);
+                const bristle = paintStrokeFactor(x, y, velocityX, velocityY, settings);
                 const displacementX = settings.stepScale * bristle * velocityX;
                 const displacementY = settings.stepScale * bristle * velocityY;
                 const sourceX = x + 0.5 - displacementX;
                 const sourceY = y + 0.5 - displacementY;
                 const offCanvas = sourceX < 0 || sourceY < 0 || sourceX > this.width || sourceY > this.height;
                 const arriving = this.sampleBilinear(sourceX - 0.5, sourceY - 0.5);
-                let share = injectionShare(Math.hypot(displacementX, displacementY), Math.abs(speed - arriving[3]), settings);
+                let share = paintInjectionShare(Math.hypot(displacementX, displacementY), Math.abs(speed - arriving[3]), settings);
                 if (!this.mHistoryValid || (offCanvas && settings.boundary === CanvasBoundary.Reinject)) share = 1;
                 for (let channel = 0; channel < 3; channel++) {
                     const live = source.data[offset + channel]!;
