@@ -8,7 +8,7 @@ import {
     evaluateAnimeSky,
     isAnimeSkyIdentity,
     kDefaultAnimeSky,
-    pixelDirection,
+    skyPixelDirection,
     readAnimeSkySettings,
     skyCamera,
     skyPlanePoint,
@@ -50,7 +50,7 @@ function edgeFacing(settings: AnimeSkySettings, sun: Vector3, reference: Vector3
     const shadowEdge: number[] = [];
     for (let y = 0; y < size; y++) {
         for (let x = 0; x < size; x++) {
-            const at = (dx: number, dy: number): Vector3 => pixelDirection(kUpCamera, x + dx, y + dy, size, size);
+            const at = (dx: number, dy: number): Vector3 => skyPixelDirection(kUpCamera, x + dx, y + dy, size, size);
             const sample = evaluateAnimeSky(frame, at(0, 0), at(1, 0), at(0, 1), kSource);
             if (sample.cloudAlpha <= 0) continue;
             // The time is 0, so the uv of the pixel is its sky-plane point.
@@ -146,7 +146,7 @@ describe("AnimeSky CPU reference", () => {
 
     it("looks along the scene camera's axis through the frame centre", () => {
         const camera = skyCamera(null, 64, 32);
-        const centre = pixelDirection(camera, 31.5, 15.5, 64, 32);
+        const centre = skyPixelDirection(camera, 31.5, 15.5, 64, 32);
         centre.forEach((component, index) => expect(component).toBeCloseTo([0, 0, -1][index]!, 12));
     });
 });

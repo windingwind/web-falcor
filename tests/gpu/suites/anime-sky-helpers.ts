@@ -6,7 +6,7 @@
  * cloud opacity is r + g + b and its tone is the share of each channel.
  */
 
-import { pixelDirection, skyPlanePoint, type AnimeSkySettings, type SkyCamera, type Vector2 } from "@web-falcor/render-passes";
+import { skyPixelDirection, skyPlanePoint, type AnimeSkySettings, type SkyCamera, type Vector2 } from "@web-falcor/render-passes";
 
 /** Linear RGB triple. */
 export type Rgb = [number, number, number];
@@ -38,9 +38,9 @@ export function diagnosticAlpha(frame: Float32Array, width: number, x: number, y
  * down, i.e. the Jacobian of uv with respect to pixel coordinates.
  */
 export function pixelFootprint(settings: AnimeSkySettings, camera: SkyCamera, x: number, y: number, size: number): [Vector2, Vector2] {
-    const centre = skyPlanePoint(settings, pixelDirection(camera, x, y, size, size));
-    const right = skyPlanePoint(settings, pixelDirection(camera, x + 1, y, size, size));
-    const down = skyPlanePoint(settings, pixelDirection(camera, x, y + 1, size, size));
+    const centre = skyPlanePoint(settings, skyPixelDirection(camera, x, y, size, size));
+    const right = skyPlanePoint(settings, skyPixelDirection(camera, x + 1, y, size, size));
+    const down = skyPlanePoint(settings, skyPixelDirection(camera, x, y + 1, size, size));
     return [
         [right[0] - centre[0], right[1] - centre[1]],
         [down[0] - centre[0], down[1] - centre[1]],

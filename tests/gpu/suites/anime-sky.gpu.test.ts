@@ -12,7 +12,7 @@ import {
     PropertyReader,
     evaluateAnimeSky,
     kDefaultAnimeSky,
-    pixelDirection,
+    skyPixelDirection,
     readAnimeSkySettings,
     skyCamera,
     skyPlaneSunDirection,
@@ -105,7 +105,7 @@ function referenceFrame(settings: AnimeSkySettings, camera: SkyCamera, sun: Vect
     const frame: Vector3[] = [];
     for (let y = 0; y < kSize; y++) {
         for (let x = 0; x < kSize; x++) {
-            const at = (dx: number, dy: number): Vector3 => pixelDirection(camera, x + dx, y + dy, kSize, kSize);
+            const at = (dx: number, dy: number): Vector3 => skyPixelDirection(camera, x + dx, y + dy, kSize, kSize);
             frame.push(evaluateAnimeSky({ settings, sun }, at(0, 0), at(1, 0), at(0, 1), source(x, y)).color);
         }
     }
@@ -398,7 +398,7 @@ gpuTest("AnimeSky.gradientEndpointsMatchParameters", async ({ device }) => {
     let blendError = 0;
     for (let y = 0; y < kSize; y++) {
         for (let x = 0; x < kSize; x++) {
-            const t = Math.sqrt(Math.max(pixelDirection(camera, x, y, kSize, kSize)[1], 0));
+            const t = Math.sqrt(Math.max(skyPixelDirection(camera, x, y, kSize, kSize)[1], 0));
             const expected = [0, 1, 2].map((c) => {
                 const gradient = horizonColour[c]! + (zenithColour[c]! - horizonColour[c]!) * t;
                 return 0.5 * sky.data[(y * kSize + x) * 4 + c]! + 0.5 * gradient;

@@ -167,7 +167,7 @@ float density(float2 uv)
 }
 
 /** Unit view direction through the point (x, y) of the frame; pixel (i, j) has its centre at (i, j). */
-float3 pixelDirection(float2 position)
+float3 skyPixelDirection(float2 position)
 {
     const float2 ndc = (position + 0.5f) / float2(gFrameDim) * 2.f - 1.f;
     return normalize(gCameraForward + ndc.x * gCameraRight - ndc.y * gCameraUp);
@@ -198,8 +198,8 @@ float4 shadeCloud(float2 pixel, float3 direction, float sunCosine)
 {
     // The pixel footprint on the sky plane: how far uv moves to the next pixel right and down.
     const float2 plane = skyPlanePoint(direction);
-    const float2 footprintX = skyPlanePoint(pixelDirection(pixel + float2(1.f, 0.f))) - plane;
-    const float2 footprintY = skyPlanePoint(pixelDirection(pixel + float2(0.f, 1.f))) - plane;
+    const float2 footprintX = skyPlanePoint(skyPixelDirection(pixel + float2(1.f, 0.f))) - plane;
+    const float2 footprintY = skyPlanePoint(skyPixelDirection(pixel + float2(0.f, 1.f))) - plane;
     const float2 uv = plane - gWindOffset;
 
     const float field = density(uv);
@@ -248,7 +248,7 @@ void main(uint3 threadId: SV_DispatchThreadID)
         gDst[pixel] = source;
         return;
     }
-    const float3 direction = pixelDirection(float2(pixel));
+    const float3 direction = skyPixelDirection(float2(pixel));
     const float sunCosine = max(dot(direction, gSun), 0.f);
     float3 result = shadeBackground(source.rgb, direction, sunCosine);
     if (gCoverage > 0.f && direction.y > 0.f)

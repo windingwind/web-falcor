@@ -248,7 +248,7 @@ export function resolveSunDirection(settings: AnimeSkySettings, scene: Scene | n
     return normalize3(settings.sunDirection);
 }
 
-// ---- camera rays (mirror pixelDirection in AnimeSky.cs.slang) ----
+// ---- camera rays (mirror skyPixelDirection in AnimeSky.cs.slang) ----
 
 // Without a scene the pass looks down -z with Falcor's default 45-degree vertical field of view.
 const kDefaultFovY = Math.PI / 4;
@@ -289,7 +289,7 @@ export function skyCamera(scene: Scene | null, width: number, height: number): S
 }
 
 /** Unit view direction through the point (x, y) of a width x height frame; pixel (i, j) has its centre at (i, j). */
-export function pixelDirection(camera: SkyCamera, x: number, y: number, width: number, height: number): Vector3 {
+export function skyPixelDirection(camera: SkyCamera, x: number, y: number, width: number, height: number): Vector3 {
     const ndcX = ((x + 0.5) / width) * 2 - 1;
     const ndcY = ((y + 0.5) / height) * 2 - 1;
     return normalize3([0, 1, 2].map((axis) => camera.forward[axis]! + ndcX * camera.right[axis]! - ndcY * camera.up[axis]!) as Vector3);
