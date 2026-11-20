@@ -7,6 +7,10 @@
  * Limits (documented in docs parity matrix): fixed spp == 1 only (no
  * adaptive sampleCount input), guide outputs supported via ResolvePass, no
  * NRD outputs, no RTXDI/SER; rayCount/pathLength await the PixelStats port.
+ *
+ * Web addition: the scene's first GridVolume is path traced (property
+ * `useGridVolumes`, on by default; see PathTracedGridVolume.ts). Scenes without
+ * grid volumes compile the same kernels as before.
  */
 
 import {
@@ -49,6 +53,17 @@ import {
     calculateIOSize,
     parseIOSize, kRenderPassGBufferAdjustShadingNormals
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
+import {
+    GridVolumeTracing,
+    gridVolumeDefines,
+    gridVolumeTracing,
+    kDefaultUseGridVolumes,
+    kUseGridVolumesProperty,
+    readUseGridVolumes,
+    reportGridVolumeLimits,
+    useGridVolumesProperties,
+} from "./PathTracedGridVolume.js";
 
 const kGeneratePathsFile = "RenderPasses/PathTracer/GeneratePaths.cs.slang";
 const kTracePassFile = "RenderPasses/PathTracer/TracePass.rt.slang";
@@ -102,7 +117,7 @@ function serializeLightBVHOptions(o: typeof kDefaultLightBVHSamplerOptions): Rec
 const kColorFormats = ["RGBA32F", "LogLuvHDR"] as const;
 const kTexLODModes = ["Mip0", "RayCones", "RayDiffs"] as const;
 /** parseProperties' keys (anything else warns, as natively). */
-const kPropertyKeys = ["samplesPerPixel", "maxSurfaceBounces", "maxDiffuseBounces", "maxSpecularBounces", "maxTransmissionBounces", "sampleGenerator", "fixedSeed", "useBSDFSampling", "useRussianRoulette", "useNEE", "useMIS", "misHeuristic", "misPowerExponent", "emissiveSampler", "lightBVHOptions", "useRTXDI", "RTXDIOptions", "useAlphaTest", "adjustShadingNormals", "maxNestedMaterials", "useLightsInDielectricVolumes", "disableCaustics", "specularRoughnessThreshold", "primaryLodMode", "lodBias", "useNRDDemodulation", "useSER", "outputSize", "fixedOutputSize", "colorFormat"];
+const kPropertyKeys = ["samplesPerPixel", "maxSurfaceBounces", "maxDiffuseBounces", "maxSpecularBounces", "maxTransmissionBounces", "sampleGenerator", "fixedSeed", "useBSDFSampling", "useRussianRoulette", "useNEE", "useMIS", "misHeuristic", "misPowerExponent", "emissiveSampler", "lightBVHOptions", "useRTXDI", "RTXDIOptions", "useAlphaTest", "adjustShadingNormals", "maxNestedMaterials", "useLightsInDielectricVolumes", "disableCaustics", "specularRoughnessThreshold", "primaryLodMode", "lodBias", "useNRDDemodulation", "useSER", "outputSize", "fixedOutputSize", "colorFormat", kUseGridVolumesProperty];
 
 export class PathTracer extends RenderPass {
     private generatePass: ComputePass | null = null;
@@ -182,6 +197,8 @@ export class PathTracer extends RenderPass {
     private rtxdiOptions: Record<string, unknown> = {};
     private rtxdi: RTXDI | null = null;
     private dummyMvec: import("@web-falcor/falcor").Texture | null = null;
+    /** Trace the scene's first grid volume (web addition, PathTracedGridVolume.ts). */
+    private mUseGridVolumes: boolean = kDefaultUseGridVolumes;
 
     constructor(device: Device, props: Properties) {
         super(device);
@@ -232,6 +249,7 @@ export class PathTracer extends RenderPass {
         this.params.specularRoughnessThreshold = props.get("specularRoughnessThreshold", this.params.specularRoughnessThreshold);
         this.params.lodBias = props.get("lodBias", this.params.lodBias);
         this.useSER = props.get("useSER", this.useSER);
+        this.mUseGridVolumes = readUseGridVolumes(new PropertyReader("PathTracer", props), this.mUseGridVolumes);
         this.colorFormat = enumValue("colorFormat", kColorFormats, this.colorFormat);
         this.outputSize = parseIOSize(props.getOpt("outputSize"), this.outputSize);
         const fixed = props.getOpt<number[] | { x: number; y: number }>("fixedOutputSize");
@@ -369,7 +387,24 @@ export class PathTracer extends RenderPass {
             outputSize: IOSize[this.outputSize]!,
             ...(this.outputSize === IOSize.Fixed ? { fixedOutputSize: this.fixedOutputSize } : {}),
             colorFormat: kColorFormats[this.colorFormat]!,
+            ...useGridVolumesProperties(this.mUseGridVolumes),
         });
+    }
+
+    /** Python/JS `useGridVolumes`: trace the scene's first grid volume (a static param: the kernels rebuild). */
+    get useGridVolumes(): boolean {
+        return this.mUseGridVolumes;
+    }
+    set useGridVolumes(value: boolean) {
+        if (typeof value !== "boolean") throw new Error(`PathTracer: useGridVolumes must be true or false, got ${JSON.stringify(value)}`);
+        if (value === this.mUseGridVolumes) return;
+        this.mUseGridVolumes = value;
+        this.recreatePrograms();
+    }
+
+    /** Whether the kernels trace the scene's grid volume (see GridVolumeTracing). */
+    private get gridVolumeTracing(): GridVolumeTracing {
+        return this.scene ? gridVolumeTracing(this.scene, this.mUseGridVolumes, this.useRTXDI) : GridVolumeTracing.NoVolume;
     }
 
     /** Python `useFixedSeed` / `fixedSeed` (PathTracer's pybind11 properties on mParams). */
@@ -516,6 +551,7 @@ export class PathTracer extends RenderPass {
             OUTPUT_NRD_ADDITIONAL_DATA: this.outputNRDAdditionalData ? 1 : 0,
             ...(this.statsEnabled ? { _PIXEL_STATS_ENABLED: 1 } : {}),
             ...(this.pixelDebug.enabled ? PixelDebug.getDefines() : {}),
+            ...gridVolumeDefines(this.gridVolumeTracing),
         })
             .addAll(this.sampleGenerator.getDefines())
             .addAll(this.rtxdi ? this.rtxdi.getDefines() : {});
@@ -718,6 +754,7 @@ export class PathTracer extends RenderPass {
                 this.lightBVHSampler = new LightBVHSampler(this.device, this.scene.getEmissiveTriangles(), this.lightBVHOptions);
                 this.lightBVHVersion = this.scene.emissiveVersion;
             }
+            reportGridVolumeLimits(this.scene, this.gridVolumeTracing);
             const defines = this.getStaticDefines();
             this.generatePass = ComputePass.create(this.device, { path: kGeneratePathsFile, defines });
             this.tracePass = ComputePass.create(this.device, { path: kTracePassFile, defines });
