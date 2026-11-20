@@ -225,8 +225,8 @@ gpuTest("PlaceableVolume.fireEmissionIntegral", async ({ device }) => {
     const kReferenceSteps = 20000;
     let checked = 0;
     let worst = 0;
-    for (let y = 8; y < kHeight; y += 8) {
-        for (let x = 8; x < kWidth; x += 8) {
+    for (let y = 4; y < kHeight; y += 4) {
+        for (let x = 4; x < kWidth; x += 4) {
             const direction = pixelRay(scene, x, y);
             const [near, far] = boxSpan(direction);
             if (far === 0 || !awayFromSilhouette(scene, x, y)) continue;
