@@ -27,6 +27,7 @@ import type { EnvMap } from "./Lights/EnvMap.js";
 import { buildLightCollection } from "./Lights/LightCollection.js";
 import { evaluateGlobals, computeSkinMatrices, skinVertices, sampleMorphWeights, applyMorph, quantizeTime, resolveNodeQuantization, type TimeQuantization, type SceneAnimations, type SceneNode, type AnimationChannel, type SkinDesc, type MorphDesc, type WeightTrack } from "./Animation/SceneAnimation.js";
 export type { TimeQuantization } from "./Animation/SceneAnimation.js";
+import type { AnimationNodePose } from "./Animation/AnimationNodePose.js";
 import { decodeNormal2x16Host, type Vec3 } from "../Rendering/Lights/LightBVHTypes.js";
 import type { EmissiveTriangleInput } from "../Rendering/Lights/LightBVHBuilder.js";
 import { transformPoint, transformVector } from "../Utils/Math/Matrix.js";
@@ -882,6 +883,12 @@ export class Scene {
     private sourceMeshes: SceneMeshDesc[] | null = null;
     private animData: SceneAnimations | null = null;
     private animNodeCount = 0;
+    /** Optional CPU snapshots only; default scenes retain no additional poses. */
+    private mTrackAnimationPoses = false;
+    private mAnimationGlobals: readonly float4x4[] | null = null;
+    private mPreviousAnimationGlobals: readonly float4x4[] | null = null;
+    private mAnimationPoseTime: number | null = null;
+    private mPreviousAnimationPoseTime: number | null = null;
     // Prev-frame motion state: matrices/deformed verts as uploaded last frame.
     private lastWorldMats: Float32Array | null = null;
     private pendingPrevVerts = new Map<number, Float32Array>();
@@ -2027,6 +2034,44 @@ export class Scene {
         return this.hasAnimation() && this.animationEnabled;
     }
 
+    /** Number of retained imported animation nodes, including joints and parents. */
+    getAnimationNodeCount(): number {
+        return this.animData?.nodes.length ?? 0;
+    }
+
+    /**
+     * Opt into current/previous CPU node-pose snapshots. Nothing changes on the
+     * GPU; enabling invalidates the animation cache so the next animate() records
+     * even a paused timestamp. Disabling releases all retained snapshot matrices.
+     */
+    setAnimationPoseTracking(enabled: boolean): void {
+        if (enabled === this.mTrackAnimationPoses) return;
+        this.mTrackAnimationPoses = enabled;
+        this.mAnimationGlobals = null;
+        this.mPreviousAnimationGlobals = null;
+        this.mAnimationPoseTime = null;
+        this.mPreviousAnimationPoseTime = null;
+        if (enabled) this.invalidateAnimation();
+    }
+
+    /**
+     * Query the last evaluated world pose by source node index. Call animate()
+     * first: null means tracking is off or no pose has been evaluated since it
+     * was enabled. Returned matrices are copies; edits cannot affect the scene.
+     */
+    getAnimationNodePose(nodeID: number): AnimationNodePose | null {
+        if (!Number.isSafeInteger(nodeID) || nodeID < 0 || nodeID >= this.getAnimationNodeCount()) {
+            throw new RuntimeError("Scene.getAnimationNodePose: nodeID is outside the retained animation graph");
+        }
+        if (!this.mAnimationGlobals || this.mAnimationPoseTime === null) return null;
+        return {
+            world: this.mAnimationGlobals[nodeID]!.clone(),
+            previousWorld: this.mPreviousAnimationGlobals?.[nodeID]?.clone() ?? null,
+            animationTime: this.mAnimationPoseTime,
+            previousAnimationTime: this.mPreviousAnimationPoseTime,
+        };
+    }
+
     /** Mirrors Scene::setIsAnimated (python `scene.animated`): pauses or resumes the animations. */
     setIsAnimated(animated: boolean): void {
         if (animated !== this.animationEnabled) this.invalidateAnimation();
@@ -2130,6 +2175,14 @@ export class Scene {
             };
         }
         const globals = evaluateGlobals(this.animData, sampleTime, nodeTime);
+        if (this.mTrackAnimationPoses) {
+            this.mPreviousAnimationGlobals = this.mAnimationGlobals;
+            this.mPreviousAnimationPoseTime = this.mAnimationPoseTime;
+            // Copies also isolate snapshots from area-light transform objects
+            // which may otherwise share a node-global matrix with application code.
+            this.mAnimationGlobals = globals.map((matrix) => matrix.clone());
+            this.mAnimationPoseTime = timeSec;
+        }
         // AnimationController: vertex caches take the looped time, or the raw time without node animations,
         // and cycle before their first sample when they are shorter than the node animations.
         const cacheTime = this.animData.duration > 0 ? sampleTime : timeSec;
