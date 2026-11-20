@@ -91,3 +91,4 @@ export * from "./Stylize/VHS.js";
 export * from "./Stylize/HoldFrames.js";
 export * from "./EdgeAwareFilter/EdgeAwareFilter.js";
 export * from "./Layers/PointCloudModel.js";
+export * from "./Layers/PointCloudLayer.js";
