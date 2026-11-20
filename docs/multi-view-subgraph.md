@@ -106,7 +106,7 @@ passes that implement `dispose(context)`; the subgraph stays usable and realloca
 CPU tests (`packages/falcor/tests/multi-view-subgraph.test.ts`): cube face bases tile the sphere, poses of an
 axis-aligned main camera are bitwise the hand-written ones, tilted poses keep local directions, posed cameras project
 directions where the face basis says, validation, and a nested graph execution keeping one profiler frame. GPU tests (`multi-view-subgraph.gpu.test.ts`): each cube face equals
-a standalone camera with that orientation bit for bit; the main camera's full state and an outer graph's G-buffer
+a standalone camera with that orientation bit for bit (tilted main camera: within 1e-3 m, measured identical); the main camera's full state and an outer graph's G-buffer
 (posW, motion vectors, Halton jitter) are unchanged by a subgraph; per-face motion vectors match each face's own
 previous matrix (and not a neighbour's), and main-camera cuts (reset, prime) reset every face; nested subgraphs compose;
 budget, dispose and re-execution reproduce the same images; invalid configurations are rejected with the main camera
