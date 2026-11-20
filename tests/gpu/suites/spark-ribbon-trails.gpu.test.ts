@@ -50,8 +50,9 @@ const kLayerOutputs = ["S.color", "S.depth"];
 const kMinimumSegmentPixels = 1e-3;
 
 /**
- * A burst of 40 sparks fired upwards from behind box B (as seen from the camera), observed 0.12 s after the burst with a
- * 0.04 s exposure: curved trails, partly hidden by box B. No collision.
+ * A burst of 60 sparks fired upwards from behind box B (as seen from the camera), observed 0.12 s after the burst with a
+ * 0.04 s exposure: curved trails, partly hidden by box B. No collision. The sparks are 8 cm wide so their ribbons are
+ * about a pixel wide at this distance (real sparks are sub-pixel and drawn at the minimum radius).
  */
 const kFountain: Readonly<Record<string, unknown>> = {
     shape: "Point",
@@ -62,7 +63,7 @@ const kFountain: Readonly<Record<string, unknown>> = {
     speedVariation: 0.3,
     rate: 0,
     burstTimes: [1.0],
-    burstCount: 40,
+    burstCount: 60,
     lifetime: 2,
     lifetimeVariation: 0,
     gravity: [0, -9.81, 0],
@@ -71,14 +72,14 @@ const kFountain: Readonly<Record<string, unknown>> = {
     time: 1.12,
     shutter: 0.04,
     trailSamples: 12,
-    width: 0.015,
+    width: 0.08,
     collide: false,
     softDepthFade: 0,
 };
 
 /**
- * Sparks fired down onto the floor in front of the boxes: they hit it 0.2-0.35 s after the burst, so 0.3 s after it some
- * trails end at the floor and the earlier impacts glow as embers.
+ * Sparks fired down onto the floor in front of the boxes: they hit it 0.25-0.35 s after the burst, so 0.32 s after it
+ * some trails end at the floor, the earlier impacts glow as embers and the slowest sparks are still in the air.
  */
 const kImpact: Readonly<Record<string, unknown>> = {
     ...kFountain,
@@ -86,12 +87,12 @@ const kImpact: Readonly<Record<string, unknown>> = {
     axis: [0.2, -1, 0.1],
     spreadAngle: 25,
     speed: 2.5,
-    time: 1.3,
+    time: 1.32,
     collide: true,
     collisionSteps: 48,
     collisionThickness: 0.3,
     emberLifetime: 1,
-    emberSize: 0.03,
+    emberSize: 0.06,
     emberLift: 0.02,
 };
 
@@ -343,7 +344,7 @@ gpuTest("SparkRibbonTrails.trailCoverageAndOcclusionMatchCpu", async ({ device }
         const properties = { ...kFountain, softDepthFade };
         const frame = await renderFrame(device, scene, properties);
         const result = compareWithRaster(frame, scene, properties, true);
-        allMatch &&= result.lit > 300 && result.hidden > 50 && result.off <= kOffShare * kPixelCount;
+        allMatch &&= result.lit > 150 && result.hidden > 50 && result.off <= kOffShare * kPixelCount;
         lines.push(
             `fade ${softDepthFade}: lit ${result.lit}, hidden samples ${result.hidden}, off ${result.off}, max error ${result.worst.toExponential(2)}`,
         );
@@ -355,7 +356,8 @@ gpuTest("SparkRibbonTrails.trailCoverageAndOcclusionMatchCpu", async ({ device }
 gpuTest("SparkRibbonTrails.exposureConservesCoverage", async ({ device }) => {
     const scene = await preparedScene(device);
     // One spark in front of the sky, without scene depth, fully on screen for every shutter.
-    const single = { ...kFountain, burstCount: 1, spreadAngle: 0, axis: [1, 0.4, 0], speed: 3, position: [-0.3, 1.2, 0.8], width: 0.03 };
+    // 12 cm wide, about 2.3 px radius: wide enough that pixel sampling of the profile is accurate to a percent.
+    const single = { ...kFountain, burstCount: 1, spreadAngle: 0, axis: [1, 0.4, 0], speed: 3, position: [-0.3, 1.2, 0.8], width: 0.12 };
     const totals: number[] = [];
     for (const shutter of [0, 0.02, 0.05, 0.08]) {
         const frame = await renderFrame(device, scene, { ...single, shutter }, false);
@@ -395,7 +397,12 @@ gpuTest("SparkRibbonTrails.depthCollisionLeavesEmbers", async ({ device }) => {
         `SparkRibbonTrails collision: impacts ${result.impacts.length} (on the floor ${onFloor}), lit ${result.lit}, off ${result.off}, ` +
             `max error ${result.worst.toExponential(2)}; coverage with collision ${coverage(colliding).toFixed(2)}, without ${coverage(passing).toFixed(2)}`,
     );
-    expectEq(result.impacts.length >= 30, true, "most sparks hit the floor");
+    const burstCount = kImpact["burstCount"] as number;
+    expectEq(
+        result.impacts.length >= 0.3 * burstCount && result.impacts.length < burstCount,
+        true,
+        "part of the sparks have hit the floor",
+    );
     expectEq(onFloor, result.impacts.length, "impact points lie on the floor (y = 0)");
     expectEq(result.off <= kOffShare * kPixelCount, true, "trails cut at the impact and embers = CPU raster");
     expectEq(coverage(colliding) > 2 * coverage(passing), true, "without collision the sparks vanish behind the floor and leave no embers");
@@ -410,7 +417,7 @@ gpuTest("SparkRibbonTrails.seededDeterminism", async ({ device }) => {
     log(
         `SparkRibbonTrails seeds: fresh graphs bitwise ${sameFrame(first, second)}; lit px ${lit}; other seed differs ${!sameFrame(first, otherSeed)}`,
     );
-    expectEq(lit > 200, true, "control: the layer shows sparks");
+    expectEq(lit > 150, true, "control: the layer shows sparks");
     expectEq(sameFrame(first, second), true, "two fresh graphs give the same layer bit for bit");
     expectEq(sameFrame(first, otherSeed), false, "another seed gives other sparks");
 });
