@@ -35,7 +35,7 @@ const kHighlightValue = 2000;
 // Float32 sums over a few hundred taps.
 const kColorTolerance = 1e-5;
 
-/** The pass under test in a one-pass graph; inputs are uploaded per frame. */
+/** The pass under test in a one-pass graph, highlight emphasis off unless a test sets it; inputs are uploaded per frame. */
 class BokehFixture {
     readonly graph: RenderGraph;
     readonly pass: ApertureBokeh;
@@ -48,7 +48,7 @@ class BokehFixture {
         width = kWidth,
         height = kHeight,
     ) {
-        this.pass = new ApertureBokeh(mDevice, new Properties(properties as never));
+        this.pass = new ApertureBokeh(mDevice, new Properties({ highlightGain: 0, ...properties } as never));
         this.graph = new RenderGraph(mDevice, "ApertureBokehTest");
         this.graph.onResize(width, height);
         this.graph.addPass(this.pass, "Bokeh");
@@ -571,7 +571,7 @@ gpuTest("ApertureBokeh.cameraLensMatchesOverrides", async ({ device }) => {
         kWidth,
         kHeight,
     );
-    const fromCamera = new BokehFixture(device, scene, { useCamera: true, highlightGain: 0 });
+    const fromCamera = new BokehFixture(device, scene, { useCamera: true });
     const explicit = new BokehFixture(device, scene, overrides);
     try {
         const cameraOutput = await fromCamera.render(frame);

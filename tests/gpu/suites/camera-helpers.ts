@@ -66,12 +66,12 @@ export function paintFrame(scene: Scene, painter: Painter, width: number, height
 }
 
 /**
- * Lens properties (focal distance kFocalDistance, highlight emphasis off) whose CoC scale is `cocScale` pixels per
- * dioptre with the scene camera's field of view: coc(z) = cocScale * (1 / kFocalDistance - 1 / z).
+ * Thin-lens properties (shared by ApertureBokeh and SpatialFocusField) with focal distance kFocalDistance and a CoC
+ * scale of `cocScale` pixels per dioptre with the scene camera's field of view: coc(z) = cocScale * (1 / kFocalDistance - 1 / z).
  */
 export function lensProperties(scene: Scene, cocScale: number, height: number): Record<string, number | boolean> {
     const apertureRadius = (cocScale * 2 * Math.tan(0.5 * scene.camera.getFovY())) / height;
-    return { useCamera: false, apertureRadius, focalDistance: kFocalDistance, highlightGain: 0 };
+    return { useCamera: false, apertureRadius, focalDistance: kFocalDistance };
 }
 
 /** Number of pixels whose rgb is not bitwise equal in the two buffers. */
