@@ -185,11 +185,12 @@ gpuTest("SpatialFocusField.tiltedPlaneKeepsBandOnGroundInFocus", async ({ device
                 worstFieldError = Math.max(worstFieldError, Math.abs(fieldCoc(field, x, y) - expected));
             }
         }
-        const rowSpan = predictedRow(0) - predictedRow(kWidth - 1);
+        // b = (-1, 0) for a vertical hinge: a positive tilt brings the focus nearer (lower on the ground) to the right.
+        const rowSpan = predictedRow(kWidth - 1) - predictedRow(0);
         console.log(
             `# tilted ground: band from row ${predictedRow(0).toFixed(2)} to ${predictedRow(kWidth - 1).toFixed(2)}, line error ${worstLineError.toExponential(2)} px, field error ${worstFieldError.toExponential(2)} px`,
         );
-        expectEq(rowSpan > 15, true, `the tilt slants the band across the frame (${rowSpan} rows)`);
+        expectEq(rowSpan > 15, true, `the tilt slants the band down towards the right (${rowSpan} rows)`);
         expectEq(
             worstLineError < 0.01,
             true,
