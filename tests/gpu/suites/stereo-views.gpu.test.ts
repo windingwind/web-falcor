@@ -38,6 +38,8 @@ import { bitwiseEqual, log, makeScene, read, type V3 } from "./stylize-helpers.j
 const kEyeWidth = 256;
 const kEyeHeight = 144;
 const kSky: V3 = [0.3, 0.35, 0.45];
+// An HDR sky for the format test, so that the RGBA8Unorm output has values to clamp.
+const kBrightSky: V3 = [1.5, 2, 4];
 // A wide baseline makes disparities of several pixels at this resolution (0.2 m at 1.25 m and 4 m: 6 to 20 pixels).
 const kWideRig: StereoRigSettings = { interpupillaryDistance: 0.2, convergenceDistance: 2, projection: StereoProjection.OffAxis };
 
@@ -50,18 +52,20 @@ const kCardDepth = 1.25;
 const kCardRow = 40;
 const kWallRow = 110;
 
-// Sub-pixel crossing columns from float32 positions: well below 1e-3 pixels for planes; ToeIn's linear interpolation
-// between neighbouring pixels adds less than 1e-4.
+// Sub-pixel crossing columns from rasterized positions, whose hardware attribute interpolation is good to a few
+// 1e-5 m here (vp11 measures disparity errors up to 3.1e-3 pixels); ToeIn's linear interpolation between
+// neighbouring pixels adds less than 1e-4.
 const kDisparityTolerancePixels = 1e-2;
-// Projected rendered positions land on pixel centres to float32 precision.
-const kPixelCentreTolerance = 2e-3;
+// Projected rendered positions land on pixel centres to the same interpolation precision (vp11: 1.6e-3 pixels).
+const kPixelCentreTolerance = 5e-3;
 // Ray-generated and rasterized positions: float32 ray-triangle intersection against interpolation (sub-millimetre),
 // with a few silhouette pixels allowed to flip.
 const kRayRasterTolerance = 1e-3;
 const kMaxFlippedPixelShare = 0.005;
-// Half-float outputs round once (round to nearest even on the GPU, our encoder may tie differently): one half ulp.
+// Half-float outputs are converted once; WebGPU lets the store round either way (vp11 rounds towards zero, up to
+// 0.996 ulp), so the allowance is one ulp of half precision (10 mantissa bits), relative to the value.
 const kHalfUlpRelative = 2 ** -10;
-// Unorm outputs: WebGPU allows a 0.6 ulp conversion error.
+// Unorm outputs: WebGPU allows a 0.6 ulp conversion error (vp11: up to 0.56).
 const kUnormToleranceSteps = 0.6;
 
 /** A rectangle facing +z (towards the camera) at depth `z`, spanning [x0, x1] x [y0, y1]. */
@@ -301,8 +305,8 @@ gpuTest("StereoViews.rayGeneratedEyesAgree: GBufferRT eyes match rasterized eyes
 });
 
 /** The stylization scene, camera axis-aligned between the boxes (derived eye poses are then bitwise the camera's). */
-function makeLitScene(device: Device): Scene {
-    const scene = makeScene(device, kSky, { pos: [0.1, 0.9, 3.2], target: [0.1, 0.9, -1.8] });
+function makeLitScene(device: Device, sky: V3 = kSky): Scene {
+    const scene = makeScene(device, sky, { pos: [0.1, 0.9, 3.2], target: [0.1, 0.9, -1.8] });
     scene.camera.setAspectRatio(kEyeWidth / kEyeHeight);
     return scene;
 }
@@ -365,7 +369,7 @@ async function readDecoded(device: Device, texture: Texture): Promise<Float32Arr
 gpuTest(
     "StereoViews.outputFormats: half and unorm outputs are the RGBA32Float eyes converted once, side by side matches per eye",
     async ({ device }) => {
-        const scene = makeLitScene(device);
+        const scene = makeLitScene(device, kBrightSky);
         await warmUp(device, scene);
         const rig = { ...kWideRig, projection: "OffAxis" };
         const [fullSideBySide, fullLeft, fullRight] = await renderStereo(device, stereoGraph(device, scene, rig).graph);
@@ -374,6 +378,7 @@ gpuTest(
         let aboveOne = 0;
         for (const value of fullSideBySide!) if (value > 1) aboveOne++;
         log(`RGBA32Float side by side: ${aboveOne} components above 1 (clamped in RGBA8Unorm)`);
+        if (aboveOne === 0) throw new Error("the bright sky should put HDR values into the image");
 
         for (const outputFormat of ["RGBA16Float", "RGBA8Unorm"]) {
             const { graph } = stereoGraph(device, scene, { ...rig, outputFormat });
@@ -404,9 +409,13 @@ gpuTest("StereoViews.freshGraphsBitwise: two fresh graphs render the same pair b
     const scene = makeLitScene(device);
     await warmUp(device, scene);
     const rig = { ...kWideRig, projection: "OffAxis" };
-    const first = await renderStereo(device, stereoGraph(device, scene, rig).graph);
+    const firstGraph = stereoGraph(device, scene, rig);
+    const first = await renderStereo(device, firstGraph.graph);
     const second = await renderStereo(device, stereoGraph(device, scene, rig).graph);
     first.forEach((image, index) => expectEq(bitwiseEqual(image, second[index]!), true, `output ${index} of fresh graphs`));
+    // Memory the pass owns with the default eye graph, for the card's cost line.
+    const bytesPerEyePixel = firstGraph.pass.allocatedBytes / (2 * kEyeWidth * kEyeHeight);
+    log(`default eye graph: ${firstGraph.pass.allocatedBytes} bytes owned, ${bytesPerEyePixel} bytes per eye pixel`);
 });
 
 gpuTest("StereoViews.coldVsConsecutive: a stereo shot after other shots equals a cold render of it", async ({ device }) => {
