@@ -12,17 +12,17 @@ import {
     refractDirection,
     roughnessBlurTaps,
     slabLateralShift,
-    type Vector3,
+    type GlassVector3,
 } from "../src/Glass/GlassOptics.js";
 import { GlassRefraction } from "../src/Glass/GlassRefraction.js";
 
 const kGlassIor = 1.5;
 const kEnteringGlass = 1 / kGlassIor;
-const kUp: Vector3 = [0, 1, 0];
+const kUp: GlassVector3 = [0, 1, 0];
 const kTolerance = 1e-12;
 
 /** A unit direction travelling downwards at `angle` radians from the vertical, in the x-y plane. */
-function downwardRay(angle: number): Vector3 {
+function downwardRay(angle: number): GlassVector3 {
     return [Math.sin(angle), -Math.cos(angle), 0];
 }
 
@@ -93,7 +93,7 @@ describe("GlassOptics.slabLateralShift", () => {
     });
 
     it("is zero at normal incidence and for an index-matched slab", () => {
-        const straightDown: Vector3 = [0, -1, 0];
+        const straightDown: GlassVector3 = [0, -1, 0];
         expect(slabLateralShift(straightDown, refractDirection(straightDown, kUp, kEnteringGlass), 1, 0.3)).toEqual([0, 0, 0]);
         const oblique = downwardRay(0.9);
         const shift = slabLateralShift(oblique, refractDirection(oblique, kUp, 1), Math.cos(0.9), 0.3);

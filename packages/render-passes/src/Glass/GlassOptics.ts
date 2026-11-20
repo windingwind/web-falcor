@@ -11,12 +11,12 @@
  */
 
 /** Three-component vector, e.g. a world-space direction or an RGB coefficient. */
-export type Vector3 = [number, number, number];
+export type GlassVector3 = [number, number, number];
 
 /** Result of refracting a direction at an interface. */
 export interface Refraction {
     /** Refracted unit direction, or null under total internal reflection. */
-    readonly direction: Vector3 | null;
+    readonly direction: GlassVector3 | null;
     /** Cosine between the refracted direction and the inward normal (0 under total internal reflection). */
     readonly cosTransmitted: number;
 }
@@ -35,7 +35,7 @@ export const kBlurTapSpacing = 0.75;
  * An index-matched interface (eta exactly 1) lets the ray pass unchanged; this keeps that case exact rather than
  * reconstructing the direction through a square root.
  */
-export function refractDirection(incident: Vector3, normal: Vector3, eta: number): Refraction {
+export function refractDirection(incident: GlassVector3, normal: GlassVector3, eta: number): Refraction {
     const cosIncident = -dot(incident, normal);
     if (eta === 1) return { direction: [...incident], cosTransmitted: cosIncident };
     const sinTransmittedSquared = eta * eta * (1 - cosIncident * cosIncident);
@@ -72,7 +72,7 @@ export function fresnelDielectric(cosIncident: number, eta: number): number {
  * ray leaves the back face along its original direction, offset by thickness * (T / cos t - D / cos i), where D is the
  * incident and T the refracted direction. Zero for an index-matched slab.
  */
-export function slabLateralShift(incident: Vector3, refracted: Refraction, cosIncident: number, thickness: number): Vector3 {
+export function slabLateralShift(incident: GlassVector3, refracted: Refraction, cosIncident: number, thickness: number): GlassVector3 {
     const transmitted = refracted.direction;
     if (!transmitted) return [0, 0, 0];
     const insideLength = thickness / refracted.cosTransmitted;
@@ -85,7 +85,7 @@ export function slabLateralShift(incident: Vector3, refracted: Refraction, cosIn
 }
 
 /** Beer-Lambert transmittance exp(-absorption * pathLength) per channel; absorption is per scene unit of length. */
-export function beerLambert(absorption: Vector3, pathLength: number): Vector3 {
+export function beerLambert(absorption: GlassVector3, pathLength: number): GlassVector3 {
     return [Math.exp(-absorption[0] * pathLength), Math.exp(-absorption[1] * pathLength), Math.exp(-absorption[2] * pathLength)];
 }
 
@@ -114,6 +114,6 @@ export function roughnessBlurTaps(sigma: number): BlurTap[] {
     return taps.map((tap) => ({ ...tap, weight: tap.weight / total }));
 }
 
-function dot(a: Vector3, b: Vector3): number {
+function dot(a: GlassVector3, b: GlassVector3): number {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }

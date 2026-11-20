@@ -31,7 +31,7 @@ import {
     refractDirection,
     roughnessBlurTaps,
     slabLateralShift,
-    type Vector3,
+    type GlassVector3,
 } from "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { coldVsConsecutive } from "./fx-helpers.js";
@@ -43,12 +43,12 @@ const kGlassHalfSize = 1.2;
 const kGroundHalfSize = 6;
 const kGlassIor = 1.5;
 const kCheckerCell = 0.2;
-const kCheckerLight: Vector3 = [0.9, 0.6, 0.2];
-const kCheckerDark: Vector3 = [0.1, 0.2, 0.5];
-const kSkyColor: Vector3 = [0.3, 0.5, 0.9];
+const kCheckerLight: GlassVector3 = [0.9, 0.6, 0.2];
+const kCheckerDark: GlassVector3 = [0.1, 0.2, 0.5];
+const kSkyColor: GlassVector3 = [0.3, 0.5, 0.9];
 // The lit frame under test is irrelevant at full transmission (weight 1 replaces it); it only has to be recognisable.
-const kOpaqueColor: Vector3 = [0.05, 0.07, 0.09];
-const kSlabCamera = { position: [0, 2.0, 2.4] as Vector3, target: [0, 0, -0.3] as Vector3 };
+const kOpaqueColor: GlassVector3 = [0.05, 0.07, 0.09];
+const kSlabCamera = { position: [0, 2.0, 2.4] as GlassVector3, target: [0, 0, -0.3] as GlassVector3 };
 // float32 projection of points ~3 m away and the V-buffer rebuild of the hit vs G.posW: ~1e-4 px measured scale.
 const kPixelTolerance = 5e-3;
 // Colour: the position tolerance times the steepest bilinear checker slope (0.8 per px), plus float32 rounding.
@@ -60,15 +60,15 @@ const kBlurTolerance = 1e-4;
 interface GlassMaterial {
     readonly ior: number;
     readonly roughness: number;
-    readonly tint: Vector3;
-    readonly absorption: Vector3;
+    readonly tint: GlassVector3;
+    readonly absorption: GlassVector3;
     readonly thinSurface?: boolean;
 }
 
 const kClearGlass: GlassMaterial = { ior: kGlassIor, roughness: 0, tint: [1, 1, 1], absorption: [0, 0, 0] };
 const kTintedGlass: GlassMaterial = { ior: kGlassIor, roughness: 0, tint: [0.9, 0.95, 1], absorption: [0.5, 0.25, 0] };
 
-function quad(corners: Vector3[], materialID: number) {
+function quad(corners: GlassVector3[], materialID: number) {
     const uv = [new float2(0, 0), new float2(1, 0), new float2(1, 1), new float2(0, 1)];
     return {
         vertices: corners.map((corner, i) => ({
@@ -119,7 +119,7 @@ function glassScene(device: Device, glass: GlassMaterial, camera = kSlabCamera, 
     return scene;
 }
 
-function setCamera(scene: Scene, camera: { position: Vector3; target: Vector3 }): void {
+function setCamera(scene: Scene, camera: { position: GlassVector3; target: GlassVector3 }): void {
     scene.camera.setPosition(new float3(...camera.position));
     scene.camera.setTarget(new float3(...camera.target));
     scene.camera.setUpVector(new float3(0, 1, 0));
@@ -210,24 +210,24 @@ interface SceneLayout {
     readonly background: Float32Array;
 }
 
-function uniformImage(color: Vector3): Float32Array {
+function uniformImage(color: GlassVector3): Float32Array {
     const image = new Float32Array(kSize * kSize * 4);
     for (let i = 0; i < kSize * kSize; i++) image.set([...color, 1], i * 4);
     return image;
 }
 
-function checkerColor(x: number, z: number): Vector3 {
+function checkerColor(x: number, z: number): GlassVector3 {
     const parity = (Math.floor(x / kCheckerCell) + Math.floor(z / kCheckerCell)) & 1;
     return parity ? kCheckerLight : kCheckerDark;
 }
 
-function normalize(v: Vector3): Vector3 {
+function normalize(v: GlassVector3): GlassVector3 {
     const length = Math.hypot(...v);
     return [v[0] / length, v[1] / length, v[2] / length];
 }
 
 /** Unit view ray from the camera through a world position. */
-function viewRay(camera: SceneLayout["camera"], position: ArrayLike<number>): Vector3 {
+function viewRay(camera: SceneLayout["camera"], position: ArrayLike<number>): GlassVector3 {
     return normalize([position[0]! - camera.pos[0], position[1]! - camera.pos[1], position[2]! - camera.pos[2]]);
 }
 
@@ -244,7 +244,7 @@ async function layoutScene(fixture: GlassFixture, scene: Scene): Promise<SceneLa
             background.set([...kSkyColor, 1], i * 4);
             continue;
         }
-        let ground: Vector3 = [position[0]!, position[1]!, position[2]!];
+        let ground: GlassVector3 = [position[0]!, position[1]!, position[2]!];
         if (frame.transmission[i]! > 0) {
             glassPixels.push(i);
             const ray = viewRay(camera, position);
@@ -258,7 +258,7 @@ async function layoutScene(fixture: GlassFixture, scene: Scene): Promise<SceneLa
 }
 
 /** Continuous pixel position of a world point (pixel x covers [x, x + 1)), as the shader projects it. */
-function projectToPixel(camera: SceneLayout["camera"], point: Vector3): [number, number] {
+function projectToPixel(camera: SceneLayout["camera"], point: GlassVector3): [number, number] {
     const clip = camera.viewProjRows.map((row) => row[0]! * point[0] + row[1]! * point[1] + row[2]! * point[2] + row[3]!);
     const ndcX = clip[0]! / clip[3]!;
     const ndcY = clip[1]! / clip[3]!;
@@ -266,7 +266,7 @@ function projectToPixel(camera: SceneLayout["camera"], point: Vector3): [number,
 }
 
 /** Bilinear value of an RGBA image at a continuous pixel position, clamped to the edge (the shader's lookup). */
-function bilinear(image: Float32Array, x: number, y: number): Vector3 {
+function bilinear(image: Float32Array, x: number, y: number): GlassVector3 {
     const clampedX = Math.min(Math.max(x, 0.5), kSize - 0.5) - 0.5;
     const clampedY = Math.min(Math.max(y, 0.5), kSize - 0.5) - 0.5;
     const x0 = Math.floor(clampedX);
@@ -275,7 +275,7 @@ function bilinear(image: Float32Array, x: number, y: number): Vector3 {
     const fy = clampedY - y0;
     const texel = (px: number, py: number, channel: number): number =>
         image[(Math.min(Math.max(py, 0), kSize - 1) * kSize + Math.min(Math.max(px, 0), kSize - 1)) * 4 + channel]!;
-    const result: Vector3 = [0, 0, 0];
+    const result: GlassVector3 = [0, 0, 0];
     for (let channel = 0; channel < 3; channel++) {
         const top = texel(x0, y0, channel) * (1 - fx) + texel(x0 + 1, y0, channel) * fx;
         const bottom = texel(x0, y0 + 1, channel) * (1 - fx) + texel(x0 + 1, y0 + 1, channel) * fx;
@@ -288,11 +288,11 @@ function pixelCenter(index: number): [number, number] {
     return [(index % kSize) + 0.5, Math.floor(index / kSize) + 0.5];
 }
 
-function rgbAt(image: Float32Array, index: number): Vector3 {
+function rgbAt(image: Float32Array, index: number): GlassVector3 {
     return [image[index * 4]!, image[index * 4 + 1]!, image[index * 4 + 2]!];
 }
 
-function maxDifference(a: Vector3, b: Vector3): number {
+function maxDifference(a: GlassVector3, b: GlassVector3): number {
     return Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
 }
 
@@ -335,7 +335,7 @@ gpuTest("GlassRefraction.slabOffsetMatchesSnell", async ({ device }) => {
     let maxColorError = 0;
     let colorFailures = 0;
     let shiftSum = 0;
-    const normal: Vector3 = [0, 1, 0];
+    const normal: GlassVector3 = [0, 1, 0];
     for (const index of layout.glassPixels) {
         const position = frame.posW.subarray(index * 4, index * 4 + 3);
         const incident = viewRay(layout.camera, position);
@@ -343,7 +343,7 @@ gpuTest("GlassRefraction.slabOffsetMatchesSnell", async ({ device }) => {
         const refraction = refractDirection(incident, normal, 1 / kTintedGlass.ior);
         const shift = slabLateralShift(incident, refraction, cosIncident, kSlabTop);
         const ground = layout.backgroundPosW.subarray(index * 4, index * 4 + 3);
-        const groundPoint: Vector3 = [ground[0]!, ground[1]!, ground[2]!];
+        const groundPoint: GlassVector3 = [ground[0]!, ground[1]!, ground[2]!];
         const original = projectToPixel(layout.camera, groundPoint);
         const displaced = projectToPixel(layout.camera, [groundPoint[0] + shift[0], groundPoint[1] + shift[1], groundPoint[2] + shift[2]]);
         const [centerX, centerY] = pixelCenter(index);
@@ -361,7 +361,7 @@ gpuTest("GlassRefraction.slabOffsetMatchesSnell", async ({ device }) => {
         const behind = bilinear(layout.background, expectedX, expectedY);
         const expected = [0, 1, 2].map(
             (c) => (1 - fresnel) * kTintedGlass.tint[c]! * Math.exp(-kTintedGlass.absorption[c]! * pathLength) * behind[c]!,
-        ) as Vector3;
+        ) as GlassVector3;
         const colorError = maxDifference(rgbAt(frame.dst, index), expected);
         maxColorError = Math.max(maxColorError, colorError);
         if (!(colorError <= kColorTolerance)) colorFailures++;
@@ -381,8 +381,8 @@ gpuTest("GlassRefraction.slabOffsetMatchesSnell", async ({ device }) => {
 gpuTest("GlassRefraction.fresnelMatchesDielectricFormula", async ({ device }) => {
     // Reflection input white and background black: a glass pixel shows its Fresnel reflectance.
     const poses = {
-        normal: { position: [0, 3.0, 0.3] as Vector3, target: [0, 0, 0] as Vector3 },
-        grazing: { position: [0, 0.45, 2.0] as Vector3, target: [0, 0.3, -1.0] as Vector3 },
+        normal: { position: [0, 3.0, 0.3] as GlassVector3, target: [0, 0, 0] as GlassVector3 },
+        grazing: { position: [0, 0.45, 2.0] as GlassVector3, target: [0, 0.3, -1.0] as GlassVector3 },
     };
     const extremes: { pose: string; cosIncident: number; gpu: number; cpu: number }[] = [];
     for (const [pose, camera] of Object.entries(poses)) {
@@ -473,7 +473,7 @@ gpuTest("GlassRefraction.roughnessBlurMatchesKernel", async ({ device }) => {
     let blurred = 0;
     for (const index of layout.glassPixels) {
         const [x, y] = pixelCenter(index);
-        let expected: Vector3 = [0, 0, 0];
+        let expected: GlassVector3 = [0, 0, 0];
         for (const tap of taps) {
             const value = bilinear(layout.background, x + tap.offsetX, y + tap.offsetY);
             expected = [expected[0] + tap.weight * value[0], expected[1] + tap.weight * value[1], expected[2] + tap.weight * value[2]];
