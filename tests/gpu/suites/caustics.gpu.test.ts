@@ -352,6 +352,14 @@ gpuTest("Caustics.flatSlabUniformTransmittedFraction", async ({ device }) => {
     const scene = causticsScene(device, { glass: kClearGlass });
     const fixture = new CausticsFixture(device, scene, kSlabCaustics);
     const frame = await fixture.render();
+    {
+        // WIP diagnostic: the middle row of the map.
+        const l = fixture.pass.layout;
+        const row = 31;
+        const values: string[] = [];
+        for (let column = 0; column < l.resolution; column++) values.push(`${cellCenter(l, column, row)[0].toFixed(3)}:${frame.map[(row * l.resolution + column) * 4]!.toFixed(4)}`);
+        log(`WIP row ${row}: ${values.join(" ")}`);
+    }
     checkSlabMap(fixture.pass.layout, frame.map, kClearGlass, "clear slab");
     // The transmitted fraction itself: interior irradiance / (E cos theta) equals the two-interface transmittance.
     const layout = fixture.pass.layout;
