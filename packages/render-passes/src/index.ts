@@ -90,3 +90,8 @@ export * from "./Stylize/CRT.js";
 export * from "./Stylize/VHS.js";
 export * from "./Stylize/HoldFrames.js";
 export * from "./EdgeAwareFilter/EdgeAwareFilter.js";
+export * from "./Particles/ParticleEmitter.js";
+export * from "./Particles/ParticleEmitterEvaluator.js";
+export * from "./Particles/ParticleView.js";
+export * from "./Particles/ParticleSplatTarget.js";
+export * from "./Particles/ParticleEmitterBindings.js";

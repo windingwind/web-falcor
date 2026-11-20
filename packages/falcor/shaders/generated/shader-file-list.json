@@ -655,6 +655,26 @@
       "url": "/packages/render-passes/src/MotionStats/MotionStats.cs.slang"
     },
     {
+      "path": "RenderPasses/Particles/ParticleEmitter.slang",
+      "url": "/packages/render-passes/src/Particles/ParticleEmitter.slang"
+    },
+    {
+      "path": "RenderPasses/Particles/ParticleEmitterBindings.cs.slang",
+      "url": "/packages/render-passes/src/Particles/ParticleEmitterBindings.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Particles/ParticleEmitterEvaluate.cs.slang",
+      "url": "/packages/render-passes/src/Particles/ParticleEmitterEvaluate.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Particles/ParticleSplatTarget.slangh",
+      "url": "/packages/render-passes/src/Particles/ParticleSplatTarget.slangh"
+    },
+    {
+      "path": "RenderPasses/Particles/ParticleView.slang",
+      "url": "/packages/render-passes/src/Particles/ParticleView.slang"
+    },
+    {
       "path": "RenderPasses/PhysicalSky/PhysicalSky.cs.slang",
       "url": "/packages/render-passes/src/PhysicalSky/PhysicalSky.cs.slang"
     },
