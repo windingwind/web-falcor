@@ -189,6 +189,13 @@ function blurTolerance(expectedPixels: number): number {
     return 0.35 + 0.02 * expectedPixels;
 }
 
+/** Largest per-component difference between two readbacks. */
+function maxAbsDifference(a: Float32Array, b: Float32Array): number {
+    let largest = 0;
+    for (let index = 0; index < a.length; index++) largest = Math.max(largest, Math.abs(a[index]! - b[index]!));
+    return largest;
+}
+
 /** True when every pixel is either fully covered or empty: nothing moved during the exposure. */
 function isSharp(coverage: Float32Array): boolean {
     return coverage.every((value) => value === 0 || value === 1);
@@ -270,7 +277,9 @@ gpuTest("ShutterSampling.hitStopHoldsSceneClockWhilePresentationClocksBlur", asy
 });
 
 gpuTest("ShutterSampling.motionVectorsFollowPreviousSubSample", async ({ device }) => {
-    const kPanSpeed = 6;
+    // Panning against the quad keeps the two clocks' contributions from cancelling: in the 4x slow motion the quad
+    // moves at 6 units per presentation second, so the expected motion separates the scene and camera clocks.
+    const kPanSpeed = -10;
     const shutter = new MultiClockShutter({
         timeline: new ShotTimeline({ frameRate: kFrameRate, sourceTime: kSlowMotionRamp }),
         shutterAngleDegrees: 180,
@@ -293,7 +302,7 @@ gpuTest("ShutterSampling.motionVectorsFollowPreviousSubSample", async ({ device 
         const frame = playback.sample(frameIndex);
         const { motionPixels } = await accumulateFrame(device, scene, graph, frame, binding);
         frame.subSamples.forEach((subSample, index) => {
-            // Previous minus current screen position: the quad moved +x by its clock, the camera panned +x by its own.
+            // Previous minus current screen position: the quad moved by its clock, the camera panned by its own.
             const expected = (-kQuadSpeed * subSample.clocks.scene.deltaTime + kPanSpeed * subSample.clocks.camera.deltaTime) * scale;
             expectClose(
                 motionPixels[index]!,
@@ -307,7 +316,7 @@ gpuTest("ShutterSampling.motionVectorsFollowPreviousSubSample", async ({ device 
     }
 });
 
-gpuTest("ShutterSampling.replayAfterSeekIsBitwiseDeterministic", async ({ device }) => {
+gpuTest("ShutterSampling.replayAfterSeekReproducesAccumulation", async ({ device }) => {
     const shutter = new MultiClockShutter({
         timeline: new ShotTimeline({ frameRate: kFrameRate, sourceTime: kSlowMotionRamp }),
         shutterAngleDegrees: 270,
@@ -330,10 +339,19 @@ gpuTest("ShutterSampling.replayAfterSeekIsBitwiseDeterministic", async ({ device
     expectEq(isSharp(continuous!.coverage), false, "the replayed frame is motion blurred");
     expectEq(bitwiseEqual(fresh.coverage, continuous!.coverage), true, "fresh start reproduces the in-order accumulation");
     expectEq(bitwiseEqual(seek.coverage, continuous!.coverage), true, "seek reproduces the in-order accumulation");
-    // After the restarted first sample, the previous pose chains exactly as in order.
+    // After the restarted first sample, the previous pose chains exactly as in order. Motion vectors are floats from
+    // the same inputs; a driver may swap in a re-optimised pipeline that differs in the last bit (see fx-helpers),
+    // so they are compared to 1e-6 of the screen (under 0.001 px), far below any leaked previous pose.
+    const kMotionTolerance = 1e-6;
+    let bitwiseMotion = true;
+    const compareMotion = (actual: Float32Array, expected: Float32Array, what: string): void => {
+        bitwiseMotion &&= bitwiseEqual(actual, expected);
+        expectClose(maxAbsDifference(actual, expected), 0, kMotionTolerance, what);
+    };
     for (let index = 1; index < 8; index++) {
-        expectEq(bitwiseEqual(fresh.motionVectors[index]!, continuous!.motionVectors[index]!), true, `fresh sub-sample ${index} motion`);
-        expectEq(bitwiseEqual(seek.motionVectors[index]!, continuous!.motionVectors[index]!), true, `seek sub-sample ${index} motion`);
+        compareMotion(fresh.motionVectors[index]!, continuous!.motionVectors[index]!, `fresh sub-sample ${index} motion`);
+        compareMotion(seek.motionVectors[index]!, continuous!.motionVectors[index]!, `seek sub-sample ${index} motion`);
     }
-    expectEq(bitwiseEqual(seek.motionVectors[0]!, fresh.motionVectors[0]!), true, "every restart has the same first-sample motion");
+    compareMotion(seek.motionVectors[0]!, fresh.motionVectors[0]!, "every restart has the same first-sample motion");
+    console.log(`# replay: coverage bitwise, motion vectors ${bitwiseMotion ? "bitwise" : "within tolerance"}`);
 });
