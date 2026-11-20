@@ -10,6 +10,7 @@ import {
     RenderGraph,
     RenderPass,
     RenderPassReflection,
+    CubeFace,
     createCubeFaceViews,
     createPass,
     fovYToFocalLength,
@@ -35,7 +36,9 @@ const kSky: V3 = [0.3, 0.35, 0.45];
 const kInnerBytesPerPixel = 16 + 4;
 const kPositionBytesPerPixel = 16;
 const kGenerousBudget = 256 * 1024 * 1024;
-// Motion vectors are in uv units; float32 vertex transforms against a float64 CPU projection agree to ~1e-6.
+// Motion vectors are in uv units. Even without camera motion they are not exactly zero: the interpolated previous
+// clip position lands on the pixel centre only to float32 precision (a few 1e-5). Against a float64 CPU projection
+// of the read-back positions they agree to the same order.
 const kMotionTolerance = 1e-4;
 // A camera step of several centimetres moves the image by far more than this.
 const kVisibleMotion = 1e-2;
@@ -244,8 +247,9 @@ gpuTest("MultiViewSubgraph.cubeFacesMatchStandaloneCameras", async ({ device }) 
     const faces = await readLayers(device, subgraph.getChannel("posW")!, views.length);
     const after = await standalone(kAxisAlignedPose);
     views.forEach((view, face) => {
+        // Every face but the upward one, which sees only sky, shows the floor or the boxes.
         const covered = faces[face]!.filter((_, index) => index % 4 === 3 && faces[face]![index] !== 0).length;
-        expectEq(covered > 0, true, `face ${view.name} shows geometry`);
+        expectEq(covered > 0, face !== CubeFace.PositiveY, `face ${view.name} shows geometry`);
         expectEq(
             bitwiseEqual(faces[face]!, before[face]!) || bitwiseEqual(faces[face]!, after[face]!),
             true,
@@ -308,8 +312,8 @@ gpuTest("MultiViewSubgraph.mainCameraStateUnchanged", async ({ device }) => {
         );
         expectEq(scenes[0]!.camera === scenes[0]!.getCameras()[0], true, `frame ${frame}: the selected camera is the scene camera again`);
         expectEq(scenes[0]!.hasCameraOverride(), false, `frame ${frame}: no override left active`);
-        if (frame === 0)
-            expectEq(mainBefore === cameraState(scenes[0]!.camera), false, "frame 0: executing advanced the main camera (sanity)");
+        // Sanity check of the comparison: from frame 1 on, executing rolls the previous matrix and the Halton jitter.
+        if (frame > 0) expectEq(mainBefore === cameraState(scenes[0]!.camera), false, `frame ${frame}: executing advanced the main camera`);
     }
 
     // A direct execute between frames leaves every observable field, including the jitter and prev matrices, alone.
@@ -341,9 +345,11 @@ gpuTest("MultiViewSubgraph.perViewMotionHistory", async ({ device }) => {
         };
     };
 
-    // Frame 0 starts every view's history: no motion anywhere.
+    // Frame 0 starts every view's history: no camera motion anywhere.
     const first = await renderFrame(movingPose(kTiltedPose, 0, 0.08, 0.05));
-    first.motion.forEach((motion, face) => expectEq(maxAbs(motion), 0, `frame 0 face ${face}: no motion on the first frame`));
+    first.motion.forEach((motion, face) =>
+        expectEq(maxAbs(motion) <= kMotionTolerance, true, `frame 0 face ${face}: no motion on the first frame (${maxAbs(motion)})`),
+    );
     const previous = viewProjections();
 
     // Frame 1: the main camera moved and turned; each face's motion follows from that face's own previous matrix.
@@ -376,7 +382,7 @@ gpuTest("MultiViewSubgraph.perViewMotionHistory", async ({ device }) => {
     scene.camera.resetHistory();
     const afterReset = await renderFrame(movingPose(kTiltedPose, 4, 0.08, 0.05));
     afterReset.motion.forEach((motion, face) => {
-        expectEq(maxAbs(motion), 0, `face ${face}: no motion right after the main camera's cut`);
+        expectEq(maxAbs(motion) <= kMotionTolerance, true, `face ${face}: no motion right after the main camera's cut (${maxAbs(motion)})`);
         expectEq(subgraph.getViewCamera(face).historyEpoch > epochs[face]!, true, `face ${face}: history epoch advanced`);
     });
 
@@ -389,7 +395,9 @@ gpuTest("MultiViewSubgraph.perViewMotionHistory", async ({ device }) => {
     prime.setScene(scene);
     prime.execute(device.renderContext);
     const afterPrime = await renderFrame(primePose);
-    afterPrime.motion.forEach((motion, face) => expectEq(maxAbs(motion), 0, `face ${face}: no motion after a primed cut`));
+    afterPrime.motion.forEach((motion, face) =>
+        expectEq(maxAbs(motion) <= kMotionTolerance, true, `face ${face}: no motion after a primed cut (${maxAbs(motion)})`),
+    );
     subgraph.dispose(device.renderContext);
 });
 
