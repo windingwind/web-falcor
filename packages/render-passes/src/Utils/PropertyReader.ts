@@ -1,5 +1,5 @@
 /**
- * Validating reader for render-pass Properties, shared by the Temporal passes.
+ * Validating reader for render-pass Properties, shared by passes that apply property updates atomically.
  *
  * Every read returns a checked value or throws an Error that names the pass, the property and the accepted range.
  * A pass reads all incoming values into locals first and assigns its members only afterwards, so an invalid update

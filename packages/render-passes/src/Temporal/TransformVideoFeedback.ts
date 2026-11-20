@@ -46,7 +46,7 @@ import {
     type FeedbackPropertyNames,
     type FeedbackTransformSettings,
 } from "./FeedbackTransform.js";
-import { PropertyReader, type Vector2 } from "./PropertyReader.js";
+import { PropertyReader, type Vector2 } from "../Utils/PropertyReader.js";
 
 const kPassName = "TransformVideoFeedback";
 const kShaderFile = "RenderPasses/Temporal/TransformVideoFeedback.cs.slang";
