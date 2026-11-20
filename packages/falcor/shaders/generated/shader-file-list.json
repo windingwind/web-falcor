@@ -699,6 +699,10 @@
       "url": "/packages/render-passes/src/SSR/SSR.cs.slang"
     },
     {
+      "path": "RenderPasses/Sensors/LidarScan.cs.slang",
+      "url": "/packages/render-passes/src/Sensors/LidarScan.cs.slang"
+    },
+    {
       "path": "RenderPasses/Sky/Clouds2D.cs.slang",
       "url": "/packages/render-passes/src/Sky/Clouds2D.cs.slang"
     },
