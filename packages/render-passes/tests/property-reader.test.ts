@@ -23,6 +23,18 @@ describe("PropertyReader", () => {
         expect(() => reader.rejectUnknown()).not.toThrow();
     });
 
+    it("reads three-component values such as linear colours and directions", () => {
+        const reader = new PropertyReader(kPass, new Properties({ tint: [1, 0.5, 0.25] }));
+        expect(reader.vector3("tint", [0, 0, 0], 0, 1)).toEqual([1, 0.5, 0.25]);
+        expect(reader.vector3("axis", [0, 1, 0], -1, 1)).toEqual([0, 1, 0]);
+        expect(() => new PropertyReader(kPass, new Properties({ tint: [1, 0.5] })).vector3("tint", [0, 0, 0], 0, 1)).toThrow(
+            "ExamplePass: property 'tint' must be three finite numbers, each in [0, 1], got [1,0.5]",
+        );
+        expect(() => new PropertyReader(kPass, new Properties({ tint: [1, 2, 0] })).vector3("tint", [0, 0, 0], 0, 1)).toThrow(
+            /three finite numbers/,
+        );
+    });
+
     it("names the pass, the property and the accepted range when a value is invalid", () => {
         expect(() => new PropertyReader(kPass, new Properties({ amount: 2 })).number("amount", 1, 0, 1)).toThrow(
             "ExamplePass: property 'amount' must be a finite number in [0, 1], got 2",
