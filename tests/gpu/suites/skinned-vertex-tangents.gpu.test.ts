@@ -44,9 +44,13 @@ const kTangentTolerance = 3e-3;
 // Pixels this close to the tube's silhouette (|normal . view| below it) are skipped: their texture coordinates come
 // from a sample that grazes the surface, so the texC-derived triangle is unreliable there.
 const kMinFacing = 0.2;
-// A cross-edge step may exceed the largest in-triangle step by this factor (plus the storage tolerance): neighbouring
-// pixels straddling an edge are not closer than in-triangle neighbours, but no farther either.
-const kEdgeStepFactor = 1.5;
+// The continuity check uses well-facing pixels only (|normal . view| at least this): at grazing angles neighbouring
+// pixels lie far apart on the surface, and the folded inner side of the elbow faces away from the camera.
+const kMinContinuityFacing = 0.5;
+// Tangent change per unit of surface distance across a triangle edge, relative to the largest change inside the
+// triangles: interpolated vertex tangents are continuous, so an edge pair changes at most at the rate of the two
+// triangles it straddles; the factor leaves room for the normalisation and the per-pixel sampling.
+const kEdgeRateFactor = 1.5;
 // The bind-pose tangent misses the posed one by 2 sin(30 degrees) = 1 on the fully bent half; require a clear gap.
 const kMinBindPoseError = 0.5;
 
@@ -265,11 +269,16 @@ async function readTexture(device: Device, graph: RenderGraph, name: string): Pr
     return new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4).slice();
 }
 
-/** One pixel of the posed tube: G-buffer tangent and the CPU expectation. */
+/** One pixel of the posed tube: G-buffer tangent and position, the CPU expectation and where on the tube it lies. */
 interface TubePixel {
     tangent: V3;
     expected: V3;
+    positionW: V3;
+    facing: number;
     triangle: number;
+    /** Continuous ring and segment coordinates (texture coordinates scaled by the tube resolution). */
+    ring: number;
+    segment: number;
     u: number;
 }
 
@@ -292,20 +301,42 @@ async function renderPosedTube(device: Device): Promise<(TubePixel | null)[]> {
             pixels.push(null);
             continue;
         }
-        const toCamera = normalize([camera.x - posW[at]!, camera.y - posW[at + 1]!, camera.z - posW[at + 2]!]);
-        if (Math.abs(dot(toCamera, [normW[at]!, normW[at + 1]!, normW[at + 2]!])) < kMinFacing) {
+        const positionW: V3 = [posW[at]!, posW[at + 1]!, posW[at + 2]!];
+        const toCamera = normalize([camera.x - positionW[0], camera.y - positionW[1], camera.z - positionW[2]]);
+        const facing = Math.abs(dot(toCamera, [normW[at]!, normW[at + 1]!, normW[at + 2]!]));
+        if (facing < kMinFacing) {
             pixels.push(null);
             continue;
         }
         const texCoord: V2 = [texC[pixel * 2]!, texC[pixel * 2 + 1]!];
         const { triangle, tangent } = expectedTubeTangent(texCoord, angle);
-        pixels.push({ tangent: [tangentW[at]!, tangentW[at + 1]!, tangentW[at + 2]!], expected: tangent, triangle, u: texCoord[0] });
+        pixels.push({
+            tangent: [tangentW[at]!, tangentW[at + 1]!, tangentW[at + 2]!],
+            expected: tangent,
+            positionW,
+            facing,
+            triangle,
+            ring: texCoord[0] * kTubeRings,
+            segment: texCoord[1] * kTubeSegments,
+            u: texCoord[0],
+        });
     }
     return pixels;
 }
 
-/** Bind u where the blend region starts: x = kBlendStart. */
+/** Bind u range of the blend region (kBlendStart <= x <= kBlendEnd), where the skinned tangent turns. */
 const kBlendStartU = (kBlendStart + 1) / 2;
+const kBlendEndU = (kBlendEnd + 1) / 2;
+
+/** A tube pixel the continuity check uses: well facing and inside the blend region. */
+function inBentRegion(pixel: TubePixel | null | undefined): pixel is TubePixel {
+    return !!pixel && pixel.facing >= kMinContinuityFacing && pixel.u >= kBlendStartU && pixel.u <= kBlendEndU;
+}
+
+/** True when two pixels lie on the same or neighbouring tube cells (not on two sheets that overlap on screen). */
+function onNeighbouringCells(a: TubePixel, b: TubePixel): boolean {
+    return Math.abs(Math.floor(a.ring) - Math.floor(b.ring)) <= 1 && Math.abs(Math.floor(a.segment) - Math.floor(b.segment)) <= 1;
+}
 
 gpuTest("SkinnedVertexTangents.gBufferTangentFollowsSkinning", async ({ device }) => {
     const pixels = await renderPosedTube(device);
@@ -338,34 +369,31 @@ gpuTest("SkinnedVertexTangents.gBufferTangentFollowsSkinning", async ({ device }
 
 gpuTest("SkinnedVertexTangents.continuousAcrossTriangleEdges", async ({ device }) => {
     const pixels = await renderPosedTube(device);
-    let insideStep = 0;
-    let edgeStep = 0;
+    let insideRate = 0;
+    let edgeRate = 0;
     let edgePairs = 0;
     for (let y = 0; y < kSize; y++) {
         for (let x = 0; x < kSize; x++) {
             const pixel = pixels[y * kSize + x];
-            if (!pixel || pixel.u < kBlendStartU) continue;
+            if (!inBentRegion(pixel)) continue;
             const neighbours = [x + 1 < kSize ? pixels[y * kSize + x + 1] : null, y + 1 < kSize ? pixels[(y + 1) * kSize + x] : null];
             for (const neighbour of neighbours) {
-                if (!neighbour || neighbour.u < kBlendStartU) continue;
-                const step = distance(pixel.tangent, neighbour.tangent);
-                if (neighbour.triangle === pixel.triangle) insideStep = Math.max(insideStep, step);
+                if (!inBentRegion(neighbour) || !onNeighbouringCells(pixel, neighbour)) continue;
+                const rate = distance(pixel.tangent, neighbour.tangent) / distance(pixel.positionW, neighbour.positionW);
+                if (neighbour.triangle === pixel.triangle) insideRate = Math.max(insideRate, rate);
                 else {
-                    edgeStep = Math.max(edgeStep, step);
+                    edgeRate = Math.max(edgeRate, rate);
                     edgePairs++;
                 }
             }
         }
     }
     log(
-        `bent region: largest neighbour step inside triangles ${insideStep.toExponential(2)}, across ${edgePairs} edge pairs ${edgeStep.toExponential(2)}`,
+        `bent region: tangent change per unit length inside triangles <= ${insideRate.toFixed(3)}, across ${edgePairs} edge pairs <= ${edgeRate.toFixed(3)}`,
     );
     expectEq(edgePairs > 100, true, `enough pixel pairs straddle triangle edges (${edgePairs})`);
-    expectEq(
-        edgeStep <= kEdgeStepFactor * insideStep + kTangentTolerance,
-        true,
-        `no tangent jump at triangle edges (${edgeStep} vs ${insideStep})`,
-    );
+    expectEq(insideRate > 0, true, "the tangent turns inside the bent region");
+    expectEq(edgeRate <= kEdgeRateFactor * insideRate, true, `no tangent jump at triangle edges (${edgeRate} vs ${insideRate})`);
 });
 
 /** A camera-facing unit quad at z = 0 (normal +z, tangent +x), morphed by one target on node 0. */
@@ -399,8 +427,8 @@ function makeMorphScene(device: Device, normalDelta: V3, tangentDelta: V3): Scen
         nodeID: 0,
         numTargets: 1,
         interp: "LINEAR",
-        times: new Float32Array([0, 1]),
-        values: new Float32Array([0, 1]),
+        times: new Float32Array([0, 1, 2]),
+        values: new Float32Array([0, 1, 1]),
     };
     const scene = new Scene(device, [mesh], kMaterials, [kLight], undefined, [], [identityNode(-1)], [], undefined, [track]);
     placeCamera(scene, [0, 0, 3], [0, 0, 0]);
@@ -412,7 +440,8 @@ gpuTest("SkinnedVertexTangents.morphTargetTurnsTangent", async ({ device }) => {
     const tangentDelta: V3 = [0, 1, 0];
     const scene = makeMorphScene(device, normalDelta, tangentDelta);
     const graph = buildGraph(device, scene);
-    // Weight 0 at t = 0 (bind tangent), weight 1 at t = 1 (normal and tangent deltas added, then orthonormalised).
+    // Weight 0 at t = 0 (bind tangent), weight 1 at t = 1 (normal and tangent deltas added, then orthonormalised); the
+    // track holds until t = 2 so that t = 1 lies inside the looped clip.
     const normal = normalize([0, 0.5, 1]);
     const expectations: [number, V3][] = [
         [0, [1, 0, 0]],
