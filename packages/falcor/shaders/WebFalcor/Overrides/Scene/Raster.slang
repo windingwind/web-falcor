@@ -1,7 +1,9 @@
 /**
  * WebFalcor override of Scene/Raster.slang (docs §4.3).
  * Diff vs upstream: brace-init of GeometryInstanceID replaced with field
- * assignment (newer Slang rejects it for structs with initializers).
+ * assignment (newer Slang rejects it for structs with initializers). The face
+ * normal falls back to the interpolated shading normal on degenerate triangles
+ * (Scene.getFaceNormalW with shadingNormalW).
  */
 /***************************************************************************
  # Copyright (c) 2015-24, NVIDIA CORPORATION. All rights reserved.
@@ -139,7 +141,7 @@ VertexData prepareVertexData(VSOut vsOut, float3 faceNormalW)
 */
 ShadingData prepareShadingData(VSOut vsOut, uint triangleIndex, float3 viewDir)
 {
-    float3 faceNormal = gScene.getFaceNormalW(vsOut.instanceID, triangleIndex);
+    float3 faceNormal = gScene.getFaceNormalW(vsOut.instanceID, triangleIndex, vsOut.normalW);
     VertexData v = prepareVertexData(vsOut, faceNormal);
     return gScene.materials.prepareShadingData(v, vsOut.materialID, viewDir);
 }
@@ -152,7 +154,7 @@ ShadingData prepareShadingData(VSOut vsOut, uint triangleIndex, float3 viewDir)
 */
 bool alphaTest<L:ITextureSampler>(VSOut vsOut, uint triangleIndex, L lod)
 {
-    float3 faceNormal = gScene.getFaceNormalW(vsOut.instanceID, triangleIndex);
+    float3 faceNormal = gScene.getFaceNormalW(vsOut.instanceID, triangleIndex, vsOut.normalW);
     VertexData v = prepareVertexData(vsOut, faceNormal);
     return gScene.materials.alphaTest(v, vsOut.materialID, lod);
 }

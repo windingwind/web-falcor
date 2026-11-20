@@ -3,7 +3,9 @@
  * Diff vs upstream: grids/sdfGrids resource-struct arrays (unsupported in WGSL)
  * become single instances; index-based access ignores the index. Scenes with
  * more than one grid volume / SDF grid are unsupported until the volume
- * milestone introduces packed storage.
+ * milestone introduces packed storage. Face normals of degenerate (collinear /
+ * zero-area) triangles fall back to the shading normal instead of NaN
+ * (normalizeFaceNormal; docs/degenerate-face-normal.md).
  */
 /***************************************************************************
  # Copyright (c) 2015-24, NVIDIA CORPORATION. All rights reserved.
@@ -59,6 +61,76 @@ import Rendering.Materials.TexLODHelpers;
 // returned by Scene::getSceneDefines().
 #error "SCENE_GEOMETRY_TYPES not defined!"
 #endif
+
+// ---------------------------------------------------------------------------
+// WebFalcor: face normals of degenerate triangles (docs/degenerate-face-normal.md).
+//
+// A collinear or zero-area triangle has cross(e1, e2) = 0, and normalize() of a zero (or denormal) vector is NaN. The
+// rasterizer still covers single pixels of exactly collinear triangles (the vertices snapped to the subpixel grid are
+// no longer collinear), so such NaNs reach the G-buffer and everything that offsets along the face normal. Every face
+// normal built in this module therefore normalizes only vectors that pass isNormalizable(); a degenerate triangle gets
+// the shading normal instead, else a fixed axis. For every other triangle the arithmetic is unchanged (same operations
+// in the same order), so the results stay bit-identical.
+
+/** Bits of the float32 exponent field; all set = inf or NaN (IEEE 754 binary32). */
+static const uint kFloatExponentMask = 0x7f800000u;
+
+/** Smallest squared length that normalize() maps to a finite unit vector: FLT_MIN = 2^-126, the smallest normal
+    float32. From there on rsqrt(lengthSq) <= 2^63 stays finite; below it the vector is zero or denormal (and denormals
+    may be flushed to zero). This is the documented degeneracy threshold of the face-normal guard: it only catches
+    triangles without a computable normal, never thin but valid ones. */
+static const float kMinNormalizableLengthSq = 1.175494351e-38f;
+
+/** Face normal of a degenerate triangle whose shading normal is unusable too (e.g. zero vertex normals): +Z, the same
+    default the glTF importer gives vertices whose faces are all degenerate (GltfImporter.ts generateSmoothNormals). Any
+    finite unit vector keeps the normal offsets (shadow-map bias, ray origins) finite; none is "right" for such a
+    triangle, which has no orientation. */
+static const float3 kDegenerateFaceNormal = float3(0.f, 0.f, 1.f);
+
+/** True when x is neither inf nor NaN. A bit test rather than isinf/isnan: WGSL lets implementations assume that
+    floats are finite and fold those checks away. */
+bool isFiniteFloat(float x)
+{
+    return (asuint(x) & kFloatExponentMask) != kFloatExponentMask;
+}
+
+/** True when every component of v is finite. */
+bool isAllFinite(float3 v)
+{
+    return isFiniteFloat(v.x) && isFiniteFloat(v.y) && isFiniteFloat(v.z);
+}
+
+/** True when every component of v is finite. */
+bool isAllFinite(float4 v)
+{
+    return isFiniteFloat(v.x) && isFiniteFloat(v.y) && isFiniteFloat(v.z) && isFiniteFloat(v.w);
+}
+
+/** True when normalize(n) is a finite unit vector (finite squared length of at least kMinNormalizableLengthSq). */
+bool isNormalizable(float3 n)
+{
+    const float lengthSq = dot(n, n);
+    return isFiniteFloat(lengthSq) && lengthSq >= kMinNormalizableLengthSq;
+}
+
+/** Face normal to use for a degenerate triangle: the (unnormalized) shading normal when it normalizes, else
+    kDegenerateFaceNormal. The shading normal is the best stand-in: it is what the material shades with, and it lies
+    on the front side the face normal would have. */
+float3 getDegenerateFaceNormal(float3 shadingNormal)
+{
+    return isNormalizable(shadingNormal) ? normalize(shadingNormal) : kDegenerateFaceNormal;
+}
+
+/** normalize(faceNormal) for a valid triangle; getDegenerateFaceNormal(shadingNormal) when faceNormal does not
+    normalize (collinear or zero-area triangle, or non-finite input).
+    \param[in] faceNormal Unnormalized face normal, e.g. cross(e1, e2) (in the space of shadingNormal).
+    \param[in] shadingNormal Unnormalized fallback normal (interpolated vertex normal), may be zero.
+    \return Finite unit vector.
+*/
+float3 normalizeFaceNormal(float3 faceNormal, float3 shadingNormal)
+{
+    return isNormalizable(faceNormal) ? normalize(faceNormal) : getDegenerateFaceNormal(shadingNormal);
+}
 
 /** Scene data required for rendering.
 */
@@ -423,23 +495,24 @@ struct Scene
     /** Returns a triangle's face normal in object space.
         \param[in] vertices Unpacked fetched vertices which can be used for further computations involving individual vertices.
         \param[in] isFrontFaceCW True if front-facing side has clockwise winding in object space.
-        \param[out] Face normal in object space (normalized).
+        \param[out] Face normal in object space (normalized), or float3(0) for a degenerate (collinear or zero-area)
+            triangle; the caller substitutes getDegenerateFaceNormal() after its transform (WebFalcor).
     */
     float3 getFaceNormalInObjectSpace(const StaticVertexData vertices[3], const bool isFrontFaceCW)
     {
         float3 p0 = vertices[0].position;
         float3 p1 = vertices[1].position;
         float3 p2 = vertices[2].position;
-        float3 N = normalize(cross(p1 - p0, p2 - p0));
+        float3 N = cross(p1 - p0, p2 - p0);
+        if (!isNormalizable(N)) return float3(0.f);
+        N = normalize(N);
         return isFrontFaceCW ? -N : N;
     }
 
-    /** Returns a triangle's face normal in world space.
-        \param[in] instanceID Geometry instance ID of the mesh.
-        \param[in] triangleIndex Index of the triangle in the given mesh.
-        \param[out] Face normal in world space (normalized).
+    /** WebFalcor: a triangle's unnormalized face normal in world space (the inverse transpose applied to the
+        winding-oriented object-space cross product). Zero for a degenerate triangle.
     */
-    float3 getFaceNormalW(const GeometryInstanceID instanceID, const uint triangleIndex)
+    float3 getUnnormalizedFaceNormalW(const GeometryInstanceID instanceID, const uint triangleIndex)
     {
         uint3 vtxIndices = getIndices(instanceID, triangleIndex);
         float3 p0 = vertices[vtxIndices[0]].position;
@@ -448,7 +521,37 @@ struct Scene
         float3 N = cross(p1 - p0, p2 - p0);
         if (isObjectFrontFaceCW(instanceID)) N = -N;
         float3x3 worldInvTransposeMat = getInverseTransposeWorldMatrix(instanceID);
-        return normalize(mul(worldInvTransposeMat, N));
+        return mul(worldInvTransposeMat, N);
+    }
+
+    /** Returns a triangle's face normal in world space.
+        WebFalcor: a degenerate triangle gets its mean vertex normal (the shading normal at the centroid), else
+        kDegenerateFaceNormal. Callers that have the interpolated shading normal at hand use the overload below.
+        \param[in] instanceID Geometry instance ID of the mesh.
+        \param[in] triangleIndex Index of the triangle in the given mesh.
+        \param[out] Face normal in world space (normalized).
+    */
+    float3 getFaceNormalW(const GeometryInstanceID instanceID, const uint triangleIndex)
+    {
+        const float3 N = getUnnormalizedFaceNormalW(instanceID, triangleIndex);
+        if (isNormalizable(N)) return normalize(N);
+
+        // Degenerate triangle (rare): fetch the vertex normals only now.
+        const uint3 vtxIndices = getIndices(instanceID, triangleIndex);
+        const float3 normalSum = getVertex(vtxIndices[0]).normal + getVertex(vtxIndices[1]).normal + getVertex(vtxIndices[2]).normal;
+        return getDegenerateFaceNormal(mul(getInverseTransposeWorldMatrix(instanceID), normalSum));
+    }
+
+    /** WebFalcor: a triangle's face normal in world space, with the interpolated shading normal as the fallback for a
+        degenerate triangle (raster paths, where the rasterizer can cover pixels of collinear triangles).
+        \param[in] instanceID Geometry instance ID of the mesh.
+        \param[in] triangleIndex Index of the triangle in the given mesh.
+        \param[in] shadingNormalW Interpolated shading normal in world space (need not be normalized).
+        \return Face normal in world space (normalized, finite).
+    */
+    float3 getFaceNormalW(const GeometryInstanceID instanceID, const uint triangleIndex, const float3 shadingNormalW)
+    {
+        return normalizeFaceNormal(getUnnormalizedFaceNormalW(instanceID, triangleIndex), shadingNormalW);
     }
 
     /** Returns a triangle's area in world space.
@@ -483,7 +586,8 @@ struct Scene
         // Flip the normal depending on final winding order in world space.
         if (isWorldFrontFaceCW(instanceID)) N = -N;
 
-        return normalize(N);
+        // WebFalcor: a degenerate triangle (area 0, so it carries no emitted power) gets the fixed axis.
+        return isNormalizable(N) ? normalize(N) : kDegenerateFaceNormal;
     }
 
     /** Returns a triangle's face normal and area in world space.
@@ -551,7 +655,8 @@ struct Scene
         v.curveRadius = length(mul((float3x3)worldMat, float3(v.curveRadius, 0.f, 0.f)));
 
         v.normalW = normalize(v.normalW);
-        v.faceNormalW = normalize(v.faceNormalW);
+        // WebFalcor: a degenerate triangle (zero object-space normal) gets the interpolated shading normal instead.
+        v.faceNormalW = isNormalizable(v.faceNormalW) ? normalize(v.faceNormalW) : getDegenerateFaceNormal(v.normalW);
         v.tangentW.xyz = normalize(v.tangentW.xyz);
         return v;
     }

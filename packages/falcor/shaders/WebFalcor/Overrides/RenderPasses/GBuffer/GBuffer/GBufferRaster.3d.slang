@@ -15,6 +15,8 @@
  * whose noise value is below the threshold are discarded; mode 0 = off, 1 = 4x4 ordered screen-space
  * dither, 2 = object-space value noise. gClipEdge = 1 - (noise - threshold) / edge width, saturated
  * (0 for unclipped instances). No state.
+ * WebFalcor fix: degenerate (collinear / zero-area) triangles, which the rasterizer can still cover, get the
+ * interpolated shading normal as their face normal instead of NaN (docs/degenerate-face-normal.md).
  */
 /***************************************************************************
  # Copyright (c) 2015-24, NVIDIA CORPORATION. All rights reserved.
@@ -398,7 +400,7 @@ GBufferPSOut psMain(PullVSOut pIn)
     v.posW = pIn.posW;
     v.texC = pIn.texC;
     v.normalW = normalize(pIn.normalW);
-    v.faceNormalW = gScene.getFaceNormalW(instanceID, pIn.triangleIndex);
+    v.faceNormalW = gScene.getFaceNormalW(instanceID, pIn.triangleIndex, pIn.normalW);
     v.tangentW.xyz = normalize(pIn.tangentW.xyz);
     v.tangentW.w = sign(pIn.tangentW.w); // Preserve zero to indicate invalid tangent.
     return shadeGBuffer(v, pIn.materialID, pIn.posH, pIn.prevPosH, instanceID, pIn.triangleIndex, pIn.bary, ddx(pIn.texC), ddy(pIn.texC)
@@ -410,7 +412,8 @@ GBufferPSOut psMain(PullVSOut pIn)
 #else
 GBufferPSOut psMain(VSOut vsOut)
 {
-    float3 faceNormal = normalize(cross(ddy(vsOut.posW), ddx(vsOut.posW)));
+    // Degenerate triangles (collinear, zero area) give a zero cross product: fall back to the shading normal.
+    float3 faceNormal = normalizeFaceNormal(cross(ddy(vsOut.posW), ddx(vsOut.posW)), vsOut.normalW);
     VertexData v = prepareVertexData(vsOut, faceNormal);
     return shadeGBuffer(v, vsOut.materialID, vsOut.posH, vsOut.prevPosH, vsOut.instanceID, 0, float3(0.f), ddx(vsOut.texC), ddy(vsOut.texC)
 #ifdef INSTANCE_CLIP

@@ -192,6 +192,9 @@ float sampleShadowMap(float3 posW, float3 faceN, float3 L)
     const float3 n = dot(faceN, L) >= 0.f ? faceN : -faceN;
     const float3 p = posW + n * (gNormalBias * gCascadeTexelWorld[c]);
     const float4 q = mul(gCascadeViewProj[c], float4(p, 1.f));
+    // Defence in depth for non-finite input (e.g. a NaN face normal): a NaN uv passes the range test below, and the
+    // PCF would return NaN. Treat such a point as lit, like a point outside the cascade.
+    if (!isAllFinite(q)) return 1.f;
     const float2 uv = float2(q.x * 0.5f + 0.5f, 0.5f - q.y * 0.5f);
     if (any(uv < 0.f) || any(uv > 1.f) || q.z > 1.f) return 1.f;
     const float z = q.z - gDepthBias * gCascadeDepthScale[c];
