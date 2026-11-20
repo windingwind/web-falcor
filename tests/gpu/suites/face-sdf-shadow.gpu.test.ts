@@ -363,12 +363,15 @@ function expectFaithful(comparison: Comparison, what: string): void {
 
 const kDefaultTint = { softness: 0.02, strength: 1, shadowColor: [0.75, 0.6, 0.6] };
 
-// Head-planar cells of 1/200: points paired by cell are at most 0.005 apart in u and v (1.2 mm on the face).
-const kPairCells = 200;
+// Head-planar pairing cells. The mirror test renders the same view twice, so fine cells of 1/200 (1.2 mm on the face)
+// find partners; a turned head samples the face at other points, so its pairs use cells of 1/60 (4 mm).
+const kMirrorPairCells = 200;
+const kTurnPairCells = 60;
 
 /**
  * Pairs the face pixels of two frames by head-planar position (frame B's point (u, v) with frame A's point in the same
- * cell, or in the cell of (1 - u, v) when `mirror`) and counts pairs whose lit/shadow classification differs.
+ * cell, or in the cell of (1 - u, v) when `mirror`; cells of 1/`cells`) and counts pairs whose lit/shadow classification
+ * differs. Paired points are up to one cell apart, so points within a cell of the boundary may differ.
  */
 function pairedMismatch(
     a: Frame,
@@ -376,8 +379,9 @@ function pairedMismatch(
     b: Frame,
     headB: HeadExpectation,
     mirror: boolean,
+    cells: number,
 ): { pairs: number; share: number } {
-    const cellOf = (u: number, v: number): number => Math.floor(v * kPairCells) * kPairCells + Math.floor(u * kPairCells);
+    const cellOf = (u: number, v: number): number => Math.floor(v * cells) * cells + Math.floor(u * cells);
     const shadowedA = new Map<number, boolean>();
     for (let pixel = 0; pixel < kPixelCount; pixel++) {
         if (faceHead(a, pixel) !== 0) continue;
@@ -462,7 +466,7 @@ gpuTest("FaceSdfShadow.mirroredLightMirrorsShadow", async ({ device }) => {
     expectFaithful(compareWithCpu(fromRight, [rightHead], kDefaultTint, headPlanarOf(fromRight)), "light from the right");
 
     // GPU against GPU: a face point at (u, v) under the right light matches the point at (1 - u, v) under the left light.
-    const mirrored = pairedMismatch(fromLeft, leftHead, fromRight, rightHead, true);
+    const mirrored = pairedMismatch(fromLeft, leftHead, fromRight, rightHead, true, kMirrorPairCells);
     log(`mirror pairs ${mirrored.pairs}, classification mismatch share ${mirrored.share}`);
     expectEq(mirrored.pairs > 300, true, "enough mirrored point pairs");
     // Paired points are up to one cell apart, so only points at the boundary may differ.
@@ -482,11 +486,12 @@ gpuTest("FaceSdfShadow.shadowFollowsHead", async ({ device }) => {
     const headOnly = await renderAt(device, scene, graph, kTurnedTime, { lightDirection: restLight });
     const headOnlyHead = expectHead(scene, kHeadA, kProceduralMap, restLight);
 
-    const same = pairedMismatch(rest, restHead, together, togetherHead, false);
-    const changed = pairedMismatch(rest, restHead, headOnly, headOnlyHead, false);
+    const same = pairedMismatch(rest, restHead, together, togetherHead, false, kTurnPairCells);
+    const changed = pairedMismatch(rest, restHead, headOnly, headOnlyHead, false, kTurnPairCells);
     log(`head-planar mismatch: head with light ${JSON.stringify(same)}, head only ${JSON.stringify(changed)}`);
     expectEq(Math.abs(togetherHead.threshold - restHead.threshold) < 1e-6, true, "turning head and light together keeps the threshold");
-    expectEq(same.pairs > 300 && same.share < 0.02, true, "the head-planar shadow follows the head");
+    // A 1/60 cell is about 2 % of the visible face width, which bounds the share of pairs straddling the boundary.
+    expectEq(same.pairs > 300 && same.share < 0.05, true, "the head-planar shadow follows the head");
     expectEq(changed.share > 0.1, true, "turning only the head changes the head-planar shadow");
 });
 
