@@ -92,8 +92,8 @@ export class ShotTimeline {
             throw new Error("ShotTimeline frame rate and index must produce finite times");
         }
         const previousTime = isCut ? presentationTime : (frameIndex - 1) / this.mFrameRate;
-        const sourceTime = this.mSourceTime?.sample(presentationTime) ?? presentationTime;
-        const previousSourceTime = this.mSourceTime?.sample(previousTime) ?? previousTime;
+        const sourceTime = this.sourceTimeAt(presentationTime);
+        const previousSourceTime = this.sourceTimeAt(previousTime);
         return Object.freeze({
             frameIndex,
             shotFrameIndex: frameIndex - cutFrame,
@@ -106,6 +106,16 @@ export class ShotTimeline {
             frameDuration: 1 / this.mFrameRate,
             seed: this.mSeed,
         });
+    }
+
+    /**
+     * Source time at any presentation time, including between frames (e.g. a
+     * shutter sub-sample). Frame samples use the same mapping, so sub-frame
+     * consumers cannot drift from sample(); identity without a source curve.
+     */
+    sourceTimeAt(presentationTime: number): number {
+        if (!Number.isFinite(presentationTime)) throw new Error("ShotTimeline presentation time must be finite");
+        return this.mSourceTime?.sample(presentationTime) ?? presentationTime;
     }
 }
 

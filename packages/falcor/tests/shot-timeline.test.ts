@@ -75,6 +75,18 @@ describe("ShotTimeline", () => {
         expect(timeline.sample(12).sourceDeltaTime).toBeCloseTo(-2 / 24, 12);
     });
 
+    it("maps sub-frame presentation times through the same source curve as frames", () => {
+        const sourceTime = new ScalarCurve([
+            { time: 0, value: 0 },
+            { time: 1, value: 0.25 },
+        ]);
+        const timeline = new ShotTimeline({ frameRate: 24, sourceTime });
+        expect(timeline.sourceTimeAt(12 / 24)).toBe(timeline.sample(12).sourceTime);
+        expect(timeline.sourceTimeAt(0.3)).toBeCloseTo(0.075, 14);
+        expect(new ShotTimeline({ frameRate: 24 }).sourceTimeAt(-0.01)).toBe(-0.01);
+        expect(() => timeline.sourceTimeAt(NaN)).toThrow("finite");
+    });
+
     it("separates authored cuts and playback seeks from pure frame values", () => {
         const timeline = new ShotTimeline({ frameRate: 24, cutFrames: [0, 3] });
         const playback = new ShotPlayback(timeline);
