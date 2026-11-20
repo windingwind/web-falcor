@@ -455,3 +455,12 @@ gpuTest("DepthWrite.invalidPropertiesRejectedAtomically", async ({ device }) => 
     }
     expectEq(message.includes("'viewDepth' input, which is not connected"), true, `missing input reported (${message})`);
 });
+
+// TODO(diagnostic, removed before review): dump the WGSL of the depth target step.
+gpuTest("DepthWrite.zzDiagnosticWgsl", async ({ device }) => {
+    const { FullScreenPass, ShaderType } = await import("@web-falcor/falcor");
+    const pass = FullScreenPass.create(device, { path: "RenderPasses/Depth/DepthWrite.ps.slang" });
+    const version = pass.program.getActiveVersion();
+    log(`PS WGSL:\n${version.getKernel("main", ShaderType.Pixel).wgsl}`);
+    log(`VS WGSL:\n${version.getKernel("main", ShaderType.Vertex).wgsl}`);
+});
