@@ -62,12 +62,7 @@ import {
     type ShaderVar,
     type Texture,
 } from "@web-falcor/falcor";
-import {
-    CharacterStyleBindings,
-    CharacterStyleBuffer,
-    kDefaultMaterialStyle,
-    type ResolvedCharacterStyles,
-} from "./CharacterStyleBindings.js";
+import { CharacterStyleBindings, CharacterStyleBuffer, type ResolvedCharacterStyles } from "./CharacterStyleBindings.js";
 import { addColorOutput, addTexInput } from "./StyleCommon.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 
@@ -192,15 +187,13 @@ export function hullWorldOffset(constants: HullWidthConstants, viewDepth: number
 
 /**
  * Per-material shell switch (kHullSelected / kHullExcluded): bound materials always get one (their width multiplier may
- * still be 0), unbound ones only with UnboundMaterials.Outline. CharacterStyleBindings.resolve stores the shared
- * kDefaultMaterialStyle object for exactly the materials no binding selects (bound styles are copies), so object
- * identity tells bound from unbound even when a binding repeats the default values.
+ * still be 0), unbound ones only with UnboundMaterials.Outline. `resolved.bound` marks the materials a binding
+ * selects, even when the binding repeats the default values.
  */
 export function hullMaterialMask(resolved: ResolvedCharacterStyles, unbound: UnboundMaterials): Uint32Array {
     // At least one entry, so the structured buffer is never empty on scenes without materials.
     const mask = new Uint32Array(Math.max(1, resolved.materialCount)).fill(kHullExcluded);
-    resolved.styles.forEach((style, index) => {
-        const bound = style !== kDefaultMaterialStyle;
+    resolved.bound.forEach((bound, index) => {
         mask[index] = bound || unbound === UnboundMaterials.Outline ? kHullSelected : kHullExcluded;
     });
     return mask;
