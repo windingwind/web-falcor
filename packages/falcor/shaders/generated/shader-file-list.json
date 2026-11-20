@@ -791,6 +791,14 @@
       "url": "/packages/render-passes/src/Stylize/CharacterStyleMask.cs.slang"
     },
     {
+      "path": "RenderPasses/Stylize/CharcoalErasure.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/CharcoalErasure.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Stylize/CharcoalPaper.slang",
+      "url": "/packages/render-passes/src/Stylize/CharcoalPaper.slang"
+    },
+    {
       "path": "RenderPasses/Stylize/DitherV2.cs.slang",
       "url": "/packages/render-passes/src/Stylize/DitherV2.cs.slang"
     },
