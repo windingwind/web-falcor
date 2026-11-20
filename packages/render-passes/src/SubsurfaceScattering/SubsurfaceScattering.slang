@@ -76,8 +76,8 @@ float3 gatherSubsurface(
     for (uint tap = 0; tap < profile.tapCount; tap++)
     {
         const float4 weightsAndOffset = taps[profile.firstTap + tap];
-        const int step = int(floor(weightsAndOffset.w * pixelsPerUnit + 0.5f));
-        const int2 samplePixel = int2(pixel) + step * axis;
+        const int pixelStep = int(floor(weightsAndOffset.w * pixelsPerUnit + 0.5f));
+        const int2 samplePixel = int2(pixel) + pixelStep * axis;
         if (any(samplePixel < 0) || any(samplePixel >= int2(frameDim))) continue;
         const float2 sampleSurface = surface[samplePixel];
         if (sampleSurface.g == kNotScattering) continue;
