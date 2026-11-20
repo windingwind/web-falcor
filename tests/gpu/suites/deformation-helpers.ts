@@ -33,9 +33,9 @@ import { saveArtifact } from "../harness/registry.js";
 import type { V3 } from "./stylize-helpers.js";
 
 /** Camera looking down the street towards the fold (the region starts at z = -4 and runs to z = -10). */
-export const kCityCamera = { pos: [7, 4.5, 4] as V3, target: [0, 2.2, -6] as V3 };
+export const kCityCamera = { pos: [5, 2.5, 6] as V3, target: [0, 3.2, -7] as V3 };
 /** Directional light from above and behind the camera: buildings cast shadows towards -z, onto the folded wall. */
-export const kCityLightDirW: V3 = [0.35, -1, 0.45];
+export const kCityLightDirW: V3 = [0.3, -0.8, -0.6];
 const kGroundAlbedo: V3 = [0.7, 0.7, 0.7];
 const kBuildingAlbedo: V3 = [0.75, 0.35, 0.2];
 
