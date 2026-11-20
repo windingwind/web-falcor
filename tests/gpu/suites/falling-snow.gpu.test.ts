@@ -3,7 +3,7 @@
  * reference in FallingSnowModel.ts (flakeSprite, spriteProfile) evaluated in float64 for the same settings and camera;
  * the GPU evaluates the same closed form in float32 and sums 16.16 fixed-point weights. Stated bounds:
  *  - per-pixel coverage within 2e-4 of the CPU sum (float32 positions move a sprite by ~1e-5 px; rounding 1.5e-5 per flake);
- *  - sprite centroid within 0.1 px of the projected flake position (still) or of the streak midpoint (motion blur);
+ * *  - sprite centroid within 0.1 px of the projected flake position (still or defocused) or of the streak midpoint (motion blur);
  *  - field shift between two times within 0.1 px of the analytic wind + gust displacement, measured on the GPU layer alone;
  *  - full-frame depth-tested layers: at most 0.5% of the lit pixels off (pixels whose flake depth ties the scene depth).
  * Determinism: the layer has no history, so a time rendered directly, after other times, on fresh graphs or after
@@ -282,6 +282,7 @@ gpuTest("FallingSnow.cpuReferencePositions", async ({ device }) => {
     for (const [name, properties] of [
         ["still", kSparse],
         ["streak", { ...kSparse, shutter: 0.04, wind: [1.5, 0, 0] }],
+        ["defocus", { ...kSparse, defocusBlur: 2.5, focusDistance: 2.5 }],
     ] as const) {
         const settings = settingsOf(properties);
         const sprites = spritesOf(settings, view);
@@ -306,7 +307,8 @@ gpuTest("FallingSnow.cpuReferencePositions", async ({ device }) => {
             `FallingSnow CPU reference ${name}: ${sprites.size} sprites, ${measured} isolated measured, max centroid error ${centroidError.toFixed(4)} px, ` +
                 `coverage max error ${coverage.maxError.toExponential(2)} (off ${coverage.off} of ${coverage.lit} lit px), max rel depth error ${depthError.toExponential(2)}`,
         );
-        expectEq(measured >= 6, true, `${name}: enough isolated sprites to measure`);
+        // Defocused sprites are larger, so fewer of them are isolated.
+        expectEq(measured >= (name === "defocus" ? 3 : 6), true, `${name}: enough isolated sprites to measure`);
         expectEq(coverage.off, 0, `${name}: every pixel's coverage within ${kCoverageTolerance} of the CPU reference`);
         expectEq(centroidError <= kCentroidTolerance, true, `${name}: sprite centroids within ${kCentroidTolerance} px`);
         expectEq(depthError <= 1e-4, true, `${name}: layer depth = flake view depth`);
@@ -374,6 +376,7 @@ gpuTest("FallingSnow.depthOcclusionAndSurfaceFade", async ({ device }) => {
     const dense = { ...kSparse, density: 4, volumeSize: 7 };
     let behind = 0;
     let behindVisibleWithoutPosW = 0;
+    const totalCoverage: number[] = [];
     for (const surfaceFade of [0, 0.4]) {
         const properties = { ...dense, surfaceFade };
         const settings = settingsOf(properties);
@@ -385,7 +388,9 @@ gpuTest("FallingSnow.depthOcclusionAndSurfaceFade", async ({ device }) => {
         const reference = cpuLayer(sprites.values(), settings, surface);
         const coverage = compareAlpha(layer.color, reference.alpha, kCoverageTolerance);
         let throughSurface = 0;
+        let coverageSum = 0;
         for (let pixel = 0; pixel < kPixelCount; pixel++) {
+            coverageSum += layer.color[pixel * 4 + 3]!;
             if (layer.color[pixel * 4 + 3]! > 0 && layer.depth[pixel * 4]! >= surface[pixel]!) throughSurface++;
         }
         log(
@@ -410,8 +415,13 @@ gpuTest("FallingSnow.depthOcclusionAndSurfaceFade", async ({ device }) => {
                 if (unoccluded.color[(y * kSize + x) * 4 + 3]! > 0) behindVisibleWithoutPosW++;
             }
         }
+        totalCoverage.push(coverageSum);
     }
-    log(`FallingSnow occlusion control: flakes behind the scene ${behind} (drawn without posW ${behindVisibleWithoutPosW})`);
+    log(
+        `FallingSnow occlusion control: flakes behind the scene ${behind} (drawn without posW ${behindVisibleWithoutPosW}); ` +
+            `total coverage hard ${totalCoverage[0]!.toFixed(2)}, soft fade ${totalCoverage[1]!.toFixed(2)}`,
+    );
+    expectEq(totalCoverage[1]! < totalCoverage[0]!, true, "control: the soft fade removes coverage near surfaces");
     expectEq(behind > 20 && behindVisibleWithoutPosW === behind, true, "control: hidden flakes exist and are drawn without scene depth");
 });
 
