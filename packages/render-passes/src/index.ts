@@ -90,3 +90,7 @@ export * from "./Stylize/CRT.js";
 export * from "./Stylize/VHS.js";
 export * from "./Stylize/HoldFrames.js";
 export * from "./EdgeAwareFilter/EdgeAwareFilter.js";
+export * from "./WorldDistortion/WorldDistortion.js";
+export * from "./WorldDistortion/WorldHeatHazeSettings.js";
+export * from "./WorldDistortion/HeatHazeField.js";
+export * from "./WorldDistortion/WorldHeatHaze.js";
