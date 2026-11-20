@@ -54,10 +54,17 @@ function directionAt(offAxisDegrees: number, azimuthDegrees: number): Vector3 {
     return [Math.sin(theta) * Math.cos(phi), Math.sin(theta) * Math.sin(phi), -Math.cos(theta)];
 }
 
-// 0.4 m cards at 2.5-3 m subtend about 8 degrees: some 200 pixels in a 180 degree image of 384 pixels.
-const kSideMarker: Marker = { name: "side80", direction: directionAt(80, 0), distance: 3, halfSize: 0.2, albedo: [0.9, 0.1, 0.1] };
-const kRearMarker: Marker = { name: "rear100", direction: directionAt(100, 135), distance: 2.5, halfSize: 0.2, albedo: [0.1, 0.8, 0.2] };
-const kFrontMarker: Marker = { name: "front20", direction: directionAt(20, 270), distance: 3, halfSize: 0.2, albedo: [0.1, 0.2, 0.9] };
+// 0.4 m cards at 2.5-3 m subtend about 8 degrees: some 200 pixels in a 180 degree image of 384 pixels. Albedos are
+// exact in half precision, the precision of material colors, so they arrive unchanged.
+const kSideMarker: Marker = { name: "side80", direction: directionAt(80, 0), distance: 3, halfSize: 0.2, albedo: [0.875, 0.125, 0.125] };
+const kRearMarker: Marker = {
+    name: "rear100",
+    direction: directionAt(100, 135),
+    distance: 2.5,
+    halfSize: 0.2,
+    albedo: [0.125, 0.75, 0.25],
+};
+const kFrontMarker: Marker = { name: "front20", direction: directionAt(20, 270), distance: 3, halfSize: 0.2, albedo: [0.125, 0.25, 0.875] };
 const kMarkers: readonly Marker[] = [kSideMarker, kRearMarker, kFrontMarker];
 const kWallAlbedo: V3 = [0.5, 0.5, 0.5];
 
