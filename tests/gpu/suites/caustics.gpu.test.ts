@@ -5,7 +5,8 @@
  * (CausticsOptics.ts and GlassOptics.ts, float64):
  *  - a flat slab under an oblique light: the transmitted photons form a translated copy of the emission grid, so every
  *    map cell inside the patch receives the same number of photons and the irradiance is E cos(theta) x the slab's
- *    two-interface transmittance; cells outside the patch stay exactly 0;
+ *    two-interface transmittance (photons reflected totally off the slab's inner side face add a band, left out of the
+ *    uniform region); cells beyond the patch's reach stay exactly 0;
  *  - the composite adds albedo x E / pi on receiver pixels (E looked up bilinearly in the map read back) and leaves
  *    every other pixel bit-identical;
  *  - a sinusoidal water surface focuses the photons under its crests: the GPU map profile matches a CPU trace of the
@@ -74,9 +75,11 @@ const kSlabCaustics: Record<string, unknown> = {
     jitter: 0,
     receiverRange: [0.1, 0.1],
 };
-// Patch interior on the floor (see the file comment): photons that entered the top face and left the bottom face land
-// at x in [-0.59, 1.30] for this light; the margins keep cells next to the side-face photons out of the check.
-const kPatchInterior = { xMin: -0.45, xMax: 1.2, zMin: -0.9, zMax: 0.9 };
+// Patch interior on the floor: photons that entered the top face and left the bottom face land at x in [-0.59, 1.30]
+// for this light. Those entering within 0.11 of the +x edge reflect totally off the inside of the +x face and leave the
+// bottom mirrored, landing at x in [0.59, 0.70] with the same two-interface transmittance (a real, focused band), so
+// the uniform interior stops short of it; the margins keep cells next to the side-face photons out of the check.
+const kPatchInterior = { xMin: -0.45, xMax: 0.5, zMin: -0.9, zMax: 0.9 };
 // Beyond these bounds no transmitted photon can land (the patch plus the side-face exits).
 const kPatchExterior = { xMin: -1.2, xMax: 1.7, zMin: -1.05, zMax: 1.05 };
 // One fixed-point count per photon: float32 vs float64 transmittance may round to the neighbouring count.
@@ -352,24 +355,6 @@ gpuTest("Caustics.flatSlabUniformTransmittedFraction", async ({ device }) => {
     const scene = causticsScene(device, { glass: kClearGlass });
     const fixture = new CausticsFixture(device, scene, kSlabCaustics);
     const frame = await fixture.render();
-    {
-        // WIP diagnostic: the middle row of the map.
-        const l = fixture.pass.layout;
-        const row = 31;
-        const values: string[] = [];
-        for (let column = 0; column < l.resolution; column++) values.push(`${cellCenter(l, column, row)[0].toFixed(3)}:${frame.map[(row * l.resolution + column) * 4]!.toFixed(4)}`);
-        log(`WIP row ${row}: ${values.join(" ")}`);
-        for (const events of [2, 3, 5]) {
-            const f2 = new CausticsFixture(device, causticsScene(device, { glass: kClearGlass }), { ...kSlabCaustics, maxSpecularEvents: events });
-            const fr = await f2.render();
-            const v2: string[] = [];
-            for (let column = 0; column < l.resolution; column++) {
-                const value = fr.map[(row * l.resolution + column) * 4]!;
-                if (value !== 0) v2.push(`${cellCenter(l, column, row)[0].toFixed(3)}:${value.toFixed(4)}`);
-            }
-            log(`WIP events ${events} row ${row}: ${v2.join(" ")}`);
-        }
-    }
     checkSlabMap(fixture.pass.layout, frame.map, kClearGlass, "clear slab");
     // The transmitted fraction itself: interior irradiance / (E cos theta) equals the two-interface transmittance.
     const layout = fixture.pass.layout;
