@@ -9,7 +9,7 @@
  */
 
 import type { ShaderVar } from "@web-falcor/falcor";
-import type { PropertyReader, Vector2 } from "./PropertyReader.js";
+import type { PropertyReader, Vector2 } from "../Utils/PropertyReader.js";
 
 /** Rule for samples outside the frame; values mirror kFrameEdge* in FrameSampling.slang. */
 export enum FeedbackEdge {
