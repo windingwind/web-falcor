@@ -41,15 +41,8 @@ import {
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput } from "../Stylize/StyleCommon.js";
 import { CocFieldKernel, kCocFieldFormat, kUniformFocusField } from "./FocusField.js";
-import { PropertyReader } from "./PropertyReader.js";
-import {
-    kDefaultThinLens,
-    kThinLensPropertyNames,
-    readThinLens,
-    resolveThinLens,
-    thinLensProperties,
-    type ThinLensSettings,
-} from "./ThinLens.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
+import { kDefaultThinLens, readThinLens, resolveThinLens, thinLensProperties, type ThinLensSettings } from "./ThinLens.js";
 
 const kPassName = "ApertureBokeh";
 const kPrepareShader = "RenderPasses/Camera/BokehPrepare.cs.slang";
@@ -137,10 +130,9 @@ export class ApertureBokeh extends RenderPass {
     /** Validates the whole update before applying any of it; an invalid value throws and keeps the previous state. */
     override setProperties(properties: Properties): void {
         const reader = new PropertyReader(kPassName, properties);
-        reader.rejectUnknown(kPropertyNames);
         const lens = readThinLens(reader, this.mLens);
         const maxCoC = reader.number("maxCoC", this.mMaxCoC, 1, kMaximumCoC);
-        const shape = reader.enumeration("shape", ApertureShape, this.mShape);
+        const shape = reader.enumeration("shape", this.mShape, ApertureShape);
         const bladeCount = reader.integer("bladeCount", this.mBladeCount, kMinimumBladeCount, kMaximumBladeCount);
         const rotation = reader.number("rotation", this.mRotation, -kMaximumRotationDegrees, kMaximumRotationDegrees);
         const squeeze = reader.number("anamorphicSqueeze", this.mAnamorphicSqueeze, 1, kMaximumAnamorphicSqueeze);
@@ -151,6 +143,7 @@ export class ApertureBokeh extends RenderPass {
             kMinimumHighlightThreshold,
             kMaximumHighlightThreshold,
         );
+        reader.rejectUnknown();
         this.mLens = lens;
         this.mMaxCoC = maxCoC;
         this.mShape = shape;
@@ -376,17 +369,6 @@ function validateInputSizes(destination: Texture, inputs: readonly (Texture | nu
         }
     }
 }
-
-const kPropertyNames: readonly string[] = [
-    ...kThinLensPropertyNames,
-    "maxCoC",
-    "shape",
-    "bladeCount",
-    "rotation",
-    "anamorphicSqueeze",
-    "highlightGain",
-    "highlightThreshold",
-];
 
 registerRenderPass(kPassName, (device, properties) => new ApertureBokeh(device, properties), {
     desc: "Thin-lens depth of field with disc, polygon or anamorphic bokeh, near-field spread and far-field occlusion",

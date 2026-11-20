@@ -15,7 +15,7 @@
 
 import type { PropertyValue, Scene, ShaderVar } from "@web-falcor/falcor";
 import { cameraFrame } from "../DepthOfField/DepthOfField.js";
-import type { PropertyReader } from "./PropertyReader.js";
+import type { PropertyReader } from "../Utils/PropertyReader.js";
 
 // A lens radius of 100 scene units is far beyond any physical lens; it leaves room for the exaggerated apertures of
 // miniature looks on full-scale scenes (the CoC is clamped by the passes' maxCoC anyway).
@@ -53,9 +53,6 @@ export const kDefaultThinLens: ThinLensSettings = Object.freeze({
     fovY: 45,
     farDepth: 1e6,
 });
-
-/** Property names of ThinLensSettings, in getProperties order. */
-export const kThinLensPropertyNames: readonly string[] = ["useCamera", "apertureRadius", "focalDistance", "fovY", "farDepth"];
 
 /** Validates the lens part of a property update; throws on the first invalid value. */
 export function readThinLens(reader: PropertyReader, current: ThinLensSettings): ThinLensSettings {

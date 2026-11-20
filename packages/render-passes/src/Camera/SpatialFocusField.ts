@@ -39,12 +39,11 @@ import {
 } from "@web-falcor/falcor";
 import { addTexInput } from "../Stylize/StyleCommon.js";
 import { CocFieldKernel, kCocFieldFormat, type FocusFieldConstants } from "./FocusField.js";
-import { PropertyReader } from "./PropertyReader.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 import {
     kDefaultThinLens,
     kMaximumDistance,
     kMinimumDistance,
-    kThinLensPropertyNames,
     readThinLens,
     resolveThinLens,
     thinLensProperties,
@@ -86,15 +85,15 @@ export class SpatialFocusField extends RenderPass {
     /** Validates the whole update before applying any of it; an invalid value throws and keeps the previous state. */
     override setProperties(properties: Properties): void {
         const reader = new PropertyReader(kPassName, properties);
-        reader.rejectUnknown(kPropertyNames);
         const lens = readThinLens(reader, this.mLens);
         const tiltAngle = reader.number("tiltAngle", this.mTiltAngle, -kMaximumTiltDegrees, kMaximumTiltDegrees);
         const tiltAxisAngle = reader.number("tiltAxisAngle", this.mTiltAxisAngle, -kMaximumAngleDegrees, kMaximumAngleDegrees);
         const splitDiopter = reader.boolean("splitDiopter", this.mSplitDiopter);
         const splitFocalDistance = reader.number("splitFocalDistance", this.mSplitFocalDistance, kMinimumDistance, kMaximumDistance);
-        const splitPosition = reader.pair("splitPosition", this.mSplitPosition, kMinimumSplitCoordinate, kMaximumSplitCoordinate);
+        const splitPosition = reader.vector2("splitPosition", this.mSplitPosition, kMinimumSplitCoordinate, kMaximumSplitCoordinate);
         const splitAngle = reader.number("splitAngle", this.mSplitAngle, -kMaximumAngleDegrees, kMaximumAngleDegrees);
         const splitSoftness = reader.number("splitSoftness", this.mSplitSoftness, 0, kMaximumSplitSoftness);
+        reader.rejectUnknown();
         this.mLens = lens;
         this.mTiltAngle = tiltAngle;
         this.mTiltAxisAngle = tiltAxisAngle;
@@ -171,17 +170,6 @@ function validateInputSize(position: Texture, cocField: Texture): void {
         throw new Error(`${kPassName}: posW is ${position.width}x${position.height} but the field is ${cocField.width}x${cocField.height}`);
     }
 }
-
-const kPropertyNames: readonly string[] = [
-    ...kThinLensPropertyNames,
-    "tiltAngle",
-    "tiltAxisAngle",
-    "splitDiopter",
-    "splitFocalDistance",
-    "splitPosition",
-    "splitAngle",
-    "splitSoftness",
-];
 
 registerRenderPass(kPassName, (device, properties) => new SpatialFocusField(device, properties), {
     desc: "Tilted focal plane and split-field diopter as a CoC field for ApertureBokeh",
