@@ -97,6 +97,7 @@ export * from "./Utils/Scripting/PyRuntime.js";
 export * from "./Utils/Scripting/PyToJs.js";
 export * from "./Scene/Camera/Camera.js";
 export * from "./Scene/Camera/CameraAnimation.js";
+export * from "./Scene/Camera/CameraShake.js";
 export * from "./Scene/Animation/AnimationCurve.js";
 export * from "./Utils/Timing/ShotTimeline.js";
 export * from "./Scene/Camera/CameraController.js";
