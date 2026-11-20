@@ -75,6 +75,21 @@ export class PropertyReader {
         return [value[0] as number, value[1] as number];
     }
 
+    /**
+     * A structured value (an object or list) checked by `parse`, which returns the parsed value or throws an Error
+     * describing what is wrong; the reader prefixes that message with the pass and property name.
+     */
+    structured<Value>(name: string, current: Value, parse: (value: unknown) => Value): Value {
+        const value = this.take(name);
+        if (value === undefined) return current;
+        try {
+            return parse(value);
+        } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            throw new Error(`${this.mPassName}: property '${name}' is invalid: ${reason}`);
+        }
+    }
+
     /** Throws when the update holds a property that none of the reads asked for. */
     rejectUnknown(): void {
         for (const [name] of this.mProperties.entries()) {

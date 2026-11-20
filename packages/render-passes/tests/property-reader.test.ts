@@ -49,4 +49,17 @@ describe("PropertyReader", () => {
         reader.number("amount", 1, 0, 1);
         expect(() => reader.rejectUnknown()).toThrow("ExamplePass: unknown property 'amonut' (known: amount)");
     });
+
+    it("parses structured values with a caller-supplied parser and names the property when it throws", () => {
+        const parseLabels = (value: unknown): string[] => {
+            if (!Array.isArray(value) || !value.every((entry) => typeof entry === "string")) throw new Error("expected a list of strings");
+            return value as string[];
+        };
+        const reader = new PropertyReader(kPass, new Properties({ labels: ["face", "hair"] }));
+        expect(reader.structured("labels", [], parseLabels)).toEqual(["face", "hair"]);
+        expect(reader.structured("absent", ["kept"], parseLabels)).toEqual(["kept"]);
+        expect(() => new PropertyReader(kPass, new Properties({ labels: [1] })).structured("labels", [], parseLabels)).toThrow(
+            "ExamplePass: property 'labels' is invalid: expected a list of strings",
+        );
+    });
 });
