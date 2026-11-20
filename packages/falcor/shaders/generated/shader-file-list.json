@@ -697,6 +697,10 @@
       "url": "/packages/render-passes/src/SSR/SSR.cs.slang"
     },
     {
+      "path": "RenderPasses/Segmentation/SegmentationMap.cs.slang",
+      "url": "/packages/render-passes/src/Segmentation/SegmentationMap.cs.slang"
+    },
+    {
       "path": "RenderPasses/Sky/Clouds2D.cs.slang",
       "url": "/packages/render-passes/src/Sky/Clouds2D.cs.slang"
     },
