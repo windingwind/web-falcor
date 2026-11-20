@@ -132,5 +132,5 @@ void main(uint3 thread : SV_DispatchThreadID)
     float3 visual = gVisualBackground == kBackgroundGrey ? kGreyBackground : float3(0.f);
     if (onCount > 0.f) visual = kOnColour;
     else if (offCount > 0.f) visual = kOffColour;
-    gVisual[pixel] = float4(visual, 1.f);
+    gVisual.Store(pixel, float4(visual, 1.f));
 }
