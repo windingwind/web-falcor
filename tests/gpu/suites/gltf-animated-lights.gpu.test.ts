@@ -25,8 +25,13 @@ const kAimTilted = multiplyQuaternions(axisAngleQuaternion([0, 0, 1], kTilt), kA
 const kIntensityPointer = "/extensions/KHR_lights_punctual/lights/0/intensity";
 const kColorPointer = "/extensions/KHR_lights_punctual/lights/0/color";
 
-/** The sweeping spot: aimed down at t = 0, tilted by 30 degrees about +Z at t = 1. */
-const kSweepChannels: FixtureChannel[] = [{ node: 0, path: "rotation", times: [0, 1], values: [...kAimDown, ...kAimTilted] }];
+/**
+ * The sweeping spot: aimed down at t = 0, tilted by 30 degrees about +Z at t = 1, back down at t = 2. The scene loops its
+ * animation, so a clip ending at t = 1 would sample t = 1 as t = 0; the return key keeps t = 1 inside the loop.
+ */
+const kSweepChannels: FixtureChannel[] = [
+    { node: 0, path: "rotation", times: [0, 1, 2], values: [...kAimDown, ...kAimTilted, ...kAimDown] },
+];
 /** The pulsing spot: intensity 2 -> 8 over a second, white until 0.5 s, then red. */
 const kPulseChannels: FixtureChannel[] = [
     { pointer: kIntensityPointer, times: [0, 1], values: [2, 8] },
