@@ -128,3 +128,5 @@ export * from "./SurfaceAnchors/SurfaceFrame.js";
 export * from "./SurfaceAnchors/SkinnedSurfaceAnchors.js";
 export * from "./SurfaceHatching/TonalArtMap.js";
 export * from "./SurfaceHatching/SurfaceTonalHatching.js";
+export * from "./Depth/DepthConversion.js";
+export * from "./Depth/DepthWrite.js";

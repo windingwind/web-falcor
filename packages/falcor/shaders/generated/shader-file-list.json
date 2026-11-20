@@ -627,6 +627,14 @@
       "url": "/packages/render-passes/src/Camera/ThinLens.slang"
     },
     {
+      "path": "RenderPasses/Depth/DepthWrite.cs.slang",
+      "url": "/packages/render-passes/src/Depth/DepthWrite.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Depth/DepthWrite.ps.slang",
+      "url": "/packages/render-passes/src/Depth/DepthWrite.ps.slang"
+    },
+    {
       "path": "RenderPasses/DepthOfField/DepthOfField.cs.slang",
       "url": "/packages/render-passes/src/DepthOfField/DepthOfField.cs.slang"
     },
