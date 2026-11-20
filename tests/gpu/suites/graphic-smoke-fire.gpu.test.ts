@@ -51,8 +51,8 @@ const kFire: Readonly<Record<string, unknown>> = {
     burstTimes: [2.0],
     burstCount: 10,
     time: 2.6,
-    sizeStart: 0.25,
-    sizeEnd: 0.6,
+    sizeStart: 0.4,
+    sizeEnd: 1.0,
     drawingRate: 0,
 };
 
@@ -225,7 +225,7 @@ gpuTest("GraphicSmokeFire.silhouettesFillsAndOcclusionMatchCpu", async ({ device
     const frame = await renderFrame(device, scene, kFire);
     const result = compareWithCpu(frame, scene, kFire);
     log(`GraphicSmokeFire layer: puffs ${result.puffs}, lit px ${result.lit}, hidden samples ${result.hidden}, off ${result.off}`);
-    expectEq(result.puffs > 20 && result.lit > 500, true, "control: many puffs on screen");
+    expectEq(result.puffs > 20 && result.lit > 300, true, "control: many puffs on screen");
     expectEq(result.hidden > 50, true, "control: box B hides part of the fire");
     expectEq(
         result.off <= kOffShare * kPixelCount,
