@@ -687,3 +687,50 @@ gpuTest("ApertureBokeh.invalidPropertiesKeepPreviousState", async ({ device }) =
     pass.setProperties(pass.getProperties());
     expectEq(JSON.stringify(pass.getProperties().toJSON()), before, "getProperties round-trips through setProperties");
 });
+
+gpuTest("ApertureBokeh.cocFieldInputReplacesThinLens", async ({ device }) => {
+    // A hand-made CoC field (the contract SpatialFocusField writes: r = signed CoC in pixels, g = view depth) drives the
+    // gather on its own; posW stays unconnected and the lens properties are unused.
+    const kFieldCoc = 10;
+    const kFieldDepth = 5;
+    const scene = cameraScene(device, kWidth, kHeight);
+    const frame = highlightFrame(scene, kFieldCoc, kCocScale);
+    const fieldData = new Float32Array(kWidth * kHeight * 2);
+    for (let pixel = 0; pixel < kWidth * kHeight; pixel++) fieldData.set([kFieldCoc, kFieldDepth], pixel * 2);
+    const color = device.createTexture2D(kWidth, kHeight, ResourceFormat.RGBA32Float, 1, 1, frame.color, ResourceBindFlags.ShaderResource);
+    const field = device.createTexture2D(kWidth, kHeight, ResourceFormat.RG32Float, 1, 1, fieldData, ResourceBindFlags.ShaderResource);
+    const pass = new ApertureBokeh(device, new Properties({ highlightGain: 0, apertureRadius: 0, useCamera: false }));
+    const graph = new RenderGraph(device, "ApertureBokehCocField");
+    graph.onResize(kWidth, kHeight);
+    graph.addPass(pass, "Bokeh");
+    graph.markOutput("Bokeh.dst");
+    graph.setScene(scene);
+    graph.setInput("Bokeh.color", color);
+    try {
+        expectEq(
+            throws(() => graph.execute(device.renderContext)),
+            true,
+            "without posW or cocField the pass refuses to run",
+        );
+        graph.setInput("Bokeh.cocField", field);
+        graph.execute(device.renderContext);
+        const output = await read(device, graph.getOutput("Bokeh.dst")!);
+        const footprint = measureFootprint(output, kWidth / 2, kHeight / 2, kFieldCoc / 2);
+        let coveredPixels = 0;
+        for (let pixel = 0; pixel < kWidth * kHeight; pixel++) if (output[pixel * 4]! > 0.5 * footprint.plateau) coveredPixels++;
+        const equivalentRadius = Math.sqrt(coveredPixels / Math.PI);
+        expectEq(
+            Math.abs(equivalentRadius - kFieldCoc) < 0.5,
+            true,
+            `the footprint has the field's CoC (${equivalentRadius} px), not the zero aperture's`,
+        );
+        // Only the scatter source (RGBA32Float) and the tile maps: the pass does not allocate its own CoC field.
+        const tileBytes = 2 * 4 * Math.ceil(kWidth / 16) * Math.ceil(kHeight / 16);
+        expectEq(pass.allocatedBytes, kWidth * kHeight * 16 + tileBytes, "no internal CoC field is allocated");
+    } finally {
+        pass.dispose(device.renderContext);
+        device.renderContext.submit();
+        color.destroy();
+        field.destroy();
+    }
+});
