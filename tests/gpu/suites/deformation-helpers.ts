@@ -137,7 +137,7 @@ export function cityMeshes(): SceneMeshDesc[] {
     const g = kGround;
     const vertices: StaticVertex[] = [];
     const indices: number[] = [];
-    appendPatch(vertices, indices, [g.x0, 0, g.z0], [0, 0, g.z1 - g.z0], [g.x1 - g.x0, 0, 0], g.rows, g.columns);
+    appendPatch(vertices, indices, [g.x0, 0, g.z0], [g.x1 - g.x0, 0, 0], [0, 0, g.z1 - g.z0], g.columns, g.rows); // +y
     const ground: SceneMeshDesc = { vertices, indices: Uint32Array.from(indices), materialID: 0 };
     const buildings = kBuildings.map(([min, max]) => boxMesh(min, max, 1));
     const transformed = { ...boxMesh([-0.5, -0.5, -0.5], [0.5, 0.5, 0.5], 1, 0.125), transform: transformedBuildingMatrix() };
