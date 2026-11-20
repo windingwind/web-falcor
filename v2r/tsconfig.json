@@ -1,5 +1,5 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {"noEmit": true, "paths": {"@web-falcor/falcor": ["../packages/falcor/src/index.ts"], "@web-falcor/render-passes": ["../packages/render-passes/src/index.ts"]}},
-  "include": ["app.ts", "frame-controls.ts"]
+  "include": ["app.ts", "frame-controls.ts", "item-camera.ts", "shutter-frames.ts"]
 }

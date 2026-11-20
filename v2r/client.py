@@ -85,7 +85,11 @@ def seq_begin(ir, width, height, fps=24.0, with_scene=True):
     return call("beginSeq", ir, {"width": width, "height": height, "fps": fps, "withScene": with_scene})["out"]
 
 
-def seq_step(readback, camera=None, bind=None, cut=False, state=None, aspect=None):
+def seq_step(readback, camera=None, bind=None, cut=False, state=None, aspect=None, time=None, frame_index=None,
+             presentation_time=None, shake=None, shutter=None):
+    """One sequence frame. Stack/3.1 hooks (all optional; see app.ts SeqFrame): frame_index sets passes' frameIndex,
+    shake (CameraShakeOptions as a dict, events in presentation seconds at presentation_time) shakes the camera,
+    shutter (ItemShutterRequest as a dict) renders and accumulates shutter sub-samples."""
     f = {"readback": list(readback), "cut": bool(cut)}
     if camera is not None:
         f["camera"] = camera
@@ -95,6 +99,8 @@ def seq_step(readback, camera=None, bind=None, cut=False, state=None, aspect=Non
         f["bind"] = bind
     if state:
         f["state"] = list(state)
+    optional = {"time": time, "frameIndex": frame_index, "presentationTime": presentation_time, "shake": shake, "shutter": shutter}
+    f.update({key: value for key, value in optional.items() if value is not None})
     r = call("stepSeq", f)["out"]
     if r.get("ok"):
         r["arrays"] = {k: (decode(v) if v else None) for k, v in r["images"].items()}

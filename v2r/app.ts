@@ -5,6 +5,9 @@
  *   init / loadScene / setCamera / setInputs / clearInputs / loadPass / passes / programCache / run(IR)   (spike API)
  *   beginSeq / stepSeq / endSeq / cameraCut / setFps / adapterReport                                       (sequence API)
  *   catalog()   registered pass types with default params and typed I/O fields from reflect() (pass catalog source)
+ * stepSeq frame hooks (stack/3.1, all opt-in, so stack/3 items replay unchanged): `frameIndex` (frame clock of datamosh,
+ * impact frames, speed lines), `shake` (event camera shake on the item camera) and `shutter` (multi-clock shutter
+ * sub-samples, box-accumulated); see frame-controls.ts, item-camera.ts and shutter-frames.ts.
  * run() takes the typed graph IR (graph.json, see ir/) and returns images, per-pass GPU ms, timings and errors.
  */
 import {
@@ -16,11 +19,25 @@ import {
 } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import {
-    applyAnimationPolicy, countAnimatedLights, getLightAnimationMode, parseLightAnimationMode, poseScene, restoreLighting, sampleFrame,
-    snapshotLighting,
+    applyAnimationPolicy, countAnimatedLights, getLightAnimationMode, parseFrameIndex, parseLightAnimationMode, poseScene, restoreLighting,
+    sampleFrame, snapshotLighting,
 } from "./frame-controls.js";
+import { applyItemCamera, applyShakenItemCamera, createCameraShake, type ItemCamera, type ItemCameraShake } from "./item-camera.js";
+import { renderShutterSubSamples, type ItemShutterRequest } from "./shutter-frames.js";
 
-type Cam = { origin: number[]; target: number[]; up?: number[]; fov: number };
+type Cam = ItemCamera;
+/** One stepSeq frame. frameIndex, presentationTime, shake and shutter are the stack/3.1 hooks. */
+type SeqFrame = {
+    camera?: Cam; aspect?: number; bind?: Record<string, string>; cut?: boolean; time?: number; readback?: string[]; state?: string[];
+    /** Presentation frame index for passes with a frameIndex property; absent keeps their graph value (stack/3). */
+    frameIndex?: number;
+    /** Presentation time of the shake events; defaults to the frame's scene time. */
+    presentationTime?: number;
+    /** Event camera shake layered on this frame's camera (needs `camera`). */
+    shake?: ItemCameraShake;
+    /** Render the frame as shutter sub-samples (needs frameIndex; cameras and times come from the request). */
+    shutter?: ItemShutterRequest;
+};
 type IRPass = { id: string; type: string; params?: Record<string, unknown> };
 type SceneLoadOptions = { lightAnimation?: string };
 type IR = { passes: IRPass[]; edges: (string | { src: string; dst: string })[]; outputs: string[] };
@@ -28,7 +45,9 @@ type IR = { passes: IRPass[]; edges: (string | { src: string; dst: string })[]; 
 let device: Device;
 let profiler: Profiler;
 let scene: Scene | null = null;
-let seq: { g: RenderGraph; ir: IR; o: { width: number; height: number; withScene?: boolean }; marked: Set<string>; t: number } | null = null;
+/** The graph a beginSeq call built and the frame counter of its stepSeq calls. */
+type Sequence = { g: RenderGraph; ir: IR; o: { width: number; height: number; withScene?: boolean }; marked: Set<string>; t: number };
+let seq: Sequence | null = null;
 const inputs = new Map<string, { w: number; h: number; data: Float32Array; ver: number }>();
 const alias = new Map<string, string>();   // V2RInput key -> stored input key (per-frame binding)
 let inputVer = 0;
@@ -68,6 +87,29 @@ const b64 = (u8: Uint8Array) => { let s = ""; for (let i = 0; i < u8.length; i +
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const parseEdge = (e: string | { src: string; dst: string }) => typeof e === "string" ? e.split(/\s*(?:->|→)\s*/) as [string, string] : [e.src, e.dst] as [string, string];
 
+/** One stepSeq frame as shutter sub-samples (stack/3.1): checks the request against the frame, renders, encodes. */
+async function renderShutterFrame(
+    sequence: Sequence, f: SeqFrame, request: ItemShutterRequest, frameIndex: number | undefined, aspect: number,
+): Promise<Record<string, unknown>> {
+    if (frameIndex === undefined) throw new Error("A shutter frame needs frameIndex: it addresses the shutter's presentation frame.");
+    if (f.camera || f.time !== undefined) {
+        throw new Error("A shutter frame takes its cameras and scene times from shutter.cameras and shutter.sourceTimes, not camera/time.");
+    }
+    if (!scene) throw new Error("A shutter frame needs a loaded scene.");
+    const rendered = await renderShutterSubSamples({
+        renderContext: device.renderContext, graph: sequence.g, scene, withScene: sequence.o.withScene !== false,
+        request, frameIndex, aspect, cut: f.cut === true, readbacks: f.readback ?? [],
+        shake: f.shake ? createCameraShake(f.shake) : undefined,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    const images: Record<string, unknown> = {};
+    for (const name of f.readback ?? []) {
+        const image = rendered.images.get(name);
+        images[name] = image ? { w: image.width, h: image.height, format: image.format, b64: b64(new Uint8Array(image.data.buffer)) } : null;
+    }
+    return { images, frameMs: rendered.frameMs, posed: rendered.posed, shutter: rendered.shutter };
+}
+
 const V2R = {
     async init() {
         const t0 = performance.now();
@@ -87,14 +129,8 @@ const V2R = {
         return { ms: performance.now() - t0, instances: scene.getGeometryInstanceCount() };
     },
     setCamera(c: Cam, aspect: number) {
-        const cam = scene!.camera;
-        cam.setPosition(new float3(c.origin[0]!, c.origin[1]!, c.origin[2]!));
-        cam.setTarget(new float3(c.target[0]!, c.target[1]!, c.target[2]!));
-        const up = c.up ?? [0, 1, 0]; cam.setUpVector(new float3(up[0]!, up[1]!, up[2]!));
-        cam.setAspectRatio(aspect);
         // Mitsuba fov is horizontal (fov_axis x); Falcor focal length is w.r.t. the vertical frame height.
-        const fovX = (c.fov * Math.PI) / 180; const fovY = 2 * Math.atan(Math.tan(fovX / 2) / aspect);
-        cam.setFocalLength(fovYToFocalLength(fovY, cam.getFrameHeight()));
+        applyItemCamera(scene!.camera, c, aspect);
     },
     setInputs(map: Record<string, { w: number; h: number; b64: string }>) {
         for (const [k, v] of Object.entries(map)) { const u = unb64(v.b64); inputs.set(k, { w: v.w, h: v.h, data: new Float32Array(u.buffer), ver: ++inputVer }); }
@@ -199,8 +235,9 @@ const V2R = {
         seq = { g, ir, o, marked: new Set(ir.outputs), t: 0 };
         return { ok: true, buildMs: performance.now() - t0, epoch: tclock().epoch };
     },
-    /** One frame: optional camera, input aliases ({V2RInput key: stored key}), camera cut; returns readbacks + per-pass GPU ms. */
-    async stepSeq(f: { camera?: Cam; aspect?: number; bind?: Record<string, string>; cut?: boolean; time?: number; readback?: string[]; state?: string[] }) {
+    /** One frame: optional camera, input aliases ({V2RInput key: stored key}), camera cut; returns readbacks + per-pass GPU ms.
+     *  Stack/3.1 hooks: frameIndex, shake (with presentationTime) and shutter, see SeqFrame. */
+    async stepSeq(f: SeqFrame) {
         const res: Record<string, unknown> = { ok: false, t: seq?.t };
         if (!seq) { res.errors = ["no sequence (call beginSeq)"]; return res; }
         logs.length = 0;
@@ -208,25 +245,33 @@ const V2R = {
         device.gpuDevice.pushErrorScope("validation");
         try {
             for (const n of f.readback ?? []) if (!seq.marked.has(n)) { seq.g.markOutput(n); seq.marked.add(n); }
-            if (f.camera) V2R.setCamera(f.camera, f.aspect ?? seq.o.width / seq.o.height);
+            const frameIndex = parseFrameIndex(f.frameIndex);
+            const aspect = f.aspect ?? seq.o.width / seq.o.height;
             if (f.bind) for (const [k, v] of Object.entries(f.bind)) alias.set(k, v);
             if (f.cut) res.epoch = tclock().cut();
-            const frameTime = f.time ?? seq.t / tclock().fps;
-            if (scene && seq.o.withScene !== false) res.posed = poseScene(scene, frameTime, f.cut === true);
-            sampleFrame(seq.g, frameTime);
-            const t1 = performance.now();
-            seq.g.execute(ctx); await ctx.submitAndWait();
-            res.frameMs = performance.now() - t1;
-            await new Promise((r) => setTimeout(r, 30));
-            res.gpuPassMs = Object.fromEntries(profiler.getStats());
-            const imgs: Record<string, unknown> = {};
-            for (const name of f.readback ?? []) {
-                const t = seq.g.getOutput(name);
-                if (!t) { imgs[name] = null; continue; }
-                const bytes = await ctx.readTextureSubresource(t);
-                imgs[name] = { w: t.width, h: t.height, format: t.gpuFormat, b64: b64(bytes) };
+            if (f.shutter) {
+                Object.assign(res, await renderShutterFrame(seq, f, f.shutter, frameIndex, aspect));
+            } else {
+                const frameTime = f.time ?? seq.t / tclock().fps;
+                if (f.shake && !f.camera) throw new Error("A shaken frame needs its explicit camera: the shake is layered on it.");
+                if (f.camera && f.shake) applyShakenItemCamera(scene!.camera, f.camera, aspect, createCameraShake(f.shake), f.presentationTime ?? frameTime);
+                else if (f.camera) V2R.setCamera(f.camera, aspect);
+                if (scene && seq.o.withScene !== false) res.posed = poseScene(scene, frameTime, f.cut === true);
+                sampleFrame(seq.g, frameTime, frameIndex);
+                const t1 = performance.now();
+                seq.g.execute(ctx); await ctx.submitAndWait();
+                res.frameMs = performance.now() - t1;
+                await new Promise((r) => setTimeout(r, 30));
+                const imgs: Record<string, unknown> = {};
+                for (const name of f.readback ?? []) {
+                    const t = seq.g.getOutput(name);
+                    if (!t) { imgs[name] = null; continue; }
+                    const bytes = await ctx.readTextureSubresource(t);
+                    imgs[name] = { w: t.width, h: t.height, format: t.gpuFormat, b64: b64(bytes) };
+                }
+                res.images = imgs;
             }
-            res.images = imgs;
+            res.gpuPassMs = Object.fromEntries(profiler.getStats());
             const st: Record<string, unknown> = {};
             for (const id of f.state ?? []) {
                 const p = (seq.g as unknown as { getPass(n: string): unknown }).getPass?.(id) as { temporalState?: () => unknown } | undefined;

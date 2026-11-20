@@ -8,12 +8,18 @@
  * pose. Imported light animation stays at its load pose too unless the scene is
  * loaded with LightAnimationMode.ExplicitTime (stack/3): then node-driven lights
  * (moving-head rigs) and KHR_animation_pointer light tracks play at the frame time.
+ * Stack/3.1 adds an optional presentation frame index: passes with a `frameIndex`
+ * property (datamosh, impact frames, speed lines) then advance their frame clock.
  */
 import { Properties, float3, type RenderGraph, type RenderPass, type Scene } from "@web-falcor/falcor";
 
 interface LightingSnapshot { intensities: number[][]; environment: number; }
 interface TimeSampledPass extends RenderPass { setTime?(time: number): void; }
 const kLightingSnapshots = new WeakMap<Scene, LightingSnapshot>();
+// Passes keep their frame clocks as uint32 (BlockMotionDatamosh, ImpactFrames, MotionSpeedLines read it into a hash).
+const kMaxFrameIndex = 0xffffffff;
+// The property name every frame-addressed pass uses for its presentation frame clock.
+const kFrameIndexProperty = "frameIndex";
 
 /** How the item renderer treats imported light animation. */
 export enum LightAnimationMode {
@@ -85,8 +91,23 @@ export function restoreLighting(scene: Scene): void {
     }
 }
 
-/** Update only explicit time parameters; persistent pass history remains intact. */
-export function sampleFrame(graph: RenderGraph, time: number): void {
+/** Validate a driver frame index: absent stays absent, anything but a uint32 is rejected. */
+export function parseFrameIndex(value: unknown): number | undefined {
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > kMaxFrameIndex) {
+        throw new Error(`frameIndex must be an integer in [0, ${kMaxFrameIndex}]; got ${JSON.stringify(value)}.`);
+    }
+    return value;
+}
+
+/**
+ * Update only explicit clock parameters; persistent pass history remains intact.
+ * `time` goes to every pass with a time parameter. `frameIndex` is opt-in: without
+ * it, frame-addressed passes keep the index their graph was built with (stack/3
+ * behaviour, so stack/3 clips replay unchanged); with it, every pass that has a
+ * `frameIndex` property is set to it before the frame executes.
+ */
+export function sampleFrame(graph: RenderGraph, time: number, frameIndex?: number): void {
     if (!Number.isFinite(time)) throw new Error("Frame time must be finite.");
     for (const { pass } of graph.getPasses()) {
         const sampled = pass as TimeSampledPass;
@@ -95,6 +116,12 @@ export function sampleFrame(graph: RenderGraph, time: number): void {
             pass.setProperties(new Properties({ time }));
             if (Number(pass.getProperties().get("time", Number.NaN)) !== time) {
                 throw new Error(`${pass.name}: explicit time update was not applied.`);
+            }
+        }
+        if (frameIndex !== undefined && pass.getProperties().has(kFrameIndexProperty)) {
+            pass.setProperties(new Properties({ [kFrameIndexProperty]: frameIndex }));
+            if (Number(pass.getProperties().get(kFrameIndexProperty, Number.NaN)) !== frameIndex) {
+                throw new Error(`${pass.name}: frame index update was not applied.`);
             }
         }
     }
