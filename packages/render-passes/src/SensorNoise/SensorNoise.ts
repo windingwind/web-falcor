@@ -1,30 +1,60 @@
-/** Seeded signal-dependent camera noise for embodied-camera appearance tasks. */
+/**
+ * SensorNoise: seeded, signal-dependent camera noise (read and shot noise with a luminance/chroma blend) for
+ * embodied-camera appearance tasks, plus a diagnostic residual. The noise model lives in SensorNoiseModel.slang /
+ * SensorNoiseModel.ts; this file is the render-graph plumbing.
+ *
+ * The noise frame is chosen by the explicit clock (time, fps) and the seed, never by run order, so a frame renders
+ * the same whether it is rendered first or after others.
+ *
+ * Input  : src (linear sensor signal)
+ * Outputs: dst (noisy signal, clamped at zero; alpha = src alpha),
+ *          residual (rgb = noise added before the clamp, a = luminance of the nominal noise variance)
+ */
 import {
-    ComputePass, Properties, RenderData, RenderPass, RenderPassReflection,
-    registerRenderPass, type CompileData, type Device, type RenderContext,
+    ComputePass,
+    Properties,
+    RenderPass,
+    RenderPassReflection,
+    registerRenderPass,
+    type CompileData,
+    type Device,
+    type RenderContext,
+    type RenderData,
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput } from "../Stylize/StyleCommon.js";
+import { kSensorNoiseDefaults, resolveSensorNoise, type SensorNoiseSettings } from "./SensorNoiseModel.js";
 
+const kPassName = "SensorNoise";
 const kShaderFile = "RenderPasses/SensorNoise/SensorNoise.cs.slang";
-// Variance = shotNoise * signal + readNoise^2, in normalized sensor intensity.
-const kDefaults = { readNoise: 0.015, shotNoise: 0.005, chroma: 0.3, seed: 23, time: 0, fps: 24 };
 
 /** Add independently seeded sensor noise and retain a diagnostic residual. */
 export class SensorNoise extends RenderPass {
-    private mParameters = { ...kDefaults };
+    private mSettings: SensorNoiseSettings = kSensorNoiseDefaults;
     private mPass: ComputePass | null = null;
 
     constructor(device: Device, properties: Properties) {
         super(device);
-        for (const key of Object.keys(kDefaults) as (keyof typeof kDefaults)[]) {
-            this.mParameters[key] = Number(properties.get(key, kDefaults[key]));
-        }
+        // TODO(pure refactor): values are coerced with Number() as before, so invalid input becomes NaN instead of
+        // being rejected; switching to the shared PropertyReader would change behaviour and belongs in its own change.
+        const read = (name: keyof SensorNoiseSettings): number => Number(properties.get(name, kSensorNoiseDefaults[name]));
+        this.mSettings = {
+            readNoise: read("readNoise"),
+            shotNoise: read("shotNoise"),
+            chroma: read("chroma"),
+            seed: read("seed"),
+            time: read("time"),
+            fps: read("fps"),
+        };
     }
 
-    override getProperties(): Properties { return new Properties({ ...this.mParameters }); }
+    override getProperties(): Properties {
+        return new Properties({ ...this.mSettings });
+    }
 
     /** Derive the sample frame from an explicit time, independently of run order. */
-    setTime(time: number): void { this.mParameters.time = time; }
+    setTime(time: number): void {
+        this.mSettings = { ...this.mSettings, time };
+    }
 
     override reflect(compileData: CompileData): RenderPassReflection {
         const reflection = new RenderPassReflection();
@@ -35,16 +65,18 @@ export class SensorNoise extends RenderPass {
     }
 
     override execute(context: RenderContext, data: RenderData): void {
-        const source = data.getTexture("src"), destination = data.getTexture("dst");
+        const source = data.getTexture("src");
+        const destination = data.getTexture("dst");
         const residual = data.getTexture("residual");
         if (!source || !destination || !residual) return;
         this.mPass ??= ComputePass.create(this.device, { path: kShaderFile });
+        const model = resolveSensorNoise(this.mSettings);
         const root = this.mPass.getRootVar();
         root["CB"]!["gFrameDim"] = [destination.width, destination.height];
-        root["CB"]!["gReadNoise"] = Math.max(0, this.mParameters.readNoise);
-        root["CB"]!["gShotNoise"] = Math.max(0, this.mParameters.shotNoise);
-        root["CB"]!["gChroma"] = Math.min(Math.max(this.mParameters.chroma, 0), 1);
-        root["CB"]!["gSeed"] = (this.mParameters.seed + Math.round(this.mParameters.time * this.mParameters.fps) * 7919) >>> 0;
+        root["CB"]!["gReadNoise"] = model.readNoise;
+        root["CB"]!["gShotNoise"] = model.shotNoise;
+        root["CB"]!["gChroma"] = model.chroma;
+        root["CB"]!["gSeed"] = model.frameSeed;
         root["gSrc"] = source;
         root["gDst"] = destination;
         root["gResidual"] = residual;
@@ -52,6 +84,6 @@ export class SensorNoise extends RenderPass {
     }
 }
 
-registerRenderPass("SensorNoise", (device, properties) => new SensorNoise(device, properties), {
+registerRenderPass(kPassName, (device, properties) => new SensorNoise(device, properties), {
     desc: "Explicitly seeded signal-dependent read/shot noise with diagnostic variance",
 });

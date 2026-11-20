@@ -93,4 +93,5 @@ export * from "./Lightning/LightningLayer.js";
 export * from "./Lightning/LightningLight.js";
 export * from "./Stylize/PaperOverlay.js";
 export * from "./SensorNoise/SensorNoise.js";
+export * from "./SensorNoise/SensorNoiseModel.js";
 export * from "./Lighting/SceneLighting.js";

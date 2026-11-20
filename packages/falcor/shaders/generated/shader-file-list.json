@@ -709,6 +709,10 @@
       "url": "/packages/render-passes/src/SensorNoise/SensorNoise.cs.slang"
     },
     {
+      "path": "RenderPasses/SensorNoise/SensorNoiseModel.slang",
+      "url": "/packages/render-passes/src/SensorNoise/SensorNoiseModel.slang"
+    },
+    {
       "path": "RenderPasses/Sky/Clouds2D.cs.slang",
       "url": "/packages/render-passes/src/Sky/Clouds2D.cs.slang"
     },
