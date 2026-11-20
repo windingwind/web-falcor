@@ -591,6 +591,10 @@
       "url": "/packages/render-passes/src/Anime/ImpactFrames.cs.slang"
     },
     {
+      "path": "RenderPasses/Anime/MotionSpeedLines.cs.slang",
+      "url": "/packages/render-passes/src/Anime/MotionSpeedLines.cs.slang"
+    },
+    {
       "path": "RenderPasses/DepthOfField/DepthOfField.cs.slang",
       "url": "/packages/render-passes/src/DepthOfField/DepthOfField.cs.slang"
     },
