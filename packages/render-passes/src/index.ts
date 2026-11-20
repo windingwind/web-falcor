@@ -90,4 +90,6 @@ export * from "./Stylize/TiltShift.js";
 export * from "./Stylize/CRT.js";
 export * from "./Stylize/VHS.js";
 export * from "./Stylize/HoldFrames.js";
+export * from "./Stylize/CharcoalErasure.js";
+export * from "./Stylize/CharcoalErasureModel.js";
 export * from "./EdgeAwareFilter/EdgeAwareFilter.js";
