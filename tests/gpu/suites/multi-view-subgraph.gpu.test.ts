@@ -36,10 +36,12 @@ const kSky: V3 = [0.3, 0.35, 0.45];
 const kInnerBytesPerPixel = 16 + 4;
 const kPositionBytesPerPixel = 16;
 const kGenerousBudget = 256 * 1024 * 1024;
-// Motion vectors are in uv units. Even without camera motion they are not exactly zero: the interpolated previous
-// clip position lands on the pixel centre only to float32 precision (a few 1e-5). Against a float64 CPU projection
-// of the read-back positions they agree to the same order.
-const kMotionTolerance = 1e-4;
+// Motion vectors are in uv units. Against a float64 CPU projection of the read-back positions they agree to ~1e-6
+// (vp01 measures below 5e-7).
+const kMotionTolerance = 1e-5;
+// Without camera motion they are still not exactly zero: the interpolated previous clip position lands on the pixel
+// centre only to float32 precision (a few 1e-5).
+const kStillCameraMotion = 1e-4;
 // A camera step of several centimetres moves the image by far more than this.
 const kVisibleMotion = 1e-2;
 // Tilted cameras are compared with an independently computed pose: world positions agree to float32 precision,
@@ -348,7 +350,7 @@ gpuTest("MultiViewSubgraph.perViewMotionHistory", async ({ device }) => {
     // Frame 0 starts every view's history: no camera motion anywhere.
     const first = await renderFrame(movingPose(kTiltedPose, 0, 0.08, 0.05));
     first.motion.forEach((motion, face) =>
-        expectEq(maxAbs(motion) <= kMotionTolerance, true, `frame 0 face ${face}: no motion on the first frame (${maxAbs(motion)})`),
+        expectEq(maxAbs(motion) <= kStillCameraMotion, true, `frame 0 face ${face}: no motion on the first frame (${maxAbs(motion)})`),
     );
     const previous = viewProjections();
 
@@ -382,7 +384,11 @@ gpuTest("MultiViewSubgraph.perViewMotionHistory", async ({ device }) => {
     scene.camera.resetHistory();
     const afterReset = await renderFrame(movingPose(kTiltedPose, 4, 0.08, 0.05));
     afterReset.motion.forEach((motion, face) => {
-        expectEq(maxAbs(motion) <= kMotionTolerance, true, `face ${face}: no motion right after the main camera's cut (${maxAbs(motion)})`);
+        expectEq(
+            maxAbs(motion) <= kStillCameraMotion,
+            true,
+            `face ${face}: no motion right after the main camera's cut (${maxAbs(motion)})`,
+        );
         expectEq(subgraph.getViewCamera(face).historyEpoch > epochs[face]!, true, `face ${face}: history epoch advanced`);
     });
 
@@ -396,7 +402,7 @@ gpuTest("MultiViewSubgraph.perViewMotionHistory", async ({ device }) => {
     prime.execute(device.renderContext);
     const afterPrime = await renderFrame(primePose);
     afterPrime.motion.forEach((motion, face) =>
-        expectEq(maxAbs(motion) <= kMotionTolerance, true, `face ${face}: no motion after a primed cut (${maxAbs(motion)})`),
+        expectEq(maxAbs(motion) <= kStillCameraMotion, true, `face ${face}: no motion after a primed cut (${maxAbs(motion)})`),
     );
     subgraph.dispose(device.renderContext);
 });
