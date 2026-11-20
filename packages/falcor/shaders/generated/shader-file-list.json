@@ -781,6 +781,14 @@
       "url": "/packages/render-passes/src/Stylize/WorldRevealMask.cs.slang"
     },
     {
+      "path": "RenderPasses/SurfaceAnchors/SkinnedSurfaceAnchors.cs.slang",
+      "url": "/packages/render-passes/src/SurfaceAnchors/SkinnedSurfaceAnchors.cs.slang"
+    },
+    {
+      "path": "RenderPasses/SurfaceAnchors/SurfaceFrame.slang",
+      "url": "/packages/render-passes/src/SurfaceAnchors/SurfaceFrame.slang"
+    },
+    {
       "path": "RenderPasses/Utils/HiZBuild.cs.slang",
       "url": "/packages/render-passes/src/Utils/HiZBuild.cs.slang"
     },
