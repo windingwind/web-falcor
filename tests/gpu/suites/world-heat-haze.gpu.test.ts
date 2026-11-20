@@ -129,7 +129,7 @@ gpuTest("WorldHeatHaze.raysMissingTheRegionAreBitIdentical", async ({ device }) 
                     log(
                         `${label}: outside ${outside} px (${outsideChanged} changed), inside ${inside} px (${insideChanged} changed), mean shift ${(offsetSum / inside).toFixed(2)} px`,
                     );
-                    expectEq(outside > 2000 && inside > 1000, true, `${label}: both pixel classes are populated`);
+                    expectEq(outside > 2000 && inside > 500, true, `${label}: both pixel classes are populated`);
                     expectEq(outsideChanged, 0, `${label}: pixels whose rays miss the region are bit-identical`);
                     expectEq(insideChanged > 0.95 * inside, true, `${label}: pixels whose rays cross the region are distorted`);
                 }

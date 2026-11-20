@@ -83,7 +83,7 @@ export const kDefaultWorldHeatHazeSettings: WorldHeatHazeSettings = Object.freez
     edgeSoftness: 0.2,
     // Hot air is densest at the hot surface and mixes away above it.
     verticalFade: 0.75,
-    // About 3 px of shimmer through the default box at a 45 degree, 720 px high view: a clearly visible, stylised haze.
+    // Shifts of a pixel or two through the default box at a 45 degree, 720 px high view: a visible, stylised shimmer.
     strength: 2e-3,
     // Cells of a quarter unit, the size of the eddies over a sunlit road.
     frequency: 4,
