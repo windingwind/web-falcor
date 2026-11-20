@@ -109,6 +109,8 @@ async function decodeDracoPrimitive(
 
 const kComponentSize: Record<number, number> = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 };
 const kTypeComponents: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
+/** Bone influences per vertex: glTF's JOINTS_0/WEIGHTS_0 are VEC4 (Scene::kMaxBonesPerVertex). */
+const kMaxBonesPerVertex = 4;
 
 /** Opt-in controls for one glTF import; unspecified clip keeps legacy behavior. */
 export interface GltfImportOptions {
@@ -440,6 +442,7 @@ export class GltfImporter {
                     // Skinning: per-vertex joints/weights + the skin's joint→node
                     // mapping and inverse-bind matrices (node indices are offset by
                     // the SceneBuilder; boneIDs are local indices into skin.joints).
+                    // Weights are normalized per vertex, as native does on import.
                     let skin: SkinDesc | undefined;
                     if (node.skin !== undefined && prim.attributes["JOINTS_0"] !== undefined && prim.attributes["WEIGHTS_0"] !== undefined) {
                         const gltfSkin = json.skins![node.skin]!;
@@ -455,7 +458,7 @@ export class GltfImporter {
                             // Through attribute(): with KHR_draco_mesh_compression the JOINTS_0/WEIGHTS_0 accessors have
                             // no bufferView; the values live in the decoded Draco attributes like POSITION does.
                             boneIDs: gather(Uint32Array.from(attribute("JOINTS_0")!), join.source, 4),
-                            weights: gather(attribute("WEIGHTS_0")!, join.source, 4),
+                            weights: normalizeSkinWeights(gather(attribute("WEIGHTS_0")!, join.source, kMaxBonesPerVertex)),
                         };
                     }
                     // Morph targets: per-target POSITION (and optional NORMAL)
@@ -482,6 +485,23 @@ export class GltfImporter {
 
         return { meshes: meshDescs, materials, nodes: sceneNodes, animations, lights, cameraNodeID, camera: cameraPose, weightTracks };
     }
+}
+
+/**
+ * Rescales every vertex's bone weights to sum to one, in place, and returns `weights`. glTF only asks exporters for
+ * normalized weights; RobotExpressive's hands sum to up to 1.75, and linear blend skinning then scales those vertices
+ * away from their joints. Mirrors AssimpImporter::loadBones, which native applies to glTF too (float sum, then
+ * w /= sum), so already normalized weights stay bit-identical; three.js normalizes the same way. A vertex without
+ * influences keeps its zero weights (native would divide by zero). Exported for tests.
+ */
+export function normalizeSkinWeights(weights: Float32Array): Float32Array {
+    for (let first = 0; first < weights.length; first += kMaxBonesPerVertex) {
+        let sum = 0;
+        for (let k = 0; k < kMaxBonesPerVertex; k++) sum = Math.fround(sum + weights[first + k]!);
+        if (sum === 0) continue;
+        for (let k = 0; k < kMaxBonesPerVertex; k++) weights[first + k] = weights[first + k]! / sum;
+    }
+    return weights;
 }
 
 /** Copies the `n`-component elements `source[i]` of `data` in order. */

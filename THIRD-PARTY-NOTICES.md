@@ -91,3 +91,14 @@ Their unmodified licence texts ship in `licenses/`.
 | fast-png | 8.0.0 | MIT (`licenses/fast-png-MIT.txt`) | https://github.com/image-js/fast-png |
 | fflate | 0.8.3 | MIT (`licenses/fflate-MIT.txt`) | https://github.com/101arrowz/fflate |
 | iobuffer | 6.0.1 | MIT (`licenses/iobuffer-MIT.txt`) | https://github.com/cheminfo/iobuffer |
+
+
+## Test assets
+
+The skinning tests use one third-party model, committed unmodified in
+`tests/gpu/assets/`. Their reference poses come from three.js (a development
+dependency only; see `scripts/gen-skinning-reference.mjs`).
+
+| Asset | Licence | Source |
+|---|---|---|
+| `RobotExpressive.glb`: model by Tomás Laulhé (Quaternius), modifications by Don McCurdy | CC0 1.0 | https://github.com/mrdoob/three.js/tree/r185/examples/models/gltf/RobotExpressive |
