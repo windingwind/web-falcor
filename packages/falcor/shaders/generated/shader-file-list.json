@@ -779,6 +779,14 @@
       "url": "/packages/render-passes/src/Stylize/CRT.cs.slang"
     },
     {
+      "path": "RenderPasses/Stylize/CharacterStyle.slang",
+      "url": "/packages/render-passes/src/Stylize/CharacterStyle.slang"
+    },
+    {
+      "path": "RenderPasses/Stylize/CharacterStyleMask.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/CharacterStyleMask.cs.slang"
+    },
+    {
       "path": "RenderPasses/Stylize/DitherV2.cs.slang",
       "url": "/packages/render-passes/src/Stylize/DitherV2.cs.slang"
     },
