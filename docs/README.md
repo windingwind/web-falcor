@@ -30,6 +30,7 @@ the files**, so every `§N` cross-reference in the text resolves via the map bel
 | — | [light-cookie.md](light-cookie.md) | DeferredLighting light cookies (spot/directional projection), procedural cookies (LightCookiePattern) and the StyleAovs per-instance scalar AOV |
 | — | [subset-raster.md](subset-raster.md) | SubsetRaster: re-rasterise only chosen instances into separate G-buffer targets, with a visible/hidden mask |
 | — | [stylized-focus.md](stylized-focus.md) | StylizedFocus (region-of-interest blur/desaturation) and SelectiveBloom (bloom from selected object ids) |
+| — | [degenerate-face-normal.md](degenerate-face-normal.md) | Face normals of collinear / zero-area triangles: the finiteness guard, its fallbacks, and the shadow-map lookup check |
 
 ## Status markers
 
