@@ -19,7 +19,6 @@ import {
     type ItemCameraKey,
 } from "../../../v2r/item-camera.js";
 import {
-    ItemShutterClock,
     ItemShutterPosition,
     ReadbackAccumulator,
     createItemShutter,
@@ -212,14 +211,6 @@ gpuTest("V2RFrameHooks.shutterClocksSeparateSceneAndCamera", () => {
         1e-12,
         "a 180 degree shutter integrates half a frame of camera time and a quarter of that of scene time",
     );
-    const singleClock = rampRequest({ sceneClock: ItemShutterClock.Presentation });
-    const singleFrame = sampleItemShutter(createItemShutter(singleClock), 12);
-    expectArrayClose(
-        singleFrame.subSamples.map((subSample) => subSample.clocks.scene.time),
-        singleFrame.subSamples.map((subSample) => subSample.clocks.camera.time),
-        0,
-        "the single-clock control puts the scene on presentation time",
-    );
     const instantaneous = rampRequest({ shutterAngleDegrees: 0, subSampleCount: 8 });
     const instantFrame = sampleItemShutter(createItemShutter(instantaneous), 12);
     expectEq(instantFrame.subSamples.length, 1, "a 0 degree shutter renders one sample whatever the count");
@@ -260,7 +251,7 @@ gpuTest("V2RFrameHooks.zeroAngleShutterMatchesPlainFrame", async ({ device }) =>
     sampleFrame(graph, 6 / kFrameRate, 6);
     graph.execute(device.renderContext);
     const plain = await read(device, graph.getOutput("L.color")!);
-    const request = rampRequest({ shutterAngleDegrees: 0, sceneClock: ItemShutterClock.Presentation });
+    const request = rampRequest({ shutterAngleDegrees: 0 });
     const rendered = await renderShutterSubSamples({
         renderContext: device.renderContext,
         graph,

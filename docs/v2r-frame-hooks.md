@@ -24,16 +24,16 @@ for frame in range(24):
 ```json
 {"frameRate": 24, "shutterAngleDegrees": 180, "subSampleCount": 8, "position": "center",
  "sourceTimes": [{"presentation": -0.0417, "source": 1.9583}, {"presentation": 1.0, "source": 3.0}],
- "cameras": [{"time": -0.0417, "camera": {"origin": [0, 1.6, 3.9], "target": [0, 1.4, 0], "fov": 42}}, "..."],
- "sceneClock": "source", "cameraClock": "presentation"}
+ "cameras": [{"time": -0.0417, "camera": {"origin": [0, 1.6, 3.9], "target": [0, 1.4, 0], "fov": 42}}, "..."]}
 ```
 
 - `sourceTimes` is the scene time over presentation time (piecewise linear), `cameras` the item camera over
   presentation time (interpolated component-wise). Both must cover every open shutter interval: with a
   centred shutter, add one key before the first and after the last frame. Uncovered frames throw instead of
   clamping, which would freeze the motion silently.
-- `sceneClock` drives scene animation and pass `time`, `cameraClock` the camera keys and the shake. Putting
-  both on `presentation` is the single-clock control.
+- Scene animation and pass `time` follow the source clock (a slow-motion clip blurs its scene less), the camera
+  keys and the shake follow the presentation clock (the camera pan keeps its full blur). The binding is fixed:
+  the other combinations would look keys of one time domain up at times of the other.
 - A 0-degree shutter renders one sample at the frame time: bit-identical to the plain frame.
 - Readbacks in `rgba32float`, `rgba16float` and `rgba8unorm` are accumulated in double precision; sRGB formats
   are rejected. Temporal passes see each sub-sample as one more execution of the same `frameIndex`, so use the

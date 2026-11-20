@@ -5,6 +5,9 @@
  * module only turns a driver request into a shutter and accumulates the readbacks, which the engine leaves to its
  * caller. Item clips give their source (scene) time and camera per frame, so both arrive as keys over presentation
  * time: the source keys become the timeline's source-time curve, the camera keys are interpolated per sub-sample.
+ * The clock binding is fixed: scene animation and pass time follow the source clock (speed ramps and holds included),
+ * the camera and its shake follow the presentation clock. Other bindings would evaluate one domain's keys at the
+ * other domain's times, so the request does not offer them.
  */
 import {
     MultiClockShutter,
@@ -25,14 +28,6 @@ import { applyItemCamera, applyShakenItemCamera, interpolateItemCamera, type Ite
 /** Names of the two clocks every item shutter has. */
 export type ItemShutterClockName = "scene" | "camera";
 
-/** Which time a clock follows; the single-clock control puts both on presentation time. */
-export enum ItemShutterClock {
-    /** Presentation time: the clip's frame time, unaffected by speed ramps and holds. */
-    Presentation = "presentation",
-    /** Source time: the scene time given per frame, including speed ramps and hit-stop holds. */
-    Source = "source",
-}
-
 /** Driver names of ShutterPosition. */
 export enum ItemShutterPosition {
     Start = "start",
@@ -44,11 +39,6 @@ const kShutterPositions: Readonly<Record<ItemShutterPosition, ShutterPosition>> 
     [ItemShutterPosition.Start]: ShutterPosition.Start,
     [ItemShutterPosition.Center]: ShutterPosition.Center,
     [ItemShutterPosition.End]: ShutterPosition.End,
-};
-
-const kClockKinds: Readonly<Record<ItemShutterClock, ShutterClockKind.Presentation | ShutterClockKind.Source>> = {
-    [ItemShutterClock.Presentation]: ShutterClockKind.Presentation,
-    [ItemShutterClock.Source]: ShutterClockKind.Source,
 };
 
 /** Source (scene) time at one presentation time. */
@@ -71,10 +61,6 @@ export interface ItemShutterRequest {
     readonly sourceTimes: readonly SourceTimeKey[];
     /** Item cameras over presentation time; must cover every open shutter interval. */
     readonly cameras: readonly ItemCameraKey[];
-    /** Clock of scene animation and pass time; default source. */
-    readonly sceneClock?: ItemShutterClock;
-    /** Clock of the camera keys and the camera shake; default presentation. */
-    readonly cameraClock?: ItemShutterClock;
 }
 
 /** A validated request: the shutter, the camera keys its sub-samples interpolate, and the source key times. */
@@ -98,15 +84,13 @@ export function createItemShutter(request: ItemShutterRequest): ItemShutter {
     if (request.sourceTimes.length === 0) throw new Error("shutter.sourceTimes needs at least one key.");
     if (request.cameras.length === 0) throw new Error("shutter.cameras needs at least one key.");
     const position = parseEnumValue(request.position, ItemShutterPosition, "position", ItemShutterPosition.Center);
-    const sceneClock = parseEnumValue(request.sceneClock, ItemShutterClock, "sceneClock", ItemShutterClock.Source);
-    const cameraClock = parseEnumValue(request.cameraClock, ItemShutterClock, "cameraClock", ItemShutterClock.Presentation);
     const sourceTime = new ScalarCurve(request.sourceTimes.map((key) => ({ time: key.presentation, value: key.source })));
     const shutter = new MultiClockShutter<ItemShutterClockName>({
         timeline: new ShotTimeline({ frameRate: request.frameRate, sourceTime }),
         shutterAngleDegrees: request.shutterAngleDegrees,
         position: kShutterPositions[position],
         subSampleCount: request.subSampleCount,
-        clocks: { scene: { kind: kClockKinds[sceneClock] }, camera: { kind: kClockKinds[cameraClock] } },
+        clocks: { scene: { kind: ShutterClockKind.Source }, camera: { kind: ShutterClockKind.Presentation } },
     });
     return { shutter, cameras: request.cameras, sourceKeyTimes: request.sourceTimes.map((key) => key.presentation) };
 }
