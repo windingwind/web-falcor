@@ -529,6 +529,12 @@ gpuTest("Caustics.waterWavesFocusAtPredictedCells", async ({ device }) => {
         later,
     );
     expectEq(JSON.stringify(peaksLater) !== JSON.stringify(peaksAtStart), true, "the caustic pattern follows the explicit time");
+    // Cost indication (log only): wall clock of one compiled frame, 1024^2 photons through the water into 256^2 cells,
+    // up to the map readback, which waits for the GPU.
+    const started = performance.now();
+    fixture.graph.execute(device.renderContext);
+    await read(device, fixture.graph.getOutput("C.causticMap")!);
+    log(`Caustics cost: ${(performance.now() - started).toFixed(1)} ms for one frame of 1024^2 photons incl. a 256^2 map readback`);
 });
 
 gpuTest("Caustics.zeroLightAndStrengthAreIdentity", async ({ device }) => {
