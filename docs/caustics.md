@@ -80,9 +80,10 @@ slab or with zero irradiance, and every pixel at strength 0, copy `color` bit fo
 properties, `time` included; seeds come only from H09. Cold, consecutive and fresh-graph renders are bit-identical.
 Per frame it runs three dispatches: photonGrid² photon threads with up to maxSpecularEvents + 1 BVH ray queries each,
 one thread per map cell, and one per pixel. It owns a counter buffer of 12 × resolution² bytes (3 MB at the default
-512²), and a resolution² RGBA32Float map when `causticMap` is not connected. On vp11 (NVIDIA Ampere), one frame of
-1024² photons through a water plane into 256² cells over a one-quad scene took the time logged by
-`Caustics.waterWavesFocusAtPredictedCells`. BVH depth, refractor coverage and bounce count scale it in real scenes.
+512²), and a resolution² RGBA32Float map when `causticMap` is not connected. On vp11 (NVIDIA Ampere, 48 GB), one
+compiled frame of 1024² photons through a water plane into 256² cells over a one-quad scene took 24 ms wall clock,
+including a map readback (logged by `Caustics.waterWavesFocusAtPredictedCells`). BVH depth, refractor coverage and
+bounce count scale it in real scenes.
 
 **Limits.**
 - One planar map: surfaces stacked above each other inside the receiver slab share cells. Keep `receiverRange` tight
