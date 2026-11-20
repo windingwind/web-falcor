@@ -625,6 +625,10 @@
       "url": "/packages/render-passes/src/GBuffer/SubsetRaster.cs.slang"
     },
     {
+      "path": "RenderPasses/Glass/GlassRefraction.cs.slang",
+      "url": "/packages/render-passes/src/Glass/GlassRefraction.cs.slang"
+    },
+    {
       "path": "RenderPasses/Layers/DepthComposite.cs.slang",
       "url": "/packages/render-passes/src/Layers/DepthComposite.cs.slang"
     },
