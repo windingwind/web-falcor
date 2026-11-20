@@ -137,7 +137,9 @@ void main(uint3 thread : SV_DispatchThreadID)
     if (gStrength > 0.f)
     {
         const float3 charcoal = lerp(gPaperColour, gCharcoalColour, overDensity(drawing, ghost));
-        result.rgb = source.rgb + (charcoal - source.rgb) * gStrength;
+        // Weighted sum rather than lerp: at strength 1 the output is the canvas colour exactly, so held frames repeat
+        // bit for bit whatever the current source is.
+        result.rgb = charcoal * gStrength + source.rgb * (1.f - gStrength);
     }
     gDestination[pixel] = result;
 }

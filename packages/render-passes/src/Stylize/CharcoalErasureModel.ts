@@ -338,7 +338,7 @@ export class CharcoalCanvasReference {
                 const paper = settings.paperColour[channel]!;
                 const charcoal = paper + (settings.charcoalColour[channel]! - paper) * density;
                 const live = source.data[offset + channel]!;
-                data[offset + channel] = settings.strength === 0 ? live : live + (charcoal - live) * settings.strength;
+                data[offset + channel] = settings.strength === 0 ? live : charcoal * settings.strength + live * (1 - settings.strength);
             }
             data[offset + 3] = source.data[offset + 3]!;
         }
