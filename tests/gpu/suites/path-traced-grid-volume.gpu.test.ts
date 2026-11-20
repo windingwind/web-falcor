@@ -329,11 +329,16 @@ gpuTest("PathTracedGridVolume.emissiveSlab", async ({ device }) => {
     const size: Vec3 = [24, 8, 24];
     const translation: Vec3 = [(-size[0] / 2) * kVoxelSize, 0, (-size[2] / 2) * kVoxelSize];
     const emissionScale = 2;
+    // The emission grid extends over the density grid's padding: emission is then 1 wherever the (ramped) density is
+    // non-zero, and the gathered radiance is exactly the integral of T sigma Le with constant Le.
+    const emissionSize: Vec3 = [size[0] + 2 * kPadding, size[1] + 2 * kPadding, size[2] + 2 * kPadding];
+    const emissionTranslation: Vec3 = [0, 1, 2].map((c) => translation[c]! - kPadding * kVoxelSize) as Vec3;
+    const emissionGrid = buildGrid(emissionSize, () => 1, emissionTranslation);
     const scene = await makeVolumeScene(device, {
         density: buildGrid(size, () => 1, translation),
         densityScale: kSlabDensityScale,
         albedo: 0,
-        emission: { grid: buildGrid(size, () => 1, translation), scale: emissionScale },
+        emission: { grid: emissionGrid, scale: emissionScale },
         camera: kSlabCamera,
     });
     const image = await renderPathTracer(device, scene, { maxSurfaceBounces: 0 });
@@ -444,12 +449,13 @@ gpuTest("PathTracedGridVolume.disabledLeavesVolumeInvisible", async ({ device })
         camera: kSlabCamera,
     });
     const image = await renderPathTracer(device, scene, { maxSurfaceBounces: 0, useGridVolumes: false });
-    let exact = 0;
-    for (let pixel = 0; pixel < image.length / 4; pixel++) {
-        if (image[pixel * 4] === 1 && image[pixel * 4 + 1] === 1 && image[pixel * 4 + 2] === 1) exact++;
-    }
-    console.error(`# disabled: ${exact} of ${kImageSize * kImageSize} px show the bare backdrop`);
-    expectEq(exact, kImageSize * kImageSize, "with useGridVolumes = false the volume is ignored, as before");
+    // Every pixel shows the bare backdrop: one value (radiance 1 after the LogLuv sample-buffer encoding) everywhere.
+    const words = new Uint32Array(image.buffer, image.byteOffset, image.length);
+    let differing = 0;
+    for (let i = 0; i < words.length; i++) if (words[i] !== words[i % 4]) differing++;
+    console.error(`# disabled: backdrop ${image[0]} on every pixel, ${differing} differing words`);
+    expectEq(differing, 0, "with useGridVolumes = false every pixel shows the same backdrop value");
+    expectEq(Math.abs(image[0]! - 1) < 0.01, true, "the value is the backdrop radiance: the volume is ignored, as before");
     scene.destroy();
 });
 
