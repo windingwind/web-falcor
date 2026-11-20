@@ -9,6 +9,12 @@
  *   must be 0. Curve/displaced/SDF hit groups fold into the query's HitInfo.
  * - '= {}' zero-inits replaced (newer Slang).
  * - Frame dim from gPathTracer.params (no DispatchRaysDimensions in compute).
+ * - Grid volumes (web addition, compiled only with USE_GRID_VOLUMES): each path
+ *   segment is tracked through the scene's first GridVolume (delta tracking,
+ *   PathTracedGridVolume.slang); a real collision becomes a volume scatter
+ *   vertex (NEE + Henyey-Greenstein sampling) and NEE shadow rays from surfaces
+ *   also pass the medium. Without the define the kernel is unchanged. See
+ *   docs/path-traced-grid-volumes-design.md.
  */
 /***************************************************************************
  # Copyright (c) 2015-24, NVIDIA CORPORATION. All rights reserved.
@@ -50,6 +56,21 @@ import PathTracerNRD;
 
 #if USE_SER
 #error WebFalcor: USE_SER is unsupported (no shader execution reordering in WGSL)
+#endif
+
+// Grid volumes act on the main trace only; the NRD delta reflection/transmission variants stay as upstream.
+#if defined(USE_GRID_VOLUMES) && USE_GRID_VOLUMES && !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)
+#define TRACE_GRID_VOLUMES 1
+#else
+#define TRACE_GRID_VOLUMES 0
+#endif
+
+#if TRACE_GRID_VOLUMES
+import LoadShadingData;
+import PathTracedGridVolume;
+import Rendering.Volumes.PhaseFunction;
+import Utils.Math.HashUtils;
+import Utils.Sampling.TinyUniformSampleGenerator;
 #endif
 
 ParameterBlock<PathTracer> gPathTracer;
@@ -120,6 +141,29 @@ struct PathPayload
     }
 };
 
+#if TRACE_GRID_VOLUMES
+/** Visibility through surfaces and the grid volume: the medium passes the ray with probability T (delta tracking). */
+struct VisibilityQuery : IVisibilityQuery
+{
+    TinyUniformSampleGenerator volumeSampler; ///< Seeded from the path's generator per vertex (createVisibilityQuery).
+
+    [mutating]
+    bool traceVisibilityRay(const Ray ray)
+    {
+        SceneRayQuery<kUseAlphaTest> sceneRayQuery;
+        if (!sceneRayQuery.traceVisibilityRay(ray)) return false;
+        return PathTracedGridVolume::sampleVisibility(ray.origin, ray.dir, ray.tMin, ray.tMax, volumeSampler);
+    }
+};
+
+/** A visibility query for one path vertex; one draw from the path's generator seeds the medium's random numbers. */
+VisibilityQuery createVisibilityQuery(inout PathState path)
+{
+    VisibilityQuery vq;
+    vq.volumeSampler = TinyUniformSampleGenerator(jenkinsHash(path.sg.next()));
+    return vq;
+}
+#else
 struct VisibilityQuery : IVisibilityQuery
 {
     bool traceVisibilityRay(const Ray ray)
@@ -128,6 +172,7 @@ struct VisibilityQuery : IVisibilityQuery
         return sceneRayQuery.traceVisibilityRay(ray);
     }
 };
+#endif
 
 struct Scheduler
 {
@@ -163,6 +208,9 @@ struct Scheduler
         gPathTracer.handleDeltaReflectionHit(path);
 #elif defined(DELTA_TRANSMISSION_PASS)
         gPathTracer.handleDeltaTransmissionHit(path);
+#elif TRACE_GRID_VOLUMES
+        VisibilityQuery vq = createVisibilityQuery(path);
+        gPathTracer.handleHit(path, vq);
 #else
         VisibilityQuery vq;
         gPathTracer.handleHit(path, vq);
@@ -170,6 +218,113 @@ struct Scheduler
 
         payload = PathPayload::pack(path);
     }
+
+#if TRACE_GRID_VOLUMES
+    /** Tracks the path's current segment [tMin, tMax] through the grid volume.
+        Emission met on the way is added to the path; a real collision turns into a volume scatter vertex.
+        \param[in,out] path Path state; origin and dir describe the segment.
+        \return True if the segment ended in the medium (the surface hit or miss must then be skipped).
+    */
+    bool traceGridVolumeSegment(inout PathState path, const float tMin, const float tMax)
+    {
+        const GridVolumeSegment segment = PathTracedGridVolume::trackSegment(path.origin, path.dir, tMin, tMax, path.sg);
+        gPathTracer.addToPathContribution(path, segment.emission);
+        if (!segment.scattered) return false;
+
+        path.clearHit();
+        handleVolumeScatter(path, path.origin + segment.distance * path.dir, segment.albedo);
+        return true;
+    }
+
+    /** Handles a real collision in the grid volume, mirroring the steps of PathTracer::handleHit for a surface:
+        bounce limit, NEE with MIS against the phase function, then phase-function sampling of the next segment.
+        \param[in,out] path Path state at the collision.
+        \param[in] position World-space collision position.
+        \param[in] albedo Throughput weight of the collision.
+    */
+    void handleVolumeScatter(inout PathState path, const float3 position, const float3 albedo)
+    {
+        gPathTracer.updatePathThroughput(path, albedo);
+
+        // As in handleHit: a vertex past the bounce limit only contributes what was gathered on the way in.
+        if (gPathTracer.hasFinishedSurfaceBounces(path) || all(path.thp == 0.f))
+        {
+            path.terminate();
+            return;
+        }
+
+        // Phase-function convention: both directions point away from the vertex.
+        const float3 wi = -path.dir;
+        const HenyeyGreensteinPhaseFunction phase = HenyeyGreensteinPhaseFunction(PathTracedGridVolume::anisotropy());
+
+        path.setLightSampled(false, false);
+        if (kUseNEE)
+        {
+            // A medium vertex has no surface: zero face normal, so both hemispheres are sampled and no offset is applied.
+            const PathTracer::PathVertex vertex = PathTracer::PathVertex(path.getVertexIndex(), position);
+            PathTracer::LightSample ls;
+            if (gPathTracer.generateLightSample(vertex, true, true, path.sg, ls))
+            {
+                if (kUseMIS && ls.lightType != (uint)PathTracer::LightType::Analytic)
+                {
+                    ls.Li *= gPathTracer.evalMIS(1, ls.pdf, 1, phase.evalPdf(wi, ls.dir));
+                }
+                const float3 Lr = phase.eval(wi, ls.dir) * ls.Li;
+                if (any(Lr > 0.f))
+                {
+                    const Ray ray = ls.getVisibilityRay();
+                    logTraceRay(PixelStatsRayType::Visibility);
+                    SceneRayQuery<kUseAlphaTest> sceneRayQuery;
+                    if (sceneRayQuery.traceVisibilityRay(ray))
+                    {
+                        const float transmittance = PathTracedGridVolume::evalTransmittance(ray.origin, ray.dir, ray.tMin, ray.tMax, path.sg);
+                        gPathTracer.addToPathContribution(path, Lr * transmittance);
+                    }
+                }
+            }
+            path.setLightSampled(true, true);
+        }
+
+        // Henyey-Greenstein sampling is exact, so its weight is 1 and the throughput stays.
+        float3 wo;
+        float pdf;
+        float3 weight;
+        phase.sample(wi, wo, pdf, weight, path.sg);
+
+        path.origin = position;
+        path.dir = wo;
+        path.pdf = pdf;
+        // The zero normal matches the NEE vertex above, so emissive-hit MIS evaluates the same light pdf.
+        path.normal = float3(0.f);
+        path.clearEventFlags();
+        path.setDeltaOnlyPath(false);
+        // Volume vertices share the diffuse bounce budget (maxDiffuseBounces / maxSurfaceBounces).
+        path.incrementBounces(BounceType::Diffuse);
+    }
+
+    /** Traces the camera segment of a path whose camera ray meets the grid volume.
+        GeneratePaths left such pixels to this pass even without a surface hit.
+        \param[in,out] path Path state from generatePath.
+    */
+    void traceCameraSegmentThroughVolume(inout PathState path)
+    {
+        if (path.isHit())
+        {
+            const float hitDistance = length(loadShadingData(path.hit, path.origin, path.dir).posW - path.origin);
+            if (traceGridVolumeSegment(path, 0.f, hitDistance)) return;
+            VisibilityQuery vq = createVisibilityQuery(path);
+            gPathTracer.handleHit(path, vq);
+        }
+        else
+        {
+            // The camera segment is the first traced segment: its end (scatter vertex or miss) is vertex 1.
+            path.incrementVertexIndex();
+            if (traceGridVolumeSegment(path, 0.f, kRayTMax)) return;
+            path.sceneLength = float16_t(kNRDInvalidPathLength);
+            gPathTracer.handleMiss(path);
+        }
+    }
+#endif
 
     /** Trace a ray to find the next hit.
         This replaces `PathTracer::nextHit` but without support for volume sampling.
@@ -190,6 +345,11 @@ struct Scheduler
         SceneRayQuery<kUseAlphaTest> sceneRayQuery;
         float hitT;
         const HitInfo hit = sceneRayQuery.traceRay(ray, hitT, RAY_FLAG_NONE, 0xff);
+#if TRACE_GRID_VOLUMES
+        // The medium acts on the segment up to the surface hit (or the far limit on a miss).
+        if (traceGridVolumeSegment(path, ray.tMin, hit.isValid() ? hitT : ray.tMax)) return;
+        payload = PathPayload::pack(path);
+#endif
         if (hit.isValid()) handleHit(payload, hit, hitT);
         else handleMiss(payload);
 
@@ -206,6 +366,20 @@ struct Scheduler
         gPathTracer.generatePath(pathID, path);
         gPathTracer.setupPathLogging(path);
 
+#if TRACE_GRID_VOLUMES
+        // Camera rays through the medium (with or without a surface behind it) take the volume-aware camera segment.
+        if (PathTracedGridVolume::meetsVolume(path.origin, path.dir, 0.f, kRayTMax))
+        {
+            traceCameraSegmentThroughVolume(path);
+            while (path.isActive())
+            {
+                nextHit(path);
+            }
+            gPathTracer.writeOutput(path);
+            return;
+        }
+#endif
+
         // Handle primary hit/miss.
         if (path.isHit())
         {
@@ -213,6 +387,9 @@ struct Scheduler
             gPathTracer.handleDeltaReflectionHit(path);
 #elif defined(DELTA_TRANSMISSION_PASS)
             gPathTracer.handleDeltaTransmissionHit(path);
+#elif TRACE_GRID_VOLUMES
+            VisibilityQuery vq = createVisibilityQuery(path);
+            gPathTracer.handleHit(path, vq);
 #else
             VisibilityQuery vq;
             gPathTracer.handleHit(path, vq);

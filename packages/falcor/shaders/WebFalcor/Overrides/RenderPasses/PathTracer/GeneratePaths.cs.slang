@@ -4,6 +4,9 @@
  * control flow, rejected by WGSL) is preprocessor-gated to the
  * variable-sample-count configuration (SAMPLES_PER_PIXEL == 0) that consumes
  * it. No behavioral change for fixed sample counts.
+ * Web addition (compiled only with USE_GRID_VOLUMES): background pixels whose
+ * camera ray crosses the grid volume are left to TracePass, which renders the
+ * medium in front of the background (PathTracedGridVolume.slang).
  */
 /***************************************************************************
  # Copyright (c) 2015-24, NVIDIA CORPORATION. All rights reserved.
@@ -43,6 +46,9 @@ import PathTracer;
 import PathState;
 import ColorType;
 import Params;
+#if USE_GRID_VOLUMES
+import PathTracedGridVolume;
+#endif
 
 // Shared memory variables.
 // TODO: Can we declare these inside PathGenerator?
@@ -215,7 +221,12 @@ struct PathGenerator
             }
 #endif
 
+#if USE_GRID_VOLUMES
+            // TracePass traces camera rays through the medium; the shared test keeps both passes on the same pixels.
+            if (!hitSurface && !PathTracedGridVolume::meetsVolume(cameraRay.origin, cameraRay.dir, 0.f, kRayTMax))
+#else
             if (!hitSurface)
+#endif
             {
                 // Write background pixels.
                 writeBackground(pixel, spp, outIdx, cameraRay.dir);
