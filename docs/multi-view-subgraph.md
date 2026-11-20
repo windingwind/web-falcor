@@ -39,9 +39,12 @@ A `DerivedView` is expressed in the main camera's frame (Falcor view space: +x r
 | fovYDegrees | (0, 180) | Vertical field of view |
 | aspectRatio | > 0 | Width / height of the image plane |
 | nearZ, farZ | 0 < near < far / main camera's | Depth range |
+| projectionShift | finite / [0, 0] | Principal-point offset in NDC (`Camera.setProjectionShift`): an off-axis frustum, e.g. a stereo eye |
 
 Every frame the pose is rebuilt from the main camera's position, target and up vector (`deriveViewPose`, float64), so
-views follow camera motion and animation exactly. Views are pinhole cameras (aperture 0): thin-lens focal planes
+views follow camera motion and animation exactly. `setViews(views)` replaces the views (same count) without rebuilding
+the inner graphs, for views that change over time (a stereo rig following the main camera's zoom); the view cameras
+keep their history, so a changed view moves like a moving camera. Views are pinhole cameras (aperture 0): thin-lens focal planes
 perpendicular to each view's own axis would not agree across views. Exposure and focal distance follow the main camera.
 
 `createCubeFaceViews(tanHalfFov)` returns the six faces in +X, -X, +Y, -Y, +Z, -Z order of the main camera's frame
