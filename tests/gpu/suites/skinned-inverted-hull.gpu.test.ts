@@ -432,7 +432,7 @@ gpuTest("SkinnedInvertedHull.identityWithoutSelection", async ({ device }) => {
 });
 
 gpuTest("SkinnedInvertedHull.followsSkinnedPose", async ({ device }) => {
-    // One sphere skinned to joint node 0, which slides from x = -0.8 to x = +0.8 within one second.
+    // One sphere skinned to joint node 0, which slides from x = -0.8 to x = +0.8 within the first second.
     const from: V3 = [-0.8, 0, 0];
     const to: V3 = [0.8, 0, 0];
     const nodes: SceneNode[] = [{ parent: -1, t: new float3(...from), r: new quatf(0, 0, 0, 1), s: new float3(1, 1, 1) }];
@@ -440,8 +440,9 @@ gpuTest("SkinnedInvertedHull.followsSkinnedPose", async ({ device }) => {
         nodeID: 0,
         path: "translation",
         interp: "LINEAR",
-        times: new Float32Array([0, 1]),
-        values: new Float32Array([...from, ...to]),
+        // Held until t = 2: the scene loops time over the clip length, so t = 1 must lie inside the clip.
+        times: new Float32Array([0, 1, 2]),
+        values: new Float32Array([...from, ...to, ...to]),
     };
     const vertexCount = (kLatitudes + 1) * (kLongitudes + 1);
     const weights = new Float32Array(vertexCount * 4);
