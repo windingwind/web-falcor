@@ -789,6 +789,22 @@
       "url": "/packages/render-passes/src/Stylize/WorldRevealMask.cs.slang"
     },
     {
+      "path": "RenderPasses/SubsurfaceScattering/SubsurfaceBlur.cs.slang",
+      "url": "/packages/render-passes/src/SubsurfaceScattering/SubsurfaceBlur.cs.slang"
+    },
+    {
+      "path": "RenderPasses/SubsurfaceScattering/SubsurfaceResolve.cs.slang",
+      "url": "/packages/render-passes/src/SubsurfaceScattering/SubsurfaceResolve.cs.slang"
+    },
+    {
+      "path": "RenderPasses/SubsurfaceScattering/SubsurfaceScattering.slang",
+      "url": "/packages/render-passes/src/SubsurfaceScattering/SubsurfaceScattering.slang"
+    },
+    {
+      "path": "RenderPasses/SubsurfaceScattering/SubsurfaceSetup.cs.slang",
+      "url": "/packages/render-passes/src/SubsurfaceScattering/SubsurfaceSetup.cs.slang"
+    },
+    {
       "path": "RenderPasses/Utils/HiZBuild.cs.slang",
       "url": "/packages/render-passes/src/Utils/HiZBuild.cs.slang"
     },
