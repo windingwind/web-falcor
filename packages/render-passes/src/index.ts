@@ -60,6 +60,7 @@ export * from "./Stylize/RimLight.js";
 export * from "./Stylize/RampShade.js";
 export * from "./Stylize/StyleShade.js";
 export * from "./Utils/History.js";
+export * from "./Utils/HistoryTextureRing.js";
 export * from "./Utils/PropertyReader.js";
 export * from "./Utils/TemporalBlend.js";
 export * from "./Utils/HiZBuild.js";
