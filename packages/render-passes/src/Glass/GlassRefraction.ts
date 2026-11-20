@@ -1,32 +1,45 @@
 /**
- * GlassRefraction: screen-space refraction for transmissive surfaces in the raster pipeline. DeferredLighting shades
- * glass like an opaque surface (it scales the diffuse term by 1 - specularTransmission and evaluates no transmission
- * of the background), so glass reads as dark or mirror-like. This pass composites what lies behind the glass back in:
- * the view ray is refracted with Snell's law at the material's IoR, displaced through a slab of `thickness`, used to
- * look up the glass-free background image, blurred by material roughness, tinted by the transmission colour and
- * Beer-Lambert absorption, and mixed with reflected light by the exact dielectric Fresnel reflectance.
+ * GlassRefraction: see-through glass for transmissive surfaces in the raster pipeline. DeferredLighting shades glass
+ * like an opaque surface (it scales the diffuse term by 1 - specularTransmission and evaluates no transmission of the
+ * background), so glass reads as dark or mirror-like. This pass composites what lies behind the glass back in: the
+ * view ray is refracted with Snell's law at the material's IoR and displaced through a slab of `thickness`; what it
+ * shows is tinted by the transmission colour and Beer-Lambert absorption and mixed with reflected light by the exact
+ * dielectric Fresnel reflectance.
+ *
+ * Where the background comes from (`backgroundSource`):
+ *  - RayTraced (default): the pass traces the displaced ray itself through the scene's software BVH (SceneRayQuery
+ *    traversal, as LidarScan and DeferredLighting's ray-traced shadows), skipping every transmissive triangle, and
+ *    shades the first opaque hit with the scene's analytic lights (ray-traced shadows), env light and emission
+ *    (GlassSceneRadiance.slangh). This needs no glass-free G-buffer, so it works in any graph.
+ *  - ScreenSpace: the batch-6 behaviour. The ray's offset is looked up in the `background` image (a glass-free frame
+ *    the graph provides, default `color`) and blurred in pixels by roughness.
+ * Where the reflection comes from (`reflectionSource`): RayTraced (default) traces the mirror ray the same way; EnvMap
+ * is the batch-6 behaviour (the env map, or black). A connected `reflection` input overrides both.
  *
  * Glass pixels are found from material data: the V-buffer hit is rebuilt into the scene's ShadingData (the same
  * reconstruction as DeferredLighting) and a StandardMaterial with specularTransmission > 0 is glass, with that value
  * as its blend weight. The IoR and thin-surface flag come from the material header, the transmission colour (and
  * texture) and volume absorption from the material data, roughness and the normal-mapped normal from the material
- * instance. Every other pixel copies `color` bit for bit. There is no prior work in the engine to mirror: the path
- * tracers handle glass by tracing rays (see docs/glass-refraction.md), this is the screen-space approximation.
+ * instance. Rough glass averages a fixed cone of `roughRays` rays in the ray-traced modes. Every other pixel copies
+ * `color` bit for bit. The path tracers handle glass by sampling the full BSDF (see docs/glass-refraction.md); this
+ * pass is the one-bounce approximation for raster frames.
  *
  * Inputs : vbuffer (GBufferRaster / VBufferRaster vbuffer of the full scene, glass included),
  *          color (the lit frame; non-glass pixels pass through),
- *          background (optional; the lit frame without the glass, e.g. DeferredLighting on a G-buffer whose clip
- *          buffer hides the glass instances; defaults to `color`, which then shows the glass's own shading through
- *          itself),
- *          backgroundPosW (optional; world positions of that background, w = 0 for sky, e.g. its GBufferRaster posW),
+ *          background (optional, ScreenSpace only; the lit frame without the glass, e.g. DeferredLighting on a
+ *          G-buffer whose clip buffer hides the glass instances; defaults to `color`, which then shows the glass's own
+ *          shading through itself),
+ *          backgroundPosW (optional, ScreenSpace only; world positions of that background, w = 0 for sky),
  *          reflection (optional; radiance arriving from the mirror direction, e.g. a screen-space reflection trace;
- *          defaults to the scene env map, or black).
+ *          overrides `reflectionSource`).
  * Outputs: dst (RGBA32Float), transmission (optional R32Float blend weight, 0 = untouched pixel), refractedPixel
- *          (optional RG32Float background sample position in pixels, pixel centres at x + 0.5).
- * The pass keeps no state between frames.
+ *          (optional RG32Float position in pixels, pixel centres at x + 0.5, of what the glass shows: the background
+ *          sample in ScreenSpace, the projected first opaque hit in RayTraced).
+ * The pass keeps no state between frames; it caches the env map's SH projection, a pure function of the env map.
  */
 
 import {
+    Buffer,
     ComputePass,
     FieldFlags,
     Properties,
@@ -34,7 +47,11 @@ import {
     RenderPassReflection,
     ResourceBindFlags,
     ResourceFormat,
+    MemoryType,
+    SAMPLE_GENERATOR_UNIFORM,
+    SampleGenerator,
     registerRenderPass,
+    type EnvMap,
     type CompileData,
     type Device,
     type RenderContext,
@@ -46,6 +63,12 @@ import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kPassName = "GlassRefraction";
 const kShaderFile = "RenderPasses/Glass/GlassRefraction.cs.slang";
+// DeferredLighting's SH9 projection of the env map, reused so a hit behind glass gets the same diffuse sky light as a
+// surface DeferredLighting shades directly. One workgroup of kEnvShThreads threads; 9 float4 coefficients.
+const kEnvShShaderFile = "RenderPasses/RasterLighting/EnvSH.cs.slang";
+const kEnvShThreads = 64;
+const kEnvShCoefficients = 9;
+const kEnvShStride = 16;
 
 // Window panes are 3 to 10 mm thick, glass blocks and tabletops a few centimetres; 5 cm shows a visible shift. The
 // limit of 100 scene units only rules out typing errors: the slab model stops being plausible long before.
@@ -59,6 +82,10 @@ const kMaximumBackgroundDistance = 1e4;
 // The 5 x 5 kernel spans +-1.5 sigma, so 64 px (a 192 px footprint) is the widest blur that still looks continuous.
 const kDefaultRoughnessBlur = 8;
 const kMaximumRoughnessBlur = 64;
+// Rays per rough glass pixel and direction in the ray-traced modes. Four rays (one per Vogel-spiral ring step) keep
+// moderately rough glass smooth at 1080p for 4 x the ray cost; 16 is enough for frosted glass, more only costs.
+const kDefaultRoughRays = 4;
+const kMaximumRoughRays = 16;
 
 /** Optional outputs: [output name, shader texture name, format]. */
 const kOptionalOutputs: readonly { name: string; texname: string; format: ResourceFormat; desc: string }[] = [
@@ -71,6 +98,22 @@ const kOptionalOutputs: readonly { name: string; texname: string; format: Resour
     },
 ];
 
+/** Where the light seen through the glass comes from. Values mirror kBackground* in GlassRefraction.cs.slang. */
+export enum GlassBackgroundSource {
+    /** Trace the refracted ray through the scene, skipping glass, and shade the first opaque hit (no extra input). */
+    RayTraced = 0,
+    /** Look the refracted ray up in the `background` image (batch-6 behaviour; default image `color`). */
+    ScreenSpace = 1,
+}
+
+/** Where the light reflected by the glass comes from without a `reflection` input. Values mirror kReflection*. */
+export enum GlassReflectionSource {
+    /** Trace the mirror ray through the scene, skipping glass, and shade the first opaque hit; the env map on a miss. */
+    RayTraced = 0,
+    /** The env map along the mirror ray, or black (batch-6 behaviour). */
+    EnvMap = 1,
+}
+
 /** How the depth of the glass is modelled. Values mirror kThickness* in GlassRefraction.cs.slang. */
 export enum GlassThicknessModel {
     /** Thin for materials with the thin-surface flag, Slab otherwise. */
@@ -81,7 +124,7 @@ export enum GlassThicknessModel {
     Slab = 2,
 }
 
-/** What a refracted ray shows when its background sample leaves the frame. Values mirror kOffscreen* in the shader. */
+/** ScreenSpace only: what a refracted ray shows when its background sample leaves the frame. Values mirror kOffscreen* in the shader. */
 export enum OffscreenFallback {
     /** The nearest pixel on the frame edge. */
     Clamp = 0,
@@ -89,8 +132,11 @@ export enum OffscreenFallback {
     EnvMap = 1,
 }
 
-/** Screen-space refraction composite for StandardMaterial glass; see the file comment. */
+/** See-through glass composite for StandardMaterial glass; see the file comment. */
 export class GlassRefraction extends RenderPass {
+    private mBackgroundSource = GlassBackgroundSource.RayTraced;
+    private mReflectionSource = GlassReflectionSource.RayTraced;
+    private mRoughRays = kDefaultRoughRays;
     private mThicknessModel = GlassThicknessModel.Material;
     private mThickness = kDefaultThickness;
     private mBackgroundDistance = kDefaultBackgroundDistance;
@@ -102,15 +148,25 @@ export class GlassRefraction extends RenderPass {
 
     private mPass: ComputePass | null = null;
     private mPassKey = "";
+    private readonly mSampleGenerator: SampleGenerator;
+    private mEnvShPass: ComputePass | null = null;
+    private mEnvShBuffer: Buffer | null = null;
+    /** The env map mEnvShBuffer was projected from; a new env map is projected again. */
+    private mEnvShSource: EnvMap | null = null;
 
     constructor(device: Device, properties: Properties) {
         super(device);
+        // The material BSDF evaluation takes a sample generator but draws no sample from it; the type only has to exist.
+        this.mSampleGenerator = SampleGenerator.create(device, SAMPLE_GENERATOR_UNIFORM);
         this.setProperties(properties);
     }
 
     /** Validates the whole update before applying any of it; an invalid value throws and keeps the previous state. */
     override setProperties(properties: Properties): void {
         const reader = new PropertyReader(kPassName, properties);
+        const backgroundSource = reader.enumeration("backgroundSource", this.mBackgroundSource, GlassBackgroundSource);
+        const reflectionSource = reader.enumeration("reflectionSource", this.mReflectionSource, GlassReflectionSource);
+        const roughRays = reader.integer("roughRays", this.mRoughRays, 1, kMaximumRoughRays);
         const thicknessModel = reader.enumeration("thicknessModel", this.mThicknessModel, GlassThicknessModel);
         const thickness = reader.number("thickness", this.mThickness, 0, kMaximumThickness);
         const backgroundDistance = reader.number(
@@ -124,6 +180,9 @@ export class GlassRefraction extends RenderPass {
         const envReflection = reader.boolean("envReflection", this.mEnvReflection);
         const strength = reader.number("strength", this.mStrength, 0, 1);
         reader.rejectUnknown();
+        this.mBackgroundSource = backgroundSource;
+        this.mReflectionSource = reflectionSource;
+        this.mRoughRays = roughRays;
         this.mThicknessModel = thicknessModel;
         this.mThickness = thickness;
         this.mBackgroundDistance = backgroundDistance;
@@ -136,6 +195,9 @@ export class GlassRefraction extends RenderPass {
     /** Every property, enums by name; feeding it back to setProperties is a no-op. */
     override getProperties(): Properties {
         return new Properties({
+            backgroundSource: GlassBackgroundSource[this.mBackgroundSource]!,
+            reflectionSource: GlassReflectionSource[this.mReflectionSource]!,
+            roughRays: this.mRoughRays,
             thicknessModel: GlassThicknessModel[this.mThicknessModel]!,
             thickness: this.mThickness,
             backgroundDistance: this.mBackgroundDistance,
@@ -155,9 +217,9 @@ export class GlassRefraction extends RenderPass {
         };
         addInput("vbuffer", "V-buffer of the full scene, glass included (GBufferRaster or VBufferRaster)", false);
         addInput("color", "Lit frame (linear HDR); pixels without glass pass through", false);
-        addInput("background", "Lit frame without the glass (default: color)", true);
-        addInput("backgroundPosW", "World position of the background (GBufferRaster posW; w = 0 for sky)", true);
-        addInput("reflection", "Radiance arriving from the mirror direction (default: env map or black)", true);
+        addInput("background", "ScreenSpace: lit frame without the glass (default: color)", true);
+        addInput("backgroundPosW", "ScreenSpace: world position of the background (GBufferRaster posW; w = 0 for sky)", true);
+        addInput("reflection", "Radiance arriving from the mirror direction (overrides reflectionSource)", true);
         reflection
             .addOutput("dst", "Frame with refracted glass")
             .texture2D(width, height)
@@ -178,6 +240,8 @@ export class GlassRefraction extends RenderPass {
         super.setScene(scene);
         this.mPass = null;
         this.mPassKey = "";
+        this.mEnvShPass = null;
+        this.mEnvShSource = null;
     }
 
     override execute(context: RenderContext, renderData: RenderData): void {
@@ -185,8 +249,10 @@ export class GlassRefraction extends RenderPass {
         const color = renderData.getTexture("color");
         const vbuffer = renderData.getTexture("vbuffer");
         if (!destination || !color || !vbuffer) return;
-        const background = renderData.getTexture("background") ?? color;
-        const backgroundPosition = renderData.getTexture("backgroundPosW");
+        const screenSpace = this.mBackgroundSource === GlassBackgroundSource.ScreenSpace;
+        // The background inputs only feed the ScreenSpace lookup; RayTraced leaves them unbound.
+        const background = (screenSpace ? renderData.getTexture("background") : undefined) ?? color;
+        const backgroundPosition = screenSpace ? renderData.getTexture("backgroundPosW") : undefined;
         const reflectionInput = renderData.getTexture("reflection");
         const optionalInputs = [backgroundPosition, reflectionInput].filter((input): input is Texture => input !== undefined);
         validateInputSizes(destination, [color, vbuffer, background, ...optionalInputs]);
@@ -200,22 +266,33 @@ export class GlassRefraction extends RenderPass {
         const environmentMap = scene.getEnvMap();
         const outputs = kOptionalOutputs.map((output) => ({ ...output, texture: renderData.getTexture(output.name) }));
 
+        const tracesScene = !screenSpace || (this.mReflectionSource === GlassReflectionSource.RayTraced && !reflectionInput);
+        // Lights and env light only shade the hits of traced rays; without tracing they stay out of the program.
+        const useEnvLight = tracesScene && environmentMap !== null && scene.useEnvLight;
         const defines = scene.getSceneDefines().addAll({
             USE_ENV_MAP: environmentMap ? 1 : 0,
+            TRACE_SCENE: tracesScene ? 1 : 0,
+            USE_ENV_LIGHT: useEnvLight ? 1 : 0,
+            USE_ANALYTIC_LIGHTS: tracesScene && scene.useAnalyticLights ? 1 : 0,
             is_valid_gBackgroundPosW: backgroundPosition ? 1 : 0,
             is_valid_gReflection: reflectionInput ? 1 : 0,
         });
         for (const output of outputs) defines.add(`is_valid_${output.texname}`, output.texture ? 1 : 0);
+        defines.addAll(this.mSampleGenerator.getDefines());
         const key = defines.key();
         if (!this.mPass || key !== this.mPassKey) {
             this.mPass = ComputePass.create(this.device, { path: kShaderFile, defines });
             this.mPassKey = key;
         }
+        if (useEnvLight && environmentMap) this.updateEnvSh(context, scene, environmentMap);
 
         const root = this.mPass.getRootVar();
         scene.bindShaderData(root);
         const constants = root["CB"];
         constants["gFrameDim"] = [destination.width, destination.height];
+        constants["gBackgroundSource"] = this.mBackgroundSource;
+        constants["gReflectionSource"] = this.mReflectionSource;
+        constants["gRoughRays"] = this.mRoughRays;
         constants["gThicknessModel"] = this.mThicknessModel;
         constants["gThickness"] = this.mThickness;
         constants["gBackgroundDistance"] = this.mBackgroundDistance;
@@ -230,9 +307,31 @@ export class GlassRefraction extends RenderPass {
         root["gBackground"] = background;
         if (backgroundPosition) root["gBackgroundPosW"] = backgroundPosition;
         if (reflectionInput) root["gReflection"] = reflectionInput;
+        if (useEnvLight) root["gEnvSH"] = this.mEnvShBuffer!;
         root["gOutput"] = destination;
         for (const output of outputs) if (output.texture) root[output.texname] = output.texture;
         this.mPass.execute(context, destination.width, destination.height);
+    }
+
+    /** Projects the env map onto SH9 (DeferredLighting's EnvSH shader) once per env map. */
+    private updateEnvSh(context: RenderContext, scene: Scene, environmentMap: EnvMap): void {
+        if (this.mEnvShBuffer && this.mEnvShSource === environmentMap) return;
+        if (!this.mEnvShBuffer) {
+            this.mEnvShBuffer = new Buffer(this.device, {
+                size: kEnvShCoefficients * kEnvShStride,
+                structSize: kEnvShStride,
+                bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess,
+                memoryType: MemoryType.DeviceLocal,
+                name: "GlassRefraction::envSH",
+            });
+        }
+        if (!this.mEnvShPass)
+            this.mEnvShPass = ComputePass.create(this.device, { path: kEnvShShaderFile, defines: scene.getSceneDefines() });
+        const root = this.mEnvShPass.getRootVar();
+        scene.bindShaderData(root);
+        root["gSH"] = this.mEnvShBuffer;
+        this.mEnvShPass.execute(context, kEnvShThreads, 1);
+        this.mEnvShSource = environmentMap;
     }
 }
 
@@ -248,5 +347,5 @@ function validateInputSizes(destination: Texture, inputs: readonly Texture[]): v
 }
 
 registerRenderPass(kPassName, (device, properties) => new GlassRefraction(device, properties), {
-    desc: "Screen-space refraction of StandardMaterial glass: Snell + slab shift, roughness blur, Fresnel, Beer-Lambert",
+    desc: "See-through StandardMaterial glass: Snell + slab shift, ray-traced or screen-space background and reflection, Fresnel, Beer-Lambert",
 });

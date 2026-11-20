@@ -1,19 +1,24 @@
 /**
- * GlassRefraction: screen-space refraction composite for transmissive surfaces (GlassRefraction.ts documents the
- * inputs and properties; GlassOptics.ts is the CPU reference of every formula here).
+ * GlassRefraction: see-through composite for transmissive surfaces (GlassRefraction.ts documents the inputs and
+ * properties; GlassOptics.ts is the CPU reference of every formula here; GlassSceneRadiance.slangh traces and shades).
  *
  * Per pixel: the V-buffer hit is rebuilt into the scene's ShadingData (as DeferredLighting does). A pixel is glass when
  * its material is a StandardMaterial with specularTransmission > 0; every other pixel (and every pixel at strength 0)
  * copies `color` unchanged. For glass:
  *  1. refract the view ray at the shading normal with Snell's law (eta = outside IoR / material IoR when entering);
- *  2. displace it through a parallel-sided slab of `thickness` (Slab model) or not at all (Thin model) and find where
- *     the displaced ray meets a plane through the background point parallel to the surface;
- *  3. sample the background at that point's pixel, blurred by a Gaussian whose width scales with material roughness;
- *  4. mix reflection and transmission with the exact dielectric Fresnel reflectance, tint the transmission with the
+ *  2. displace it through a parallel-sided slab of `thickness` (Slab model) or not at all (Thin model);
+ *  3. background, RayTraced: trace the slab segment and then the displaced ray past every glass surface and shade the
+ *     first opaque hit (a cone of gRoughRays rays for rough glass). ScreenSpace: find where the displaced ray meets a
+ *     plane through the background point parallel to the surface and sample the background at that point's pixel,
+ *     blurred by a Gaussian whose width scales with material roughness;
+ *  4. reflection: the `reflection` input, else the traced mirror ray (RayTraced), else the env map or black (EnvMap);
+ *     mix reflection and transmission with the exact dielectric Fresnel reflectance, tint the transmission with the
  *     material's transmission colour and Beer-Lambert absorption along the path through the glass;
  *  5. blend the result over `color` by the transmission weight (specularTransmission * strength).
  *
  * Host defines:
+ *  TRACE_SCENE               1 = a background or reflection ray is traced (GlassSceneRadiance.slangh is included)
+ *  USE_ANALYTIC_LIGHTS, USE_ENV_LIGHT  lighting of traced hits (GlassSceneRadiance.slangh)
  *  is_valid_gBackgroundPosW  1 = background positions are bound (else the background lies gBackgroundDistance behind)
  *  is_valid_gReflection      1 = reflected radiance is bound (else the env map, or black)
  *  is_valid_gTransmission, is_valid_gRefractedPixel  optional outputs
@@ -23,10 +28,17 @@
 
 import Scene.Shading;
 import Utils.Math.MathHelpers;
+#if TRACE_SCENE
+#include "RenderPasses/Glass/GlassSceneRadiance.slangh"
+#endif
 
 #define is_valid(name) (is_valid_##name != 0)
 
-// Mirror GlassThicknessModel and OffscreenFallback in GlassRefraction.ts.
+// Mirror GlassBackgroundSource, GlassReflectionSource, GlassThicknessModel and OffscreenFallback in GlassRefraction.ts.
+static const uint kBackgroundRayTraced = 0;
+static const uint kBackgroundScreenSpace = 1;
+static const uint kReflectionRayTraced = 0;
+static const uint kReflectionEnvMap = 1;
 static const uint kThicknessFromMaterial = 0;
 static const uint kThicknessThin = 1;
 static const uint kThicknessSlab = 2;
@@ -42,6 +54,9 @@ static const float kMinCosine = 1e-4f;
 cbuffer CB
 {
     uint2 gFrameDim;
+    uint gBackgroundSource;   ///< kBackground* above.
+    uint gReflectionSource;   ///< kReflection* above.
+    uint gRoughRays;          ///< Rays per rough glass pixel and traced direction (1 = one sharp ray).
     uint gThicknessModel;     ///< kThickness* above.
     float gThickness;         ///< Slab thickness and absorption path scale, in scene units.
     float gBackgroundDistance;///< Distance behind the surface assumed for the background without background positions.
@@ -60,7 +75,7 @@ Texture2D<float4> gReflection;      // optional
 
 RWTexture2D<float4> gOutput;
 RWTexture2D<float> gTransmission;   // optional: transmission weight (0 = untouched pixel)
-RWTexture2D<float2> gRefractedPixel;// optional: background sample position in pixels (pixel centres at + 0.5)
+RWTexture2D<float2> gRefractedPixel;// optional: position in pixels of what the glass shows (pixel centres at + 0.5)
 
 /** The material data of a glass pixel. */
 struct GlassSurface
@@ -154,6 +169,54 @@ bool projectToPixel(const float3 posW, out float2 pixel)
     return true;
 }
 
+/** Continuous pixel position of the point at infinity along a direction; false behind the camera. */
+bool projectDirectionToPixel(const float3 direction, out float2 pixel)
+{
+    const float4 clip = mul(gScene.camera.getViewProj(), float4(direction, 0.f));
+    pixel = float2(0.f);
+    if (!(clip.w > 0.f)) return false;
+    const float2 ndc = clip.xy / clip.w;
+    pixel = float2(0.5f + 0.5f * ndc.x, 0.5f - 0.5f * ndc.y) * float2(gFrameDim);
+    return true;
+}
+
+/**
+ * RayTraced background: the radiance the refracted ray brings back. Slab glass first traces the segment through the
+ * slab along the refracted direction (an opaque surface inside the slab's thickness is seen there), then the ray that
+ * leaves the back face parallel to the view ray; thin glass traces the view ray from the surface. `samplePosition`
+ * becomes the projection of the central ray's opaque hit, or of its direction on a miss (the pixel centre behind the
+ * camera); it is not clamped to the frame.
+ */
+float3 tracedBackground(const GlassSurface glass, const float3 incident, const float3 transmitted,
+                        const float insideLength, const bool displaces, inout float2 samplePosition)
+{
+    float3 hitPosW = glass.posW;
+    bool hit = false;
+    float3 radiance = float3(0.f);
+    // A parallel-sided slab sends the ray on along the view direction (GlassOptics.slabLateralShift).
+    const float3 exitDirection = incident;
+#if TRACE_SCENE
+    float3 exitPoint = glass.posW;
+    if (displaces)
+    {
+        TriangleHit insideHit;
+        float insideT;
+        if (traceOpaqueRay(Ray(glass.posW, transmitted, 0.f, insideLength), insideHit, insideT))
+        {
+            hit = true;
+            hitPosW = glass.posW + transmitted * insideT;
+            radiance = shadeOpaqueHit(insideHit, transmitted, gEnvLodScale);
+        }
+        exitPoint = glass.posW + transmitted * insideLength;
+    }
+    if (!hit) radiance = tracedRadiance(exitPoint, exitDirection, glass, hitPosW, hit);
+#endif
+    float2 projected;
+    const bool inFront = hit ? projectToPixel(hitPosW, projected) : projectDirectionToPixel(exitDirection, projected);
+    if (inFront) samplePosition = projected;
+    return radiance;
+}
+
 float3 loadBackground(int2 texel)
 {
     return gBackground[clamp(texel, int2(0), int2(gFrameDim) - 1)].rgb;
@@ -197,14 +260,47 @@ float3 sampleBackgroundBlurred(const float2 position, const float sigma)
     return sum / total;
 }
 
-/** Radiance arriving from the mirror direction: the reflection input, else the env map, else black. */
+/**
+ * Mean scene radiance of the rough-glass cone around `direction` (one ray for smooth glass or gRoughRays 1). The
+ * central ray's first opaque hit is returned in hitPosW (hit false on a miss).
+ */
+float3 tracedRadiance(const float3 origin, const float3 direction, const GlassSurface glass, out float3 hitPosW, out bool hit)
+{
+#if TRACE_SCENE
+    const float alpha = glass.roughness * glass.roughness;
+    const uint rayCount = alpha > 0.f ? gRoughRays : 1;
+    const float envLod = glass.roughness * gEnvLodScale;
+    float3 sum = glassSceneRadiance(origin, coneRayDirection(direction, alpha, 0, rayCount), envLod, gEnvLodScale, hitPosW, hit);
+    for (uint ray = 1; ray < rayCount; ray++)
+    {
+        float3 position;
+        bool rayHit;
+        sum += glassSceneRadiance(origin, coneRayDirection(direction, alpha, ray, rayCount), envLod, gEnvLodScale, position, rayHit);
+    }
+    return rayCount == 1 ? sum : sum / float(rayCount);
+#else
+    hitPosW = origin;
+    hit = false;
+    return float3(0.f);
+#endif
+}
+
+/** Radiance arriving from the mirror direction: the reflection input, else the traced mirror ray, else the env map, else black. */
 float3 reflectedRadiance(const uint2 pixel, const GlassSurface glass)
 {
     if (is_valid(gReflection)) return gReflection[pixel].rgb;
+    const float3 mirror = reflect(-glass.viewDir, glass.normal);
+    if (gReflectionSource == kReflectionRayTraced)
+    {
+        float3 hitPosW;
+        bool hit;
+        const float3 radiance = tracedRadiance(glass.posW, mirror, glass, hitPosW, hit);
+        // A miss already returned the env map; without envReflection the sky stays black, as in EnvMap mode.
+        return hit || gEnvReflection != 0 ? radiance : float3(0.f);
+    }
 #if USE_ENV_MAP
     if (gEnvReflection != 0)
     {
-        const float3 mirror = reflect(-glass.viewDir, glass.normal);
         return gScene.envMap.eval(mirror, glass.roughness * gEnvLodScale);
     }
 #endif
@@ -240,6 +336,18 @@ float2 refractedSamplePosition(const uint2 pixel, const GlassSurface glass, cons
     return position;
 }
 
+/** ScreenSpace background: the background image at the displaced ray's pixel, or the env map off-screen (EnvMap). */
+float3 screenSpaceBackground(const uint2 pixel, const GlassSurface glass, const float3 incident, const float3 shift, out float2 samplePosition)
+{
+    bool onScreen;
+    samplePosition = refractedSamplePosition(pixel, glass, incident, shift, onScreen);
+#if USE_ENV_MAP
+    if (!onScreen && gOffscreen == kOffscreenEnvMap) return gScene.envMap.eval(incident, glass.roughness * gEnvLodScale);
+#endif
+    samplePosition = clamp(samplePosition, float2(0.5f), float2(gFrameDim) - 0.5f);
+    return sampleBackgroundBlurred(samplePosition, glass.roughness * gRoughnessBlur);
+}
+
 [numthreads(16, 16, 1)]
 void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 {
@@ -271,20 +379,16 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         // An index-matched slab displaces nothing; it is excluded explicitly because the compiler may contract the
         // difference below into an FMA, which leaves a one-ulp residual instead of an exact zero.
         const bool displaces = !glass.thin && glass.eta != 1.f;
-        const float3 shift = displaces ? gThickness * (transmitted / cosTransmitted - incident / cosIncident) : float3(0.f);
-        bool onScreen;
-        samplePosition = refractedSamplePosition(pixel, glass, incident, shift, onScreen);
+        const float insideLength = gThickness / cosTransmitted;
         float3 background;
-#if USE_ENV_MAP
-        if (!onScreen && gOffscreen == kOffscreenEnvMap)
+        if (gBackgroundSource == kBackgroundRayTraced)
         {
-            background = gScene.envMap.eval(incident, glass.roughness * gEnvLodScale);
+            background = tracedBackground(glass, incident, transmitted, insideLength, displaces, samplePosition);
         }
         else
-#endif
         {
-            samplePosition = clamp(samplePosition, float2(0.5f), float2(gFrameDim) - 0.5f);
-            background = sampleBackgroundBlurred(samplePosition, glass.roughness * gRoughnessBlur);
+            const float3 shift = displaces ? gThickness * (transmitted / cosTransmitted - incident / cosIncident) : float3(0.f);
+            background = screenSpaceBackground(pixel, glass, incident, shift, samplePosition);
         }
         const float3 absorption = exp(-glass.absorption * (gThickness / cosTransmitted));
         transmission = glass.transmissionColor * absorption * background;

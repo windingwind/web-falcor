@@ -1,12 +1,19 @@
 /**
- * GlassRefraction tests on a synthetic scene: an opaque ground plane at y = 0 and a horizontal glass sheet at
- * y = kSlabTop (one quad, the slab's top face) whose material is set per test. GBufferRaster provides the V-buffer;
- * every other input is uploaded, so the expectations follow from optics alone (GlassOptics.ts, float64):
+ * GlassRefraction tests on synthetic scenes. GBufferRaster provides the V-buffer; every other input is uploaded, so the
+ * expectations follow from optics alone (GlassOptics.ts, float64).
+ *
+ * Screen-space tests (backgroundSource ScreenSpace, reflectionSource EnvMap: the batch-6 behaviour, unchanged): an
+ * opaque ground plane at y = 0 and a horizontal glass sheet at y = kSlabTop (one quad, the slab's top face) whose
+ * material is set per test:
  *  - the background of a glass pixel lies on the ground where the unrefracted view ray meets it, which is what a
  *    glass-free G-buffer would hold; the test computes it from G.posW and uploads it as backgroundPosW;
  *  - the background image is a checker of that ground position, so a wrong sample position shows as a wrong colour;
  *  - a slab of thickness kSlabTop resting on the ground displaces the ray by the parallel-slab shift, so the expected
  *    sample position is the projection of the ground point plus that shift.
+ *
+ * Ray-traced tests (the defaults, `seeThrough*`): the backdrop is made of emissive stripes and the scene has no light
+ * and no env map, so every traced hit returns exactly its stripe's emission and the expected colour of a glass pixel
+ * follows from the CPU ray through the slab; a mirror test reflects an emissive panel in a dense pane.
  */
 import {
     EnvMap,
@@ -68,12 +75,13 @@ interface GlassMaterial {
 const kClearGlass: GlassMaterial = { ior: kGlassIor, roughness: 0, tint: [1, 1, 1], absorption: [0, 0, 0] };
 const kTintedGlass: GlassMaterial = { ior: kGlassIor, roughness: 0, tint: [0.9, 0.95, 1], absorption: [0.5, 0.25, 0] };
 
-function quad(corners: GlassVector3[], materialID: number) {
+/** A quad from four corners; the winding must agree with `normal` (counter-clockwise seen from the front). */
+function quad(corners: GlassVector3[], materialID: number, normal: GlassVector3 = [0, 1, 0]) {
     const uv = [new float2(0, 0), new float2(1, 0), new float2(1, 1), new float2(0, 1)];
     return {
         vertices: corners.map((corner, i) => ({
             position: new float3(...corner),
-            normal: new float3(0, 1, 0),
+            normal: new float3(...normal),
             tangent: new float4(1, 0, 0, 1),
             texCrd: uv[i]!,
         })),
@@ -321,10 +329,12 @@ function throws(action: () => void): boolean {
 }
 
 const kMinimumGlassPixels = 500;
+// The batch-6 screen-space behaviour: the background and reflection come from the uploaded inputs and the env map.
+const kScreenSpace = { backgroundSource: "ScreenSpace", reflectionSource: "EnvMap" } as const;
 
 gpuTest("GlassRefraction.slabOffsetMatchesSnell", async ({ device }) => {
     const scene = glassScene(device, kTintedGlass);
-    const fixture = new GlassFixture(device, scene, { thicknessModel: "Slab", thickness: kSlabTop });
+    const fixture = new GlassFixture(device, scene, { ...kScreenSpace, thicknessModel: "Slab", thickness: kSlabTop });
     const layout = await layoutScene(fixture, scene);
     expectEq(layout.glassPixels.length >= kMinimumGlassPixels, true, `glass covers enough pixels (${layout.glassPixels.length})`);
     const color = uniformImage(kOpaqueColor);
@@ -387,7 +397,7 @@ gpuTest("GlassRefraction.fresnelMatchesDielectricFormula", async ({ device }) =>
     const extremes: { pose: string; cosIncident: number; gpu: number; cpu: number }[] = [];
     for (const [pose, camera] of Object.entries(poses)) {
         const scene = glassScene(device, kClearGlass, camera);
-        const fixture = new GlassFixture(device, scene, { thicknessModel: "Thin" });
+        const fixture = new GlassFixture(device, scene, { ...kScreenSpace, thicknessModel: "Thin" });
         const layout = await layoutScene(fixture, scene);
         const frame = await fixture.render({
             color: uniformImage(kOpaqueColor),
@@ -423,7 +433,7 @@ gpuTest("GlassRefraction.fresnelMatchesDielectricFormula", async ({ device }) =>
 gpuTest("GlassRefraction.unitIorPassesBackgroundThrough", async ({ device }) => {
     // Index-matched, smooth, untinted glass is invisible: the background comes through bit for bit, even as a slab.
     const scene = glassScene(device, { ...kClearGlass, ior: 1 });
-    const fixture = new GlassFixture(device, scene, { thicknessModel: "Slab", thickness: kSlabTop });
+    const fixture = new GlassFixture(device, scene, { ...kScreenSpace, thicknessModel: "Slab", thickness: kSlabTop });
     const layout = await layoutScene(fixture, scene);
     const color = uniformImage(kOpaqueColor);
     const frame = await fixture.render({ color, background: layout.background, backgroundPosW: layout.backgroundPosW });
@@ -440,7 +450,7 @@ gpuTest("GlassRefraction.opaquePixelsUntouchedAndZeroStrengthBypasses", async ({
     // A colour with values no shading would produce (negative, huge, tiny) so any arithmetic on it would show.
     const color = new Float32Array(kSize * kSize * 4);
     for (let i = 0; i < color.length; i++) color[i] = [-0.75, 12345.678, 1e-30, 0.333][i % 4]! * (1 + (i % 7));
-    const fixture = new GlassFixture(device, scene, { thicknessModel: "Slab", thickness: kSlabTop });
+    const fixture = new GlassFixture(device, scene, { ...kScreenSpace, thicknessModel: "Slab", thickness: kSlabTop });
     const layout = await layoutScene(fixture, scene);
     const frame = await fixture.render({ color, background: layout.background, backgroundPosW: layout.backgroundPosW });
     expectEq(changedOpaquePixels(frame.dst, color, layout.glassPixels), 0, "pixels without glass are untouched bit for bit");
@@ -450,7 +460,7 @@ gpuTest("GlassRefraction.opaquePixelsUntouchedAndZeroStrengthBypasses", async ({
         "glass pixels change (control)",
     );
 
-    const bypass = new GlassFixture(device, scene, { thicknessModel: "Slab", thickness: kSlabTop, strength: 0 });
+    const bypass = new GlassFixture(device, scene, { ...kScreenSpace, thicknessModel: "Slab", thickness: kSlabTop, strength: 0 });
     const bypassed = await bypass.render({ color, background: layout.background, backgroundPosW: layout.backgroundPosW });
     expectEq(bitwiseEqual(bypassed.dst, color), true, "strength 0: dst = color bit for bit");
     expectEq(
@@ -465,7 +475,7 @@ gpuTest("GlassRefraction.roughnessBlurMatchesKernel", async ({ device }) => {
     const roughness = 0.5;
     const roughnessBlur = 6;
     const scene = glassScene(device, { ...kClearGlass, ior: 1, roughness });
-    const fixture = new GlassFixture(device, scene, { thicknessModel: "Thin", roughnessBlur });
+    const fixture = new GlassFixture(device, scene, { ...kScreenSpace, thicknessModel: "Thin", roughnessBlur });
     const layout = await layoutScene(fixture, scene);
     const frame = await fixture.render({ color: uniformImage(kOpaqueColor), background: layout.background });
     const taps = roughnessBlurTaps(roughness * roughnessBlur);
@@ -490,7 +500,7 @@ gpuTest("GlassRefraction.roughnessBlurMatchesKernel", async ({ device }) => {
 
 gpuTest("GlassRefraction.freshGraphsRepeatBitwise", async ({ device }) => {
     const scene = glassScene(device, { ...kTintedGlass, roughness: 0.25 });
-    const properties = { thicknessModel: "Slab", thickness: kSlabTop, roughnessBlur: 4 };
+    const properties = { ...kScreenSpace, thicknessModel: "Slab", thickness: kSlabTop, roughnessBlur: 4 };
     const first = new GlassFixture(device, scene, properties);
     const layout = await layoutScene(first, scene);
     const inputs = { color: uniformImage(kOpaqueColor), background: layout.background, backgroundPosW: layout.backgroundPosW };
@@ -517,7 +527,7 @@ gpuTest("GlassRefraction.coldVsConsecutive", async ({ device }) => {
         graph.addPass(createGBuffer(device), "G");
         graph.addPass(createPass(device, "DeferredLighting", {}), "L");
         graph.addPass(
-            new GlassRefraction(device, new Properties({ thicknessModel: "Slab", thickness: kSlabTop, roughnessBlur: 4 })),
+            new GlassRefraction(device, new Properties({ ...kScreenSpace, thicknessModel: "Slab", thickness: kSlabTop, roughnessBlur: 4 })),
             "Glass",
         );
         graph.addEdge("G.vbuffer", "L.vbuffer");
@@ -536,7 +546,7 @@ gpuTest("GlassRefraction.coldVsConsecutive", async ({ device }) => {
 
 gpuTest("GlassRefraction.invalidPropertiesRejectedAtomically", async ({ device }) => {
     const scene = glassScene(device, kTintedGlass);
-    const fixture = new GlassFixture(device, scene, { thicknessModel: "Slab", thickness: kSlabTop, roughnessBlur: 3 });
+    const fixture = new GlassFixture(device, scene, { ...kScreenSpace, thicknessModel: "Slab", thickness: kSlabTop, roughnessBlur: 3 });
     const layout = await layoutScene(fixture, scene);
     const inputs = { color: uniformImage(kOpaqueColor), background: layout.background, backgroundPosW: layout.backgroundPosW };
     const before = await fixture.render(inputs);
@@ -549,6 +559,12 @@ gpuTest("GlassRefraction.invalidPropertiesRejectedAtomically", async ({ device }
         { backgroundDistance: 0 },
         { roughnessBlur: 65 },
         { roughnessBlur: Number.NaN },
+        { backgroundSource: "Raster" },
+        { backgroundSource: 0 },
+        { reflectionSource: "Screen" },
+        { roughRays: 0 },
+        { roughRays: 17 },
+        { roughRays: 2.5 },
         { offscreen: "Mirror" },
         { envReflection: 1 },
         { strength: 1.5 },
@@ -568,4 +584,301 @@ gpuTest("GlassRefraction.invalidPropertiesRejectedAtomically", async ({ device }
     expectEq(bitwiseEqual(before.dst, after.dst), true, "output unchanged after the rejected updates");
     fixture.pass.setProperties(fixture.pass.getProperties());
     expectEq(JSON.stringify(fixture.pass.getProperties().toJSON()), properties, "getProperties round-trips through setProperties");
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Ray-traced background and reflection (the defaults).
+
+// Emissive backdrop stripes on the ground, parallel to z: stripe k covers x in [kStripeStart + k w, kStripeStart + (k + 1) w).
+const kStripeWidth = 0.25;
+const kStripeStart = -3;
+const kStripeCount = 24;
+const kStripeColors: readonly GlassVector3[] = [
+    [0.9, 0.3, 0.1],
+    [0.1, 0.8, 0.3],
+    [0.2, 0.3, 0.95],
+];
+// The slab under the sheet at y = kSlabTop is thinner than its height above the ground, so the ray leaves the slab's
+// back face (y = 0.1) before it meets the backdrop and the test sees the shift of the exit ray, not a hit inside.
+const kSeeThroughThickness = 0.2;
+// Hits whose CPU x lies this close to a stripe border are not colour-checked: float32 traversal vs float64 (~1e-5).
+const kStripeBorderMargin = 1e-3;
+// Position of the projected backdrop hit: float32 traversal and projection of points ~3 m away, ~1e-4 px.
+const kTracedPixelTolerance = 1e-2;
+// Colour of exactly known emission through float32 Fresnel, Beer-Lambert and the material's float16 fields.
+const kTracedColorTolerance = 1e-4;
+// Mirror test: a dense pane (IoR 2.5, F0 = 0.18; exact in float16) at y = 0 reflects an emissive panel facing down.
+const kMirrorIor = 2.5;
+const kPanelHeight = 1.0;
+const kPanelMin: [number, number] = [-0.5, -1.4];
+const kPanelMax: [number, number] = [0.5, -0.5];
+const kPanelEmission: GlassVector3 = [2.0, 1.5, 0.5];
+const kMinimumMirrorPixels = 200;
+
+function stripeIndex(x: number): number {
+    return Math.floor((x - kStripeStart) / kStripeWidth);
+}
+
+/** Ground of emissive stripes (materials 0-2, black base colour) under a glass sheet at kSlabTop (material 3). */
+function stripeScene(device: Device, glass: GlassMaterial): Scene {
+    const materials: Record<string, unknown>[] = kStripeColors.map((color, i) => ({
+        name: `stripe${i}`,
+        header: { emissive: true },
+        basic: { baseColor: new float4(0, 0, 0, 1), specular: new float4(0, 1, 0, 0), emissive: new float3(...color) },
+    }));
+    materials.push(glassMaterialDesc(glass));
+    const meshes = [];
+    for (let k = 0; k < kStripeCount; k++) {
+        const x0 = kStripeStart + k * kStripeWidth;
+        const x1 = x0 + kStripeWidth;
+        const z = kGroundHalfSize;
+        meshes.push(
+            quad(
+                [
+                    [x0, 0, z],
+                    [x1, 0, z],
+                    [x1, 0, -z],
+                    [x0, 0, -z],
+                ],
+                k % kStripeColors.length,
+            ),
+        );
+    }
+    meshes.push(horizontalQuad(kSlabTop, kGlassHalfSize, kStripeColors.length));
+    const scene = new Scene(device, meshes, materials as never, []);
+    setCamera(scene, kSlabCamera);
+    return scene;
+}
+
+/** A glass pane at y = 0 (material 1) under an emissive panel facing down at kPanelHeight (material 0). */
+function mirrorScene(device: Device): Scene {
+    const [x0, z0] = kPanelMin;
+    const [x1, z1] = kPanelMax;
+    const panel = quad(
+        [
+            [x0, kPanelHeight, z0],
+            [x1, kPanelHeight, z0],
+            [x1, kPanelHeight, z1],
+            [x0, kPanelHeight, z1],
+        ],
+        0,
+        [0, -1, 0],
+    );
+    const materials = [
+        {
+            name: "panel",
+            header: { emissive: true },
+            basic: { baseColor: new float4(0, 0, 0, 1), specular: new float4(0, 1, 0, 0), emissive: new float3(...kPanelEmission) },
+        },
+        glassMaterialDesc({ ior: kMirrorIor, roughness: 0, tint: [0, 0, 0], absorption: [0, 0, 0] }),
+    ];
+    const scene = new Scene(device, [panel, horizontalQuad(0, kGroundHalfSize, 1)], materials as never, []);
+    setCamera(scene, kSlabCamera);
+    return scene;
+}
+
+function glassMaterialDesc(glass: GlassMaterial): Record<string, unknown> {
+    return {
+        name: "glass",
+        header: { materialType: MaterialType.Standard, ior: glass.ior, thinSurface: glass.thinSurface ?? false },
+        basic: {
+            baseColor: new float4(1, 1, 1, 1),
+            specular: new float4(0, glass.roughness, 0, 0),
+            specularTransmission: 1,
+            transmission: new float3(...glass.tint),
+            volumeAbsorption: new float3(...glass.absorption),
+        },
+    };
+}
+
+/** A colour with values no shading produces (negative, huge, tiny), so any arithmetic on an untouched pixel shows. */
+function unusualImage(): Float32Array {
+    const color = new Float32Array(kSize * kSize * 4);
+    for (let i = 0; i < color.length; i++) color[i] = [-0.75, 12345.678, 1e-30, 0.333][i % 4]! * (1 + (i % 7));
+    return color;
+}
+
+function glassPixelsOf(frame: GlassFrame): number[] {
+    const pixels: number[] = [];
+    for (let i = 0; i < kSize * kSize; i++) if (frame.transmission[i]! > 0) pixels.push(i);
+    return pixels;
+}
+
+function addScaled(origin: GlassVector3, direction: GlassVector3, distance: number): GlassVector3 {
+    return [origin[0] + direction[0] * distance, origin[1] + direction[1] * distance, origin[2] + direction[2] * distance];
+}
+
+gpuTest("GlassRefraction.seeThroughShowsBackdropShifted", async ({ device }) => {
+    // No background input: the pass traces the slab's exit ray to the emissive stripes and shows their colour there.
+    const scene = stripeScene(device, kTintedGlass);
+    const fixture = new GlassFixture(device, scene, { thicknessModel: "Slab", thickness: kSeeThroughThickness });
+    const color = unusualImage();
+    const frame = await fixture.render({ color });
+    const camera = camInfo(scene);
+    const glassPixels = glassPixelsOf(frame);
+    expectEq(glassPixels.length >= kMinimumGlassPixels, true, `glass covers enough pixels (${glassPixels.length})`);
+
+    const normal: GlassVector3 = [0, 1, 0];
+    let checked = 0;
+    let stripeChanges = 0;
+    let colorFailures = 0;
+    let maxColorError = 0;
+    let maxPositionError = 0;
+    let shiftSum = 0;
+    for (const index of glassPixels) {
+        const position = frame.posW.subarray(index * 4, index * 4 + 3);
+        const surface: GlassVector3 = [position[0]!, position[1]!, position[2]!];
+        const incident = viewRay(camera, position);
+        const cosIncident = -incident[1];
+        const refraction = refractDirection(incident, normal, 1 / kTintedGlass.ior);
+        const insideLength = kSeeThroughThickness / refraction.cosTransmitted;
+        const exit = addScaled(surface, refraction.direction!, insideLength);
+        const backdrop = addScaled(exit, incident, exit[1] / -incident[1]);
+        const unshifted = addScaled(surface, incident, surface[1] / -incident[1]);
+        const [expectedX, expectedY] = projectToPixel(camera, backdrop);
+        const [straightX, straightY] = projectToPixel(camera, unshifted);
+        shiftSum += Math.hypot(expectedX - straightX, expectedY - straightY);
+        maxPositionError = Math.max(
+            maxPositionError,
+            Math.hypot(frame.refractedPixel[index * 2]! - expectedX, frame.refractedPixel[index * 2 + 1]! - expectedY),
+        );
+        const stripe = stripeIndex(backdrop[0]);
+        const borderDistance = Math.abs(
+            backdrop[0] - (kStripeStart + Math.round((backdrop[0] - kStripeStart) / kStripeWidth) * kStripeWidth),
+        );
+        if (borderDistance < kStripeBorderMargin || stripe < 0 || stripe >= kStripeCount) continue;
+        checked++;
+        if (stripe !== stripeIndex(unshifted[0])) stripeChanges++;
+        // No light, no env, nothing above the sheet: the reflection is black and the hit returns its emission only.
+        const emission = kStripeColors[stripe % kStripeColors.length]!;
+        const fresnel = fresnelDielectric(cosIncident, 1 / kTintedGlass.ior);
+        const expected = [0, 1, 2].map(
+            (c) => (1 - fresnel) * kTintedGlass.tint[c]! * Math.exp(-kTintedGlass.absorption[c]! * insideLength) * emission[c]!,
+        ) as GlassVector3;
+        const error = maxDifference(rgbAt(frame.dst, index), expected);
+        maxColorError = Math.max(maxColorError, error);
+        if (!(error <= kTracedColorTolerance)) colorFailures++;
+    }
+    const meanShift = shiftSum / glassPixels.length;
+    log(
+        `GlassRefraction see-through: ${glassPixels.length} glass px, ${checked} colour-checked, ${stripeChanges} show another stripe than the unrefracted ray`,
+    );
+    log(
+        `GlassRefraction see-through: mean shift ${meanShift.toFixed(2)} px, max position error ${maxPositionError.toExponential(2)} px, max colour error ${maxColorError.toExponential(2)}`,
+    );
+    expectEq(checked >= kMinimumGlassPixels, true, "enough glass pixels away from stripe borders");
+    expectEq(meanShift > 2, true, `the slab visibly shifts the backdrop (mean ${meanShift} px)`);
+    expectEq(stripeChanges > 0.05 * checked, true, "the shift changes which stripe many pixels show");
+    expectEq(
+        maxPositionError <= kTracedPixelTolerance,
+        true,
+        `projected backdrop hit within ${kTracedPixelTolerance} px (max ${maxPositionError})`,
+    );
+    expectEq(colorFailures, 0, "colour = Fresnel-weighted, tinted, absorbed emission of the stripe behind the shifted ray");
+    expectEq(changedOpaquePixels(frame.dst, color, glassPixels), 0, "pixels without glass are untouched bit for bit");
+});
+
+gpuTest("GlassRefraction.seeThroughReflectsSceneObject", async ({ device }) => {
+    // Black transmission colour: a glass pixel shows only F times what its mirror ray hits (panel emission or nothing).
+    const scene = mirrorScene(device);
+    const fixture = new GlassFixture(device, scene, { thicknessModel: "Thin" });
+    const color = unusualImage();
+    const frame = await fixture.render({ color });
+    const camera = camInfo(scene);
+    const glassPixels = glassPixelsOf(frame);
+    let panelPixels = 0;
+    let skyPixels = 0;
+    let failures = 0;
+    let maxError = 0;
+    for (const index of glassPixels) {
+        const position = frame.posW.subarray(index * 4, index * 4 + 3);
+        const incident = viewRay(camera, position);
+        const mirror: GlassVector3 = [incident[0], -incident[1], incident[2]];
+        const distance = (kPanelHeight - position[1]!) / mirror[1];
+        const x = position[0]! + mirror[0] * distance;
+        const z = position[2]! + mirror[2] * distance;
+        const inside = Math.min(x - kPanelMin[0], kPanelMax[0] - x, z - kPanelMin[1], kPanelMax[1] - z);
+        if (Math.abs(inside) < kStripeBorderMargin) continue;
+        const fresnel = fresnelDielectric(-incident[1], 1 / kMirrorIor);
+        const expected = (inside > 0 ? kPanelEmission.map((e) => fresnel * e) : [0, 0, 0]) as GlassVector3;
+        if (inside > 0) panelPixels++;
+        else skyPixels++;
+        const error = maxDifference(rgbAt(frame.dst, index), expected);
+        maxError = Math.max(maxError, error);
+        if (!(error <= kTracedColorTolerance)) failures++;
+    }
+    log(
+        `GlassRefraction mirror: ${panelPixels} px reflect the panel, ${skyPixels} reflect nothing, max error ${maxError.toExponential(2)}`,
+    );
+    expectEq(panelPixels >= kMinimumMirrorPixels && skyPixels >= kMinimumMirrorPixels, true, "the reflection shows panel and empty sky");
+    expectEq(failures, 0, "glass = Fresnel reflectance times the panel's emission where the mirror ray hits it, else black");
+    expectEq(changedOpaquePixels(frame.dst, color, glassPixels), 0, "pixels without glass (the panel itself) are untouched bit for bit");
+});
+
+gpuTest("GlassRefraction.seeThroughZeroStrengthBypasses", async ({ device }) => {
+    const scene = glassScene(device, { ...kTintedGlass, roughness: 0.25 }, kSlabCamera, true);
+    const color = unusualImage();
+    const active = await new GlassFixture(device, scene, {}).render({ color });
+    const glassPixels = glassPixelsOf(active);
+    expectEq(glassPixels.length >= kMinimumGlassPixels, true, "glass covers enough pixels");
+    expectEq(changedOpaquePixels(active.dst, color, glassPixels), 0, "strength 1: pixels without glass are untouched bit for bit");
+    expectEq(
+        glassPixels.every((index) => !pixelBitwiseEqual(active.dst, color, index)),
+        true,
+        "strength 1: every glass pixel changes (control)",
+    );
+    const bypassed = await new GlassFixture(device, scene, { strength: 0 }).render({ color });
+    expectEq(bitwiseEqual(bypassed.dst, color), true, "strength 0: dst = color bit for bit");
+    expectEq(
+        bypassed.transmission.every((weight) => weight === 0),
+        true,
+        "strength 0: no pixel is blended",
+    );
+});
+
+gpuTest("GlassRefraction.seeThroughFreshGraphsRepeatBitwise", async ({ device }) => {
+    // Lit scene (directional light with ray-traced shadows, constant sky through SH and the env map) and rough glass,
+    // so the cone of rays, the light loop and the env terms all take part.
+    const scene = glassScene(device, { ...kTintedGlass, roughness: 0.25 }, kSlabCamera, true);
+    const properties = { thicknessModel: "Slab", thickness: 0.1, roughRays: 8 };
+    const inputs = { color: uniformImage(kOpaqueColor) };
+    const first = new GlassFixture(device, scene, properties);
+    const a = await first.render(inputs);
+    const again = await first.render(inputs);
+    const b = await new GlassFixture(device, scene, properties).render(inputs);
+    expectEq(glassPixelsOf(a).length >= kMinimumGlassPixels, true, "glass covers enough pixels");
+    for (const [name, other] of [
+        ["second execute", again],
+        ["fresh graph", b],
+    ] as const) {
+        expectEq(bitwiseEqual(a.dst, other.dst), true, `${name}: dst bit for bit`);
+        expectEq(bitwiseEqual(a.refractedPixel, other.refractedPixel), true, `${name}: refractedPixel bit for bit`);
+        expectEq(bitwiseEqual(a.transmission, other.transmission), true, `${name}: transmission bit for bit`);
+    }
+});
+
+gpuTest("GlassRefraction.seeThroughColdVsConsecutive", async ({ device }) => {
+    // Full raster chain with the defaults: DeferredLighting shades the frame, GlassRefraction traces through the glass.
+    const scene = glassScene(device, { ...kTintedGlass, roughness: 0.25 }, kSlabCamera, true);
+    const outputs = ["Glass.dst", "Glass.refractedPixel"];
+    const makeGraph = () => {
+        const graph = new RenderGraph(device, "GlassSeeThroughCold");
+        graph.onResize(kSize, kSize);
+        graph.addPass(createGBuffer(device), "G");
+        graph.addPass(createPass(device, "DeferredLighting", {}), "L");
+        graph.addPass(new GlassRefraction(device, new Properties({ thicknessModel: "Slab", thickness: 0.1 })), "Glass");
+        graph.addEdge("G.vbuffer", "L.vbuffer");
+        graph.addEdge("G.vbuffer", "Glass.vbuffer");
+        graph.addEdge("L.color", "Glass.color");
+        for (const output of [...outputs, "G.posW"]) graph.markOutput(output);
+        graph.setScene(scene);
+        return graph;
+    };
+    const results = await coldVsConsecutive(device, scene, makeGraph, outputs, ["camera-reset", "none"]);
+    for (const result of results) {
+        log(
+            `GlassRefraction see-through cold vs consecutive [${result.method}]: ${result.equalFrames}/${result.frames} frames bitwise equal`,
+        );
+        expectEq(result.equalFrames, result.frames, `stateless: cold = consecutive (${result.method})`);
+    }
 });
