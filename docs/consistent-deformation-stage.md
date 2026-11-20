@@ -96,7 +96,9 @@ deformations first.
 
 Once a stage has been installed, `animate()` poses every mesh each call (the scene becomes animated if it was static,
 `hasAnimation()` turns true): O(vertices) float64 work, a vertex-buffer upload of the deformed meshes and a BVH refit
-over all triangles (rebuild when the refit degrades). This is CPU work proportional to the scene size; it suits
+over all triangles (rebuild when the refit degrades). The formula alone takes about 0.6 s per million moved vertices
+(float64 bend with Jacobian, Node 24 on an Apple M-series laptop); the GPU passes run unchanged shaders at unchanged
+cost. This is CPU work proportional to the scene size; it suits
 synthetic and medium scenes, and is the main cost limit for multi-million-triangle scenes. Removing the stage
 (`null`) renders the undeformed scene but keeps the per-frame path.
 
@@ -115,5 +117,9 @@ synthetic and medium scenes, and is the main cost limit for multi-million-triang
 Original implementation under the project's licence; no Shadertoy or NC source adapted. Reference: A. H. Barr, "Global
 and local deformations of solid primitives", SIGGRAPH 1984 (bend formula only).
 
-Tests: `npm test --workspace=@web-falcor/falcor -- consistent-deformation` (formula, Jacobian, validation) and the GPU
-suite `ConsistentDeformation.` in `tests/gpu/suites/consistent-deformation.gpu.test.ts`.
+Tests: `npm test --workspace=@web-falcor/falcor -- consistent-deformation` (formula, Jacobian, validation; 13 tests) and
+the GPU suite `ConsistentDeformation.` in `tests/gpu/suites/consistent-deformation.gpu.test.ts` (7 tests on a synthetic
+folded city, `deformation-helpers.ts`): vertex and previous-position bytes equal the CPU formula; raster G-buffer, shadow
+map and shadow-mapped lighting, the ray-traced G-buffer and ray-traced shadows equal the same city with the fold baked
+into static meshes, bit for bit; motion vectors equal the projected previous/current deformed positions (max error
+2e-7 UV); an identity stage and a removed stage render bit for bit like no stage; cold vs consecutive is bitwise.
