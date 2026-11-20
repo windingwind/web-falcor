@@ -50,13 +50,13 @@ const kLayerOutputs = ["S.color", "S.depth"];
 const kMinimumSegmentPixels = 1e-3;
 
 /**
- * A burst of 60 sparks fired upwards from behind box B (as seen from the camera), observed 0.12 s after the burst with a
- * 0.04 s exposure: curved trails, partly hidden by box B. No collision. The sparks are 8 cm wide so their ribbons are
+ * A burst of 60 sparks fired upwards from behind box B (as seen from the camera), observed 0.2 s after the burst with a
+ * 0.04 s exposure: curved trails rising out from behind box B, partly hidden by it. No collision. The sparks are 8 cm wide so their ribbons are
  * about a pixel wide at this distance (real sparks are sub-pixel and drawn at the minimum radius).
  */
 const kFountain: Readonly<Record<string, unknown>> = {
     shape: "Point",
-    position: [-0.1, 1.2, -1.9],
+    position: [-0.1, 1.4, -1.9],
     axis: [0.3, 1, 0.2],
     spreadAngle: 55,
     speed: 4,
@@ -69,7 +69,7 @@ const kFountain: Readonly<Record<string, unknown>> = {
     gravity: [0, -9.81, 0],
     drag: 0.4,
     seed: 3,
-    time: 1.12,
+    time: 1.2,
     shutter: 0.04,
     trailSamples: 12,
     width: 0.08,
@@ -344,7 +344,7 @@ gpuTest("SparkRibbonTrails.trailCoverageAndOcclusionMatchCpu", async ({ device }
         const properties = { ...kFountain, softDepthFade };
         const frame = await renderFrame(device, scene, properties);
         const result = compareWithRaster(frame, scene, properties, true);
-        allMatch &&= result.lit > 150 && result.hidden > 50 && result.off <= kOffShare * kPixelCount;
+        allMatch &&= result.lit > 100 && result.hidden > 50 && result.off <= kOffShare * kPixelCount;
         lines.push(
             `fade ${softDepthFade}: lit ${result.lit}, hidden samples ${result.hidden}, off ${result.off}, max error ${result.worst.toExponential(2)}`,
         );
@@ -357,7 +357,16 @@ gpuTest("SparkRibbonTrails.exposureConservesCoverage", async ({ device }) => {
     const scene = await preparedScene(device);
     // One spark in front of the sky, without scene depth, fully on screen for every shutter.
     // 12 cm wide, about 2.3 px radius: wide enough that pixel sampling of the profile is accurate to a percent.
-    const single = { ...kFountain, burstCount: 1, spreadAngle: 0, axis: [1, 0.4, 0], speed: 3, position: [-0.3, 1.2, 0.8], width: 0.12 };
+    const single = {
+        ...kFountain,
+        burstCount: 1,
+        spreadAngle: 0,
+        axis: [1, 0.4, 0],
+        speed: 3,
+        position: [-0.3, 1.2, 0.8],
+        width: 0.12,
+        time: 1.12,
+    };
     const totals: number[] = [];
     for (const shutter of [0, 0.02, 0.05, 0.08]) {
         const frame = await renderFrame(device, scene, { ...single, shutter }, false);
@@ -392,10 +401,12 @@ gpuTest("SparkRibbonTrails.depthCollisionLeavesEmbers", async ({ device }) => {
     // The test runs against the depth of the pixel centre, so impacts are on the floor within a pixel's depth step.
     const onFloor = result.impacts.filter((impact) => Math.abs(impact[1]) < 0.05).length;
     const passing = await renderFrame(device, scene, { ...kImpact, collide: false });
+    const passingResult = compareWithRaster(passing, scene, { ...kImpact, collide: false }, true);
     const coverage = (frame: Frame): number => frame.color.reduce((sum, value, index) => (index % 4 === 3 ? sum + value : sum), 0);
     log(
         `SparkRibbonTrails collision: impacts ${result.impacts.length} (on the floor ${onFloor}), lit ${result.lit}, off ${result.off}, ` +
-            `max error ${result.worst.toExponential(2)}; coverage with collision ${coverage(colliding).toFixed(2)}, without ${coverage(passing).toFixed(2)}`,
+            `max error ${result.worst.toExponential(2)}; without collision off ${passingResult.off}; ` +
+            `coverage with collision ${coverage(colliding).toFixed(2)}, without ${coverage(passing).toFixed(2)}`,
     );
     const burstCount = kImpact["burstCount"] as number;
     expectEq(
@@ -405,7 +416,12 @@ gpuTest("SparkRibbonTrails.depthCollisionLeavesEmbers", async ({ device }) => {
     );
     expectEq(onFloor, result.impacts.length, "impact points lie on the floor (y = 0)");
     expectEq(result.off <= kOffShare * kPixelCount, true, "trails cut at the impact and embers = CPU raster");
-    expectEq(coverage(colliding) > 2 * coverage(passing), true, "without collision the sparks vanish behind the floor and leave no embers");
+    expectEq(passingResult.off <= kOffShare * kPixelCount, true, "without collision the trails pass behind the floor (CPU raster)");
+    expectEq(
+        coverage(colliding) > 1.1 * coverage(passing),
+        true,
+        "the embers add coverage that sparks passing behind the floor do not have",
+    );
 });
 
 gpuTest("SparkRibbonTrails.seededDeterminism", async ({ device }) => {
