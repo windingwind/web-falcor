@@ -78,6 +78,20 @@ struct ProjectedPuff
     float life;
 };
 
+/** A puff with every field zero (the value of an empty slot). */
+ProjectedPuff emptyPuff()
+{
+    ProjectedPuff puff;
+    puff.center = float2(0.f);
+    puff.centerDepth = 0.f;
+    puff.radius = 0.f;
+    puff.worldRadius = 0.f;
+    puff.lobes = kMinimumLobes;
+    puff.phase = 0.f;
+    puff.life = 0.f;
+    return puff;
+}
+
 /** The puff of a live record, false when it is culled (near plane, off screen). */
 bool projectPuff(ParticleRecord record, out ProjectedPuff puff)
 {
@@ -141,6 +155,7 @@ void clearTargets(uint3 dispatchThread: SV_DispatchThreadID)
 /** The slot's puff and the pixel rectangle its silhouette can cover; false for an empty slot or a culled puff. */
 bool puffPixelRange(uint slot, out ProjectedPuff puff, out int2 lower, out int2 upper)
 {
+    puff = emptyPuff();
     lower = int2(0);
     upper = int2(-1);
     if (slot >= gSlotCount) return false;
