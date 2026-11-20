@@ -580,28 +580,56 @@ function headRadiusPixels(frame: Frame): number {
     return Math.sqrt(count / Math.PI);
 }
 
+/** Limits of a continuity check, in the unit of the centroids. */
+interface StepLimits {
+    /** Largest step the motion can explain. */
+    readonly bound: number;
+    /** Measurement noise allowed on top of 2.5x the median step. */
+    readonly noise: number;
+    /** Distance between the first and the last centroid that shows the band moved at all. */
+    readonly minimumTravel: number;
+    readonly unit: string;
+}
+
 /**
- * Asserts that a sequence of band centroids moves in bounded, even steps: each step at most `bound` pixels, no step more
- * than 2.5x the median step (+ a quarter pixel for rasterisation noise), and some motion overall.
+ * Asserts that a sequence of band centroids moves in bounded, even steps: each step within the bound, no step more than
+ * 2.5x the median step (+ the noise allowance), and some motion overall.
  */
-function expectContinuousSteps(centroids: { x: number; y: number }[], bound: number, what: string): void {
-    const steps = centroids
-        .slice(1)
-        .map((centroid, index) => Math.hypot(centroid.x - centroids[index]!.x, centroid.y - centroids[index]!.y));
+function expectContinuousSteps(centroids: readonly (readonly number[])[], limits: StepLimits, what: string): void {
+    const distance = (a: readonly number[], b: readonly number[]): number => Math.hypot(...a.map((value, axis) => value - b[axis]!));
+    const steps = centroids.slice(1).map((centroid, index) => distance(centroid, centroids[index]!));
     const sorted = [...steps].sort((a, b) => a - b);
     const median = sorted[Math.floor(sorted.length / 2)]!;
     const largest = sorted[sorted.length - 1]!;
-    const first = centroids[0]!;
-    const last = centroids[centroids.length - 1]!;
-    const travel = Math.hypot(last.x - first.x, last.y - first.y);
-    log(`${what}: steps ${steps.map((step) => step.toFixed(2)).join(" ")} px (bound ${bound.toFixed(2)}), travel ${travel.toFixed(2)} px`);
-    expectEq(largest <= bound, true, `${what}: every step within ${bound.toFixed(2)} px (largest ${largest.toFixed(2)})`);
+    const travel = distance(centroids[centroids.length - 1]!, centroids[0]!);
+    const format = (value: number): string => value.toPrecision(3);
+    log(`${what}: steps ${steps.map(format).join(" ")} ${limits.unit} (bound ${format(limits.bound)}), travel ${format(travel)}`);
     expectEq(
-        largest <= 2.5 * median + 0.25,
+        largest <= limits.bound,
         true,
-        `${what}: no step pops out of the sequence (largest ${largest.toFixed(2)}, median ${median.toFixed(2)})`,
+        `${what}: every step within ${format(limits.bound)} ${limits.unit} (largest ${format(largest)})`,
     );
-    expectEq(travel > 1, true, `${what}: the band actually moves (${travel.toFixed(2)} px)`);
+    expectEq(
+        largest <= 2.5 * median + limits.noise,
+        true,
+        `${what}: no step pops out of the sequence (largest ${format(largest)}, median ${format(median)})`,
+    );
+    expectEq(travel > limits.minimumTravel, true, `${what}: the band actually moves (${format(travel)} ${limits.unit})`);
+}
+
+/** Highlight-weighted mean world position of the band on the head (scene units; the head has radius 1). */
+function surfaceCentroid(frame: Frame, weights: Float64Array): V3 {
+    let [sumX, sumY, sumZ, total] = [0, 0, 0, 0];
+    for (let index = 0; index < weights.length; index++) {
+        const weight = weights[index]!;
+        if (weight <= 0) continue;
+        const [x, y, z] = texel(frame.position, index);
+        sumX += weight * x;
+        sumY += weight * y;
+        sumZ += weight * z;
+        total += weight;
+    }
+    return [sumX / total, sumY / total, sumZ / total];
 }
 
 /** Saves a Reinhard tone-mapped sRGB view of an HDR readback. */
@@ -767,25 +795,27 @@ gpuTest("HairHighlights.continuousUnderCameraOrbit", async ({ device }) => {
         graph.execute(device.renderContext);
         return readFrame(device, graph);
     };
-    const elevationCentroids: { x: number; y: number }[] = [];
-    let radius = 0;
+    // The band's position on the hair: H turns by about half the camera step, so the band slides about half a degree
+    // of arc (0.0087 units on the unit head) per 1 degree step; 1.5 degrees of arc bounds a step.
+    const stepRadians = kStepDegrees / kDegreesPerRadian;
+    const limits: StepLimits = { bound: 1.5 * stepRadians, noise: 0.002, minimumTravel: 0.25 * 12 * 0.5 * stepRadians, unit: "units" };
+    const elevationCentroids: V3[] = [];
     for (let step = 0; step <= 12; step++) {
         const frame = await orbit(4 + step * kStepDegrees, 0);
-        radius = Math.max(radius, headRadiusPixels(frame));
-        elevationCentroids.push(bandCentroid(highlightWeights(frame)));
+        elevationCentroids.push(surfaceCentroid(frame, highlightWeights(frame)));
     }
-    const azimuthCentroids: { x: number; y: number }[] = [];
-    for (let step = 0; step <= 12; step++) azimuthCentroids.push(bandCentroid(highlightWeights(await orbit(9, -6 + step * kStepDegrees))));
-    // A surface point of the head moves at most radius * angle pixels per step; the band, which also slides over the
-    // surface as H turns by half the angle, stays within three times that.
-    const bound = 3 * radius * (kStepDegrees / kDegreesPerRadian) + 0.5;
-    expectContinuousSteps(elevationCentroids, bound, "camera elevation orbit, 1 deg steps");
-    expectContinuousSteps(azimuthCentroids, bound, "camera azimuth orbit, 1 deg steps");
+    const azimuthCentroids: V3[] = [];
+    for (let step = 0; step <= 12; step++) {
+        const frame = await orbit(9, -6 + step * kStepDegrees);
+        azimuthCentroids.push(surfaceCentroid(frame, highlightWeights(frame)));
+    }
+    expectContinuousSteps(elevationCentroids, limits, "camera elevation orbit, 1 deg steps, band on the hair");
+    expectContinuousSteps(azimuthCentroids, limits, "camera azimuth orbit, 1 deg steps, band on the hair");
 });
 
 gpuTest("HairHighlights.continuousUnderHeadRotation", async ({ device }) => {
     const kStepDegrees = 2;
-    const centroids: { x: number; y: number }[] = [];
+    const centroids: number[][] = [];
     let radius = 0;
     for (let step = 0; step <= 8; step++) {
         // The head nods about the x axis through its centre: the silhouette stays, only the strand frame turns.
@@ -793,10 +823,13 @@ gpuTest("HairHighlights.continuousUnderHeadRotation", async ({ device }) => {
         const head = headMesh(true, matrixFromRotationAxisAngle(angle, new float3(1, 0, 0)));
         const frame = await renderFrame(device, characterScene(device, head), {});
         radius = Math.max(radius, headRadiusPixels(frame));
-        centroids.push(bandCentroid(highlightWeights(frame)));
+        const centroid = bandCentroid(highlightWeights(frame));
+        centroids.push([centroid.x, centroid.y]);
     }
-    const bound = 3 * radius * (kStepDegrees / kDegreesPerRadian) + 0.5;
-    expectContinuousSteps(centroids, bound, "head nod, 2 deg steps");
+    // A surface point moves at most radius * angle pixels per step; the band, which also slides over the turning
+    // surface, stays within three times that (+ half a pixel of rasterisation).
+    const limits: StepLimits = { bound: 3 * radius * (kStepDegrees / kDegreesPerRadian) + 0.5, noise: 0.25, minimumTravel: 1, unit: "px" };
+    expectContinuousSteps(centroids, limits, "head nod, 2 deg steps, band in the image");
 });
 
 gpuTest("HairHighlights.generatedTangentsGiveSameBand", async ({ device }) => {
