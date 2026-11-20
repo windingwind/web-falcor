@@ -312,6 +312,7 @@ function checkSlabMap(layout: CausticsLayout, map: Float32Array, glass: GlassMat
     const expected = slabCellIrradiance(layout, glass);
     let interior = 0;
     let interiorFailures = 0;
+    const failedCells: string[] = [];
     let maxError = 0;
     let exterior = 0;
     let exteriorNonZero = 0;
@@ -322,7 +323,11 @@ function checkSlabMap(layout: CausticsLayout, map: Float32Array, glass: GlassMat
                 interior++;
                 const error = Math.max(...[0, 1, 2].map((c) => Math.abs(texel[c]! - expected.value[c]!) - expected.tolerance[c]!));
                 maxError = Math.max(maxError, error);
-                if (error > 1e-6) interiorFailures++;
+                if (error > 1e-6) {
+                    interiorFailures++;
+                    const [x, z] = cellCenter(layout, column, row);
+                    if (failedCells.length < 8) failedCells.push(`(${x.toFixed(3)}, ${z.toFixed(3)}): ${texel[0]!.toFixed(5)}`);
+                }
             } else if (!cellInside(layout, column, row, kPatchExterior)) {
                 const [x, z] = cellCenter(layout, column, row);
                 const outside = x < kPatchExterior.xMin || x > kPatchExterior.xMax || Math.abs(z) > kPatchExterior.zMax;
@@ -337,6 +342,7 @@ function checkSlabMap(layout: CausticsLayout, map: Float32Array, glass: GlassMat
             `${interior} interior cells, ${interiorFailures} outside tolerance (excess ${maxError.toExponential(2)}), ` +
             `${exteriorNonZero}/${exterior} exterior cells non-zero`,
     );
+    if (failedCells.length > 0) log(`Caustics ${label}: first failing cells (x, z): value ${failedCells.join("; ")}`);
     expectEq(interior > 200, true, `${label}: enough interior cells (${interior})`);
     expectEq(interiorFailures, 0, `${label}: interior cells carry E cos(theta) x the slab transmittance`);
     expectEq(exteriorNonZero, 0, `${label}: no caustic light beyond the patch`);
