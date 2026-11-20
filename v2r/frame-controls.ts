@@ -4,14 +4,46 @@
  * a later base render or pass-ablation graph in the same browser page.
  * Scene animation is posed from the same explicit time, as Mogwai's frame loop
  * does from its clock (runUpdateCallback, then animate), never from wall time.
- * Only geometry animates: the camera is always explicit and lighting edits are
- * render-graph passes, so imported camera/light animation stays at its load pose.
+ * The camera is always explicit, so imported camera animation stays at its load
+ * pose. Imported light animation stays at its load pose too unless the scene is
+ * loaded with LightAnimationMode.ExplicitTime (stack/3): then node-driven lights
+ * (moving-head rigs) and KHR_animation_pointer light tracks play at the frame time.
  */
 import { Properties, float3, type RenderGraph, type RenderPass, type Scene } from "@web-falcor/falcor";
 
 interface LightingSnapshot { intensities: number[][]; environment: number; }
 interface TimeSampledPass extends RenderPass { setTime?(time: number): void; }
 const kLightingSnapshots = new WeakMap<Scene, LightingSnapshot>();
+
+/** How the item renderer treats imported light animation. */
+export enum LightAnimationMode {
+    /** Lights keep their load-time (t = 0) pose and properties: the stack/2 behaviour and the default. */
+    LoadPose = "load-pose",
+    /** Lights follow their node and KHR_animation_pointer tracks at the explicit frame time. */
+    ExplicitTime = "explicit-time",
+}
+
+const kLightAnimationModes = new WeakMap<Scene, LightAnimationMode>();
+
+/** Parse a driver argument; absent means the stack/2 default, anything unknown is rejected. */
+export function parseLightAnimationMode(value: unknown): LightAnimationMode {
+    if (value === undefined || value === null) return LightAnimationMode.LoadPose;
+    const modes = Object.values(LightAnimationMode) as string[];
+    if (typeof value !== "string" || !modes.includes(value)) {
+        throw new Error(`lightAnimation must be one of ${modes.join(", ")}; got ${JSON.stringify(value)}.`);
+    }
+    return value as LightAnimationMode;
+}
+
+/** The light animation mode a scene was loaded with. */
+export function getLightAnimationMode(scene: Scene): LightAnimationMode {
+    return kLightAnimationModes.get(scene) ?? LightAnimationMode.LoadPose;
+}
+
+/** Number of analytic lights that carry a node binding or keyframed properties. */
+export function countAnimatedLights(scene: Scene): number {
+    return scene.analyticLights.filter((light) => light.nodeID !== undefined || light.propertyAnimation !== undefined).length;
+}
 
 /** Remember the authored illumination immediately after importing a scene. */
 export function snapshotLighting(scene: Scene): void {
@@ -22,14 +54,17 @@ export function snapshotLighting(scene: Scene): void {
 }
 
 /**
- * Keep imported camera and light animation at the load-time pose (t=0).
- * Scene.animate() would otherwise move an animated camera away from the explicit
- * one and re-pose animated lights, and its same-time skip makes the result depend
- * on call history (BistroExterior, SunTemple and EmeraldSquare carry such tracks).
+ * Apply the item renderer's animation policy right after a scene is imported.
+ * The camera always keeps its load-time pose: Scene.animate() would otherwise move
+ * an animated camera away from the explicit one. Lights keep theirs in LoadPose
+ * mode, because re-posing them changes stack/2 renders of scenes with light tracks
+ * (BistroExterior, SunTemple, EmeraldSquare); ExplicitTime leaves them animated.
  */
-export function freezeCameraAndLightAnimation(scene: Scene): void {
+export function applyAnimationPolicy(scene: Scene, mode: LightAnimationMode): void {
+    kLightAnimationModes.set(scene, mode);
     for (const camera of scene.getCameras()) camera.animated = false;
-    for (const light of scene.analyticLights) (light as { animated?: boolean }).animated = false;
+    const lightsAnimated = mode === LightAnimationMode.ExplicitTime;
+    for (const light of scene.analyticLights) (light as { animated?: boolean }).animated = lightsAnimated;
 }
 
 /** Restore load-time values before constructing an independent graph. */
@@ -43,6 +78,11 @@ export function restoreLighting(scene: Scene): void {
     if (scene.lights.length) scene.updateLights();
     const environment = scene.getEnvMap();
     if (environment) environment.intensity = snapshot.environment;
+    // Animated light properties were just reset to their load-time values. Scene.animate skips a repeated time,
+    // so force the next pose to re-sample them; otherwise a render at the previous time would keep the reset values.
+    if (getLightAnimationMode(scene) === LightAnimationMode.ExplicitTime && countAnimatedLights(scene) > 0) {
+        scene.invalidateAnimation();
+    }
 }
 
 /** Update only explicit time parameters; persistent pass history remains intact. */

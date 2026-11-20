@@ -15,10 +15,14 @@ import {
     type Scene, type CompileData, type RenderContext, type RenderData,
 } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
-import { freezeCameraAndLightAnimation, poseScene, restoreLighting, sampleFrame, snapshotLighting } from "./frame-controls.js";
+import {
+    applyAnimationPolicy, countAnimatedLights, getLightAnimationMode, parseLightAnimationMode, poseScene, restoreLighting, sampleFrame,
+    snapshotLighting,
+} from "./frame-controls.js";
 
 type Cam = { origin: number[]; target: number[]; up?: number[]; fov: number };
 type IRPass = { id: string; type: string; params?: Record<string, unknown> };
+type SceneLoadOptions = { lightAnimation?: string };
 type IR = { passes: IRPass[]; edges: (string | { src: string; dst: string })[]; outputs: string[] };
 
 let device: Device;
@@ -73,11 +77,12 @@ const V2R = {
         await initProgramSystem(device);
         return { ms: performance.now() - t0, timestamp: profiler.available, adapter: (device as unknown as { adapterInfo?: unknown }).adapterInfo ?? null };
     },
-    async loadScene(url: string, sky: number[] | null) {
+    async loadScene(url: string, sky: number[] | null, options: SceneLoadOptions = {}) {
+        const lightAnimation = parseLightAnimationMode(options.lightAnimation);
         const t0 = performance.now();
         scene = await GltfImporter.importFromUrl(device, url);
         if (sky) scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([sky[0]!, sky[1]!, sky[2]!, 1]) } as never));
-        freezeCameraAndLightAnimation(scene);
+        applyAnimationPolicy(scene, lightAnimation);
         snapshotLighting(scene);
         return { ms: performance.now() - t0, instances: scene.getGeometryInstanceCount() };
     },
@@ -127,7 +132,8 @@ const V2R = {
     /** SCN spike only (not in the pinned driver): load any scene format the way Mogwai does (pyscene runs, pbrt/Mitsuba
      *  parse, other extensions go through the importers via sceneBuilder.importScene); glb/gltf keep the pinned path.
      *  keepCamera: the file's camera stays (aspect set); env/sky from the file unless `sky` is given. */
-    async loadSceneAny(url: string, sky: number[] | null, aspect = 1, route: string | null = null) {
+    async loadSceneAny(url: string, sky: number[] | null, aspect = 1, route: string | null = null, options: SceneLoadOptions = {}) {
+        const lightAnimation = parseLightAnimationMode(options.lightAnimation);
         const t0 = performance.now();
         const lower = url.toLowerCase(); const base = url.slice(0, url.lastIndexOf("/"));
         if (/\.(gltf|glb)$/.test(lower) && route !== "importer") scene =await GltfImporter.importFromUrl(device, url);
@@ -141,7 +147,7 @@ const V2R = {
         }
         if (sky) scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([sky[0]!, sky[1]!, sky[2]!, 1]) } as never));
         scene.camera.setAspectRatio(aspect);
-        freezeCameraAndLightAnimation(scene);
+        applyAnimationPolicy(scene, lightAnimation);
         snapshotLighting(scene);
         return { ms: performance.now() - t0, ...V2R.sceneInfo() };
     },
@@ -153,7 +159,7 @@ const V2R = {
             "textureMemoryInBytes", "geometryMemoryInBytes", "indexMemoryInBytes", "vertexMemoryInBytes", "envMapMemoryInBytes", "emissiveMemoryInBytes", "totalLightCount"];
         return { instances: s.getGeometryInstanceCount(), bounds: { min: v(b.minPoint), max: v(b.maxPoint) },
             camera: { origin: v(c.getPosition()), target: v(c.getTarget()), up: v(c.getUpVector()), focalLength: c.getFocalLength(), frameHeight: c.getFrameHeight() },
-            lights: s.getLightCount(), env: !!s.getEnvMap(), cameras: s.getCameras().length, viewpoints: s.getViewpointCount(), stats: Object.fromEntries(keep.map((k) => [k, st[k]])) };
+            lights: s.getLightCount(), animatedLights: countAnimatedLights(s), lightAnimation: getLightAnimationMode(s), env: !!s.getEnvMap(), cameras: s.getCameras().length, viewpoints: s.getViewpointCount(), stats: Object.fromEntries(keep.map((k) => [k, st[k]])) };
     },
     /** SCN spike: camera with a vertical fov in degrees (no Mitsuba x-fov conversion), keeps the scene's lens. */
     setCameraY(c: Cam, aspect: number) {
