@@ -36,6 +36,7 @@ import {
     makeCityScene,
     meshMoves,
     referenceMotionVectors,
+    saveColor,
     sceneBufferBytes,
     worldVertices,
 } from "./deformation-helpers.js";
@@ -190,6 +191,8 @@ gpuTest("ConsistentDeformation.rasterAndShadowsMatchBakedGeometry", async ({ dev
     );
     const flat = await render(device, makeCityScene(device), shadowGraph, kShadowOutputs);
     const folded = await render(device, deformed, shadowGraph, kShadowOutputs);
+    await saveColor("consistent-deformation-flat", flat["L.color"]!, kSize);
+    await saveColor("consistent-deformation-folded", folded["L.color"]!, kSize);
     const litChanged = changedPixels(flat["L.color"]!, folded["L.color"]!);
     const mapChanged = changedPixels(flat["CSM.shadowMap"]!, folded["CSM.shadowMap"]!, 1e-4);
     log(

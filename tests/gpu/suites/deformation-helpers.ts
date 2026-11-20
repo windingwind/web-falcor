@@ -29,6 +29,7 @@ import {
     type StaticVertex,
     type VertexDeformation,
 } from "@web-falcor/falcor";
+import { saveArtifact } from "../harness/registry.js";
 import type { V3 } from "./stylize-helpers.js";
 
 /** Camera looking down the street towards the fold (the region starts at z = -4 and runs to z = -10). */
@@ -38,8 +39,8 @@ export const kCityLightDirW: V3 = [0.35, -1, 0.45];
 const kGroundAlbedo: V3 = [0.7, 0.7, 0.7];
 const kBuildingAlbedo: V3 = [0.75, 0.35, 0.2];
 
-/** Ground strip: x in [-3, 3], z from 3 to -14, in 0.5 unit steps along z (the bend needs vertices along it). */
-const kGround = { x0: -3, x1: 3, z0: 3, z1: -14, columns: 6, rows: 34 };
+/** Ground strip: x in [-6, 6], z from 3 to -14, in 0.5 unit steps along z (the bend needs vertices along it). */
+const kGround = { x0: -6, x1: 6, z0: 3, z1: -14, columns: 12, rows: 34 };
 /** Buildings [min, max]: one before the pivot (never moves), two in the bend region, one beyond it. */
 export const kBuildings: [V3, V3][] = [
     [
@@ -277,4 +278,18 @@ export function referenceMotionVectors(scene: Scene, posW: Float32Array, size: n
         out[i * 2 + 1] = (clip(r1) / w) * -0.5 + 0.5 - (y + 0.5) / size;
     }
     return out;
+}
+
+/** Saves an RGBA float readback as a PNG artifact (Reinhard tone map, sRGB-like gamma) for visual inspection. */
+export async function saveColor(name: string, rgba: Float32Array, size: number): Promise<void> {
+    const bytes = new Uint8Array(size * size * 4);
+    const stride = rgba.length / (size * size);
+    for (let i = 0; i < size * size; i++) {
+        for (let c = 0; c < 3; c++) {
+            const x = Math.max(rgba[i * stride + c]!, 0);
+            bytes[i * 4 + c] = Math.round(255 * Math.pow(x / (1 + x), 1 / 2.2));
+        }
+        bytes[i * 4 + 3] = 255;
+    }
+    await saveArtifact(name, bytes, size, size, false);
 }
