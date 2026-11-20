@@ -593,11 +593,13 @@ gpuTest("GlassRefraction.invalidPropertiesRejectedAtomically", async ({ device }
 const kStripeWidth = 0.25;
 const kStripeStart = -3;
 const kStripeCount = 24;
+// Colours, tint and absorption are exact in float16 (the material data stores them so), so the expectation is exact.
 const kStripeColors: readonly GlassVector3[] = [
-    [0.9, 0.3, 0.1],
-    [0.1, 0.8, 0.3],
-    [0.2, 0.3, 0.95],
+    [0.875, 0.3125, 0.125],
+    [0.125, 0.75, 0.25],
+    [0.25, 0.3125, 0.9375],
 ];
+const kSeeThroughGlass: GlassMaterial = { ior: kGlassIor, roughness: 0, tint: [0.875, 0.9375, 1], absorption: [0.5, 0.25, 0] };
 // The slab under the sheet at y = kSlabTop is thinner than its height above the ground, so the ray leaves the slab's
 // back face (y = 0.1) before it meets the backdrop and the test sees the shift of the exit ray, not a hit inside.
 const kSeeThroughThickness = 0.2;
@@ -605,7 +607,7 @@ const kSeeThroughThickness = 0.2;
 const kStripeBorderMargin = 1e-3;
 // Position of the projected backdrop hit: float32 traversal and projection of points ~3 m away, ~1e-4 px.
 const kTracedPixelTolerance = 1e-2;
-// Colour of exactly known emission through float32 Fresnel, Beer-Lambert and the material's float16 fields.
+// Colour of exactly known emission through float32 Fresnel and Beer-Lambert.
 const kTracedColorTolerance = 1e-4;
 // Mirror test: a dense pane (IoR 2.5, F0 = 0.18; exact in float16) at y = 0 reflects an emissive panel facing down.
 const kMirrorIor = 2.5;
@@ -710,7 +712,7 @@ function addScaled(origin: GlassVector3, direction: GlassVector3, distance: numb
 
 gpuTest("GlassRefraction.seeThroughShowsBackdropShifted", async ({ device }) => {
     // No background input: the pass traces the slab's exit ray to the emissive stripes and shows their colour there.
-    const scene = stripeScene(device, kTintedGlass);
+    const scene = stripeScene(device, kSeeThroughGlass);
     const fixture = new GlassFixture(device, scene, { thicknessModel: "Slab", thickness: kSeeThroughThickness });
     const color = unusualImage();
     const frame = await fixture.render({ color });
@@ -730,7 +732,7 @@ gpuTest("GlassRefraction.seeThroughShowsBackdropShifted", async ({ device }) => 
         const surface: GlassVector3 = [position[0]!, position[1]!, position[2]!];
         const incident = viewRay(camera, position);
         const cosIncident = -incident[1];
-        const refraction = refractDirection(incident, normal, 1 / kTintedGlass.ior);
+        const refraction = refractDirection(incident, normal, 1 / kSeeThroughGlass.ior);
         const insideLength = kSeeThroughThickness / refraction.cosTransmitted;
         const exit = addScaled(surface, refraction.direction!, insideLength);
         const backdrop = addScaled(exit, incident, exit[1] / -incident[1]);
@@ -751,9 +753,9 @@ gpuTest("GlassRefraction.seeThroughShowsBackdropShifted", async ({ device }) => 
         if (stripe !== stripeIndex(unshifted[0])) stripeChanges++;
         // No light, no env, nothing above the sheet: the reflection is black and the hit returns its emission only.
         const emission = kStripeColors[stripe % kStripeColors.length]!;
-        const fresnel = fresnelDielectric(cosIncident, 1 / kTintedGlass.ior);
+        const fresnel = fresnelDielectric(cosIncident, 1 / kSeeThroughGlass.ior);
         const expected = [0, 1, 2].map(
-            (c) => (1 - fresnel) * kTintedGlass.tint[c]! * Math.exp(-kTintedGlass.absorption[c]! * insideLength) * emission[c]!,
+            (c) => (1 - fresnel) * kSeeThroughGlass.tint[c]! * Math.exp(-kSeeThroughGlass.absorption[c]! * insideLength) * emission[c]!,
         ) as GlassVector3;
         const error = maxDifference(rgbAt(frame.dst, index), expected);
         maxColorError = Math.max(maxColorError, error);
@@ -813,6 +815,81 @@ gpuTest("GlassRefraction.seeThroughReflectsSceneObject", async ({ device }) => {
     expectEq(panelPixels >= kMinimumMirrorPixels && skyPixels >= kMinimumMirrorPixels, true, "the reflection shows panel and empty sky");
     expectEq(failures, 0, "glass = Fresnel reflectance times the panel's emission where the mirror ray hits it, else black");
     expectEq(changedOpaquePixels(frame.dst, color, glassPixels), 0, "pixels without glass (the panel itself) are untouched bit for bit");
+});
+
+// An opaque card above the glass that shadows part of the ground behind it (directional light kLitLightDirection).
+const kCardHeight = 1.0;
+const kCardMin: [number, number] = [-0.4, -0.2];
+const kCardMax: [number, number] = [0.4, 0.4];
+// Mirrors the light of glassScene(lit = true).
+const kLitLightDirection: GlassVector3 = [0.4, -1, 0.3];
+// Ray-traced vs rasterised position of the same ground point (~1e-5 scene units) under smooth lighting.
+const kShadingTolerance = 1e-3;
+const kMinimumShadowedPixels = 50;
+
+/** Lit ground, a shadowing card and optionally index-matched thin glass: the glass-free twin is the same without it. */
+function shadedScene(device: Device, withGlass: boolean): Scene {
+    const [x0, z0] = kCardMin;
+    const [x1, z1] = kCardMax;
+    const card = quad(
+        [
+            [x0, kCardHeight, z1],
+            [x1, kCardHeight, z1],
+            [x1, kCardHeight, z0],
+            [x0, kCardHeight, z0],
+        ],
+        0,
+    );
+    const materials: Record<string, unknown>[] = [
+        { name: "ground", basic: { baseColor: new float4(0.8, 0.8, 0.8, 1), specular: new float4(0, 0.6, 0, 0) } },
+        glassMaterialDesc({ ior: 1, roughness: 0, tint: [1, 1, 1], absorption: [0, 0, 0], thinSurface: true }),
+    ];
+    const meshes = [horizontalQuad(0, kGroundHalfSize, 0), card];
+    if (withGlass) meshes.push(horizontalQuad(kSlabTop, kGlassHalfSize, 1));
+    const lights = [{ type: LightType.Directional, dirW: new float3(...kLitLightDirection), intensity: new float3(3, 3, 3) }];
+    const scene = new Scene(device, meshes, materials as never, lights);
+    scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([...kSkyColor, 1]) } as never));
+    setCamera(scene, kSlabCamera);
+    return scene;
+}
+
+/** DeferredLighting's frame of a scene: ray-traced shadows, env specular unoccluded (as the pass shades traced hits). */
+async function deferredFrame(device: Device, scene: Scene): Promise<Float32Array> {
+    const graph = new RenderGraph(device, "GlassSeeThroughReference");
+    graph.onResize(kSize, kSize);
+    graph.addPass(createGBuffer(device), "G");
+    graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", envSpecularOcclusion: "Off" }), "L");
+    graph.addEdge("G.vbuffer", "L.vbuffer");
+    graph.markOutput("L.color");
+    graph.setScene(scene);
+    graph.execute(device.renderContext);
+    return read(device, graph.getOutput("L.color")!);
+}
+
+gpuTest("GlassRefraction.seeThroughShadesLikeDeferredLighting", async ({ device }) => {
+    // Index-matched thin glass bends nothing and reflects nothing, so each glass pixel shows the traced ground point
+    // that DeferredLighting shades at the same pixel of the glass-free twin scene, shadow of the card included.
+    const sceneWithGlass = shadedScene(device, true);
+    const frame = await new GlassFixture(device, sceneWithGlass, { thicknessModel: "Thin" }).render({ color: uniformImage(kOpaqueColor) });
+    const reference = await deferredFrame(device, shadedScene(device, false));
+    const glassPixels = glassPixelsOf(frame);
+    let maxError = 0;
+    let failures = 0;
+    let shadowed = 0;
+    const lit = Math.max(...glassPixels.map((index) => reference[index * 4]!));
+    for (const index of glassPixels) {
+        const expected = rgbAt(reference, index);
+        const error = maxDifference(rgbAt(frame.dst, index), expected) / Math.max(1, ...expected);
+        maxError = Math.max(maxError, error);
+        if (!(error <= kShadingTolerance)) failures++;
+        if (expected[0] < 0.5 * lit) shadowed++;
+    }
+    log(
+        `GlassRefraction shading: ${glassPixels.length} glass px, ${shadowed} in the card's shadow, max error ${maxError.toExponential(2)}`,
+    );
+    expectEq(glassPixels.length >= kMinimumGlassPixels, true, "glass covers enough pixels");
+    expectEq(shadowed >= kMinimumShadowedPixels, true, "the card's ray-traced shadow is seen through the glass");
+    expectEq(failures, 0, `traced shading = DeferredLighting's within ${kShadingTolerance}`);
 });
 
 gpuTest("GlassRefraction.seeThroughZeroStrengthBypasses", async ({ device }) => {
