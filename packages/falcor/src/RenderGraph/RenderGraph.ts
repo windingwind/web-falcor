@@ -46,6 +46,12 @@ const kChannelNames: Record<number, string> = {
     15: "TextureChannelFlags.RGBA",
 };
 
+/**
+ * Graph executions in progress. A graph executed from inside a pass (MultiViewSubgraph's per-view graphs) is nested and
+ * leaves the profiler frame to the outermost execution.
+ */
+let gExecuteDepth = 0;
+
 /** A Python dict (PyProxy) or plain object as a plain object. */
 function toPlainDict(d: unknown): Record<string, unknown> {
     const proxy = d as { toJs?: (o: object) => unknown } | null | undefined;
@@ -427,6 +433,39 @@ export class RenderGraph {
         Logger.info(`RenderGraph '${this.name}' compiled: ${order.join(" -> ")}`);
     }
 
+    /** Distinct resources the last compile allocated for pass fields; external inputs are bound, not owned. */
+    private ownedResources(): Set<Resource> {
+        const owned = new Set<Resource>(this.allocated.values());
+        for (const { resource } of this.persistent.values()) owned.add(resource);
+        for (const external of this.externalInputs.values()) owned.delete(external);
+        return owned;
+    }
+
+    /** Packed bytes of the textures and buffers allocated for pass fields (external inputs excluded); 0 before compile. */
+    getAllocatedBytes(): number {
+        let bytes = 0;
+        for (const resource of this.ownedResources()) {
+            if (resource instanceof Texture) bytes += resource.getTextureSizeInBytes();
+            else if (resource instanceof Buffer) bytes += resource.size;
+        }
+        return bytes;
+    }
+
+    /**
+     * Destroys every texture and buffer allocated for pass fields (not external inputs, not pass-internal resources)
+     * and drops the compiled state; the next execute recompiles and allocates again. Web addition: native graphs free
+     * their ResourceCache on destruction, which JavaScript has no deterministic hook for.
+     */
+    releaseResources(ctx: RenderContext): void {
+        const owned = this.ownedResources();
+        // Recorded commands may still reference the resources.
+        if (owned.size > 0) ctx.submit();
+        for (const resource of owned) resource.destroy();
+        this.allocated.clear();
+        this.persistent.clear();
+        this.compiled = null;
+    }
+
     /** Graph-default-dependent part of a field's allocation (size-0 dims, Unknown format). */
     private resolvedKey(field: Field): string {
         const format = field.format_ === ResourceFormat.Unknown ? this.defaultFormat : field.format_;
@@ -505,15 +544,20 @@ export class RenderGraph {
         this.scene?.camera.beginFrame();
         const profiler = ctx.device.profilerHook;
         profiler?.startEvent("RenderGraphExe::execute()");
-        for (const { pass, resources } of this.compiled!) {
-            const label = pass.name || pass.constructor.name;
-            profiler?.startEvent(label);
-            pass.execute(ctx, new RenderData(resources, this.defaultDims, this.passDictionary));
-            profiler?.endEvent(label);
+        gExecuteDepth++;
+        try {
+            for (const { pass, resources } of this.compiled!) {
+                const label = pass.name || pass.constructor.name;
+                profiler?.startEvent(label);
+                pass.execute(ctx, new RenderData(resources, this.defaultDims, this.passDictionary));
+                profiler?.endEvent(label);
+            }
+        } finally {
+            gExecuteDepth--;
         }
         profiler?.endEvent("RenderGraphExe::execute()");
-        // Web: the graph closes the profiler frame (native SampleApp does it once per frame).
-        profiler?.endFrame(ctx.getEncoder());
+        // Web: the outermost graph closes the profiler frame (native SampleApp does it once per frame).
+        if (gExecuteDepth === 0) profiler?.endFrame(ctx.getEncoder());
     }
 }
 
