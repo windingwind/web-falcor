@@ -320,8 +320,9 @@ async function saveHatchingArtifact(name: string, dst: Float32Array): Promise<vo
 }
 
 function makeStaticTubeScene(device: Device, material = greyMaterial(0.8)): Scene {
-    // Light from above and slightly in front: N.L runs from 1 on top through 0 at the front-bottom to shadowed.
-    const light = { type: LightType.Directional, dirW: new float3(0, -1, -0.25), intensity: new float3(3.5, 3.5, 3.5) };
+    // Light from the front and above: N.L is about 1 on the upper front and falls to 0 below the front, so the lit
+    // colour (albedo 0.8 x 4 / pi x N.L, up to about 1) sweeps every tone level across the visible half.
+    const light = { type: LightType.Directional, dirW: new float3(0, -0.5, -1), intensity: new float3(4, 4, 4) };
     const scene = new Scene(device, [makeTubeMesh(kTube, false)], [material], [light]);
     placeCamera(scene);
     return scene;
@@ -337,7 +338,8 @@ function makeSkinnedTubeScene(device: Device, albedo: number, orbitDegrees = 0):
 
 gpuTest("SurfaceTonalHatching.coverageFollowsToneOnLitTube", async ({ device }) => {
     const scene = makeStaticTubeScene(device);
-    const properties = { irregularity: 0.5, seed: 3, paperMix: 0.25 };
+    // A linear tone curve spreads the lit gradient evenly over the levels.
+    const properties = { irregularity: 0.5, seed: 3, paperMix: 0.25, toneCurve: "Linear" };
     const { graph, color } = buildGraph(device, scene, ColorSource.Lit, properties, { secondProperties: { ...properties, exposure: -1 } });
     graph.execute(device.renderContext);
     const frame = await readFrame(device, graph, color);
@@ -396,6 +398,7 @@ gpuTest("SurfaceTonalHatching.coverageFollowsToneOnLitTube", async ({ device }) 
     expectEq(darkerViolations, 0, "exposure -1 (darker) never inks less at any pixel: the levels are nested");
 
     let previous = -1;
+    let comparedLevels = 0;
     for (let level = 0; level < levelCount; level++) {
         const band = bands[level]!;
         const reference = tamLevelCoverage(level, settings, 192);
@@ -413,7 +416,9 @@ gpuTest("SurfaceTonalHatching.coverageFollowsToneOnLitTube", async ({ device }) 
         expectEq(Math.abs(gpu - reference) <= 0.2 * reference + 0.01, true, `level ${level}: coverage is the level's reference coverage`);
         expectEq(gpu > previous, true, `level ${level}: coverage increases with darkness`);
         previous = gpu;
+        comparedLevels++;
     }
+    expectEq(comparedLevels >= levelCount - 1, true, `the lit gradient shows at least ${levelCount - 1} of ${levelCount} levels`);
 });
 
 /** Translation by whole pixels at the quad's depth, for a camera at distance `distance` looking straight at it. */
@@ -648,7 +653,7 @@ gpuTest("SurfaceTonalHatching.strokesContinuousAcrossSkinnedTriangles", async ({
     const kWindow = 3;
     const errors = { edge: [] as number[], interior: [] as number[] };
     const mirrorDifference = { edge: 0, edgePixels: 0 };
-    let worstTangentJump = 0;
+    const tangentJumps: number[] = [];
     for (let y = kWindow + 1; y < kSize - kWindow - 1; y++) {
         for (let x = kWindow + 1; x < kSize - kWindow - 1; x++) {
             if (!hatchedAt(x, y)) continue;
@@ -667,7 +672,7 @@ gpuTest("SurfaceTonalHatching.strokesContinuousAcrossSkinnedTriangles", async ({
                 const a = (y * kSize + x) * 4;
                 const b = (ny * kSize + nx) * 4;
                 const cosine = tangent[a]! * tangent[b]! + tangent[a + 1]! * tangent[b + 1]! + tangent[a + 2]! * tangent[b + 2]!;
-                worstTangentJump = Math.max(worstTangentJump, Math.acos(Math.min(1, cosine)));
+                tangentJumps.push(Math.acos(Math.min(1, cosine)) / kRadiansPerDegree);
             }
             if (onEdge) {
                 const expected = mirrorPixel(frame, x, y, settings);
@@ -716,7 +721,7 @@ gpuTest("SurfaceTonalHatching.strokesContinuousAcrossSkinnedTriangles", async ({
     );
     log(
         `edge pixels: |ink - CPU mirror on continuous UV| mean ${edgeMirror.toExponential(2)} (${mirrorDifference.edgePixels} px); ` +
-            `the H06 per-triangle tangent jumps by up to ${(worstTangentJump / kRadiansPerDegree).toFixed(2)} deg across these edges`,
+            `across the same edges the H06 per-triangle tangent turns by median ${percentile(tangentJumps, 0.5).toFixed(2)} deg, p95 ${percentile(tangentJumps, 0.95).toFixed(2)} deg (${tangentJumps.length} pairs)`,
     );
     expectEq(errors.edge.length > 300 && errors.interior.length > 300, true, "enough edge and interior windows with strokes");
     expectEq(percentile(errors.edge, 0.95) < 10, true, "strokes at triangle edges follow the continuous UV direction");
