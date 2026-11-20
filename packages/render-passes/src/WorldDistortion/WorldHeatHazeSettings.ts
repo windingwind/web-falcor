@@ -13,7 +13,7 @@ import {
     readVector3,
     splitVectorProperties,
     type DistortionCompositeSettings,
-    type Vector3,
+    type WorldVector3,
 } from "./WorldDistortion.js";
 
 const kPassName = "WorldHeatHaze";
@@ -29,14 +29,14 @@ export enum HeatHazeShape {
 /** Every WorldHeatHaze property; see docs/world-heat-haze.md for meanings. */
 export interface WorldHeatHazeSettings {
     readonly shape: HeatHazeShape;
-    readonly center: Vector3;
-    readonly halfExtent: Vector3;
+    readonly center: WorldVector3;
+    readonly halfExtent: WorldVector3;
     readonly edgeSoftness: number;
     readonly verticalFade: number;
     readonly strength: number;
     readonly frequency: number;
     readonly octaves: number;
-    readonly flowVelocity: Vector3;
+    readonly flowVelocity: WorldVector3;
     readonly time: number;
     readonly seed: number;
     readonly composite: DistortionCompositeSettings;
@@ -103,7 +103,7 @@ const kVectorNames = ["center", "halfExtent", "flowVelocity"];
 export function readWorldHeatHazeSettings(properties: Properties, current: WorldHeatHazeSettings): WorldHeatHazeSettings {
     const { vectors, scalars } = splitVectorProperties(properties, kVectorNames);
     const reader = new PropertyReader(kPassName, scalars);
-    const vector = (name: string, value: Vector3, minimum: number, maximum: number): Vector3 =>
+    const vector = (name: string, value: WorldVector3, minimum: number, maximum: number): WorldVector3 =>
         readVector3(kPassName, vectors, name, value, minimum, maximum);
     const settings: WorldHeatHazeSettings = {
         shape: reader.enumeration("shape", current.shape, HeatHazeShape),

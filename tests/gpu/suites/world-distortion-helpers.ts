@@ -15,7 +15,7 @@ import {
     type Scene,
     type Texture,
 } from "@web-falcor/falcor";
-import type { Vector3 } from "@web-falcor/render-passes";
+import type { WorldVector3 } from "@web-falcor/render-passes";
 import { saveArtifact } from "../harness/registry.js";
 import { makeScene, read, srgbEnc } from "./stylize-helpers.js";
 
@@ -25,19 +25,19 @@ export const kFrameHeight = 97;
 
 /** A camera pose (the up vector is +y). */
 export interface CameraPose {
-    readonly position: Vector3;
-    readonly target: Vector3;
+    readonly position: WorldVector3;
+    readonly target: WorldVector3;
 }
 
 /** One pixel-centre camera ray. */
 export interface CameraRay {
-    readonly origin: Vector3;
-    readonly direction: Vector3;
+    readonly origin: WorldVector3;
+    readonly direction: WorldVector3;
 }
 
 /** One pixel of a synthetic frame: its colour and the distance to the visible surface (null = sky). */
 export interface Sample {
-    readonly color: Vector3;
+    readonly color: WorldVector3;
     readonly distance: number | null;
     readonly alpha?: number;
 }
@@ -85,7 +85,7 @@ export function cameraRay(scene: Scene, x: number, y: number, width = kFrameWidt
     const data = scene.camera.getData();
     const ndcX = (2 * (x + 0.5)) / width - 1;
     const ndcY = 1 - (2 * (y + 0.5)) / height;
-    const direction: Vector3 = [
+    const direction: WorldVector3 = [
         ndcX * data.cameraU.x + ndcY * data.cameraV.x + data.cameraW.x,
         ndcX * data.cameraU.y + ndcY * data.cameraV.y + data.cameraW.y,
         ndcX * data.cameraU.z + ndcY * data.cameraV.z + data.cameraW.z,
@@ -142,7 +142,7 @@ export function planeDistance(ray: CameraRay, axis: number, level: number): numb
 }
 
 /** A colour that is linear in the pixel position, so a bilinear lookup at any position is exactly this formula. */
-export function linearColor(x: number, y: number): Vector3 {
+export function linearColor(x: number, y: number): WorldVector3 {
     return [0.1 + 0.005 * x, 0.2 + 0.006 * y, 0.6 - 0.002 * x];
 }
 

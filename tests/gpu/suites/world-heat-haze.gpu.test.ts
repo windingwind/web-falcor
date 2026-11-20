@@ -16,7 +16,7 @@ import {
     integrateHeatHaze,
     readWorldHeatHazeSettings,
     kDefaultWorldHeatHazeSettings,
-    type Vector3,
+    type WorldVector3,
     type WorldHeatHazeSettings,
 } from "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
@@ -66,7 +66,7 @@ function hazeSettings(update: Record<string, unknown>): WorldHeatHazeSettings {
 
 /** The settings with the region grown (positive) or shrunk (negative) by `margin` on every side. */
 function withMargin(settings: WorldHeatHazeSettings, margin: number): WorldHeatHazeSettings {
-    return { ...settings, halfExtent: settings.halfExtent.map((value) => value + margin) as Vector3 };
+    return { ...settings, halfExtent: settings.halfExtent.map((value) => value + margin) as WorldVector3 };
 }
 
 /** Floor and back wall in the linear test colour; `occluder` may override a pixel. */
@@ -255,7 +255,7 @@ gpuTest("WorldHeatHaze.deflectionIsAFunctionOfWorldPosition", async ({ device })
         const far = (await fixture.render(roomFrame(scene))).deflection.slice(pixelIndex(center.x, center.y) * 4).slice(0, 4);
         const direction = cameraRay(scene, center.x, center.y).direction;
         const kAdvance = 2;
-        const nearPosition = kPoseFront.position.map((value, axis) => value + kAdvance * direction[axis]!) as Vector3;
+        const nearPosition = kPoseFront.position.map((value, axis) => value + kAdvance * direction[axis]!) as WorldVector3;
         setCameraPose(scene, { position: nearPosition, target: kPoseFront.target });
         const near = (await fixture.render(roomFrame(scene))).deflection.slice(pixelIndex(center.x, center.y) * 4).slice(0, 4);
         const difference = Math.hypot(far[0]! - near[0]!, far[1]! - near[1]!, far[2]! - near[2]!);
