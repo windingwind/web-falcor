@@ -6,9 +6,10 @@
  */
 
 import { ScriptWriter } from "../../Utils/Scripting/ScriptWriter.js";
+import type { CPUSampleGenerator } from "../../Utils/SampleGenerators/CPUSampleGenerator.js";
 import { float2, float3 } from "../../Utils/Math/Vector.js";
 import {
-    float4x4,
+    type float4x4,
     inverse,
     matrixFromLookAt,
     mulMat,
@@ -79,7 +80,7 @@ export class Camera {
     private projectionShift = new float2(0, 0);
     private dirty = true;
     private data: CameraData | null = null;
-    private jitterPattern: { generator: import("../../Utils/SampleGenerators/CPUSampleGenerator.js").CPUSampleGenerator | null; scale: float2 } = {
+    private jitterPattern: { generator: CPUSampleGenerator | null; scale: float2 } = {
         generator: null,
         scale: new float2(0, 0),
     };

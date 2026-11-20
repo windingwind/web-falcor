@@ -153,7 +153,9 @@ export function validateDerivedViews(views: readonly DerivedView[]): void {
         const shift = view.projectionShift;
         const validShift =
             shift === undefined ||
-            (Array.isArray(shift) && shift.length === 2 && shift.every((component) => typeof component === "number" && Number.isFinite(component)));
+            (Array.isArray(shift) &&
+                shift.length === 2 &&
+                shift.every((component) => typeof component === "number" && Number.isFinite(component)));
         if (!validShift) throw new Error(`${label}: projectionShift must be two finite numbers, got ${JSON.stringify(shift)}`);
         const near = view.nearZ;
         const far = view.farZ;
