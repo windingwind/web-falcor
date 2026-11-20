@@ -12,7 +12,16 @@
  * vectors depend on the two times only, and a camera cut passes the same time twice. Property updates are atomic.
  */
 
-import { BendDeformation, BendRegion, BendSide, DeformationStage, Properties, float3, type ScalarCurve, type Scene } from "@web-falcor/falcor";
+import {
+    BendDeformation,
+    BendRegion,
+    BendSide,
+    DeformationStage,
+    Properties,
+    float3,
+    type ScalarCurve,
+    type Scene,
+} from "@web-falcor/falcor";
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 
 // Property names (graph scripts and getProperties use them).
