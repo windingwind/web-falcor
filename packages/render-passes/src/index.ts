@@ -107,3 +107,4 @@ export * from "./Temporal/TransformVideoFeedback.js";
 export * from "./Temporal/RecursiveKaleidoscope.js";
 export * from "./Temporal/BlockMotionDatamosh.js";
 export * from "./Camera/ApertureBokeh.js";
+export * from "./Camera/SpatialFocusField.js";

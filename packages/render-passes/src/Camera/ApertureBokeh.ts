@@ -6,8 +6,9 @@
  * lenses (as in The Grand Budapest Hotel or Star Trek, 2009).
  *
  * The lens and CoC follow DepthOfField (ThinLens.ts): the scene camera's apertureRadius and focalDistance, or explicit
- * overrides; view depth from posW. Four dispatches per frame:
- *  1. BokehCoc     : the CoC field, signed CoC and view depth per pixel;
+ * overrides; view depth from posW. The CoC can instead come from a CoC field (FocusField.ts), e.g. SpatialFocusField's
+ * tilted or split focus, connected to `cocField`; the lens properties are then unused. Four dispatches per frame:
+ *  1. BokehCoc     : the CoC field, signed CoC and view depth per pixel (skipped when `cocField` is connected);
  *  2. BokehPrepare : the scatter source (colour with optional highlight emphasis, CoC clamped to maxCoC) and the
  *                    largest CoC of every 16 x 16 tile;
  *  3. BokehDilate  : the gather reach of every tile;
@@ -16,8 +17,10 @@
  * The gather visits every pixel within reach, so the tap budget is about pi (maxCoC + 0.5)^2 per pixel where the
  * frame is defocused (maxCoC 16: about 860) and one tap where no footprint reaches.
  *
- * Inputs : color (linear HDR), posW (GBufferRaster posW; w = 0 where there is no geometry)
- * Output : dst (RGBA32Float; alpha = color alpha)
+ * Inputs : color    (linear HDR)
+ *          posW     (GBufferRaster posW; w = 0 where there is no geometry; needed unless cocField is connected)
+ *          cocField (optional CoC field, RG32Float: r = signed CoC in pixels, g = view depth)
+ * Output : dst      (RGBA32Float; alpha = color alpha)
  */
 
 import {
@@ -37,19 +40,11 @@ import {
     type Texture,
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput } from "../Stylize/StyleCommon.js";
+import { CocFieldKernel, kCocFieldFormat, kUniformFocusField } from "./FocusField.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
-import {
-    bindThinLens,
-    kDefaultThinLens,
-    readThinLens,
-    resolveThinLens,
-    thinLensProperties,
-    type ResolvedThinLens,
-    type ThinLensSettings,
-} from "./ThinLens.js";
+import { kDefaultThinLens, readThinLens, resolveThinLens, thinLensProperties, type ThinLensSettings } from "./ThinLens.js";
 
 const kPassName = "ApertureBokeh";
-const kCocShader = "RenderPasses/Camera/BokehCoc.cs.slang";
 const kPrepareShader = "RenderPasses/Camera/BokehPrepare.cs.slang";
 const kDilateShader = "RenderPasses/Camera/BokehDilate.cs.slang";
 const kGatherShader = "RenderPasses/Camera/BokehGather.cs.slang";
@@ -71,8 +66,7 @@ const kMinimumHighlightThreshold = 1e-3;
 const kMaximumHighlightThreshold = 65504;
 const kRadiansPerDegree = Math.PI / 180;
 
-// The CoC field and the scatter source keep full float precision: the in-focus pass-through is bit exact.
-const kCocFieldFormat = ResourceFormat.RG32Float;
+// The scatter source keeps full float precision (like the CoC field): the in-focus pass-through is bit exact.
 const kScatterSourceFormat = ResourceFormat.RGBA32Float;
 const kTileFormat = ResourceFormat.R32Float;
 
@@ -100,7 +94,8 @@ interface ApertureShapeConstants {
 
 /** Textures the pass owns, sized to the frame. */
 interface BokehTargets {
-    readonly cocField: Texture;
+    /** Only when the pass computes the CoC itself (no `cocField` input). */
+    readonly cocField: Texture | null;
     readonly scatterSource: Texture;
     readonly tileMax: Texture;
     readonly tileReach: Texture;
@@ -120,7 +115,7 @@ export class ApertureBokeh extends RenderPass {
     private mHighlightGain = 0.5;
     private mHighlightThreshold = 1;
 
-    private mCocPass: ComputePass | null = null;
+    private readonly mCocKernel: CocFieldKernel;
     private mPreparePass: ComputePass | null = null;
     private mDilatePass: ComputePass | null = null;
     private mGatherPass: ComputePass | null = null;
@@ -128,6 +123,7 @@ export class ApertureBokeh extends RenderPass {
 
     constructor(device: Device, properties: Properties) {
         super(device);
+        this.mCocKernel = new CocFieldKernel(device);
         this.setProperties(properties);
     }
 
@@ -175,7 +171,7 @@ export class ApertureBokeh extends RenderPass {
     /** Bytes of GPU memory owned by the pass (the per-frame working textures). */
     get allocatedBytes(): number {
         if (!this.mTargets) return 0;
-        return Object.values(this.mTargets).reduce((total: number, texture: Texture) => total + textureBytes(texture), 0);
+        return ownedTextures(this.mTargets).reduce((total, texture) => total + textureBytes(texture), 0);
     }
 
     /** Releases the working textures; the pass stays usable and recreates them on its next execute. */
@@ -186,35 +182,36 @@ export class ApertureBokeh extends RenderPass {
     override reflect(compileData: CompileData): RenderPassReflection {
         const reflection = new RenderPassReflection();
         addTexInput(reflection, "color", "Linear HDR color");
-        addTexInput(reflection, "posW", "World position (GBufferRaster posW; w = 0 without geometry)");
+        addTexInput(reflection, "posW", "World position (GBufferRaster posW; w = 0 without geometry); unused with cocField", true);
+        addTexInput(reflection, "cocField", "CoC field (RG32Float: signed CoC in pixels, view depth), e.g. SpatialFocusField", true);
         addColorOutput(reflection, "dst", "Color with shaped-aperture depth of field", ...compileData.defaultTexDims);
         return reflection;
     }
 
     override execute(context: RenderContext, renderData: RenderData): void {
         const color = renderData.getTexture("color");
-        const position = renderData.getTexture("posW");
         const destination = renderData.getTexture("dst");
-        if (!color || !position || !destination) return;
-        validateInputSizes(destination, [color, position]);
+        if (!color || !destination) return;
+        const position = renderData.getTexture("posW") ?? null;
+        const suppliedCocField = renderData.getTexture("cocField") ?? null;
+        if (!position && !suppliedCocField) throw new Error(`${kPassName}: connect posW (thin-lens CoC) or cocField (a CoC field)`);
+        validateInputSizes(destination, [color, position, suppliedCocField]);
+        if (suppliedCocField && suppliedCocField.format !== kCocFieldFormat) {
+            throw new Error(
+                `${kPassName}: cocField must be ${ResourceFormat[kCocFieldFormat]}, got ${ResourceFormat[suppliedCocField.format]}`,
+            );
+        }
 
-        const lens = resolveThinLens(this.scene, this.mLens, destination.height);
-        const targets = this.prepareTargets(context, destination.width, destination.height);
-        this.computeCocField(context, position, targets.cocField, lens);
-        this.prepareScatterSource(context, color, targets.cocField, targets);
+        const targets = this.prepareTargets(context, destination.width, destination.height, suppliedCocField === null);
+        let cocField = suppliedCocField;
+        if (!cocField) {
+            cocField = targets.cocField!;
+            const lens = resolveThinLens(this.scene, this.mLens, destination.height);
+            this.mCocKernel.execute(context, position!, cocField, lens, kUniformFocusField);
+        }
+        this.prepareScatterSource(context, color, cocField, targets);
         this.dilateTiles(context, targets);
-        this.gather(context, color, targets.cocField, targets, destination);
-    }
-
-    /** BokehCoc.cs.slang: signed thin-lens CoC and view depth per pixel. */
-    private computeCocField(context: RenderContext, position: Texture, cocField: Texture, lens: ResolvedThinLens): void {
-        this.mCocPass ??= ComputePass.create(this.device, { path: kCocShader });
-        const root = this.mCocPass.getRootVar();
-        root["CB"]["gFrameDim"] = [cocField.width, cocField.height];
-        bindThinLens(root["CB"]["gLens"], lens);
-        root["gPosition"] = position;
-        root["gCocField"] = cocField;
-        this.mCocPass.execute(context, cocField.width, cocField.height);
+        this.gather(context, color, cocField, targets, destination);
     }
 
     /** BokehPrepare.cs.slang: scattered colour and clamped CoC per pixel, largest CoC per tile. */
@@ -263,10 +260,11 @@ export class ApertureBokeh extends RenderPass {
         this.mGatherPass.execute(context, destination.width, destination.height);
     }
 
-    /** The working textures for a frame size; reallocated only when the size changes. */
-    private prepareTargets(context: RenderContext, width: number, height: number): BokehTargets {
+    /** The working textures for a frame size; reallocated when the size changes or the CoC source switches. */
+    private prepareTargets(context: RenderContext, width: number, height: number, ownsCocField: boolean): BokehTargets {
         const current = this.mTargets;
-        if (current && current.scatterSource.width === width && current.scatterSource.height === height) return current;
+        const sameSize = current?.scatterSource.width === width && current.scatterSource.height === height;
+        if (current && sameSize && (current.cocField !== null) === ownsCocField) return current;
         this.releaseTargets(context);
         const tileWidth = Math.ceil(width / kTileSize);
         const tileHeight = Math.ceil(height / kTileSize);
@@ -281,7 +279,7 @@ export class ApertureBokeh extends RenderPass {
                 ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess,
             );
         this.mTargets = {
-            cocField: create(width, height, kCocFieldFormat),
+            cocField: ownsCocField ? create(width, height, kCocFieldFormat) : null,
             scatterSource: create(width, height, kScatterSourceFormat),
             tileMax: create(tileWidth, tileHeight, kTileFormat),
             tileReach: create(tileWidth, tileHeight, kTileFormat),
@@ -293,7 +291,7 @@ export class ApertureBokeh extends RenderPass {
         if (!this.mTargets) return;
         // Recorded commands may still reference the textures; submit before destroying them.
         context.submit();
-        for (const texture of Object.values(this.mTargets)) texture.destroy();
+        for (const texture of ownedTextures(this.mTargets)) texture.destroy();
         this.mTargets = null;
     }
 }
@@ -352,13 +350,18 @@ function tileSearchRadius(maxCoC: number): number {
     return Math.max(Math.ceil((maxCoC + 0.5 + (kTileSize - 1)) / kTileSize) - 1, 0);
 }
 
+function ownedTextures(targets: BokehTargets): Texture[] {
+    return [targets.cocField, targets.scatterSource, targets.tileMax, targets.tileReach].filter((texture) => texture !== null);
+}
+
 function textureBytes(texture: Texture): number {
     return texture.width * texture.height * getFormatBytesPerBlock(texture.format);
 }
 
-/** Every input must match the output size: the kernels address all of them by the same pixel. */
-function validateInputSizes(destination: Texture, inputs: readonly Texture[]): void {
+/** Every connected input must match the output size: the kernels address all of them by the same pixel. */
+function validateInputSizes(destination: Texture, inputs: readonly (Texture | null)[]): void {
     for (const input of inputs) {
+        if (!input) continue;
         if (input.width !== destination.width || input.height !== destination.height) {
             throw new Error(
                 `${kPassName}: an input is ${input.width}x${input.height} but the output is ${destination.width}x${destination.height}`,

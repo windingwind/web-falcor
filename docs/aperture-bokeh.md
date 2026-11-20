@@ -11,7 +11,8 @@ from `posW`. Place it before tone mapping.
 | Input / output | Format | Meaning |
 |---|---|---|
 | `color` | RGBA, linear HDR | Image to defocus |
-| `posW` | RGBA32Float | World position from GBufferRaster; `w = 0` where there is no geometry |
+| `posW` | RGBA32Float | World position from GBufferRaster; `w = 0` where there is no geometry (needed unless `cocField` is connected) |
+| `cocField` (optional) | RG32Float | A CoC field, e.g. from `SpatialFocusField`: r = signed CoC in pixels, g = view depth. Replaces the thin-lens CoC; the lens properties are then unused |
 | `dst` | RGBA32Float | Defocused colour; alpha = `color` alpha |
 
 | Property | Range / default | Meaning |
@@ -39,7 +40,9 @@ graph.addEdge("Bokeh.dst", "ToneMapper.src");
 
 **CoC.** For lens radius A, focal distance zf and a frame H pixels high:
 `coc(z) = A · H / (2 tan(fovY / 2)) · (1/zf − 1/z)`, in pixels. It is negative in front of the focal plane (near
-field) and positive behind it (far field). |coc| is DepthOfField's CoC. It is clamped to ±`maxCoC`.
+field) and positive behind it (far field). |coc| is DepthOfField's CoC. It is clamped to ±`maxCoC`. A connected
+`cocField` supplies the CoC per pixel instead (see docs/spatial-focus-field.md for the contract). With a uniform
+focus (a SpatialFocusField without tilt or diopter), the result equals the thin-lens path bit for bit.
 
 **Footprints.** Every pixel spreads its colour uniformly over its footprint: the aperture shape scaled by |coc|. Shapes
 are inscribed in the CoC circle: polygon vertices lie on it, and the oval's long semi-axis equals it, so the short one
@@ -86,8 +89,9 @@ design. Taps beyond the frame repeat the edge pixels.
 instead of occluding each other. A defocused foreground cannot show background it hides in the single input
 layer: the estimate comes from neighbouring background pixels.
 
-**Resources and determinism.** The pass owns, per frame size, an RG32Float CoC field and an RGBA32Float scatter
-source (24 bytes per pixel, ≈ 50 MB at 1920 × 1080) plus two R32Float tile maps. They are reallocated when the size
+**Resources and determinism.** The pass owns, per frame size, an RG32Float CoC field (not allocated while `cocField`
+is connected) and an RGBA32Float scatter source (24 bytes per pixel, ≈ 50 MB at 1920 × 1080) plus two R32Float tile
+maps. They are reallocated when the size
 changes. `allocatedBytes` reports their size and `dispose(context)` frees them; RenderGraph has no teardown hook. No
 history is kept: the output is a pure function of the inputs and the properties, with a fixed loop order and no
 atomics. Invalid or unknown properties throw and leave the previous state unchanged.

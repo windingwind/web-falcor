@@ -22,8 +22,8 @@ import type { PropertyReader } from "../Utils/PropertyReader.js";
 const kMaximumApertureRadius = 100;
 // One millimetre to a thousand kilometres in metre-scaled scenes: closer focus than any macro lens, farther than any
 // set; float32 keeps 1 / z accurate over the whole range.
-const kMinimumDistance = 1e-3;
-const kMaximumDistance = 1e6;
+export const kMinimumDistance = 1e-3;
+export const kMaximumDistance = 1e6;
 // float32 can hold depths up to 3.4e38; 1e30 is "infinitely far" for the CoC (1 / z underflows the focus power).
 const kMaximumFarDepth = 1e30;
 // A pinhole field of view must stay strictly between 0 and 180 degrees.
