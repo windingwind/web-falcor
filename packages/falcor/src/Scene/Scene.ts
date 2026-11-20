@@ -880,6 +880,8 @@ export class Scene {
     cameraControlsEnabled = true;
     // Animation state (retained only for animated scenes; null otherwise).
     private sourceMeshes: SceneMeshDesc[] | null = null;
+    /** Triangle meshes as passed to the constructor (bind pose), one per mesh instance; see getTriangleMeshSources(). */
+    private mTriangleMeshSources: readonly SceneMeshDesc[] = [];
     private animData: SceneAnimations | null = null;
     private animNodeCount = 0;
     // Prev-frame motion state: matrices/deformed verts as uploaded last frame.
@@ -1107,6 +1109,7 @@ export class Scene {
         // Vertices normalize to f32 up front (native holds f32 StaticVertexData):
         // vertex packing, the BVH build, and the scene cache then agree bit-exactly.
         Scene.roundVertices(meshes);
+        this.mTriangleMeshSources = meshes;
         // Geometry-less scenes are legal (pure-volume scenes like smoke.pyscene):
         // buffers pad to one zeroed struct and ray queries simply miss.
         this.hasEmissiveMaterials = materials.some((m) => m.header?.emissive ?? false);
@@ -1578,6 +1581,7 @@ export class Scene {
         this.textureBuckets = [];
         // Host copies too: a destroyed scene still referenced (e.g. by a pass) must not pin them.
         this.lcMeshes = [];
+        this.mTriangleMeshSources = [];
         this.sourceMeshes = null;
         this.animatedBvh = this.uploadedBvh = this.staticBvh = this.dynamicBvh = null;
         this.staticWorldMats = this.staticLcInputs = null;
@@ -3430,6 +3434,16 @@ export class Scene {
      */
     getMeshIDs(): Uint32Array {
         return this.meshIDs;
+    }
+
+    /**
+     * The triangle meshes as passed to the constructor, indexed by geometry instance (mesh instances come first, one
+     * mesh per instance). Positions are the bind pose in object space and `transform` is the build-time world matrix;
+     * animate() never changes them. Read-only CPU data for samplers that must not depend on the animated pose (e.g.
+     * PointCloudLayer); the GPU vertex buffer holds the current pose.
+     */
+    getTriangleMeshSources(): readonly Readonly<SceneMeshDesc>[] {
+        return this.mTriangleMeshSources;
     }
 
     /** Raster draw data (mirrors Scene::rasterize): buffers + per-mesh indexed draws. */
