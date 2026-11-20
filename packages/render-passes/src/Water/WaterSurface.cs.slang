@@ -60,8 +60,10 @@ Texture2D<float4> gRipples;        ///< Ripples.height: h, weight, dh/dt1, dh/dt
 Texture2D<float4> gReflection;     ///< reflected radiance x confidence (rgb), confidence (a) (optional)
 
 RWTexture2D<float4> gOutput;
-RWTexture2D<float> gMask;          ///< r8unorm: water coverage (shore fade), before opacity
-RWTexture2D<float> gViewDepth;     ///< r32float: view depth of the water surface
+// The scalar outputs are declared float4: Slang emits RWTexture2D<float> as a read_write r32float storage texture,
+// which WebGPU cannot rebind to the r8unorm mask; a write-only float4 binding takes the bound texture's format.
+RWTexture2D<float4> gMask;         ///< r8unorm: water coverage (shore fade), before opacity
+RWTexture2D<float4> gViewDepth;    ///< r32float: view depth of the water surface
 RWTexture2D<float4> gWaterNormal;  ///< normal (xyz), wave height (w)
 RWTexture2D<float4> gWaterPosition; ///< hit position (xyz), 1 on water (w), GBuffer posW convention
 
@@ -134,8 +136,8 @@ uint2 refractedPixel(uint2 pixel, float3 normal)
 void writeNoWater(uint2 pixel)
 {
     gOutput[pixel] = gColor[pixel];
-    gMask[pixel] = 0.f;
-    gViewDepth[pixel] = kNoDepth;
+    gMask[pixel] = float4(0.f);
+    gViewDepth[pixel] = float4(kNoDepth, 0.f, 0.f, 0.f);
     gWaterNormal[pixel] = float4(0.f);
     gWaterPosition[pixel] = float4(0.f);
 }
@@ -204,8 +206,8 @@ void main(uint3 threadId: SV_DispatchThreadID)
     const float4 color = gColor[pixel];
     // alpha = 0 keeps the scene colour bit for bit (the blend below would only be equal up to rounding).
     gOutput[pixel] = alpha > 0.f ? float4(color.rgb * (1.f - alpha) + water * alpha, color.a) : color;
-    gMask[pixel] = coverage;
-    gViewDepth[pixel] = dot(hit - gCameraPosition, normalize(gCameraW));
+    gMask[pixel] = float4(coverage, 0.f, 0.f, 0.f);
+    gViewDepth[pixel] = float4(dot(hit - gCameraPosition, normalize(gCameraW)), 0.f, 0.f, 0.f);
     gWaterNormal[pixel] = float4(normal, surface.height);
     gWaterPosition[pixel] = float4(hit, 1.f);
 }
