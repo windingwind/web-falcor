@@ -16,7 +16,7 @@
  *  4. canvas    the pass keeps two densities from the previous redraw: the drawing D' and the ghost G'. A redraw
  *               erases what left the drawing, max(D' - D, 0), imperfectly, and ages the older ghosts:
  *                   G = over(retention * smudge(G'), residual * max(D' - D, 0)),
- *               with residual = 1 - erasureEfficiency, retention = 1 - ghostDecay and over(a, b) = a + b - a b (two
+ *               with residual = 1 - erasureEfficiency, retention = 1 - ghostDecay and over(a, b) = a + b (1 - a) (two
  *               layers of partial charcoal coverage). smudge() mixes in a 3 x 3 binomial blur by `smudge`;
  *  5. output    density = over(D, G): the new marks are drawn over the ghosts; colour = lerp(paperColour,
  *               charcoalColour, density), blended over `src` by `strength`; alpha is `src` alpha.
@@ -209,9 +209,9 @@ export function charcoalDeposit(pressure: number, tooth: number, grainStrength: 
     return saturate(pressure * (1 + grainStrength) - grainStrength * (1 - tooth));
 }
 
-/** Coverage of two stacked layers of partial charcoal (each in [0, 1]). */
+/** Coverage of two stacked layers of partial charcoal (each in [0, 1]); a solid top layer gives exactly 1. */
 export function overDensity(top: number, bottom: number): number {
-    return top + bottom - top * bottom;
+    return top + bottom * (1 - top);
 }
 
 /** The two densities the canvas keeps per pixel between redraws. */

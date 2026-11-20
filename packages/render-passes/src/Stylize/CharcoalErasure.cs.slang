@@ -76,10 +76,10 @@ float pressureCurve(float darkness)
     return darkness;
 }
 
-/** Coverage of two stacked layers of partial charcoal. */
+/** Coverage of two stacked layers of partial charcoal; this form gives exactly 1 under a solid top layer. */
 float overDensity(float top, float bottom)
 {
-    return top + bottom - top * bottom;
+    return top + bottom * (1.f - top);
 }
 
 float previousGhost(int2 pixel)
