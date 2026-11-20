@@ -202,18 +202,8 @@ export class StereoViews extends RenderPass {
             .texture2D(2 * width, height)
             .format(format)
             .bindFlags(bindFlags);
-        reflection
-            .addOutput("left", "Left eye")
-            .texture2D(width, height)
-            .format(format)
-            .bindFlags(bindFlags)
-            .flags(FieldFlags.Optional);
-        reflection
-            .addOutput("right", "Right eye")
-            .texture2D(width, height)
-            .format(format)
-            .bindFlags(bindFlags)
-            .flags(FieldFlags.Optional);
+        reflection.addOutput("left", "Left eye").texture2D(width, height).format(format).bindFlags(bindFlags).flags(FieldFlags.Optional);
+        reflection.addOutput("right", "Right eye").texture2D(width, height).format(format).bindFlags(bindFlags).flags(FieldFlags.Optional);
         return reflection;
     }
 
