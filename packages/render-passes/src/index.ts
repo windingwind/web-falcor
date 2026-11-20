@@ -90,4 +90,6 @@ export * from "./Stylize/TiltShift.js";
 export * from "./Stylize/CRT.js";
 export * from "./Stylize/VHS.js";
 export * from "./Stylize/HoldFrames.js";
+export * from "./Stylize/PaintCanvasAdvection.js";
+export * from "./Stylize/PaintCanvasAdvectionModel.js";
 export * from "./EdgeAwareFilter/EdgeAwareFilter.js";
