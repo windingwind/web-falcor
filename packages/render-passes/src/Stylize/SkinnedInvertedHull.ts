@@ -14,8 +14,9 @@
  *   distance and zoom (a dolly zoom keeps it constant); WorldSpace keeps the world width it has at the reference
  *   distance and reference FOV, so it thins with distance and thickens when zooming in; Blend interpolates the two
  *   geometrically. `maxWorldOffset` caps the offset (extreme distances, near-plane vertices).
- * - Depth: the shell is tested against the scene depth (`depth`, e.g. GBufferRaster's) and against itself. A relative
- *   depth bias pushes it away from the camera along the view rays, so it never wins a depth tie with the surface it
+ * - Depth: the scene depth (`depth`, e.g. GBufferRaster's) is copied into the shell's depth buffer, so the shell is
+ *   tested against the visible surfaces and against itself in one fixed-function test. A relative depth bias pushes
+ *   the shell away from the camera along the view rays, so it never wins a depth tie with the surface it
  *   surrounds; moving along the view ray leaves the line width unchanged.
  *
  * Scope: the hull, its distance/FOV compensation and the per-material width mask only. No screen-space line-width field,
@@ -89,6 +90,8 @@ const kRadiansPerDegree = Math.PI / 180;
 const kHullSelected = 1;
 const kHullExcluded = 0;
 
+// The scene depth is copied into the shell's depth buffer, which needs identical formats; GBufferRaster writes D32Float.
+const kDepthFormat = ResourceFormat.D32Float;
 /** Packed scene vertex (PackedStaticVertexData): position, packed normal/tangent/curve radius, texture coordinate. */
 const kVertexStride = 48;
 
@@ -326,6 +329,11 @@ export class SkinnedInvertedHull extends RenderPass {
         const destination = renderData.getTexture("dst");
         if (!color || !depth || !destination) return;
         validateInputSizes(destination, [color, depth]);
+        if (depth.format !== kDepthFormat) {
+            throw new Error(
+                `${kPassName}: depth must be ${ResourceFormat[kDepthFormat]} (GBufferRaster depth), got ${ResourceFormat[depth.format]}`,
+            );
+        }
 
         // Resolve the bindings first: a selector that matches no material throws before anything is written.
         const styles = this.scene ? this.mStyleBuffer.update(this.scene, this.mBindings) : null;
@@ -336,8 +344,8 @@ export class SkinnedInvertedHull extends RenderPass {
 
         const program = this.prepareProgram(this.scene);
         const shellDepth = this.prepareShellDepth(context, destination.width, destination.height);
-        context.clearDsv(shellDepth.getDSV(), 1, 0);
-        this.bindFrameData(program.root, this.scene, destination.height, styles, table.buffer, depth);
+        context.copyTexture(shellDepth, depth);
+        this.bindFrameData(program.root, this.scene, destination.height, styles, table.buffer);
         this.drawShell(context, program, destination, shellDepth);
     }
 
@@ -363,7 +371,6 @@ export class SkinnedInvertedHull extends RenderPass {
         viewportHeight: number,
         styles: { readonly buffer: Buffer; readonly styleCount: number },
         hullMaterials: Buffer,
-        sceneDepth: Texture,
     ): void {
         const camera = scene.camera;
         const position = camera.getPosition();
@@ -385,10 +392,9 @@ export class SkinnedInvertedHull extends RenderPass {
         constants["gStyleCount"] = styles.styleCount;
         root["gStyles"] = styles.buffer;
         root["gHullMaterials"] = hullMaterials;
-        root["gSceneDepth"] = sceneDepth;
     }
 
-    /** One indexed draw per scene mesh into dst, front faces culled, depth-tested against the shell's own depth. */
+    /** One indexed draw per scene mesh into dst, front faces culled, depth-tested against the scene depth copy. */
     private drawShell(context: RenderContext, program: HullProgram, destination: Texture, shellDepth: Texture): void {
         const fbo = new Fbo();
         fbo.attachColorTarget(destination, 0);
@@ -440,7 +446,8 @@ export class SkinnedInvertedHull extends RenderPass {
         state.setVao(this.getVao(scene));
         // Front faces culled: only the far side of the shell is drawn, so it shows only around the silhouette.
         state.setRasterizerState(RasterizerState.create(new RasterizerStateDesc().setCullMode(CullMode.Front)));
-        // Default depth state (Less, write): the nearest shell fragment wins where shells overlap, independent of order.
+        // Default depth state (Less, write): only shell fragments in front of the scene draw, and the nearest one wins
+        // where shells overlap, independent of draw order.
         state.setDepthStencilState(DepthStencilState.create(new DepthStencilStateDesc()));
 
         const groupIndices = vars.getGroupIndices();
@@ -479,7 +486,7 @@ export class SkinnedInvertedHull extends RenderPass {
         return this.mVao;
     }
 
-    /** The shell's own depth buffer; reallocated only when the frame size changes. */
+    /** The shell's depth buffer (a per-frame copy of the scene depth); reallocated only when the frame size changes. */
     private prepareShellDepth(context: RenderContext, width: number, height: number): Texture {
         const current = this.mShellDepth;
         if (current && current.width === width && current.height === height) return current;
@@ -488,15 +495,7 @@ export class SkinnedInvertedHull extends RenderPass {
             context.submit();
             current.destroy();
         }
-        this.mShellDepth = this.device.createTexture2D(
-            width,
-            height,
-            ResourceFormat.D32Float,
-            1,
-            1,
-            undefined,
-            ResourceBindFlags.DepthStencil,
-        );
+        this.mShellDepth = this.device.createTexture2D(width, height, kDepthFormat, 1, 1, undefined, ResourceBindFlags.DepthStencil);
         return this.mShellDepth;
     }
 }

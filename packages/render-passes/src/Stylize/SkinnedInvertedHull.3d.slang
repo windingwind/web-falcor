@@ -13,9 +13,10 @@
  * pixel at the reference distance and reference FOV. compensation 1 keeps the width in pixels constant, 0 keeps it
  * constant in world units.
  *
- * Depth: the shell is tested against the scene depth in the pixel shader and against itself with an own depth buffer.
- * The depth bias moves every shell vertex away from the camera along its view ray, which changes its depth but not its
- * screen position, so the line width is unaffected while the shell loses ties with the surface it surrounds.
+ * Depth: the host copies the scene depth into the shell's depth buffer, so the fixed-function test (Less, write) keeps
+ * the shell behind visible surfaces and resolves overlapping shells. The depth bias moves every shell vertex away from
+ * the camera along its view ray, which changes its depth but not its screen position, so the line width is unaffected
+ * while the shell loses ties with the surface it surrounds.
  */
 #include "Scene/VertexAttrib.slangh"
 
@@ -47,7 +48,6 @@ cbuffer HullCB
 
 StructuredBuffer<CharacterMaterialStyle> gStyles;
 StructuredBuffer<uint> gHullMaterials;
-Texture2D<float> gSceneDepth;
 
 struct HullVSOut
 {
@@ -101,10 +101,6 @@ HullVSOut vsMain(VSIn vIn)
 
 float4 psMain(HullVSOut vsOut) : SV_Target0
 {
-    // Only shell fragments in front of the visible scene surface draw; the background has depth 1.
-    const uint2 pixel = uint2(vsOut.posH.xy);
-    if (vsOut.posH.z >= gSceneDepth[pixel])
-        discard;
 #if USE_ALPHA_TEST
     // Cut-out materials (hair cards, lace) keep their holes in the shell too.
     VertexData v = {};
