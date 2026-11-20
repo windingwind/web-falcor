@@ -107,6 +107,7 @@ export * from "./Utils/Math/AABB.js";
 export * from "./Utils/SampleGenerators/CPUSampleGenerator.js";
 export * from "./RenderGraph/RenderPassHelpers.js";
 export * from "./Utils/Sampling/SampleGenerator.js";
+export * from "./Utils/Sampling/SeededNoise.js";
 export * from "./Utils/Sampling/AliasTable.js";
 export * from "./Utils/BufferAllocator.js";
 export * from "./Utils/Logger.js";
