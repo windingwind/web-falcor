@@ -102,3 +102,5 @@ export * from "./Film/FilmLightLeak.js";
 export * from "./Anime/ImpactFrames.js";
 export * from "./Anime/MotionSpeedLines.js";
 export * from "./Temporal/DepthAwareTimeEcho.js";
+export * from "./Temporal/FeedbackTransform.js";
+export * from "./Temporal/TransformVideoFeedback.js";
