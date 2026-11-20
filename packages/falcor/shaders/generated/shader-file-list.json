@@ -839,6 +839,10 @@
       "url": "/packages/render-passes/src/Stylize/ShadowTint.cs.slang"
     },
     {
+      "path": "RenderPasses/Stylize/SkinnedInvertedHull.3d.slang",
+      "url": "/packages/render-passes/src/Stylize/SkinnedInvertedHull.3d.slang"
+    },
+    {
       "path": "RenderPasses/Stylize/StopMotion.cs.slang",
       "url": "/packages/render-passes/src/Stylize/StopMotion.cs.slang"
     },
