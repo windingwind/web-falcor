@@ -456,11 +456,22 @@ gpuTest("DepthWrite.invalidPropertiesRejectedAtomically", async ({ device }) => 
     expectEq(message.includes("'viewDepth' input, which is not connected"), true, `missing input reported (${message})`);
 });
 
-// TODO(diagnostic, removed before review): dump the WGSL of the depth target step.
+// TODO(diagnostic, removed before review): dump the WGSL of depth-output variants.
 gpuTest("DepthWrite.zzDiagnosticWgsl", async ({ device }) => {
-    const { FullScreenPass, ShaderType } = await import("@web-falcor/falcor");
-    const pass = FullScreenPass.create(device, { path: "RenderPasses/Depth/DepthWrite.ps.slang" });
-    const version = pass.program.getActiveVersion();
-    log(`PS WGSL:\n${version.getKernel("main", ShaderType.Pixel).wgsl}`);
-    log(`VS WGSL:\n${version.getKernel("main", ShaderType.Vertex).wgsl}`);
+    const { ShaderType } = await import("@web-falcor/falcor");
+    const variants: Record<string, string> = {
+        structField: "Texture2D<float> gT; struct PsOut { float depth : SV_Depth; }; PsOut main(float4 p : SV_Position) { PsOut o; o.depth = gT[uint2(p.xy)]; return o; }",
+        outParam: "Texture2D<float> gT; void main(float4 p : SV_Position, out float depth : SV_Depth) { depth = gT[uint2(p.xy)]; }",
+        upperCase: "Texture2D<float> gT; float main(float4 p : SV_Position) : SV_DEPTH { return gT[uint2(p.xy)]; }",
+    };
+    for (const [name, code] of Object.entries(variants)) {
+        try {
+            const program = device.programManager.createProgram(
+                { modules: [{ name: `DepthVariant_${name}`, sources: [{ string: code, path: `DepthVariant_${name}.slang` }] }], entryPoints: [{ name: "main", type: ShaderType.Pixel }] },
+            );
+            log(`${name} WGSL:\n${program.getActiveVersion().getKernel("main", ShaderType.Pixel).wgsl}`);
+        } catch (error) {
+            log(`${name} failed: ${(error as Error).message}`);
+        }
+    }
 });
