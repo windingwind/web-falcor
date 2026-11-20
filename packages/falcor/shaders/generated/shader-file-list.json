@@ -803,6 +803,10 @@
       "url": "/packages/render-passes/src/Stylize/GradientMap.cs.slang"
     },
     {
+      "path": "RenderPasses/Stylize/HairHighlights.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/HairHighlights.cs.slang"
+    },
+    {
       "path": "RenderPasses/Stylize/HoldFrames.cs.slang",
       "url": "/packages/render-passes/src/Stylize/HoldFrames.cs.slang"
     },
