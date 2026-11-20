@@ -455,4 +455,3 @@ gpuTest("DepthWrite.invalidPropertiesRejectedAtomically", async ({ device }) => 
     }
     expectEq(message.includes("'viewDepth' input, which is not connected"), true, `missing input reported (${message})`);
 });
-
