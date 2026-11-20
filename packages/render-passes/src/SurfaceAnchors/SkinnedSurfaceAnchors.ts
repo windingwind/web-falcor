@@ -43,7 +43,7 @@ import {
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, dummyTexture } from "../Stylize/StyleCommon.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
-import { SurfaceFrameFlags, type Vec2, type Vec3, type Vec4 } from "./SurfaceFrame.js";
+import { SurfaceFrameFlags, type SurfaceVec2, type SurfaceVec3, type SurfaceVec4 } from "./SurfaceFrame.js";
 
 const kPassName = "SkinnedSurfaceAnchors";
 const kShaderFile = "RenderPasses/SurfaceAnchors/SkinnedSurfaceAnchors.cs.slang";
@@ -79,29 +79,29 @@ export interface SurfaceAnchor {
     /** Triangle index within the instance's mesh. */
     readonly triangle: number;
     /** Weights of the triangle's vertices 1 and 2; vertex 0 gets 1 - u - v. u, v >= 0, u + v <= 1. */
-    readonly barycentrics: Vec2;
+    readonly barycentrics: SurfaceVec2;
 }
 
 /** One resolved anchor (SurfaceAnchorRecord in SkinnedSurfaceAnchors.cs.slang). */
 export interface SurfaceAnchorRecord {
-    readonly positionW: Vec3;
+    readonly positionW: SurfaceVec3;
     /** View depth along the camera forward axis. */
     readonly viewDepth: number;
-    readonly prevPositionW: Vec3;
-    readonly normalW: Vec3;
-    readonly prevNormalW: Vec3;
-    readonly faceNormalW: Vec3;
-    readonly prevFaceNormalW: Vec3;
+    readonly prevPositionW: SurfaceVec3;
+    readonly normalW: SurfaceVec3;
+    readonly prevNormalW: SurfaceVec3;
+    readonly faceNormalW: SurfaceVec3;
+    readonly prevFaceNormalW: SurfaceVec3;
     /** Tangent xyz, bitangent sign w. */
-    readonly tangentW: Vec4;
-    readonly prevTangentW: Vec4;
+    readonly tangentW: SurfaceVec4;
+    readonly prevTangentW: SurfaceVec4;
     /** Pixel position (x right, y down, pixel centres at +0.5) in the current frame. */
-    readonly screen: Vec2;
+    readonly screen: SurfaceVec2;
     /** NDC depth of the anchor. */
     readonly ndcDepth: number;
     /** View depth of the scene surface under the anchor (0 when not depth tested). */
     readonly sceneViewDepth: number;
-    readonly texC: Vec2;
+    readonly texC: SurfaceVec2;
     /** SurfaceFrameFlags | SurfaceAnchorFlags of the current pose. */
     readonly flags: number;
     /** SurfaceFrameFlags of the previous pose. */
@@ -176,11 +176,11 @@ export function decodeSurfaceAnchorRecords(bytes: Uint8Array, count: number): Su
     const records: SurfaceAnchorRecord[] = [];
     for (let index = 0; index < count; index++) {
         const base = index * (kSurfaceAnchorRecordBytes / 4);
-        const row = (rowIndex: number): Vec4 => {
+        const row = (rowIndex: number): SurfaceVec4 => {
             const offset = base + rowIndex * 4;
             return [floats[offset]!, floats[offset + 1]!, floats[offset + 2]!, floats[offset + 3]!];
         };
-        const xyz = (vector: Vec4): Vec3 => [vector[0], vector[1], vector[2]];
+        const xyz = (vector: SurfaceVec4): SurfaceVec3 => [vector[0], vector[1], vector[2]];
         const position = row(0);
         const screen = row(8);
         const last = base + 36;
