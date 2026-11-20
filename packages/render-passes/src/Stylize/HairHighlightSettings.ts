@@ -13,7 +13,7 @@ import { keyLightDir } from "./StyleCommon.js";
 import type { PropertyReader } from "../Utils/PropertyReader.js";
 
 /** Three components: a colour or a direction. */
-export type Vector3 = readonly [number, number, number];
+export type HairVector3 = readonly [number, number, number];
 
 /** Where the highlight's light direction comes from. */
 export enum HairLightSource {
@@ -44,7 +44,7 @@ export interface HairHighlightSettings {
     readonly secondaryExponent: number;
     readonly secondaryIntensity: number;
     /** Linear tint of the secondary lobe (the hair colour it picks up by travelling through the strand). */
-    readonly secondaryTint: Vector3;
+    readonly secondaryTint: HairVector3;
     /** How much the strand noise breaks up the secondary lobe: 0 = untouched, 1 = noise from 0 to full. */
     readonly sparkle: number;
     /** Noise cells per texture-coordinate unit across the strands. */
@@ -58,9 +58,9 @@ export interface HairHighlightSettings {
     readonly bandSoftness: number;
     readonly lightSource: HairLightSource;
     /** Explicit mode: world-space direction towards the light (normalised on use). */
-    readonly lightDirection: Vector3;
+    readonly lightDirection: HairVector3;
     /** Linear light colour; the light radiance is lightColor * lightIntensity. */
-    readonly lightColor: Vector3;
+    readonly lightColor: HairVector3;
     readonly lightIntensity: number;
 }
 
@@ -161,9 +161,9 @@ export function hairHighlightProperties(settings: HairHighlightSettings): Record
 /** The light a frame's highlight reflects. */
 export interface ResolvedHairLight {
     /** Unit world-space direction towards the light. */
-    readonly direction: Vector3;
+    readonly direction: HairVector3;
     /** lightColor * lightIntensity. */
-    readonly radiance: Vector3;
+    readonly radiance: HairVector3;
 }
 
 /** The light in effect for `scene` (null: no scene, so the scene key light falls back to straight up). */
@@ -178,7 +178,7 @@ export function resolveHairLight(scene: Scene | null, settings: HairHighlightSet
 }
 
 /** Three finite numbers in [0, kMaximumColor]. */
-function parseColor(value: unknown): Vector3 {
+function parseColor(value: unknown): HairVector3 {
     const components = parseVector3(value);
     if (components.some((component) => component < 0 || component > kMaximumColor)) {
         throw new Error(`each component must be in [0, ${kMaximumColor}], got ${JSON.stringify(value)}`);
@@ -187,13 +187,13 @@ function parseColor(value: unknown): Vector3 {
 }
 
 /** Three finite numbers forming a direction of non-zero length (kept as given; normalised on use). */
-function parseDirection(value: unknown): Vector3 {
+function parseDirection(value: unknown): HairVector3 {
     const components = parseVector3(value);
     if (Math.hypot(...components) < kMinimumDirectionLength) throw new Error(`must have a non-zero length, got ${JSON.stringify(value)}`);
     return components;
 }
 
-function parseVector3(value: unknown): Vector3 {
+function parseVector3(value: unknown): HairVector3 {
     const valid =
         Array.isArray(value) &&
         value.length === 3 &&
@@ -202,7 +202,7 @@ function parseVector3(value: unknown): Vector3 {
     return [value[0] as number, value[1] as number, value[2] as number];
 }
 
-function normalize(vector: Vector3): Vector3 {
+function normalize(vector: HairVector3): HairVector3 {
     const length = Math.hypot(...vector);
     return [vector[0] / length, vector[1] / length, vector[2] / length];
 }
