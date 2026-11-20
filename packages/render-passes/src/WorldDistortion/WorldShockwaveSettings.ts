@@ -13,21 +13,21 @@ import {
     readVector3,
     splitVectorProperties,
     type DistortionCompositeSettings,
-    type Vector3,
+    type WorldVector3,
 } from "./WorldDistortion.js";
 
 const kPassName = "WorldShockwave";
 
 /** Every WorldShockwave property; see docs/world-shockwave.md for meanings. */
 export interface WorldShockwaveSettings {
-    readonly center: Vector3;
+    readonly center: WorldVector3;
     readonly startTime: number;
     readonly speed: number;
     readonly thickness: number;
     readonly maxRadius: number;
     readonly strength: number;
     readonly falloff: number;
-    readonly ringColour: Vector3;
+    readonly ringColour: WorldVector3;
     readonly attenuation: number;
     readonly time: number;
     readonly composite: DistortionCompositeSettings;

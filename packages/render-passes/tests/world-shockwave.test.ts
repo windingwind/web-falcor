@@ -8,7 +8,7 @@ import {
     shockwaveRadius,
     shockwaveState,
 } from "../src/WorldDistortion/ShockwaveShell.js";
-import type { Vector3 } from "../src/WorldDistortion/WorldDistortion.js";
+import type { WorldVector3 } from "../src/WorldDistortion/WorldDistortion.js";
 import {
     kDefaultWorldShockwaveSettings,
     readWorldShockwaveSettings,
@@ -80,7 +80,7 @@ describe("WorldShockwave shell", () => {
     it("crosses the shell twice through its interior and once along a tangent", () => {
         // Radius 2, thickness 0.4 around (0, 0, -10), seen from the origin.
         const wave = settingsWith({ center: [0, 0, -10], speed: 2, time: 1, thickness: 0.4, maxRadius: 10 });
-        const forward: Vector3 = [0, 0, -1];
+        const forward: WorldVector3 = [0, 0, -1];
         const { front, back } = shellCrossings(wave, [0, 0, 0], forward);
         expect(front.enter).toBeCloseTo(7.8, 12);
         expect(front.exit).toBeCloseTo(8.2, 12);
@@ -95,7 +95,7 @@ describe("WorldShockwave shell", () => {
 
     it("counts a radial crossing as unit density and stops at the visible surface", () => {
         const wave = settingsWith({ center: [0, 0, -10], speed: 2, time: 1, thickness: 0.4, maxRadius: 10, stepCount: 64 });
-        const forward: Vector3 = [0, 0, -1];
+        const forward: WorldVector3 = [0, 0, -1];
         // Both crossings of the centre ray are radial: density 2 (midpoint rule, 64 steps).
         expect(integrateShockwave(wave, [0, 0, 0], forward, Infinity).density).toBeCloseTo(2, 3);
         // A wall at distance 10 hides the back crossing, one at 5 the whole shell.

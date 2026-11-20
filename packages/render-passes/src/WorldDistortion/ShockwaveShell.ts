@@ -6,7 +6,7 @@
  * float32 rounding, not bit for bit.
  */
 
-import type { Vector3 } from "./WorldDistortion.js";
+import type { WorldVector3 } from "./WorldDistortion.js";
 import type { WorldShockwaveSettings } from "./WorldShockwaveSettings.js";
 
 /** Integral of the profile (1 - u^2)^2 over [-1, 1]; mirrors kShellProfileIntegral in ShockwaveShell.slang. */
@@ -31,7 +31,7 @@ export interface ShellInterval {
 /** WorldShockwave's integrals along one ray. */
 export interface ShockwaveRaySample {
     /** World-space change of the ray direction, radians (the `deflection` output's xyz). */
-    readonly deflection: Vector3;
+    readonly deflection: WorldVector3;
     /** Integral of the profile along the visible crossings, 1 for a radial crossing (drives glow, dimming, blur). */
     readonly density: number;
     /** Length of the visible ray inside the shell (the `deflection` output's w). */
@@ -65,8 +65,8 @@ export function shockwaveIsVisible(settings: WorldShockwaveSettings): boolean {
 /** The front and back crossings of a ray (unit direction) through the shell, from the origin on (mirrors shellCrossings). */
 export function shellCrossings(
     settings: WorldShockwaveSettings,
-    origin: Vector3,
-    direction: Vector3,
+    origin: WorldVector3,
+    direction: WorldVector3,
 ): { front: ShellInterval; back: ShellInterval } {
     const { radius } = shockwaveState(settings);
     const halfThickness = 0.5 * settings.thickness;
@@ -84,11 +84,11 @@ export function shellCrossings(
  */
 export function integrateShockwave(
     settings: WorldShockwaveSettings,
-    origin: Vector3,
-    direction: Vector3,
+    origin: WorldVector3,
+    direction: WorldVector3,
     visibleDistance: number,
 ): ShockwaveRaySample {
-    let deflection: Vector3 = [0, 0, 0];
+    let deflection: WorldVector3 = [0, 0, 0];
     let density = 0;
     let length = 0;
     let entry = Infinity;
@@ -105,12 +105,12 @@ export function integrateShockwave(
         const stepLength = (interval.exit - interval.enter) / steps;
         for (let step = 0; step < steps; step++) {
             const distance = interval.enter + (step + 0.5) * stepLength;
-            const position: Vector3 = [
+            const position: WorldVector3 = [
                 origin[0] + distance * direction[0],
                 origin[1] + distance * direction[1],
                 origin[2] + distance * direction[2],
             ];
-            const fromCenter: Vector3 = [
+            const fromCenter: WorldVector3 = [
                 position[0] - settings.center[0],
                 position[1] - settings.center[1],
                 position[2] - settings.center[2],
@@ -119,7 +119,7 @@ export function integrateShockwave(
             const u = (radialDistance - state.radius) / halfThickness;
             const slope = Math.abs(u) < 1 ? -4 * u * (1 - u * u) : 0;
             const scale = radialDistance > 0 ? (amplitude * slope) / halfThickness / radialDistance : 0;
-            const gradient: Vector3 = [scale * fromCenter[0], scale * fromCenter[1], scale * fromCenter[2]];
+            const gradient: WorldVector3 = [scale * fromCenter[0], scale * fromCenter[1], scale * fromCenter[2]];
             const along = gradient[0] * direction[0] + gradient[1] * direction[1] + gradient[2] * direction[2];
             deflection = [
                 deflection[0] + (gradient[0] - along * direction[0]) * stepLength,
@@ -134,8 +134,8 @@ export function integrateShockwave(
 }
 
 /** Mirrors intersectSphere in WorldDistortion.slang: the part of a ray inside a sphere, clipped to start at the origin. */
-function sphereInterval(origin: Vector3, direction: Vector3, center: Vector3, radius: number): ShellInterval {
-    const toOrigin: Vector3 = [origin[0] - center[0], origin[1] - center[1], origin[2] - center[2]];
+function sphereInterval(origin: WorldVector3, direction: WorldVector3, center: WorldVector3, radius: number): ShellInterval {
+    const toOrigin: WorldVector3 = [origin[0] - center[0], origin[1] - center[1], origin[2] - center[2]];
     const halfB = toOrigin[0] * direction[0] + toOrigin[1] * direction[1] + toOrigin[2] * direction[2];
     const c = toOrigin[0] ** 2 + toOrigin[1] ** 2 + toOrigin[2] ** 2 - radius * radius;
     const discriminant = halfB * halfB - c;
