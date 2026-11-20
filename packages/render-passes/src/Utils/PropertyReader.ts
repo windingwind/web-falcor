@@ -12,9 +12,6 @@ import type { Properties } from "@web-falcor/falcor";
 /** Two-component value, e.g. a position in UV units or a per-frame translation. */
 export type Vector2 = [number, number];
 
-/** Three-component value, e.g. a world-space position or direction. */
-export type Vector3 = [number, number, number];
-
 /** Numeric TypeScript enum object, e.g. `FeedbackEdge`; values are read and reported by member name. */
 export type NamedEnum<Value extends number> = Readonly<Record<string, Value | string>>;
 
@@ -76,20 +73,6 @@ export class PropertyReader {
             );
         if (!valid) throw this.invalid(name, `two finite numbers, each in [${minimum}, ${maximum}]`, value);
         return [value[0] as number, value[1] as number];
-    }
-
-    /** Three finite numbers, each in [minimum, maximum]. */
-    vector3(name: string, current: Vector3, minimum: number, maximum: number): Vector3 {
-        const value = this.take(name);
-        if (value === undefined) return [current[0], current[1], current[2]];
-        const valid =
-            Array.isArray(value) &&
-            value.length === 3 &&
-            value.every(
-                (component) => typeof component === "number" && Number.isFinite(component) && component >= minimum && component <= maximum,
-            );
-        if (!valid) throw this.invalid(name, `three finite numbers, each in [${minimum}, ${maximum}]`, value);
-        return [value[0] as number, value[1] as number, value[2] as number];
     }
 
     /** Throws when the update holds a property that none of the reads asked for. */

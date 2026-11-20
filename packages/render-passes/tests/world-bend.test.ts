@@ -2,7 +2,6 @@
 import { describe, expect, it } from "vitest";
 import { BendDeformation, BendRegion, BendSide, CurveInterpolation, Properties, ScalarCurve, float3 } from "@web-falcor/falcor";
 import { WorldBend } from "../src/Deformation/WorldBend.js";
-import { PropertyReader } from "../src/Utils/PropertyReader.js";
 
 /** A city street along -z that folds up beyond z = -4 over 6 units. */
 const kStreet = { pivot: [0, 0, -4], direction: [0, 0, -1], up: [0, 1, 0], bendLength: 6, angleDeg: 90 };
@@ -100,16 +99,5 @@ describe("WorldBend", () => {
         }
         preset.setProperties(new Properties({ angleDeg: 45 }));
         expect(preset.getProperties().toJSON()).toEqual({ ...before, angleDeg: 45 });
-    });
-});
-
-describe("PropertyReader.vector3", () => {
-    it("reads three finite numbers in range and keeps the current value when absent", () => {
-        const reader = new PropertyReader("Example", new Properties({ pivot: [1, -2, 3] }));
-        expect(reader.vector3("pivot", [0, 0, 0], -10, 10)).toEqual([1, -2, 3]);
-        expect(reader.vector3("up", [0, 1, 0], -1, 1)).toEqual([0, 1, 0]);
-        expect(() => new PropertyReader("Example", new Properties({ pivot: [1, 2, 30] })).vector3("pivot", [0, 0, 0], -10, 10)).toThrow(
-            "Example: property 'pivot' must be three finite numbers, each in [-10, 10], got [1,2,30]",
-        );
     });
 });
