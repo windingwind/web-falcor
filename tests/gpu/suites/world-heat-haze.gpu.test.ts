@@ -41,8 +41,8 @@ import {
     type Frame,
 } from "./world-distortion-helpers.js";
 
-const kPoseFront: CameraPose = { position: [0, 1.4, 6], target: [0, 0.5, 0] };
-const kPoseSide: CameraPose = { position: [4.5, 2.2, 3.5], target: [0, 0.4, -0.5] };
+const kPoseFront: CameraPose = { position: [0, 1.4, 4], target: [0, 0.5, 0] };
+const kPoseSide: CameraPose = { position: [3.2, 1.8, 2.6], target: [0, 0.4, -0.3] };
 const kWallLevel = -3;
 /** A box of hot air on the floor, strong enough for shifts of several pixels at this frame size. */
 const kHaze: Record<string, unknown> = {
@@ -116,12 +116,12 @@ gpuTest("WorldHeatHaze.raysMissingTheRegionAreBitIdentical", async ({ device }) 
                             const changed = !samePixel(output.destination, frame.color, index);
                             if (kind === "outside") {
                                 outside++;
-                                const offsetIsZero = output.offset[index * 4] === 0 && output.offset[index * 4 + 1] === 0;
+                                const offsetIsZero = output.offset[index * 2] === 0 && output.offset[index * 2 + 1] === 0;
                                 if (changed || !offsetIsZero) outsideChanged++;
                             } else if (kind === "inside") {
                                 inside++;
                                 if (changed) insideChanged++;
-                                offsetSum += Math.hypot(output.offset[index * 4]!, output.offset[index * 4 + 1]!);
+                                offsetSum += Math.hypot(output.offset[index * 2]!, output.offset[index * 2 + 1]!);
                             }
                         }
                     }
@@ -176,9 +176,9 @@ gpuTest("WorldHeatHaze.occludedHazeLeavesForegroundUntouched", async ({ device }
     const scene = poseScene(device, kPoseFront);
     const fixture = new DistortionFixture(device, new WorldHeatHaze(device, new Properties(kHaze as never)), scene);
     const settings = hazeSettings(kHaze);
-    // A green card at distance 3 covers the left half of the frame, in front of the region (which starts beyond 5).
+    // A green card at distance 2 covers the left half of the frame, in front of the region (which starts beyond 3).
     const kCardColumns = 64;
-    const kCardDistance = 3;
+    const kCardDistance = 2;
     try {
         const frame = roomFrame(scene, (x) => (x < kCardColumns ? kCardDistance : null));
         const output = await fixture.render(frame);
@@ -276,7 +276,8 @@ gpuTest("WorldHeatHaze.deflectionIsAFunctionOfWorldPosition", async ({ device })
 gpuTest("WorldHeatHaze.compositeReadsTheShiftedColour", async ({ device }) => {
     // The region floats in front of the wall alone, so every tap lies behind it; the colour is linear in the pixel
     // position, so the bilinear lookup at the shifted position is exactly linearColor there.
-    const kMaxOffset = 6;
+    // Shifts reach about 1 px at this frame size; a small limit makes the clamp visible too.
+    const kMaxOffset = 0.75;
     const floating = { ...kHaze, center: [0, 1, 0], strength: 8e-3, maxOffset: kMaxOffset };
     const scene = poseScene(device, kPoseFront);
     const fixture = new DistortionFixture(device, new WorldHeatHaze(device, new Properties(floating as never)), scene);
@@ -307,7 +308,7 @@ gpuTest("WorldHeatHaze.compositeReadsTheShiftedColour", async ({ device }) => {
                 const scale = magnitude > kMaxOffset ? kMaxOffset / magnitude : 1;
                 if (scale < 1) clamped++;
                 const expectedOffset = [raw[0]! * scale, raw[1]! * scale];
-                const actualOffset = [output.offset[index * 4]!, output.offset[index * 4 + 1]!];
+                const actualOffset = [output.offset[index * 2]!, output.offset[index * 2 + 1]!];
                 worstOffset = Math.max(worstOffset, ...actualOffset.map((value, axis) => Math.abs(value - expectedOffset[axis]!)));
                 // Compare the colour where all four bilinear taps lie inside the frame (no edge clamp).
                 const sampleX = x + actualOffset[0]!;

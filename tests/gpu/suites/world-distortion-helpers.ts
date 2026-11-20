@@ -54,8 +54,11 @@ export interface Frame {
 
 /** Readbacks of one distortion render. */
 export interface DistortionOutputs {
+    /** RGBA per pixel. */
     readonly destination: Float32Array;
+    /** Two floats (x, y) per pixel: the output is RG32Float. */
     readonly offset: Float32Array;
+    /** RGBA per pixel. */
     readonly deflection: Float32Array;
 }
 
