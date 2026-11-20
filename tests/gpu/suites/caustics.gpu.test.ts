@@ -359,6 +359,16 @@ gpuTest("Caustics.flatSlabUniformTransmittedFraction", async ({ device }) => {
         const values: string[] = [];
         for (let column = 0; column < l.resolution; column++) values.push(`${cellCenter(l, column, row)[0].toFixed(3)}:${frame.map[(row * l.resolution + column) * 4]!.toFixed(4)}`);
         log(`WIP row ${row}: ${values.join(" ")}`);
+        for (const events of [2, 3, 5]) {
+            const f2 = new CausticsFixture(device, causticsScene(device, { glass: kClearGlass }), { ...kSlabCaustics, maxSpecularEvents: events });
+            const fr = await f2.render();
+            const v2: string[] = [];
+            for (let column = 0; column < l.resolution; column++) {
+                const value = fr.map[(row * l.resolution + column) * 4]!;
+                if (value !== 0) v2.push(`${cellCenter(l, column, row)[0].toFixed(3)}:${value.toFixed(4)}`);
+            }
+            log(`WIP events ${events} row ${row}: ${v2.join(" ")}`);
+        }
     }
     checkSlabMap(fixture.pass.layout, frame.map, kClearGlass, "clear slab");
     // The transmitted fraction itself: interior irradiance / (E cos theta) equals the two-interface transmittance.
