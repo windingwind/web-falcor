@@ -5,6 +5,12 @@
  */
 
 import { describe, expect, it } from "vitest";
+import type { Device } from "../src/Core/API/Device.js";
+import { Profiler } from "../src/Core/API/Profiler.js";
+import type { RenderContext } from "../src/Core/API/RenderContext.js";
+import { RenderGraph } from "../src/RenderGraph/RenderGraph.js";
+import { RenderPass } from "../src/RenderGraph/RenderPass.js";
+import { RenderPassReflection } from "../src/RenderGraph/RenderPassReflection.js";
 import { Camera } from "../src/Scene/Camera/Camera.js";
 import { float3, float4 } from "../src/Utils/Math/Vector.js";
 import { mulMatVec } from "../src/Utils/Math/Matrix.js";
@@ -243,5 +249,43 @@ describe("derived view validation", () => {
         rejects([{ ...valid, aspectRatio: -1 }], /aspectRatio must be a positive number/);
         rejects([{ ...valid, nearZ: 0 }], /nearZ must be positive/);
         rejects([{ ...valid, nearZ: 2, farZ: 1 }], /farZ must exceed nearZ/);
+    });
+});
+
+/** A pass without resources that runs `body` when executed. */
+class CallbackPass extends RenderPass {
+    constructor(private readonly mBody: (context: RenderContext) => void) {
+        super(null as unknown as Device);
+    }
+
+    override reflect(): RenderPassReflection {
+        return new RenderPassReflection();
+    }
+
+    override execute(context: RenderContext): void {
+        this.mBody(context);
+    }
+}
+
+describe("nested graph execution", () => {
+    it("leaves the profiler frame to the outermost graph, so a subgraph's events stay inside the outer frame", () => {
+        const clock = { time: 0 };
+        const profiler = new Profiler(null, () => clock.time);
+        // Graphs without resources touch only the context's profiler and encoder: a stand-in context suffices.
+        const context = { device: { profilerHook: profiler }, getEncoder: () => null } as unknown as RenderContext;
+        const inner = new RenderGraph(null as unknown as Device, "Inner");
+        inner.addPass(new CallbackPass(() => (clock.time += 2)), "InnerPass");
+        const outer = new RenderGraph(null as unknown as Device, "Outer");
+        outer.addPass(new CallbackPass((ctx) => inner.execute(ctx)), "OuterPass");
+
+        outer.execute(context);
+        const execute = "/RenderGraphExe::execute()";
+        expect(profiler.getEvents().map((event) => event.name)).toEqual([
+            execute,
+            `${execute}/OuterPass`,
+            `${execute}/OuterPass${execute}`,
+            `${execute}/OuterPass${execute}/InnerPass`,
+        ]);
+        expect(profiler.getEvents()[0]!.cpuTime).toBe(2);
     });
 });
