@@ -4,23 +4,25 @@
  * Expectations come from the thin-lens model rather than from the implementation: the CoC radius of a depth, the
  * footprint of a single highlight (size, blade count, oval axes), and the coverage of a defocused half-plane.
  */
-import {
-    Properties,
-    RenderGraph,
-    ResourceBindFlags,
-    ResourceFormat,
-    float3,
-    type Device,
-    type Scene,
-    type Texture,
-} from "@web-falcor/falcor";
+import { Properties, RenderGraph, ResourceBindFlags, ResourceFormat, type Device, type Scene, type Texture } from "@web-falcor/falcor";
 import { ApertureBokeh } from "@web-falcor/render-passes";
-import { gpuTest, expectEq, saveArtifact } from "../harness/registry.js";
-import { bitwiseEqual, makeScene, read, srgbEnc, type V3 } from "./stylize-helpers.js";
+import { gpuTest, expectEq } from "../harness/registry.js";
+import {
+    cameraScene,
+    changedPixels,
+    depthForCoc,
+    kFocalDistance,
+    lensProperties,
+    paintFrame,
+    pixelIndex,
+    saveToneMapped,
+    throws,
+    type Frame,
+} from "./camera-helpers.js";
+import { bitwiseEqual, read, type V3 } from "./stylize-helpers.js";
 
 const kWidth = 160;
 const kHeight = 128;
-const kFocalDistance = 4;
 // Pixels of CoC radius per dioptre of defocus: coc(z) = scale * (1 / focalDistance - 1 / z). The lens aperture is
 // derived from it, so the expected footprints follow from the thin-lens formula alone.
 const kCocScale = 60;
@@ -32,67 +34,6 @@ const kBlack: V3 = [0, 0, 0];
 const kHighlightValue = 2000;
 // Float32 sums over a few hundred taps.
 const kColorTolerance = 1e-5;
-
-/** One pixel of a synthetic frame. */
-interface Sample {
-    readonly color: V3;
-    readonly depth: number;
-    readonly alpha?: number;
-}
-
-type Painter = (x: number, y: number) => Sample;
-
-/** Colour and position inputs of a frame. */
-interface Frame {
-    readonly width: number;
-    readonly height: number;
-    readonly color: Float32Array;
-    readonly position: Float32Array;
-}
-
-function pixelIndex(x: number, y: number, width = kWidth): number {
-    return y * width + x;
-}
-
-/** View depth whose thin-lens CoC is `coc` pixels (negative: in front of the focal plane). */
-function depthForCoc(coc: number, cocScale = kCocScale, focalDistance = kFocalDistance): number {
-    return 1 / (1 / focalDistance - coc / cocScale);
-}
-
-/** Paints a frame through the camera of `scene` (pinhole at the origin looking down -z). */
-function paintFrame(scene: Scene, painter: Painter, width = kWidth, height = kHeight): Frame {
-    const tanHalfY = Math.tan(0.5 * scene.camera.getFovY());
-    const tanHalfX = tanHalfY * (width / height);
-    const color = new Float32Array(width * height * 4);
-    const position = new Float32Array(width * height * 4);
-    for (let y = 0; y < height; y++) {
-        for (let x = 0; x < width; x++) {
-            const sample = painter(x, y);
-            const tangentX = ((2 * (x + 0.5)) / width - 1) * tanHalfX;
-            const tangentY = (1 - (2 * (y + 0.5)) / height) * tanHalfY;
-            const index = pixelIndex(x, y, width) * 4;
-            color.set([...sample.color, sample.alpha ?? 1], index);
-            position.set([sample.depth * tangentX, sample.depth * tangentY, -sample.depth, 1], index);
-        }
-    }
-    return { width, height, color, position };
-}
-
-/** Lens properties that give the CoC scale `cocScale` with the scene camera's field of view. */
-function lensProperties(scene: Scene, cocScale = kCocScale, height = kHeight): Record<string, number | boolean> {
-    const apertureRadius = (cocScale * 2 * Math.tan(0.5 * scene.camera.getFovY())) / height;
-    return { useCamera: false, apertureRadius, focalDistance: kFocalDistance, highlightGain: 0 };
-}
-
-/** A scene used only for its camera, posed at the origin looking down -z. */
-function cameraScene(device: Device, width = kWidth, height = kHeight): Scene {
-    const scene = makeScene(device);
-    scene.camera.setPosition(new float3(0, 0, 0));
-    scene.camera.setTarget(new float3(0, 0, -1));
-    scene.camera.setUpVector(new float3(0, 1, 0));
-    scene.camera.setAspectRatio(width / height);
-    return scene;
-}
 
 /** The pass under test in a one-pass graph; inputs are uploaded per frame. */
 class BokehFixture {
@@ -276,58 +217,35 @@ function totalEnergy(buffer: Float32Array): number {
     return sum;
 }
 
-/** Number of pixels whose rgb is not bitwise equal in the two buffers. */
-function changedPixels(actual: Float32Array, expected: Float32Array): number {
-    let count = 0;
-    for (let pixel = 0; pixel < actual.length / 4; pixel++) {
-        for (let channel = 0; channel < 3; channel++) {
-            if (actual[pixel * 4 + channel] !== expected[pixel * 4 + channel]) {
-                count++;
-                break;
-            }
-        }
-    }
-    return count;
-}
-
-/** Saves an HDR buffer as a PNG, tone mapped with x / (1 + x) and sRGB encoded. */
-async function saveToneMapped(name: string, buffer: Float32Array, width = kWidth, height = kHeight): Promise<void> {
-    const bytes = new Uint8Array(width * height * 4);
-    for (let index = 0; index < bytes.length; index++) {
-        const value = buffer[index]!;
-        bytes[index] = index % 4 === 3 ? 255 : Math.round(255 * srgbEnc(value / (1 + value)));
-    }
-    await saveArtifact(name, bytes, width, height, false);
-}
-
-function throws(action: () => void): boolean {
-    try {
-        action();
-        return false;
-    } catch {
-        return true;
-    }
-}
-
 /** A single highlight at the frame centre on a black plane at the depth whose CoC is `coc`. */
 function highlightFrame(scene: Scene, coc: number, cocScale: number): Frame {
     const depth = depthForCoc(coc, cocScale);
-    return paintFrame(scene, (x, y) => ({
-        color: x === kWidth / 2 && y === kHeight / 2 ? [kHighlightValue, kHighlightValue, kHighlightValue] : kBlack,
-        depth,
-    }));
+    return paintFrame(
+        scene,
+        (x, y) => ({
+            color: x === kWidth / 2 && y === kHeight / 2 ? [kHighlightValue, kHighlightValue, kHighlightValue] : kBlack,
+            depth,
+        }),
+        kWidth,
+        kHeight,
+    );
 }
 
 gpuTest("ApertureBokeh.inFocusPixelsAreExactSource", async ({ device }) => {
-    const scene = cameraScene(device);
+    const scene = cameraScene(device, kWidth, kHeight);
     // An HDR texture with alpha varying per pixel, entirely on the focal plane.
     const texture = (x: number, y: number): V3 => [((x * 7 + y * 3) % 11) * 0.37, ((x ^ y) & 7) * 1.9, (x % 5) * 0.11 + 0.01];
     const alpha = (x: number, y: number): number => ((x + 2 * y) % 4) / 4;
-    const focused = paintFrame(scene, (x, y) => ({ color: texture(x, y), depth: kFocalDistance, alpha: alpha(x, y) }));
-    const fixture = new BokehFixture(device, scene, { ...lensProperties(scene), highlightGain: 1, shape: "Polygon", bladeCount: 5 });
+    const focused = paintFrame(scene, (x, y) => ({ color: texture(x, y), depth: kFocalDistance, alpha: alpha(x, y) }), kWidth, kHeight);
+    const fixture = new BokehFixture(device, scene, {
+        ...lensProperties(scene, kCocScale, kHeight),
+        highlightGain: 1,
+        shape: "Polygon",
+        bladeCount: 5,
+    });
     // Depths on both sides of the focal plane, with a zero aperture.
-    const layered = paintFrame(scene, (x, y) => ({ color: texture(x, y), depth: 1 + ((x * y) % 17), alpha: alpha(x, y) }));
-    const pinhole = new BokehFixture(device, scene, { ...lensProperties(scene), apertureRadius: 0 });
+    const layered = paintFrame(scene, (x, y) => ({ color: texture(x, y), depth: 1 + ((x * y) % 17), alpha: alpha(x, y) }), kWidth, kHeight);
+    const pinhole = new BokehFixture(device, scene, { ...lensProperties(scene, kCocScale, kHeight), apertureRadius: 0 });
     try {
         const output = await fixture.render(focused);
         expectEq(bitwiseEqual(output, focused.color), true, "an in-focus plane passes through bit for bit, alpha included");
@@ -340,13 +258,13 @@ gpuTest("ApertureBokeh.inFocusPixelsAreExactSource", async ({ device }) => {
 });
 
 gpuTest("ApertureBokeh.discFootprintMatchesThinLensCoc", async ({ device }) => {
-    const scene = cameraScene(device);
-    const fixture = new BokehFixture(device, scene, { ...lensProperties(scene), shape: "Disc" });
+    const scene = cameraScene(device, kWidth, kHeight);
+    const fixture = new BokehFixture(device, scene, { ...lensProperties(scene, kCocScale, kHeight), shape: "Disc" });
     try {
         for (const coc of [10, -10]) {
             const frame = highlightFrame(scene, coc, kCocScale);
             const output = await fixture.render(frame);
-            await saveToneMapped(`aperture-bokeh-disc-${coc > 0 ? "far" : "near"}`, output);
+            await saveToneMapped(`aperture-bokeh-disc-${coc > 0 ? "far" : "near"}`, output, kWidth, kHeight);
             const footprint = measureFootprint(output, kWidth / 2, kHeight / 2, Math.abs(coc) / 2);
             let coveredPixels = 0;
             for (let pixel = 0; pixel < kWidth * kHeight; pixel++) if (output[pixel * 4]! > 0.5 * footprint.plateau) coveredPixels++;
@@ -372,14 +290,14 @@ gpuTest("ApertureBokeh.discFootprintMatchesThinLensCoc", async ({ device }) => {
 });
 
 gpuTest("ApertureBokeh.polygonFootprintShowsTheIris", async ({ device }) => {
-    const scene = cameraScene(device);
-    const lens = { ...lensProperties(scene, kShapeCocScale), maxCoC: 32, shape: "Polygon" };
+    const scene = cameraScene(device, kWidth, kHeight);
+    const lens = { ...lensProperties(scene, kShapeCocScale, kHeight), maxCoC: 32, shape: "Polygon" };
     const fixture = new BokehFixture(device, scene, lens);
     try {
         for (const bladeCount of [5, 6, 9]) {
             fixture.pass.setProperties(new Properties({ bladeCount, rotation: 0 }));
             const output = await fixture.render(highlightFrame(scene, kShapeRadius, kShapeCocScale));
-            await saveToneMapped(`aperture-bokeh-polygon-${bladeCount}`, output);
+            await saveToneMapped(`aperture-bokeh-polygon-${bladeCount}`, output, kWidth, kHeight);
             const footprint = measureFootprint(output, kWidth / 2, kHeight / 2, kShapeRadius / 2);
             const profile = radialProfile(footprint);
             const harmonic = dominantHarmonic(profile);
@@ -415,7 +333,7 @@ gpuTest("ApertureBokeh.polygonFootprintShowsTheIris", async ({ device }) => {
             ),
         );
         const nearOutput = await fixture.render(highlightFrame(scene, -kShapeRadius, kShapeCocScale));
-        await saveToneMapped("aperture-bokeh-polygon-5-near-rotated", nearOutput);
+        await saveToneMapped("aperture-bokeh-polygon-5-near-rotated", nearOutput, kWidth, kHeight);
         const near = dominantHarmonic(radialProfile(measureFootprint(nearOutput, kWidth / 2, kHeight / 2, 10)));
         const rotation = (kRotationDegrees * Math.PI) / 180;
         expectEq(
@@ -434,9 +352,9 @@ gpuTest("ApertureBokeh.polygonFootprintShowsTheIris", async ({ device }) => {
 });
 
 gpuTest("ApertureBokeh.anamorphicFootprintIsAnUprightOval", async ({ device }) => {
-    const scene = cameraScene(device);
+    const scene = cameraScene(device, kWidth, kHeight);
     const kSqueeze = 2;
-    const lens = { ...lensProperties(scene, kShapeCocScale), maxCoC: 32, shape: "Anamorphic", anamorphicSqueeze: kSqueeze };
+    const lens = { ...lensProperties(scene, kShapeCocScale, kHeight), maxCoC: 32, shape: "Anamorphic", anamorphicSqueeze: kSqueeze };
     const fixture = new BokehFixture(device, scene, lens);
     try {
         for (const [rotation, coc] of [
@@ -446,7 +364,7 @@ gpuTest("ApertureBokeh.anamorphicFootprintIsAnUprightOval", async ({ device }) =
         ] as const) {
             fixture.pass.setProperties(new Properties({ rotation }));
             const output = await fixture.render(highlightFrame(scene, coc, kShapeCocScale));
-            await saveToneMapped(`aperture-bokeh-anamorphic-${rotation}-${coc > 0 ? "far" : "near"}`, output);
+            await saveToneMapped(`aperture-bokeh-anamorphic-${rotation}-${coc > 0 ? "far" : "near"}`, output, kWidth, kHeight);
             const ellipse = footprintEllipse(measureFootprint(output, kWidth / 2, kHeight / 2, 6));
             const ratio = ellipse.majorSemiAxis / ellipse.minorSemiAxis;
             const vertical = Math.abs(ellipse.majorAxis[1]);
@@ -471,7 +389,7 @@ gpuTest("ApertureBokeh.anamorphicFootprintIsAnUprightOval", async ({ device }) =
 });
 
 gpuTest("ApertureBokeh.nearFieldBlursOverSharpBackground", async ({ device }) => {
-    const scene = cameraScene(device);
+    const scene = cameraScene(device, kWidth, kHeight);
     // A sharp background on the focal plane with a vertical edge, under a defocused foreground card covering the top.
     const kNearCoc = -12;
     const kCardBottomRow = 40;
@@ -480,13 +398,19 @@ gpuTest("ApertureBokeh.nearFieldBlursOverSharpBackground", async ({ device }) =>
     const kRightColor: V3 = [0.9, 0.8, 0.7];
     const kCardColor: V3 = [2, 0.1, 0.05];
     const background = (x: number): V3 => (x < kEdgeColumn ? kLeftColor : kRightColor);
-    const frame = paintFrame(scene, (x, y) =>
-        y < kCardBottomRow ? { color: kCardColor, depth: depthForCoc(kNearCoc) } : { color: background(x), depth: kFocalDistance },
+    const frame = paintFrame(
+        scene,
+        (x, y) =>
+            y < kCardBottomRow
+                ? { color: kCardColor, depth: depthForCoc(kNearCoc, kCocScale) }
+                : { color: background(x), depth: kFocalDistance },
+        kWidth,
+        kHeight,
     );
-    const fixture = new BokehFixture(device, scene, lensProperties(scene));
+    const fixture = new BokehFixture(device, scene, lensProperties(scene, kCocScale, kHeight));
     try {
         const output = await fixture.render(frame);
-        await saveToneMapped("aperture-bokeh-near-over-sharp", output);
+        await saveToneMapped("aperture-bokeh-near-over-sharp", output, kWidth, kHeight);
         const radius = Math.abs(kNearCoc);
         // Fraction of a disc of radius r beyond a chord at distance h from its centre.
         const segmentFraction = (h: number): number =>
@@ -520,9 +444,9 @@ gpuTest("ApertureBokeh.nearFieldBlursOverSharpBackground", async ({ device }) =>
             "the veil is the same on both sides of the background edge, which stays a one-pixel step",
         );
 
-        const untouched = frame.color.subarray(pixelIndex(0, kCardBottomRow + radius + 1) * 4);
+        const untouched = frame.color.subarray(pixelIndex(0, kCardBottomRow + radius + 1, kWidth) * 4);
         expectEq(
-            bitwiseEqual(output.subarray(pixelIndex(0, kCardBottomRow + radius + 1) * 4), untouched),
+            bitwiseEqual(output.subarray(pixelIndex(0, kCardBottomRow + radius + 1, kWidth) * 4), untouched),
             true,
             "background beyond the veil is exact",
         );
@@ -534,7 +458,7 @@ gpuTest("ApertureBokeh.nearFieldBlursOverSharpBackground", async ({ device }) =>
 });
 
 gpuTest("ApertureBokeh.farFieldStaysOffSharpForeground", async ({ device }) => {
-    const scene = cameraScene(device);
+    const scene = cameraScene(device, kWidth, kHeight);
     // A green in-focus card in front of defocused magenta stripes: no green may reach the background and no stripe
     // colour may reach the card.
     const kFarCoc = 12;
@@ -545,22 +469,26 @@ gpuTest("ApertureBokeh.farFieldStaysOffSharpForeground", async ({ device }) => {
     ];
     const kCardColor: V3 = [0, 0.7, 0];
     const insideCard = (x: number, y: number): boolean => x >= 60 && x < 100 && y >= 44 && y < 84;
-    const frame = paintFrame(scene, (x, y) =>
-        insideCard(x, y)
-            ? { color: kCardColor, depth: kFocalDistance }
-            : { color: kStripeColors[Math.floor(x / kStripeWidth) % 2]!, depth: depthForCoc(kFarCoc) },
+    const frame = paintFrame(
+        scene,
+        (x, y) =>
+            insideCard(x, y)
+                ? { color: kCardColor, depth: kFocalDistance }
+                : { color: kStripeColors[Math.floor(x / kStripeWidth) % 2]!, depth: depthForCoc(kFarCoc, kCocScale) },
+        kWidth,
+        kHeight,
     );
-    const fixture = new BokehFixture(device, scene, lensProperties(scene));
+    const fixture = new BokehFixture(device, scene, lensProperties(scene, kCocScale, kHeight));
     try {
         const output = await fixture.render(frame);
-        await saveToneMapped("aperture-bokeh-far-behind-sharp", output);
+        await saveToneMapped("aperture-bokeh-far-behind-sharp", output, kWidth, kHeight);
         let cardExact = true;
         let backgroundGreen = 0;
         let stripeRipple = 0;
         const stripeMean = 0.5 * (kStripeColors[0]![0] + kStripeColors[1]![0]);
         for (let y = 0; y < kHeight; y++) {
             for (let x = 0; x < kWidth; x++) {
-                const index = pixelIndex(x, y) * 4;
+                const index = pixelIndex(x, y, kWidth) * 4;
                 if (insideCard(x, y)) {
                     for (let channel = 0; channel < 4; channel++) cardExact &&= output[index + channel] === frame.color[index + channel];
                 } else {
@@ -584,7 +512,7 @@ gpuTest("ApertureBokeh.farFieldStaysOffSharpForeground", async ({ device }) => {
 });
 
 gpuTest("ApertureBokeh.energyIsConservedAndHighlightsEmphasised", async ({ device }) => {
-    const scene = cameraScene(device);
+    const scene = cameraScene(device, kWidth, kHeight);
     // A grid of grey dots on a black far plane, away from the border: dim dots below the highlight threshold and
     // bright ones at twice it or more, defocused by 8 px.
     const kFarCoc = 8;
@@ -592,10 +520,15 @@ gpuTest("ApertureBokeh.energyIsConservedAndHighlightsEmphasised", async ({ devic
     const isDot = (x: number, y: number): boolean =>
         x >= 32 && x < kWidth - 32 && y >= 32 && y < kHeight - 32 && x % 12 === 0 && y % 12 === 0;
     const dotValue = (x: number, y: number): number => ((x + y) % 24 === 0 ? 3 * kThreshold : 0.5 * kThreshold);
-    const frame = paintFrame(scene, (x, y) => {
-        const value = isDot(x, y) ? dotValue(x, y) : 0;
-        return { color: [value, value, value], depth: depthForCoc(kFarCoc) };
-    });
+    const frame = paintFrame(
+        scene,
+        (x, y) => {
+            const value = isDot(x, y) ? dotValue(x, y) : 0;
+            return { color: [value, value, value], depth: depthForCoc(kFarCoc, kCocScale) };
+        },
+        kWidth,
+        kHeight,
+    );
     let dimEnergy = 0;
     let brightEnergy = 0;
     for (let y = 0; y < kHeight; y++) {
@@ -605,14 +538,14 @@ gpuTest("ApertureBokeh.energyIsConservedAndHighlightsEmphasised", async ({ devic
             else dimEnergy += 3 * dotValue(x, y);
         }
     }
-    const fixture = new BokehFixture(device, scene, { ...lensProperties(scene), highlightThreshold: kThreshold });
+    const fixture = new BokehFixture(device, scene, { ...lensProperties(scene, kCocScale, kHeight), highlightThreshold: kThreshold });
     try {
         const plain = await fixture.render(frame);
         const plainError = Math.abs(totalEnergy(plain) - (dimEnergy + brightEnergy)) / (dimEnergy + brightEnergy);
         const kGain = 1.5;
         fixture.pass.setProperties(new Properties({ highlightGain: kGain }));
         const emphasised = await fixture.render(frame);
-        await saveToneMapped("aperture-bokeh-emphasis", emphasised);
+        await saveToneMapped("aperture-bokeh-emphasis", emphasised, kWidth, kHeight);
         const expected = dimEnergy + (1 + kGain) * brightEnergy;
         const emphasisError = Math.abs(totalEnergy(emphasised) - expected) / expected;
         console.log(`# energy: plain error ${plainError.toExponential(2)}, emphasis error ${emphasisError.toExponential(2)}`);
@@ -628,11 +561,16 @@ gpuTest("ApertureBokeh.energyIsConservedAndHighlightsEmphasised", async ({ devic
 });
 
 gpuTest("ApertureBokeh.cameraLensMatchesOverrides", async ({ device }) => {
-    const scene = cameraScene(device);
-    const overrides = lensProperties(scene);
+    const scene = cameraScene(device, kWidth, kHeight);
+    const overrides = lensProperties(scene, kCocScale, kHeight);
     scene.camera.setApertureRadius(overrides.apertureRadius as number);
     scene.camera.setFocalDistance(kFocalDistance);
-    const frame = paintFrame(scene, (x, y) => ({ color: [(x % 9) * 0.3, (y % 7) * 0.2, 0.5], depth: 1.5 + ((x + y) % 23) }));
+    const frame = paintFrame(
+        scene,
+        (x, y) => ({ color: [(x % 9) * 0.3, (y % 7) * 0.2, 0.5], depth: 1.5 + ((x + y) % 23) }),
+        kWidth,
+        kHeight,
+    );
     const fromCamera = new BokehFixture(device, scene, { useCamera: true, highlightGain: 0 });
     const explicit = new BokehFixture(device, scene, overrides);
     try {
@@ -647,12 +585,17 @@ gpuTest("ApertureBokeh.cameraLensMatchesOverrides", async ({ device }) => {
 });
 
 gpuTest("ApertureBokeh.liveChangesAreStatelessAndDeterministic", async ({ device }) => {
-    const scene = cameraScene(device);
-    const frame = paintFrame(scene, (x, y) => ({
-        color: (x * 31 + y * 17) % 97 === 0 ? [40, 30, 20] : [0.2, 0.25, 0.3],
-        depth: x < kWidth / 2 ? depthForCoc(-9) : depthForCoc(11),
-    }));
-    const properties = { ...lensProperties(scene), shape: "Disc" };
+    const scene = cameraScene(device, kWidth, kHeight);
+    const frame = paintFrame(
+        scene,
+        (x, y) => ({
+            color: (x * 31 + y * 17) % 97 === 0 ? [40, 30, 20] : [0.2, 0.25, 0.3],
+            depth: x < kWidth / 2 ? depthForCoc(-9, kCocScale) : depthForCoc(11, kCocScale),
+        }),
+        kWidth,
+        kHeight,
+    );
+    const properties = { ...lensProperties(scene, kCocScale, kHeight), shape: "Disc" };
     const fixture = new BokehFixture(device, scene, properties);
     const fresh = new BokehFixture(device, scene, properties);
     try {
@@ -670,8 +613,8 @@ gpuTest("ApertureBokeh.liveChangesAreStatelessAndDeterministic", async ({ device
 });
 
 gpuTest("ApertureBokeh.resizeAndDisposeReallocate", async ({ device }) => {
-    const scene = cameraScene(device);
-    const fixture = new BokehFixture(device, scene, lensProperties(scene));
+    const scene = cameraScene(device, kWidth, kHeight);
+    const fixture = new BokehFixture(device, scene, lensProperties(scene, kCocScale, kHeight));
     try {
         await fixture.render(highlightFrame(scene, 10, kCocScale));
         // Working set per pixel: RG32Float CoC field + RGBA32Float scatter source; plus two R32Float tile maps.
