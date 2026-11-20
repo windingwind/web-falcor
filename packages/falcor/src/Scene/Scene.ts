@@ -30,6 +30,7 @@ export type { TimeQuantization } from "./Animation/SceneAnimation.js";
 import { decodeNormal2x16Host, type Vec3 } from "../Rendering/Lights/LightBVHTypes.js";
 import type { EmissiveTriangleInput } from "../Rendering/Lights/LightBVHBuilder.js";
 import { transformPoint, transformVector } from "../Utils/Math/Matrix.js";
+import { deformVertex, deformedPosition, deformationMovesAny, type DeformationStage } from "./Deformation/VertexDeformation.js";
 import { float2, float3, float4, normalize3 } from "../Utils/Math/Vector.js";
 import { quatf, rotateVector } from "../Utils/Math/Quaternion.js";
 import { float16ToFloat32, float32ToFloat16 } from "../Utils/Math/Float16.js";
@@ -461,6 +462,35 @@ function windingFlipFlag(m: float4x4): number {
     return det < 0 ? 1 : 0;
 }
 
+/** GeometryInstanceFlags::IsDynamic (SceneTypes.slang): the raster and getPrevPosW read previous positions from prevVertices. */
+const kGeometryInstanceIsDynamic = 0x2;
+
+/** Writes node `index`'s world matrix and its inverse transpose into a worldMatrices blob of `nodeCount` nodes. */
+function putNodeMatrix(blob: Float32Array, nodeCount: number, index: number, m: float4x4): void {
+    blob.set(m.toArray(), index * 16);
+    blob.set(transpose(inverse(m, true)).toArray(), (nodeCount + index) * 16);
+}
+
+/**
+ * Posed object-space vertices in world space: positions by `m`, tangents by its upper 3x3, normals by its inverse
+ * transpose (both normalised). The deformation stage evaluates on these; identity matrices return the input as is.
+ */
+function worldVerticesOf(vertices: StaticVertex[], m: float4x4): StaticVertex[] {
+    if (m.toArray().every((value, i) => value === (i % 5 === 0 ? 1 : 0))) return vertices;
+    const normalMatrix = transpose(inverse(m, true));
+    return vertices.map((v) => {
+        const tangent = normalize3(transformVector(m, new float3(v.tangent.x, v.tangent.y, v.tangent.z)));
+        const out: StaticVertex = {
+            position: transformPoint(m, v.position),
+            normal: normalize3(transformVector(normalMatrix, v.normal)),
+            tangent: new float4(tangent.x, tangent.y, tangent.z, v.tangent.w),
+            texCrd: v.texCrd,
+        };
+        if (v.curveRadius !== undefined) out.curveRadius = v.curveRadius;
+        return out;
+    });
+}
+
 export class Scene {
     /** Mirrors Scene's camera list; `camera` is the selected one (Scene::getCamera/selectCamera). */
     private cameraList: Camera[] = [new Camera()];
@@ -885,6 +915,21 @@ export class Scene {
     // Prev-frame motion state: matrices/deformed verts as uploaded last frame.
     private lastWorldMats: Float32Array | null = null;
     private pendingPrevVerts = new Map<number, Float32Array>();
+    // ConsistentDeformationStage (docs/consistent-deformation-stage.md).
+    /** The installed stage; null when none was installed or it was removed. */
+    private deformationStage: DeformationStage | null = null;
+    /** True once a stage was installed: animate() then poses every mesh on each call (see enableDeformation). */
+    private deformationEnabled = false;
+    /** Per mesh: whether the last animate() wrote it deformed (world-space vertices, identity matrices, dynamic flag). */
+    private deformedMeshes: boolean[] = [];
+    /** Per mesh: whether it animates by itself (skin, morph, caches, animated node); fixed when the stage is enabled. */
+    private selfAnimatedMeshes: boolean[] = [];
+    /** Undeformed world matrices of the previous animate() (the previous-frame matrices of meshes left undeformed). */
+    private lastBaseWorldMats: float4x4[] | null = null;
+    /** Undeformed world-space vertices of self-animated meshes in the previous animate() (their previous base pose). */
+    private lastBaseWorldVerts = new Map<number, StaticVertex[]>();
+    /** Geometry instances as built; deformed meshes upload them with the dynamic flag added. */
+    private geometryInstanceList: GeometryInstance[] = [];
     /** Node whose animated global drives the camera (glTF camera); undefined if none. */
     private cameraNodeID?: number;
     /** True once any analytic light or the camera is bound to an animated node. */
@@ -1221,6 +1266,7 @@ export class Scene {
         make("drawIDs", new Uint32Array(instances.map((inst) => inst.instanceIndex)), 4, ResourceBindFlags.Vertex);
         make("meshes", packMeshDescs(meshDescs), 32);
         make("geometryInstances", packGeometryInstances(instances), 32);
+        this.geometryInstanceList = instances;
 
         // Node transforms: one node per mesh, then one per SDF grid instance
         // (globalMatrixID indexes this order). One merged buffer
@@ -2095,6 +2141,81 @@ export class Scene {
     }
 
     /**
+     * Installs the ConsistentDeformationStage (docs/consistent-deformation-stage.md): a procedural world-space vertex
+     * deformation of the current and the previous frame, applied by the next animate() consistently to the vertex buffer
+     * (raster passes, shadow maps), the previous positions (motion vectors), the software-RT BVH and the light collection.
+     * The first installation switches the scene to per-frame posing of every mesh (a static scene becomes animated);
+     * `null` afterwards renders the undeformed scene on that path. Throws for scenes with displaced meshes.
+     */
+    setDeformationStage(stage: DeformationStage | null): void {
+        if (stage && !this.deformationEnabled) this.enableDeformation();
+        this.deformationStage = stage;
+        // The geometry changes even if the next animate() time does not.
+        this.invalidateAnimation();
+        this.bumpUpdates();
+    }
+
+    /** The installed deformation stage, or null. */
+    getDeformationStage(): DeformationStage | null {
+        return this.deformationStage;
+    }
+
+    /**
+     * Prepares the per-frame path the stage rides on, as the constructor does for animated scenes: previous-frame
+     * matrices and vertices, a worst-case BVH buffer, retained source meshes, and every mesh posed (and its BVH part
+     * refit) on each animate().
+     */
+    private enableDeformation(): void {
+        if (this.hasDisplaced) throw new RuntimeError("Scene.setDeformationStage: scenes with displaced meshes are not supported (their AABB tree is not refit)");
+        if (!this.animData || !this.sourceMeshes) {
+            const meshes = this.lcMeshes;
+            const storage = ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess;
+            const nodeCount = this.invTransposeOffset;
+            const world = new Float32Array(nodeCount * 2 * 16);
+            meshes.forEach((mesh, i) => putNodeMatrix(world, nodeCount, i, mesh.transform ?? float4x4.identity()));
+            this.sdfGrids.forEach((desc, i) => putNodeMatrix(world, nodeCount, meshes.length + i, desc.transform ?? float4x4.identity()));
+            this.sceneCurves.forEach((desc, i) => putNodeMatrix(world, nodeCount, meshes.length + this.sdfGrids.length + i, desc.transform ?? float4x4.identity()));
+            const prevWorld = new Buffer(this.device, { size: world.byteLength, structSize: 64, bindFlags: storage, memoryType: MemoryType.DeviceLocal, name: "Scene::prevWorldMatrices" });
+            prevWorld.setBlob(world);
+            this.buffers["prevWorldMatrices"] = prevWorld;
+            this.lastWorldMats = world;
+            const prevVerts = packPrevVertices(meshes.flatMap((mesh) => mesh.vertices));
+            const prevBuf = new Buffer(this.device, { size: Math.max(prevVerts.byteLength, 16), structSize: 16, bindFlags: storage, memoryType: MemoryType.DeviceLocal, name: "Scene::prevVertices" });
+            prevBuf.setBlob(prevVerts);
+            this.buffers["prevVertices"] = prevBuf;
+            // Worst-case BVH size, as for animated scenes (<= 2N + 2 nodes of 8 words, N triangles of 12 words, the
+            // static curve tree); the current tree is copied so rendering before the next animate() is unchanged.
+            const numTris = this.triangleTotal;
+            this.bvhCapacityBytes = ((2 * numTris + 2) * 8 + numTris * 12) * 4 + (this.curveBvhBytes?.byteLength ?? 0);
+            const current = this.buffers["bvhNodes"]!;
+            const bvh = new Buffer(this.device, { size: Math.max(this.bvhCapacityBytes, current.size, 16), structSize: 16, bindFlags: storage, memoryType: MemoryType.DeviceLocal, name: "Scene::bvhNodes" });
+            this.device.renderContext.copyBufferRegion(bvh, 0, current, 0, current.size);
+            this.buffers["bvhNodes"] = bvh;
+            this.sourceMeshes = meshes;
+            this.animData = { nodes: [], channels: [], start: 0, duration: 0, weightTracks: [] };
+            this.animNodeCount = nodeCount;
+        }
+        this.selfAnimatedMeshes = this.computeDynamicMeshes();
+        this.deformedMeshes = this.selfAnimatedMeshes.map(() => false);
+        // Every mesh is posed per frame from now on; the BVH halves are rebuilt for the new static/dynamic split.
+        this.dynamicMeshes = this.selfAnimatedMeshes.map(() => true);
+        this.hasDynamicGeometry = undefined;
+        this.animatedBvh = this.uploadedBvh = this.staticBvh = this.dynamicBvh = null;
+        this.staticWorldMats = this.staticLcInputs = null;
+        this.dynamicVerts = this.dynamicTriVerts = null;
+        this.dynamicVertBase.clear();
+        this.deformationEnabled = true;
+    }
+
+    /** Uploads the geometry instances with the dynamic flag on the deformed meshes (prevVertices holds their previous positions). */
+    private uploadDeformedInstanceFlags(): void {
+        const instances = this.geometryInstanceList.map((instance, i) =>
+            this.deformedMeshes[i] ? { ...instance, flags: (instance.flags ?? 0) | kGeometryInstanceIsDynamic } : instance,
+        );
+        this.buffers["geometryInstances"]!.setBlob(packGeometryInstances(instances));
+    }
+
+    /**
      * Advances keyframe animation to `timeSec` (looped over the clip duration),
      * re-uploading node world matrices and rebuilding the software-RT BVH over the
      * new world-space triangles. Returns true if the scene animated (so the caller
@@ -2159,6 +2280,9 @@ export class Scene {
         const worldPos: float3[][] = [];
         // LightCollection inputs for this frame: deformed verts ride an identity matrix.
         const lcInputs: SceneMeshDesc[] = [];
+        // Deformation stage: per mesh the undeformed world matrix and whether it is written deformed this call.
+        const baseWorldMats: float4x4[] = [];
+        const deformedNow: boolean[] = [];
         let emissiveChanged = false;
         let vbOffset = 0;
         const staticMats = this.staticWorldMats;
@@ -2180,8 +2304,30 @@ export class Scene {
                   ? applyMorph(mesh.vertices, mesh.morph, sampleMorphWeights(mesh.morph, this.animData.weightTracks, nodeTime ? nodeTime(mesh.morph.nodeID) : sampleTime))
                   : mesh.vertices;
             const isEmissive = this.materialDescs[mesh.materialID]?.header?.emissive === true;
-            if (mesh.skin) {
-                const skinned = skinVertices(base, mesh.skin, computeSkinMatrices(mesh.skin, globals));
+            const skinned = mesh.skin ? skinVertices(base, mesh.skin, computeSkinMatrices(mesh.skin, globals)) : null;
+            const nodeMatrix = mesh.nodeID !== undefined && globals[mesh.nodeID] ? globals[mesh.nodeID]! : (mesh.transform ?? float4x4.identity());
+            if (this.deformationEnabled) {
+                const baseMatrix = skinned ? float4x4.identity() : nodeMatrix;
+                baseWorldMats.push(baseMatrix);
+                const deformed = this.deformMesh(meshID, mesh, vbOffset, base, skinned, baseMatrix);
+                deformedNow.push(deformed !== null);
+                if (deformed) {
+                    // Like a skinned mesh: world-space vertices on an identity matrix; the BVH reads the stored float32 positions.
+                    worldMats.push(float4x4.identity());
+                    if (this.dynamicVerts) {
+                        const b = this.dynamicVertBase.get(meshID)! * 3;
+                        deformed.forEach((v, i) => this.dynamicVerts!.set([Math.fround(v.position.x), Math.fround(v.position.y), Math.fround(v.position.z)], b + i * 3));
+                        worldPos.push([]);
+                    } else worldPos.push(deformed.map((v) => new float3(Math.fround(v.position.x), Math.fround(v.position.y), Math.fround(v.position.z))));
+                    lcInputs.push({ ...mesh, vertices: deformed, transform: undefined });
+                    if (isEmissive) emissiveChanged = true;
+                    vbOffset += mesh.vertices.length;
+                    continue;
+                }
+                // Leaving the deformed state changes the emissive triangles even if the matrix does not change.
+                if (isEmissive && this.deformedMeshes[meshID]) emissiveChanged = true;
+            }
+            if (skinned) {
                 this.rollPrevVertices(meshID, vbOffset, skinned);
                 this.buffers["vertices"]!.setBlob(packStaticVertices(skinned), vbOffset * 48);
                 worldMats.push(float4x4.identity());
@@ -2193,7 +2339,7 @@ export class Scene {
                 lcInputs.push({ ...mesh, vertices: skinned, transform: undefined });
                 if (isEmissive) emissiveChanged = true; // deformed every frame
             } else {
-                const m = mesh.nodeID !== undefined && globals[mesh.nodeID] ? globals[mesh.nodeID]! : (mesh.transform ?? float4x4.identity());
+                const m = nodeMatrix;
                 // Morphed / vertex-cached non-skinned meshes: re-upload deformed object-space verts.
                 if (mesh.morph || mesh.vertexCache || mesh.polytubeCache) {
                     this.rollPrevVertices(meshID, vbOffset, base);
@@ -2246,8 +2392,20 @@ export class Scene {
         meshes.forEach((_m, i) => putNode(i, worldMats[i]!));
         this.sdfGrids.forEach((desc, i) => putNode(meshes.length + i, desc.transform ?? float4x4.identity()));
         this.sceneCurves.forEach((desc, i) => putNode(meshes.length + this.sdfGrids.length + i, desc.transform ?? float4x4.identity()));
-        // Prev matrices = the ones used last frame (mirrors Scene::updateMatrices).
-        if (this.lastWorldMats && this.buffers["prevWorldMatrices"]) {
+        if (this.deformationEnabled) {
+            // Deformed meshes upload identity matrices, so the uploaded blob is no history: previous matrices are identity
+            // for deformed meshes (prevVertices holds their world positions) and the previous undeformed ones otherwise.
+            const prevWorld = world.slice();
+            const lastBase = this.lastBaseWorldMats ?? baseWorldMats;
+            meshes.forEach((_m, i) => putNodeMatrix(prevWorld, nodeCount, i, deformedNow[i] ? float4x4.identity() : lastBase[i]!));
+            this.buffers["prevWorldMatrices"]!.setBlob(prevWorld);
+            this.lastBaseWorldMats = baseWorldMats;
+            if (deformedNow.some((d, i) => d !== this.deformedMeshes[i])) {
+                this.deformedMeshes = deformedNow;
+                this.uploadDeformedInstanceFlags();
+            }
+        } else if (this.lastWorldMats && this.buffers["prevWorldMatrices"]) {
+            // Prev matrices = the ones used last frame (mirrors Scene::updateMatrices).
             this.buffers["prevWorldMatrices"]!.setBlob(this.lastWorldMats);
         }
         this.lastWorldMats = world;
@@ -2341,6 +2499,34 @@ export class Scene {
         // Setblob in place into the worst-case-sized buffer (allocated in the ctor).
         this.buffers["bvhNodes"]!.setBlob(bvhMerged.subarray(0, Math.min(bvhMerged.length, this.bvhCapacityBytes / 4)));
         return true;
+    }
+
+    /**
+     * Deformation stage for one posed mesh: when the current or the previous deformation moves any of its vertices, writes
+     * the deformed world-space vertices and previous positions and returns the current ones; otherwise returns null
+     * (the engine path poses the mesh) after restoring the object-space vertices of a static mesh that was deformed.
+     */
+    private deformMesh(meshID: number, mesh: SceneMeshDesc, vbOffset: number, base: StaticVertex[], skinned: StaticVertex[] | null, baseMatrix: float4x4): StaticVertex[] | null {
+        const stage = this.deformationStage;
+        const baseWorld = skinned ?? worldVerticesOf(base, baseMatrix);
+        // Previous base pose: static meshes have none of their own, so their motion comes from the two deformations alone.
+        const selfAnimated = this.selfAnimatedMeshes[meshID] === true;
+        const previousBase = selfAnimated ? (this.lastBaseWorldVerts.get(meshID) ?? baseWorld) : baseWorld;
+        if (selfAnimated) this.lastBaseWorldVerts.set(meshID, baseWorld);
+        const moved = stage !== null && (deformationMovesAny(stage.current, baseWorld) || deformationMovesAny(stage.previous, previousBase));
+        const selfPosed = mesh.skin || mesh.morph || mesh.vertexCache || mesh.polytubeCache;
+        if (!moved) {
+            if (this.deformedMeshes[meshID] && !selfPosed) this.buffers["vertices"]!.setBlob(packStaticVertices(base), vbOffset * 48);
+            return null;
+        }
+        // Keep the engine's rolling previous pose in step, for the frames after the stage leaves the mesh.
+        if (skinned) this.rollPrevVertices(meshID, vbOffset, skinned);
+        else if (selfPosed) this.rollPrevVertices(meshID, vbOffset, base);
+        const current = baseWorld.map((v) => deformVertex(stage.current, v));
+        const previous = previousBase.map((v) => ({ position: deformedPosition(stage.previous, v.position) }));
+        this.buffers["prevVertices"]!.setBlob(packPrevVertices(previous), vbOffset * 16);
+        this.buffers["vertices"]!.setBlob(packStaticVertices(current), vbOffset * 48);
+        return current;
     }
 
     /** Uploads last frame's deformed positions to prevVertices, then remembers
