@@ -7,6 +7,8 @@
  *  - stepSlabTransmittance: a slab whose layers and halves differ passes the piecewise transmittance in each half.
  *  - surfaceShadowThroughMedium: NEE from a floor to a point light behind the slab is attenuated by the slab.
  *  - emissiveSlab: an absorbing emissive slab over nothing glows Le (1 - T); pixels beside it stay background.
+ *  - colouredAlbedoChannels: with a coloured albedo, each channel's emission follows (1 - albedo) sigma_t Le and
+ *    in-scattered light follows albedo, channel by channel (a cyan albedo makes lit media cyan, emission orange).
  *  - singleScattering: a scattering cube lit by a point light matches a quadrature of the single-scattering integral.
  *  - disabledLeavesVolumeInvisible: useGridVolumes = false renders the volume scene as if the volume were absent.
  *  - coldVsConsecutive / freshGraphRepeat: fixed-seed frames repeat bit for bit.
@@ -95,7 +97,8 @@ function buildGrid(size: Vec3, value: (i: number, j: number, k: number) => numbe
 interface VolumeSceneDesc {
     density: ParsedFloatGrid;
     densityScale: number;
-    albedo: number;
+    /** Single-scattering albedo, grey or per channel. */
+    albedo: number | Vec3;
     anisotropy?: number;
     emission?: { grid: ParsedFloatGrid; scale: number };
     /** Emissive backdrop quad (radiance 1) at y = -1 facing +y. */
@@ -114,7 +117,7 @@ async function makeVolumeScene(device: Device, desc: VolumeSceneDesc): Promise<S
         // Placeholders: the bridge needs a grid at build time; the test's own grids replace them below.
         "v.densityGrid = Grid.createBox(0.5, 0.5, 0.5, 0.05)",
         `v.densityScale = ${desc.densityScale}`,
-        `v.albedo = float3(${desc.albedo}, ${desc.albedo}, ${desc.albedo})`,
+        `v.albedo = float3(${(typeof desc.albedo === "number" ? [desc.albedo, desc.albedo, desc.albedo] : desc.albedo).join(", ")})`,
         `v.anisotropy = ${desc.anisotropy ?? 0}`,
     ];
     if (desc.emission) lines.push("v.emissionGrid = Grid.createBox(0.5, 0.5, 0.5, 0.05)", `v.emissionScale = ${desc.emission.scale}`);
@@ -377,6 +380,69 @@ gpuTest("PathTracedGridVolume.emissiveSlab", async ({ device }) => {
     expectEq(Math.abs(inside.mean - expectedMean) < 2 * kTransmittanceTolerance * emissionScale, true, "the slab glows Le (1 - T)");
     expectEq(outsideNonZero, 0, "the sky beside the volume stays the (black) background");
     scene.destroy();
+});
+
+/** Per-channel means of an image (red, green, blue). */
+function meanRgb(image: Float32Array): Vec3 {
+    let [red, green, blue] = [0, 0, 0];
+    for (let pixel = 0; pixel < image.length / 4; pixel++) {
+        red += image[pixel * 4]!;
+        green += image[pixel * 4 + 1]!;
+        blue += image[pixel * 4 + 2]!;
+    }
+    const count = image.length / 4;
+    return [red / count, green / count, blue / count];
+}
+
+gpuTest("PathTracedGridVolume.colouredAlbedoChannels", async ({ device }) => {
+    // GridVolume emission (mode Direct) is a scalar grid: its colour comes only from the source term (1 - albedo) Le,
+    // while light scattered in the medium is tinted by the albedo itself. Both parts are checked per channel on the
+    // wide slab, which fills the view; the emission grid covers the density's padding so Le is constant where sigma_t > 0.
+    const emissionSize: Vec3 = [kSlabSize[0] + 2 * kPadding, kSlabSize[1] + 2 * kPadding, kSlabSize[2] + 2 * kPadding];
+    const emissionTranslation: Vec3 = [0, 1, 2].map((c) => kSlabTranslation[c]! - kPadding * kVoxelSize) as Vec3;
+    const emissionScale = 2;
+    const density = buildGrid(kSlabSize, () => 1, kSlabTranslation);
+
+    // 1. Emission only, no lights, albedo (0, 0.5, 1): red absorbs everything, so it is exactly Le (1 - T); blue
+    //    scatters everything, so its source term and its radiance are zero; green gathers 0.5 Le (1 - T) on the camera
+    //    segment plus up to the same again on the one continuation segment maxSurfaceBounces 0 allows.
+    const emitting = await makeVolumeScene(device, {
+        density,
+        densityScale: kSlabDensityScale,
+        albedo: [0, 0.5, 1],
+        emission: { grid: buildGrid(emissionSize, () => 1, emissionTranslation), scale: emissionScale },
+        camera: kSlabCamera,
+    });
+    const glow = meanRgb(await renderPathTracer(device, emitting, { maxSurfaceBounces: 0 }));
+    const opticalDepth = kSlabDensityScale * kVoxelSize * kSlabSize[1];
+    const rays = cameraRays(emitting, kImageSize);
+    const absorbed = rays.reduce((sum, ray) => sum + emissionScale * (1 - Math.exp(-opticalDepth / Math.abs(ray.dir[1]))), 0) / rays.length;
+    console.error(`# coloured emission: rgb ${glow.map((v) => v.toFixed(4)).join(" ")}; red expectation Le (1 - T) ${absorbed.toFixed(4)}`);
+    expectEq(Math.abs(glow[0] - absorbed) < 2 * kTransmittanceTolerance * emissionScale, true, "red (albedo 0) glows Le (1 - T)");
+    expectEq(glow[2] < 1e-3 * glow[0], true, "blue (albedo 1) does not glow: its source term (1 - albedo) sigma_t Le is zero");
+    expectEq(glow[1] > 0.45 * absorbed && glow[1] < glow[0], true, "green (albedo 0.5) lies between half and all of red");
+    emitting.destroy();
+
+    // 2. No emission, a point light above the slab, albedo (0.2, 0.5, 1): single scattering (maxSurfaceBounces 0) makes
+    //    every path's contribution albedo * (one scalar), so the image's channels stand in the albedo's ratios.
+    const albedo: Vec3 = [0.2, 0.5, 1];
+    const lit = await makeVolumeScene(device, {
+        density,
+        densityScale: kSlabDensityScale,
+        albedo,
+        pointLight: { position: [0.5, 3, 0], intensity: 10 },
+        camera: kSlabCamera,
+    });
+    const scattered = meanRgb(await renderPathTracer(device, lit, { maxSurfaceBounces: 0 }));
+    const ratios = [scattered[1] / scattered[0], scattered[2] / scattered[0]];
+    console.error(
+        `# coloured scattering: rgb ${scattered.map((v) => v.toFixed(4)).join(" ")}; g/r ${ratios[0]!.toFixed(4)}, b/r ${ratios[1]!.toFixed(4)}`,
+    );
+    // The 2 % covers the LogLuv sample-buffer encoding's chroma quantization.
+    expectEq(scattered[0] > 0, true, "the lit slab scatters light");
+    expectEq(Math.abs(ratios[0]! / (albedo[1] / albedo[0]) - 1) < 0.02, true, "green / red equals the albedo ratio");
+    expectEq(Math.abs(ratios[1]! / (albedo[2] / albedo[0]) - 1) < 0.02, true, "blue / red equals the albedo ratio");
+    lit.destroy();
 });
 
 gpuTest("PathTracedGridVolume.singleScattering", async ({ device }) => {

@@ -40,6 +40,16 @@ the ones built before this feature (a GPU test pins a volume-free render to a ha
   by a collision estimator. A purely scattering medium does not glow.
 - Camera rays through the medium over empty background are traced too (GeneratePaths leaves them to TracePass).
 
+**Colour and setup (fire).** Native `GridVolume` has no emission colour: in mode Direct the emission grid is a
+scalar radiance (`emissionScale · emission`, grey). The medium's colour comes from `albedo` in two opposite ways:
+emission is weighted by `1 − albedo` per channel (absorption emits), while light scattered in the medium is weighted by
+`albedo`. An albedo such as `(0, 0.4, 0.75)` therefore makes the emission orange but every scattered light cyan, and in
+a scene with bright lights inside or near the volume (e.g. emissive flame meshes in a fire pit) the cyan in-scattering
+wins. For fire use a near-zero albedo (fire hardly scatters): `albedo = float3(0)` gives grey emission `Le (1 − T)`
+and blocks what lies behind; a warm tint needs `albedo` low in red and still small overall (e.g. `(0, 0.1, 0.25)`),
+and emissive meshes inside the medium should be removed or dimmed so the volume is the light. Blackbody colour from
+`emissionTemperature` is not rendered (see Limits).
+
 **Determinism.** All random numbers come from the path's sample generator (pixel, sample index, frame seed). With a
 fixed seed a frame is bit-identical cold or after earlier frames, and across fresh scenes and graphs. No wall clock,
 no accumulated state.
