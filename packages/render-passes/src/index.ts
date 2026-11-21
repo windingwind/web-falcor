@@ -173,3 +173,5 @@ export * from "./Particles/ParticleSplatTarget.js";
 export * from "./Particles/ParticleEmitterBindings.js";
 export * from "./Particles/SparkRibbonTrailsModel.js";
 export * from "./Particles/SparkRibbonTrails.js";
+export * from "./Particles/LitDustMotesModel.js";
+export * from "./Particles/LitDustMotes.js";
