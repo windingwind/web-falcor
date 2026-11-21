@@ -23,7 +23,7 @@ No inputs: the pass renders the scene itself.
 | Output | Size | Content |
 |---|---|---|
 | sideBySide | 2W x H | Left eye in the left half, right eye in the right half (full-width side by side) |
-| left, right | W x H (optional) | One eye each |
+| left, right | W x H (optional) | One eye each; any subset may be connected (sideBySide is always allocated) |
 
 W x H is the graph's default resolution. All outputs use `outputFormat`. Each eye has the scene camera's lens:
 vertical field of view, aspect ratio (set it to W / H) and depth range.
@@ -68,6 +68,9 @@ distance, the disparity (left column minus right column) is f * IPD / Z (Paralle
   without rebuilding the inner graphs. The pass rebuilds its eye views from the scene camera every frame, so the rig
   follows motion, zoom and property changes without reallocating.
 
+Unconnected per-eye outputs are bound to one 1 x 1 placeholder each: WebGPU rejects one texture on two writable
+storage bindings of a dispatch as aliasing.
+
 ## Determinism
 
 The pass keeps no state of its own; the eye cameras roll their own previous-frame matrices (H11), and the eyes follow
@@ -95,9 +98,9 @@ dispatch over 2W x H. Memory with the default eye graph: 52 bytes per eye pixel 
 CPU (`packages/render-passes/tests/stereo-views.test.ts`, 10): projection shift moves NDC exactly and agrees with the
 ray basis; zero shift is bitwise the upstream camera; zero-IPD eyes are the scene camera; off-axis eye matrices equal the
 shared-window frustum; toe-in eyes aim at the convergence point; on-axis disparity in all three projections;
-`setViews` validation; atomic properties. GPU (`stereo-views.gpu.test.ts`, 9): eye matrices and rendered positions,
+`setViews` validation; atomic properties. GPU (`stereo-views.gpu.test.ts`, 10): eye matrices and rendered positions,
 main camera untouched; disparity at 1.25 m and 4 m in all three projections (within 1e-2 pixels); GBufferRT eyes match
-rasterized eyes under the shift; zero IPD equals mono bit for bit, also with a varying env map (sky pixels included); RGBA16Float / RGBA8Unorm outputs against the
+rasterized eyes under the shift; zero IPD equals mono bit for bit, also with a varying env map (sky pixels included); only sideBySide or only left connected renders without validation errors and gives the same images; RGBA16Float / RGBA8Unorm outputs against the
 RGBA32Float output; fresh graphs; cold vs consecutive; atomic property rejection.
 
 Original implementation under the project's licence; no Shadertoy or NC source adapted. References: P. Bourke,
