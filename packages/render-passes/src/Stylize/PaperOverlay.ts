@@ -6,7 +6,13 @@ import {
 import { addColorOutput, addTexInput } from "./StyleCommon.js";
 
 const kShaderFile = "RenderPasses/Stylize/PaperOverlay.cs.slang";
-const kDefaults = { strength: 0.25, scale: 1, seed: 73, tint: [0.98, 0.95, 0.86] };
+/**
+ * `relief` scales the fibre and grain relief term (about 6% RMS at 1). The default 1 reproduces the original bytes;
+ * the range [0, kMaxPaperRelief] keeps the paper factor positive, so the shader's clamp at zero never engages.
+ */
+const kDefaults = { strength: 0.25, scale: 1, seed: 73, tint: [0.98, 0.95, 0.86], relief: 1 };
+/** Largest relief amplitude: the relief term then spans +-0.84, so the paper factor stays above 0.16 * tint. */
+export const kMaxPaperRelief = 6;
 
 /** Add deterministic paper texture after the ink colour and soft-wash stages. */
 export class PaperOverlay extends RenderPass {
@@ -40,6 +46,7 @@ export class PaperOverlay extends RenderPass {
         root["CB"]!["gScale"] = Math.max(this.mParameters.scale, 0.1);
         root["CB"]!["gSeed"] = Math.max(0, Math.round(this.mParameters.seed));
         root["CB"]!["gTint"] = this.mParameters.tint;
+        root["CB"]!["gRelief"] = Math.min(Math.max(this.mParameters.relief, 0), kMaxPaperRelief);
         root["gSrc"] = source;
         root["gDst"] = destination;
         this.mPass.execute(context, destination.width, destination.height);

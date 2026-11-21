@@ -6,6 +6,7 @@ cbuffer CB
     float gScale;
     uint gSeed;
     float3 gTint;
+    float gRelief; ///< Amplitude of the fibre and grain relief; 1 is the original look.
 };
 Texture2D<float4> gSrc;
 RWTexture2D<float4> gDst;
@@ -25,7 +26,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
     const float4 source = gSrc[pixel];
     const uint2 fine = uint2(floor(float2(pixel) / gScale));
     const uint2 fibres = uint2(floor(float2(pixel) / (float2(9.f, 1.8f) * gScale)));
-    const float relief = 0.16f * (hashPaper(fine) - 0.5f) + 0.12f * (hashPaper(fibres) - 0.5f);
+    const float relief = gRelief * (0.16f * (hashPaper(fine) - 0.5f) + 0.12f * (hashPaper(fibres) - 0.5f));
     const float3 paper = max(float3(0.f), gTint * (1.f + relief));
     gDst[pixel] = float4(lerp(source.rgb, source.rgb * paper, gStrength), source.a);
 }
