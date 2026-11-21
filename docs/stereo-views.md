@@ -41,7 +41,11 @@ vertical field of view, aspect ratio (set it to W / H) and depth range.
 Updates are validated as a whole: an invalid value or an unknown name throws and leaves every property as it was.
 Enums are set by name. `setViewGraph(buildGraph, "Pass.field")` replaces the eye graph (default: GBufferRaster with
 the Center sample pattern + DeferredLighting with ray-traced shadows, which do not depend on the eye, unlike shadow
-maps fitted to each frustum), e.g. with a path tracer or a G-buffer channel.
+maps fitted to each frustum), e.g. with a path tracer or a G-buffer channel. The default eye graph is the usual mono
+raster graph and leaves `GBuffer.viewW` unconnected: GBufferRaster clears viewW to zero where there is no geometry, and
+DeferredLighting fed with it would look the env map up in the zero direction (one flat colour instead of the sky).
+Without it, DeferredLighting takes every pixel's direction from the eye camera, off-axis shift included. Custom eye
+graphs that connect viewW have the same flat background.
 
 Projections (P. Bourke, "Calculating stereo pairs", 1999):
 - **OffAxis**: parallel optical axes, each eye's principal point shifted towards the other eye, so both image planes
@@ -74,8 +78,8 @@ scene camera whose derived pose is exact, e.g. axis-aligned; tilted cameras agre
 ## Cost
 
 Two executions of the eye graph per frame (about twice a mono render), one texture copy per eye and one compose
-dispatch over 2W x H. Memory with the default eye graph: 68 bytes per eye pixel including the RGBA32Float eye array
-(measured), about 282 MB for two 1920 x 1080 eyes. `allocatedBytes` reports it and `dispose(context)` releases it.
+dispatch over 2W x H. Memory with the default eye graph: 52 bytes per eye pixel including the RGBA32Float eye array
+(measured), about 216 MB for two 1920 x 1080 eyes. `allocatedBytes` reports it and `dispose(context)` releases it.
 
 ## Limits
 
@@ -91,9 +95,9 @@ dispatch over 2W x H. Memory with the default eye graph: 68 bytes per eye pixel 
 CPU (`packages/render-passes/tests/stereo-views.test.ts`, 10): projection shift moves NDC exactly and agrees with the
 ray basis; zero shift is bitwise the upstream camera; zero-IPD eyes are the scene camera; off-axis eye matrices equal the
 shared-window frustum; toe-in eyes aim at the convergence point; on-axis disparity in all three projections;
-`setViews` validation; atomic properties. GPU (`stereo-views.gpu.test.ts`, 8): eye matrices and rendered positions,
+`setViews` validation; atomic properties. GPU (`stereo-views.gpu.test.ts`, 9): eye matrices and rendered positions,
 main camera untouched; disparity at 1.25 m and 4 m in all three projections (within 1e-2 pixels); GBufferRT eyes match
-rasterized eyes under the shift; zero IPD equals mono bit for bit; RGBA16Float / RGBA8Unorm outputs against the
+rasterized eyes under the shift; zero IPD equals mono bit for bit, also with a varying env map (sky pixels included); RGBA16Float / RGBA8Unorm outputs against the
 RGBA32Float output; fresh graphs; cold vs consecutive; atomic property rejection.
 
 Original implementation under the project's licence; no Shadertoy or NC source adapted. References: P. Bourke,

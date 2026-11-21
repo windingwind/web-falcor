@@ -56,8 +56,8 @@ const kMaxInterpupillaryDistance = 1000;
 const kMinConvergenceDistance = 1e-3;
 const kMaxConvergenceDistance = 1e6;
 const kBytesPerMiB = 1024 * 1024;
-// The default lit eye graph owns 68 bytes per eye pixel including the RGBA32Float eye array (measured on vp11), so two
-// 1920 x 1080 eyes take about 282 MB; 1 GiB leaves headroom for richer eye graphs.
+// The default lit eye graph owns 52 bytes per eye pixel including the RGBA32Float eye array (measured on vp11), so two
+// 1920 x 1080 eyes take about 216 MB; 1 GiB leaves headroom for richer eye graphs.
 const kDefaultViewBudgetMiB = 1024;
 const kMaxViewBudgetMiB = 16384;
 
