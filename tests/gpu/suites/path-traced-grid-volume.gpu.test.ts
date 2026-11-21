@@ -433,15 +433,15 @@ gpuTest("PathTracedGridVolume.colouredAlbedoChannels", async ({ device }) => {
         pointLight: { position: [0.5, 3, 0], intensity: 10 },
         camera: kSlabCamera,
     });
-    const scattered = meanRgb(await renderPathTracer(device, lit, { maxSurfaceBounces: 0 }));
+    // Full-float sample buffers: LogLuv quantizes the chroma of such dim, saturated colours by a few percent.
+    const scattered = meanRgb(await renderPathTracer(device, lit, { maxSurfaceBounces: 0, colorFormat: "RGBA32F" }));
     const ratios = [scattered[1] / scattered[0], scattered[2] / scattered[0]];
     console.error(
         `# coloured scattering: rgb ${scattered.map((v) => v.toFixed(4)).join(" ")}; g/r ${ratios[0]!.toFixed(4)}, b/r ${ratios[1]!.toFixed(4)}`,
     );
-    // The 2 % covers the LogLuv sample-buffer encoding's chroma quantization.
     expectEq(scattered[0] > 0, true, "the lit slab scatters light");
-    expectEq(Math.abs(ratios[0]! / (albedo[1] / albedo[0]) - 1) < 0.02, true, "green / red equals the albedo ratio");
-    expectEq(Math.abs(ratios[1]! / (albedo[2] / albedo[0]) - 1) < 0.02, true, "blue / red equals the albedo ratio");
+    expectEq(Math.abs(ratios[0]! / (albedo[1] / albedo[0]) - 1) < 1e-3, true, "green / red equals the albedo ratio");
+    expectEq(Math.abs(ratios[1]! / (albedo[2] / albedo[0]) - 1) < 1e-3, true, "blue / red equals the albedo ratio");
     lit.destroy();
 });
 
