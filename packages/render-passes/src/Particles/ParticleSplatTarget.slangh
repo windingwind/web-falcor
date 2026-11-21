@@ -1,0 +1,66 @@
+/**
+ * ParticleSplatTarget: the order-independent splat target shared by the emitter-driven particle passes, the same layer
+ * contract as ParticleLayer (colour + depth for DepthComposite):
+ *   color: rgb = sum of radiance x weight, a = min(1, sum of weights) (premultiplied coverage);
+ *   depth: r = view depth of the nearest contributing sample, kNoParticleDepth where there is none.
+ * Contributions are summed with integer atomics in 16.16 fixed point, so the result does not depend on thread order.
+ *
+ * The including shader imports RenderPasses.Particles.ParticleView and declares `ParticleViewParams gView` (in its
+ * cbuffer) before including this file; it gets the clearAccumulators and resolve entry points (per pixel) and
+ * accumulateSplat() for its splat kernel.
+ */
+#pragma once
+
+/** 16.16 fixed point of the accumulators: a pixel holds sums up to 65535 per channel. */
+static const float kFixedPointScale = 65536.f;
+/** All bits set: the "no depth yet" value of the depth accumulator (above every positive float's bits). */
+static const uint kNoDepthBits = 0xffffffffu;
+/** Channels per pixel in gAccumulators: r, g, b, coverage. */
+static const uint kAccumulatorChannels = 4u;
+
+RWStructuredBuffer<Atomic<uint>> gAccumulators;   ///< kAccumulatorChannels per pixel, fixed point.
+RWStructuredBuffer<Atomic<uint>> gDepthBits;      ///< Per pixel: asuint of the nearest sample's view depth.
+RWTexture2D<float4> gColor;
+RWTexture2D<float4> gDepth;
+
+/** Adds `radiance` x `weight` and coverage `weight` of a sample at view depth `depth` to a pixel. */
+void accumulateSplat(uint2 pixel, float3 radiance, float weight, float depth)
+{
+    const uint pixelIndex = pixel.y * gView.frameDim.x + pixel.x;
+    const uint coverage = uint(weight * kFixedPointScale + 0.5f);
+    // A contribution that rounds to zero must not claim the pixel's depth either.
+    if (coverage == 0u) return;
+    const float3 emitted = radiance * weight;
+    const uint base = kAccumulatorChannels * pixelIndex;
+    gAccumulators[base + 0u].add(uint(emitted.r * kFixedPointScale + 0.5f));
+    gAccumulators[base + 1u].add(uint(emitted.g * kFixedPointScale + 0.5f));
+    gAccumulators[base + 2u].add(uint(emitted.b * kFixedPointScale + 0.5f));
+    gAccumulators[base + 3u].add(coverage);
+    // View depths are positive, so their bit patterns order like the floats.
+    gDepthBits[pixelIndex].min(asuint(depth));
+}
+
+[numthreads(16, 16, 1)]
+void clearAccumulators(uint3 dispatchThread: SV_DispatchThreadID)
+{
+    const uint2 pixel = dispatchThread.xy;
+    if (any(pixel >= gView.frameDim)) return;
+    const uint pixelIndex = pixel.y * gView.frameDim.x + pixel.x;
+    for (uint channel = 0u; channel < kAccumulatorChannels; channel++) gAccumulators[kAccumulatorChannels * pixelIndex + channel].store(0u);
+    gDepthBits[pixelIndex].store(kNoDepthBits);
+}
+
+[numthreads(16, 16, 1)]
+void resolve(uint3 dispatchThread: SV_DispatchThreadID)
+{
+    const uint2 pixel = dispatchThread.xy;
+    if (any(pixel >= gView.frameDim)) return;
+    const uint pixelIndex = pixel.y * gView.frameDim.x + pixel.x;
+    const uint base = kAccumulatorChannels * pixelIndex;
+    const float4 total = float4(
+        float(gAccumulators[base + 0u].load()), float(gAccumulators[base + 1u].load()),
+        float(gAccumulators[base + 2u].load()), float(gAccumulators[base + 3u].load())) / kFixedPointScale;
+    gColor[pixel] = float4(total.rgb, min(total.a, 1.f));
+    const uint depthBits = gDepthBits[pixelIndex].load();
+    gDepth[pixel] = float4(depthBits == kNoDepthBits ? kNoParticleDepth : asfloat(depthBits), 0.f, 0.f, 1.f);
+}

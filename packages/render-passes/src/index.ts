@@ -166,3 +166,8 @@ export * from "./WorldDistortion/WorldHeatHaze.js";
 export * from "./WorldDistortion/WorldShockwaveSettings.js";
 export * from "./WorldDistortion/ShockwaveShell.js";
 export * from "./WorldDistortion/WorldShockwave.js";
+export * from "./Particles/ParticleEmitter.js";
+export * from "./Particles/ParticleEmitterEvaluator.js";
+export * from "./Particles/ParticleView.js";
+export * from "./Particles/ParticleSplatTarget.js";
+export * from "./Particles/ParticleEmitterBindings.js";
