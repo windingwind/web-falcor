@@ -7,8 +7,9 @@ import { addColorOutput, addTexInput } from "./StyleCommon.js";
 
 const kShaderFile = "RenderPasses/Stylize/PaperOverlay.cs.slang";
 /**
- * `relief` scales the fibre and grain relief term (about 6% RMS at 1). The default 1 reproduces the original bytes;
- * the range [0, kMaxPaperRelief] keeps the paper factor positive, so the shader's clamp at zero never engages.
+ * `relief` scales the fibre and grain relief term (about 6% RMS at 1). The default 1 runs the original kernel (no
+ * defines), so it reproduces the original bytes; any other value runs the PAPER_RELIEF_SCALED variant. The range
+ * [0, kMaxPaperRelief] keeps the paper factor positive, so the shader's clamp at zero never engages.
  */
 const kDefaults = { strength: 0.25, scale: 1, seed: 73, tint: [0.98, 0.95, 0.86], relief: 1 };
 /** Largest relief amplitude: the relief term then spans +-0.84, so the paper factor stays above 0.16 * tint. */
@@ -18,6 +19,7 @@ export const kMaxPaperRelief = 6;
 export class PaperOverlay extends RenderPass {
     private mParameters = { ...kDefaults };
     private mPass: ComputePass | null = null;
+    private mScaledPass: ComputePass | null = null;
 
     constructor(device: Device, properties: Properties) {
         super(device);
@@ -39,17 +41,19 @@ export class PaperOverlay extends RenderPass {
         const source = data.getTexture("src"), destination = data.getTexture("dst");
         if (!source || !destination) return;
         if (this.mParameters.strength === 0) { context.copyTexture(destination, source); return; }
-        this.mPass ??= ComputePass.create(this.device, { path: kShaderFile });
-        const root = this.mPass.getRootVar();
+        const relief = Math.min(Math.max(this.mParameters.relief, 0), kMaxPaperRelief);
+        const pass = relief === 1 ? (this.mPass ??= ComputePass.create(this.device, { path: kShaderFile }))
+            : (this.mScaledPass ??= ComputePass.create(this.device, { path: kShaderFile, defines: { PAPER_RELIEF_SCALED: 1 } }));
+        const root = pass.getRootVar();
         root["CB"]!["gFrameDim"] = [destination.width, destination.height];
         root["CB"]!["gStrength"] = Math.min(Math.max(this.mParameters.strength, 0), 1);
         root["CB"]!["gScale"] = Math.max(this.mParameters.scale, 0.1);
         root["CB"]!["gSeed"] = Math.max(0, Math.round(this.mParameters.seed));
         root["CB"]!["gTint"] = this.mParameters.tint;
-        root["CB"]!["gRelief"] = Math.min(Math.max(this.mParameters.relief, 0), kMaxPaperRelief);
+        if (relief !== 1) root["CB"]!["gRelief"] = relief;
         root["gSrc"] = source;
         root["gDst"] = destination;
-        this.mPass.execute(context, destination.width, destination.height);
+        pass.execute(context, destination.width, destination.height);
     }
 }
 
