@@ -107,6 +107,23 @@ export class PropertyReader {
         }
     }
 
+    /** A list of finite numbers, each in [minimum, maximum], with a length in [minimumLength, maximumLength]. */
+    numberList(
+        name: string,
+        current: readonly number[],
+        minimum: number,
+        maximum: number,
+        minimumLength: number,
+        maximumLength: number,
+    ): number[] {
+        const value = this.take(name);
+        if (value === undefined) return [...current];
+        if (!isNumberList(value, minimum, maximum) || value.length < minimumLength || value.length > maximumLength) {
+            throw this.invalid(name, `${minimumLength} to ${maximumLength} finite numbers, each in [${minimum}, ${maximum}]`, value);
+        }
+        return [...value];
+    }
+
     /** Throws when the update holds a property that none of the reads asked for. */
     rejectUnknown(): void {
         for (const [name] of this.mProperties.entries()) {
@@ -125,6 +142,14 @@ export class PropertyReader {
     private invalid(name: string, expected: string, value: unknown): Error {
         return new Error(`${this.mPassName}: property '${name}' must be ${expected}, got ${JSON.stringify(value)}`);
     }
+}
+
+/** True for an array whose elements are all finite numbers in [minimum, maximum]. */
+function isNumberList(value: unknown, minimum: number, maximum: number): value is number[] {
+    return (
+        Array.isArray(value) &&
+        value.every((element) => typeof element === "number" && Number.isFinite(element) && element >= minimum && element <= maximum)
+    );
 }
 
 /** Member names of a numeric enum (its object also maps values back to names). */
