@@ -138,3 +138,5 @@ export * from "./Glass/GlassOptics.js";
 export * from "./Glass/GlassRefraction.js";
 export * from "./Sensors/LidarScanModel.js";
 export * from "./Sensors/LidarScan.js";
+export * from "./Sensors/EventCameraModel.js";
+export * from "./Sensors/EventCamera.js";
