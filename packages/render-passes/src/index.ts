@@ -156,3 +156,5 @@ export * from "./Caustics/Caustics.js";
 export * from "./SubsurfaceScattering/BurleyProfile.js";
 export * from "./SubsurfaceScattering/SubsurfaceProfiles.js";
 export * from "./SubsurfaceScattering/SubsurfaceScattering.js";
+export * from "./Layers/PointCloudModel.js";
+export * from "./Layers/PointCloudLayer.js";

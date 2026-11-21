@@ -728,6 +728,14 @@
       "url": "/packages/render-passes/src/Layers/ParticleLayer.cs.slang"
     },
     {
+      "path": "RenderPasses/Layers/PointCloudPoints.cs.slang",
+      "url": "/packages/render-passes/src/Layers/PointCloudPoints.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Layers/PointCloudSplat.3d.slang",
+      "url": "/packages/render-passes/src/Layers/PointCloudSplat.3d.slang"
+    },
+    {
       "path": "RenderPasses/Layers/RainLayer.cs.slang",
       "url": "/packages/render-passes/src/Layers/RainLayer.cs.slang"
     },
