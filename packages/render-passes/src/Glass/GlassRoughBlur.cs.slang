@@ -5,13 +5,16 @@
  *     dst = partial + factor * blur(background),
  * where partial is dst without the transmitted term, factor the background's weight in dst (Fresnel, tint,
  * absorption, transmission weight) and blur a Gaussian of sigma = roughness * roughnessBlur pixels over the traced
- * background of neighbouring glass pixels only (the same 5 x 5 kernel as the ScreenSpace blur, GlassOptics.ts).
+ * background of neighbouring glass pixels only. Unlike the ScreenSpace blur (5 x 5 bilinear taps of a clean image) the
+ * gather is dense, every pixel within 1.5 sigma, because each pixel holds only a few noisy rays: the blur is what
+ * averages them.
  * Smooth glass (sigma 0) and pixels without glass keep the first dispatch's output untouched.
  */
 
-// Mirror kBlurTapRadius / kBlurTapSpacing in GlassOptics.ts (5 x 5 taps over +-1.5 sigma).
-static const int kBlurTapRadius = 2;
-static const float kBlurTapSpacing = 0.75f;
+// Kernel reach in standard deviations, as the ScreenSpace blur (+-1.5 sigma holds 87 % of a 1D Gaussian's weight).
+static const float kBlurReachSigmas = 1.5f;
+// Most taps per side: beyond 8 (a 17 x 17 gather) the taps are spread out with a stride, so very wide blurs stay cheap.
+static const int kMaxTapsPerSide = 8;
 
 cbuffer CB
 {
@@ -32,18 +35,23 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
     const float sigma = factor.a;
     if (!(sigma > 0.f)) return;
 
+    const int reach = int(ceil(kBlurReachSigmas * sigma));
+    const int stride = max(1, (reach + kMaxTapsPerSide - 1) / kMaxTapsPerSide);
+    const int taps = reach / stride;
+    const float inverseVariance = 1.f / (sigma * sigma);
     float3 sum = float3(0.f);
     float total = 0.f;
-    for (int y = -kBlurTapRadius; y <= kBlurTapRadius; y++)
+    for (int y = -taps; y <= taps; y++)
     {
-        for (int x = -kBlurTapRadius; x <= kBlurTapRadius; x++)
+        for (int x = -taps; x <= taps; x++)
         {
-            const int2 tap = int2(pixel) + int2(round(float2(x, y) * (kBlurTapSpacing * sigma)));
+            const int2 offset = int2(x, y) * stride;
+            const int2 tap = int2(pixel) + offset;
             if (any(tap < 0) || any(tap >= int2(gFrameDim))) continue;
             const float4 background = gBlurBackground[tap];
             // Only glass pixels hold a traced background; opaque neighbours would leak the frame into the glass.
             if (!(background.a > 0.f)) continue;
-            const float weight = exp(-0.5f * kBlurTapSpacing * kBlurTapSpacing * float(x * x + y * y));
+            const float weight = exp(-0.5f * inverseVariance * float(dot(offset, offset)));
             sum += weight * background.rgb;
             total += weight;
         }

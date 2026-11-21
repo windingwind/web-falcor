@@ -854,12 +854,12 @@ function shadedScene(device: Device, withGlass: boolean): Scene {
     return scene;
 }
 
-/** DeferredLighting's frame of a scene: ray-traced shadows, env specular unoccluded (as the pass shades traced hits). */
+/** DeferredLighting's frame of a scene: ray-traced shadows and env-specular occlusion (as the pass shades traced hits). */
 async function deferredFrame(device: Device, scene: Scene): Promise<Float32Array> {
     const graph = new RenderGraph(device, "GlassSeeThroughReference");
     graph.onResize(kSize, kSize);
     graph.addPass(createGBuffer(device), "G");
-    graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", envSpecularOcclusion: "Off" }), "L");
+    graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", envSpecularOcclusion: "On" }), "L");
     graph.addEdge("G.vbuffer", "L.vbuffer");
     graph.markOutput("L.color");
     graph.setScene(scene);
@@ -1058,12 +1058,24 @@ gpuTest("GlassRefraction.seeThroughSolidSphereRefracts", async ({ device }) => {
         const stripe = stripeIndex(ground[0]);
         const borderDistance = Math.abs(ground[0] - (kStripeStart + Math.round((ground[0] - kStripeStart) / kStripeWidth) * kStripeWidth));
         if (borderDistance < kSphereStripeMargin || stripe < 0 || stripe >= kStripeCount) continue;
+        // The lower half of the ball also mirrors the stripes (Fresnel-weighted); the upper half mirrors black sky.
+        const mirror = addScaled(incident, entryNormal, 2 * cosIncident);
+        let reflected: readonly number[] = [0, 0, 0];
+        if (mirror[1] < 0) {
+            const mirrored = addScaled(surface, mirror, surface[1] / -mirror[1]);
+            const mirroredStripe = stripeIndex(mirrored[0]);
+            const mirroredBorder = Math.abs(
+                mirrored[0] - (kStripeStart + Math.round((mirrored[0] - kStripeStart) / kStripeWidth) * kStripeWidth),
+            );
+            if (mirroredBorder < kSphereStripeMargin || mirroredStripe < 0 || mirroredStripe >= kStripeCount) continue;
+            reflected = kStripeColors[mirroredStripe % kStripeColors.length]!;
+        }
         checked++;
         if (stripe !== stripeIndex(straight[0])) inverted++;
         const emission = kStripeColors[stripe % kStripeColors.length]!;
         const fresnel = fresnelDielectric(cosIncident, 1 / kGlassIor);
         const expected = [0, 1, 2].map(
-            (c) => (1 - fresnel) * Math.exp(-kSphereGlass.absorption[c]! * chord) * emission[c]!,
+            (c) => fresnel * reflected[c]! + (1 - fresnel) * Math.exp(-kSphereGlass.absorption[c]! * chord) * emission[c]!,
         ) as GlassVector3;
         if (maxDifference(value, expected) <= kSphereColorTolerance) matched++;
     }
