@@ -792,6 +792,10 @@
       "url": "/packages/render-passes/src/Particles/ParticleView.slang"
     },
     {
+      "path": "RenderPasses/Particles/SparkRibbonTrails.cs.slang",
+      "url": "/packages/render-passes/src/Particles/SparkRibbonTrails.cs.slang"
+    },
+    {
       "path": "RenderPasses/PathTracer/PathTracedGridVolume.slang",
       "url": "/packages/render-passes/src/PathTracer/PathTracedGridVolume.slang"
     },
