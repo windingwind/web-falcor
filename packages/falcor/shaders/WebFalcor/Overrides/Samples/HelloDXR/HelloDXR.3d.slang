@@ -89,7 +89,7 @@ VertexData pulledVertexData(PullVSOut vsOut)
     v.posW = vsOut.posW;
     v.texC = vsOut.texC;
     v.normalW = normalize(vsOut.normalW);
-    v.faceNormalW = gScene.getFaceNormalW(instanceID, vsOut.triangleIndex);
+    v.faceNormalW = gScene.getFaceNormalW(instanceID, vsOut.triangleIndex, vsOut.normalW);
     v.tangentW.xyz = normalize(vsOut.tangentW.xyz);
     v.tangentW.w = sign(vsOut.tangentW.w); // Preserve zero to indicate invalid tangent.
     return v;
