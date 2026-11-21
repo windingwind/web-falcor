@@ -695,6 +695,10 @@
       "url": "/packages/render-passes/src/Layers/DepthComposite.cs.slang"
     },
     {
+      "path": "RenderPasses/Layers/FallingSnow.cs.slang",
+      "url": "/packages/render-passes/src/Layers/FallingSnow.cs.slang"
+    },
+    {
       "path": "RenderPasses/Layers/ParticleLayer.cs.slang",
       "url": "/packages/render-passes/src/Layers/ParticleLayer.cs.slang"
     },

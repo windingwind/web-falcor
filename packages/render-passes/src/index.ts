@@ -89,6 +89,8 @@ export * from "./Water/WaterSurface.js";
 export * from "./Water/WaterSurfaceSettings.js";
 export * from "./Water/WaterWaves.js";
 export * from "./Layers/RainLayer.js";
+export * from "./Layers/FallingSnowModel.js";
+export * from "./Layers/FallingSnow.js";
 export * from "./Weather/RainWetness.js";
 export * from "./Stylize/SelectiveColour.js";
 export * from "./Stylize/PaletteQuant.js";
