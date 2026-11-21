@@ -3064,11 +3064,12 @@ export class Scene {
         this.gridVolumes.forEach((vol, vi) => {
             const o = vi * 48; // floats
             // Mirrors Scene::updateGridVolumes: the uploaded transform merges the
-            // volume transform (identity: no animation yet) with the density
-            // grid's index->world map, so invTransform maps world -> INDEX space.
+            // volume transform (GridVolume.transform; identity unless the volume
+            // was placed on a node) with the density grid's index->world map, so
+            // invTransform maps world -> INDEX space.
             const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-            f32.set(vol.densityGrid ? vol.densityGrid.indexToWorldMatrix : identity, o);
-            f32.set(vol.densityGrid ? vol.densityGrid.worldToIndexMatrix : identity, o + 16);
+            f32.set(vol.indexToWorldMatrix ?? identity, o);
+            f32.set(vol.worldToIndexMatrix ?? identity, o + 16);
             const b = vol.bounds ?? { min: [0, 0, 0], max: [0, 0, 0] };
             f32.set(b.min, o + 32);
             f32[o + 35] = vol.densityScale;
