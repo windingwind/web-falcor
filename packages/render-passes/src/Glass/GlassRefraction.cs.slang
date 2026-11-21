@@ -11,8 +11,8 @@
  *     the refracted ray meets the body's back face, refracts out (or reflects internally) and goes on to the first
  *     opaque hit, with Beer-Lambert absorption over the path inside; a body without a back face (an open sheet) and the
  *     Slab model trace the slab segment and then the displaced ray. Rough glass traces a per-pixel turned cone of
- *     gRoughRays rays and the second dispatch (GlassRoughBlur.cs.slang) blurs the traced background. ScreenSpace: find where the displaced ray meets a
- *     plane through the background point parallel to the surface and sample the background at that point's pixel,
+ *     gRoughRays rays and the second dispatch (GlassRoughBlur.cs.slang) blurs the traced background. ScreenSpace:
+ *     find where the displaced ray meets a plane through the background point parallel to the surface and sample the background at that point's pixel,
  *     blurred by a Gaussian whose width scales with material roughness;
  *  4. reflection: the `reflection` input, else the traced mirror ray (RayTraced), else the env map or black (EnvMap);
  *     mix reflection and transmission with the exact dielectric Fresnel reflectance, tint the transmission with the

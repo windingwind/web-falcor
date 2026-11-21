@@ -9,8 +9,9 @@ is a one-bounce approximation for the raster and stylised pipelines; the path tr
 Place it after lighting and before tone mapping.
 
 By default it needs nothing but the V-buffer and the lit frame (`backgroundSource` and `reflectionSource`
-`RayTraced`): the pass traces the displaced ray and the mirror ray itself through the scene's software BVH, skipping
-every transmissive triangle, and shades the first opaque hit. The batch-6 screen-space behaviour (a glass-free
+`RayTraced`): the pass traces the refracted ray and the mirror ray itself through the scene's software BVH and shades
+the first opaque hit. Solid glass (no thin-surface flag) is followed through its own back faces and refracted out;
+past the glass every transmissive triangle is skipped. Rough glass is a per-pixel turned cone of rays, blurred. The batch-6 screen-space behaviour (a glass-free
 `background` image the graph must provide, and env-map-only reflections) stays available as `ScreenSpace` / `EnvMap`.
 
 ```ts
@@ -38,11 +39,13 @@ graph.addEdge("L.color", "Glass.color");
 |---|---|---|
 | backgroundSource | RayTraced, ScreenSpace / RayTraced | RayTraced: trace the displaced ray past the glass and shade the first opaque hit. ScreenSpace: look it up in `background` (batch 6) |
 | reflectionSource | RayTraced, EnvMap / RayTraced | RayTraced: trace the mirror ray past the glass and shade its hit, the env map on a miss. EnvMap: the env map only (batch 6). A `reflection` input overrides both |
-| roughRays | integer 1–16 / 4 | Rays per rough glass pixel and traced direction (a fixed cone, see Optics); 1 = one sharp ray |
-| thicknessModel | Material, Thin, Slab / Material | Thin: no displacement. Slab: parallel-sided slab of `thickness`. Material: Thin where the material has the thin-surface flag, Slab otherwise |
+| roughRays | integer 1–16 / 4 | Rays per rough glass pixel and traced direction (a per-pixel turned cone, see Optics); 1 = one sharp ray |
+| shadowsThroughGlass | bool / false | Traced hits: false = glass stops shadow rays of analytic lights (as `DeferredLighting`'s shadows and `PathTracer`'s light samples); true = clear glass lets them through |
+| skyVisibility | bool / true | Traced hits: scale the SH sky light by the share of 4 cosine rays that escape (glass passed); false = unshadowed sky, as `DeferredLighting` |
+| thicknessModel | Material, Thin, Slab / Material | Thin: no displacement. Slab: parallel-sided slab of `thickness`. Material: Thin where the material has the thin-surface flag; otherwise `RayTraced` traces the body's back faces (Slab when it has none) and `ScreenSpace` uses Slab |
 | thickness | 0–100 / 0.05 | Slab thickness in scene units; also the absorption path scale in both models |
 | backgroundDistance | 0.001–10 000 / 2 | `ScreenSpace`: without `backgroundPosW`, the background is assumed this far behind the surface along the view ray |
-| roughnessBlur | 0–64 px / 8 | `ScreenSpace`: standard deviation of the background blur at roughness 1 |
+| roughnessBlur | 0–64 px / 8 | Standard deviation of the background blur at roughness 1 (`ScreenSpace`: 5 × 5 bilinear taps; `RayTraced`: dense gather over the traced background of glass pixels) |
 | offscreen | Clamp, EnvMap / Clamp | `ScreenSpace`: a refracted sample outside the frame takes the nearest edge pixel, or the env map along the ray (Clamp without an env map) |
 | envReflection | bool / true | Reflect the scene env map where the reflection sees no geometry (every pixel in `EnvMap` mode); false = black there |
 | strength | 0–1 / 1 | Multiplies every material's transmission weight; 0 = bypass (`dst = color` bit for bit) |
@@ -87,17 +90,29 @@ viewer is behind the surface):
   the displaced ray meets the plane through B parallel to the surface. The sample position is the pixel centre plus the
   screen offset between B + s and B. A sky background is infinitely far, where the parallel shift does not move the
   image;
-- transmission `T_rgb = transmissionColor · exp(−volumeAbsorption · thickness / cos t)` (Beer–Lambert);
+- glass body (`RayTraced`, Material model, no thin-surface flag): from the entry point the refracted ray finds the
+  closest triangle of any material. An opaque one is what the glass shows; a transmissive one is the body's back face,
+  where the ray refracts out with the inverse index ratio and the interpolated vertex normal, or reflects internally
+  and goes on (at most 4 interfaces, then it transmits nothing). No triangle at all means an open sheet: the slab
+  model takes over. The path length inside replaces `thickness / cos t` in Beer–Lambert. Fresnel is applied at the
+  entry only;
+- transmission `T_rgb = transmissionColor · exp(−volumeAbsorption · L)`, L = `thickness / cos t` or the traced path
+  inside a body (Beer–Lambert);
 - traced hits (`GlassSceneRadiance.slangh`): every ray skips transmissive triangles (StandardMaterial with
   `specularTransmission > 0`) and alpha-tested cut-outs. The first opaque hit is shaded as `DeferredLighting` does in
   its default `brdf: Material`: emission, each analytic light through `evalLightApproximate` times the material's
-  `eval`, shadowed by a visibility ray (which also skips glass), and the env light as SH9 diffuse irradiance (the same
-  `EnvSH` projection) plus the env map in the hit's mirror direction times its specular albedo. A miss returns the env
-  map along the ray (lod roughness × mip count), or black;
-- rough glass, traced: `roughRays` rays on a Vogel spiral, `normalize(d + α r_k (cos φ_k t + sin φ_k b))` with
-  `α = roughness²`, `r_k = sqrt((k + 0.5) / N)`, `φ_k = k · golden angle`, averaged with equal weights
-  (`GlassOptics.roughConeOffsets`). It is a fixed pattern, not a sampled GGX lobe: deterministic, but at high roughness
-  the N copies can show as separate images;
+  `eval`, shadowed by a visibility ray (stopped by glass unless `shadowsThroughGlass`), and the env light as SH9
+  diffuse irradiance (the same `EnvSH` projection) times the sky visibility (`skyVisibility`: the share of four
+  stratified cosine rays around the normal that escape past glass), plus the env map in the hit's mirror direction
+  times its specular albedo where that mirror ray escapes (as `DeferredLighting`'s env-specular occlusion). A miss
+  returns the env map along the ray (lod roughness × mip count), or black;
+- rough glass, traced: `roughRays` rays on a Vogel spiral, `normalize(d + α r_k (cos(φ_k + ρ) t + sin(φ_k + ρ) b))`
+  with `α = roughness²`, `r_k = sqrt((k + 0.5) / N)`, `φ_k = k · golden angle` and a per-pixel turn ρ from a stateless
+  H09 hash of the pixel index (fixed seed, so the pattern does not change over time), averaged with equal weights
+  (`GlassOptics.roughConeOffsets`). A second dispatch (`GlassRoughBlur.cs.slang`) then replaces each rough pixel's
+  background by a dense Gaussian gather (σ = roughness · `roughnessBlur` px, every pixel within 1.5 σ, at most 17 × 17
+  taps with a stride beyond) over the traced backgrounds of neighbouring glass pixels, and recomposes
+  `dst = partial + (1 − F) · w · T_rgb · blurred`. It is not a sampled GGX lobe;
 - `ScreenSpace` roughness blur: a 5 × 5 Gaussian of σ = roughness · `roughnessBlur` pixels, taps 0.75 σ apart (±1.5 σ), each tap
   bilinear with clamp-to-edge;
 - `glass = F · reflection + (1 − F) · T_rgb · background(sample)` and `dst = (1 − w) · color + w · glass`.
@@ -105,27 +120,30 @@ viewer is behind the surface):
 `GlassOptics.ts` holds the float64 reference of each formula (exported). IoR 1 is exact: the ray is not bent or
 displaced, F = 0, so smooth, untinted, index-matched glass shows the background bit for bit.
 
-**Cost.** One compute dispatch (plus a one-workgroup SH projection when the env map changes). Every pixel decodes its
-V-buffer hit and reads the material header; only glass pixels do more. `RayTraced`, per glass pixel with L analytic
-lights: smooth glass traces 1 background ray (2 for a slab: the inside segment and the exit ray) and 1 reflection ray,
-plus L shadow rays at each ray that hits something: at most 3 + 2L rays (5 with one light). Rough glass traces
-`roughRays` = N rays per direction: at most 1 + 2N(1 + L) rays (17 at the default N = 4 with one light). At 1080p
-with glass on 40 % of the frame (0.83 M pixels) that is about 4 M rays per frame for smooth slab glass under one
-light, 14 M for rough glass; each is a software-BVH traversal in a compute shader (no hardware ray tracing on
-WebGPU). Not yet measured. `ScreenSpace` takes one bilinear lookup (4 loads), or 25 for rough glass (100 loads); 0.235
+**Cost.** `RayTraced`: two compute dispatches (trace, then the rough-glass blur, which only rough pixels execute) and
+three RGBA32Float intermediate images at the output size; a one-workgroup SH projection when the env map changes.
+Every pixel decodes its V-buffer hit and reads the material header; only glass pixels do more. Per glass pixel with
+L analytic lights, smooth glass traces 1–2 background rays (thin: 1; slab: segment and exit ray; body: one per
+interface plus the exit ray, 2 for a sphere) and 1 reflection ray, and every hit adds L shadow rays, 1 env-specular
+ray and 4 sky-visibility rays: about 3 + 2(L + 5) rays (15 with one light). Rough glass traces N = `roughRays` rays
+per direction: about 1 + 2N(L + 6) (57 at N = 4 with one light), plus a gather of up to 289 texels. At 1080p with
+glass on 40 % of the frame (0.83 M pixels) that is about 12 M software-BVH rays per frame for smooth glass under one
+light and 47 M for rough glass (no hardware ray tracing on WebGPU). Not yet measured. `ScreenSpace` takes one bilinear lookup (4 loads), or 25 for rough glass (100 loads); 0.235
 ms at 1080p with glass on about 40 % of the frame (batch-6 run b6-metrics1, vp11).
 
 **Limits.**
-- `RayTraced` shows one bounce: the traced hit is shaded with direct light only (no interreflection), the env
-  specular term of a traced hit is not occluded (`DeferredLighting`'s `envSpecularOcclusion` is not mirrored), and
-  textures are read at level 0. Only triangle meshes are traced: SDF grids, curves and displaced triangles are
-  invisible behind glass and in reflections. Glass is skipped by every ray, including shadow rays: clear glass casts
-  no shadow and neither tints nor focuses light (no caustics). `PathTracer` treats glass in shadow rays as opaque for
-  analytic lights, so lit floors under glass roofs are brighter here than in its frames.
-- Glass behind glass is skipped, not refracted again: a second pane, a glass back face or a glass object behind a
-  window adds neither its tint nor its shift (one interface pair per pixel, the front-most one).
-- Only the parallel-slab model: curved backs (spheres, lenses, bottles) neither focus nor invert the image, and every
-  glass surface uses the one `thickness`. Back-face depth is not used.
+- `RayTraced` shows one bounce: the traced hit is shaded with direct light only (no interreflection; the sky light
+  is the SH term times a 4-ray visibility, a coarse stand-in for the path tracer's sky through windows), and textures
+  are read at level 0. Only triangle meshes are traced: SDF grids, curves and displaced triangles are invisible behind
+  glass and in reflections. By default glass stops shadow rays, as in `DeferredLighting` and `PathTracer` (whose light
+  samples cannot pass delta transmitters): the floor of a pool or a room behind windows gets no direct sun. No
+  caustics, no tinted shadows.
+- Past the first glass body, further glass is skipped, not refracted again: a second pane or a glass object behind a
+  window adds neither its tint nor its shift. Inside a body, any transmissive triangle counts as its back face (a
+  glass object inside another refracts out at the inner one's surface). Fresnel is applied at the entry only.
+- Thin and Slab glass use the parallel-slab model with the one `thickness`; only Material-model bodies refract through
+  their real back faces. The rough-glass cone and blur are a fixed-cost approximation of the GGX transmission lobe,
+  blurred in pixels, not scaled by distance.
 - `ScreenSpace`: only the front-most glass layer. The background must exclude every glass instance; glass left in it
   shows as its own opaque shading.
 - `ScreenSpace` without a `background` input samples `color`, where the area behind the glass is the glass itself: the
@@ -135,8 +153,7 @@ ms at 1080p with glass on about 40 % of the frame (batch-6 run b6-metrics1, vp11
 - At full transmission `dst` replaces the lit glass pixel, including the analytic highlights `DeferredLighting` put on
   it; the traced reflection brings back reflected scene objects and lit surfaces, not the specular highlights of the
   analytic lights themselves (lights are not geometry).
-- No dispersion, caustics or coloured shadows; the `ScreenSpace` blur width is in pixels, not scaled by the distance
-  to the background.
+- No dispersion, caustics or coloured shadows.
 
 **What the path tracers already do (inventory).** `PathTracer` samples the full `StandardBSDF`: delta and rough
 dielectric transmission with the header IoR, diffuse transmission, nested dielectrics with priorities (interior list),
@@ -148,7 +165,9 @@ volume absorption. In the raster path, `GBufferRaster`'s `mtlData` carries the m
 albedo, which is 0 for fully transmissive materials, and nothing behind the surface is shown.
 
 **Determinism.** The pass keeps no state and reads no clock: the output is a pure function of the inputs, the scene and
-the properties, with a fixed tap and ray order, a fixed (unseeded) rough-glass pattern and no atomics. The cached SH9
+the properties, with a fixed tap and ray order, a rough-glass turn that is a stateless H09 hash of the pixel index
+with a fixed seed (no time, no frame counter) and no atomics. The blur's intermediate images are fully rewritten each
+frame before they are read. The cached SH9
 projection of the env map is recomputed whenever the env map object changes and is itself deterministic (fixed-order
 reduction). Invalid or unknown properties throw and leave the previous state
 unchanged.

@@ -566,6 +566,7 @@ gpuTest("GlassRefraction.invalidPropertiesRejectedAtomically", async ({ device }
         { roughRays: 17 },
         { roughRays: 2.5 },
         { shadowsThroughGlass: 1 },
+        { skyVisibility: "On" },
         { offscreen: "Mirror" },
         { envReflection: 1 },
         { strength: 1.5 },
@@ -872,7 +873,11 @@ gpuTest("GlassRefraction.seeThroughShadesLikeDeferredLighting", async ({ device 
     // that DeferredLighting shades at the same pixel of the glass-free twin scene, shadow of the card included. The
     // twin has no glass, so the traced shadow rays pass the glass here too (shadowsThroughGlass).
     const sceneWithGlass = shadedScene(device, true);
-    const frame = await new GlassFixture(device, sceneWithGlass, { thicknessModel: "Thin", shadowsThroughGlass: true, skyVisibility: false }).render({
+    const frame = await new GlassFixture(device, sceneWithGlass, {
+        thicknessModel: "Thin",
+        shadowsThroughGlass: true,
+        skyVisibility: false,
+    }).render({
         color: uniformImage(kOpaqueColor),
     });
     const reference = await deferredFrame(device, shadedScene(device, false));

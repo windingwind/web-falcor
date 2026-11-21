@@ -175,6 +175,7 @@ describe("GlassRefraction properties", () => {
             offscreen: "Clamp",
             envReflection: true,
             shadowsThroughGlass: false,
+            skyVisibility: true,
             strength: 1,
         });
         pass.setProperties(new Properties({ thicknessModel: "Slab", thickness: 0.3, offscreen: "EnvMap", strength: 0.5 }));
