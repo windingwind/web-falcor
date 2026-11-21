@@ -150,3 +150,6 @@ export * from "./PlaceableVolume/VolumeField.js";
 export * from "./Caustics/CausticsSettings.js";
 export * from "./Caustics/CausticsOptics.js";
 export * from "./Caustics/Caustics.js";
+export * from "./SubsurfaceScattering/BurleyProfile.js";
+export * from "./SubsurfaceScattering/SubsurfaceProfiles.js";
+export * from "./SubsurfaceScattering/SubsurfaceScattering.js";

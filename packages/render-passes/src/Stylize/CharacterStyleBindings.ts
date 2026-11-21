@@ -262,18 +262,26 @@ export class CharacterStyleBuffer {
 
 /** Material indices a binding selects. */
 function selectMaterials(binding: CharacterMaterialBinding, materialNames: readonly string[]): number[] {
+    return materialsMatching(binding.match, binding.material, materialNames);
+}
+
+/**
+ * Indices of the materials a selector picks out of `materialNames` (indexed by material id), with the matching rules of
+ * the character bindings; shared by other per-material bindings so every pass selects materials the same way.
+ */
+export function materialsMatching(match: MaterialMatch, material: number | string, materialNames: readonly string[]): number[] {
     const selected: number[] = [];
     materialNames.forEach((name, index) => {
         let matches = false;
-        switch (binding.match) {
+        switch (match) {
             case MaterialMatch.Index:
-                matches = index === binding.material;
+                matches = index === material;
                 break;
             case MaterialMatch.Name:
-                matches = name === binding.material;
+                matches = name === material;
                 break;
             case MaterialMatch.NameContains:
-                matches = name.toLowerCase().includes(String(binding.material).toLowerCase());
+                matches = name.toLowerCase().includes(String(material).toLowerCase());
                 break;
         }
         if (matches) selected.push(index);
