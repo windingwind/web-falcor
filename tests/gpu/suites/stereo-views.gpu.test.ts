@@ -7,6 +7,7 @@
  * RGBA32Float output, determinism (fresh graphs, cold vs consecutive) and atomic property rejection.
  */
 import {
+    EnvMap,
     LightType,
     Properties,
     RenderGraph,
@@ -318,7 +319,6 @@ function monoLitGraph(device: Device, scene: Scene): RenderGraph {
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
     graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced" }), "Lighting");
     graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
-    graph.addEdge("GBuffer.viewW", "Lighting.viewW");
     graph.markOutput("Lighting.color");
     graph.setScene(scene);
     return graph;
@@ -354,6 +354,57 @@ gpuTest("StereoViews.zeroIpdMatchesMono: at zero IPD both eyes and both halves e
         expectEq(bitwiseEqual(sideBySideHalf(sideBySide!, StereoEye.Right), reference), true, `${projection}: right half equals mono`);
     }
 });
+
+// A lat-long env map whose colour changes with both angles (16 x 8 texels), so every sky pixel looks up its own direction.
+const kGradientEnvMapSize: readonly [number, number] = [16, 8];
+
+/** An HDR env map with a smooth colour gradient in longitude (red), latitude (green) and both (blue). */
+function gradientEnvMap(device: Device): EnvMap {
+    const [width, height] = kGradientEnvMapSize;
+    const data = new Float32Array(width * height * 4);
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            const [u, v] = [(x + 0.5) / width, (y + 0.5) / height];
+            data.set([0.2 + 1.5 * u, 0.2 + 1.5 * v, 0.2 + 1.5 * u * (1 - v), 1], (y * width + x) * 4);
+        }
+    }
+    return new EnvMap(device, { width, height, data } as never);
+}
+
+gpuTest(
+    "StereoViews.zeroIpdMatchesMonoWithEnvMap: with a varying env map, IPD 0 equals mono bit for bit, sky included",
+    async ({ device }) => {
+        const scene = makeLitScene(device);
+        scene.setEnvMap(gradientEnvMap(device));
+        await warmUp(device, scene);
+        const [sideBySide, left, right] = await renderStereo(device, stereoGraph(device, scene, { interpupillaryDistance: 0 }).graph);
+        const mono = monoLitGraph(device, scene);
+        mono.markOutput("GBuffer.posW");
+        mono.execute(device.renderContext);
+        const reference = await read(device, mono.getOutput("Lighting.color")!);
+        const positions = await read(device, mono.getOutput("GBuffer.posW")!);
+
+        // The sky (no geometry) must cover a good part of the frame and show the gradient, not one flat colour.
+        const skyColours = new Set<string>();
+        let skyPixels = 0;
+        for (let pixel = 0; pixel < kEyeWidth * kEyeHeight; pixel++) {
+            if (positions[pixel * 4 + 3] !== 0) continue;
+            skyPixels++;
+            skyColours.add(`${reference[pixel * 4]},${reference[pixel * 4 + 1]},${reference[pixel * 4 + 2]}`);
+        }
+        log(`mono: ${skyPixels} sky pixels with ${skyColours.size} distinct colours`);
+        if (skyPixels < 0.2 * kEyeWidth * kEyeHeight) throw new Error(`too little sky in the mono frame (${skyPixels} px)`);
+        if (skyColours.size < 100) throw new Error(`the sky is not the env map gradient (${skyColours.size} distinct colours)`);
+
+        let differing = 0;
+        for (let i = 0; i < reference.length; i++) if (left![i] !== reference[i]) differing++;
+        log(`left eye vs mono: ${differing} differing components`);
+        expectEq(bitwiseEqual(left!, reference), true, "left eye equals mono (sky included)");
+        expectEq(bitwiseEqual(right!, reference), true, "right eye equals mono (sky included)");
+        expectEq(bitwiseEqual(sideBySideHalf(sideBySide!, StereoEye.Left), reference), true, "left half equals mono");
+        expectEq(bitwiseEqual(sideBySideHalf(sideBySide!, StereoEye.Right), reference), true, "right half equals mono");
+    },
+);
 
 /** Raw readback of a texture, decoded to floats from RGBA16Float or RGBA8Unorm. */
 async function readDecoded(device: Device, texture: Texture): Promise<Float32Array> {
