@@ -236,7 +236,10 @@ uint traceGlassBody(const GlassSurface glass, const float3 transmitted, out floa
     direction = transmitted;
     position = origin;
     pathLength = 0.f;
-    opaqueHit = {};
+    // TriangleHit has no default constructor; a defined value for the outcomes that carry no opaque hit.
+    opaqueHit.instanceID.index = 0;
+    opaqueHit.primitiveIndex = 0;
+    opaqueHit.barycentrics = float2(0.f);
     for (uint segment = 0; segment < kMaxBodySegments; segment++)
     {
         TriangleHit hit;
