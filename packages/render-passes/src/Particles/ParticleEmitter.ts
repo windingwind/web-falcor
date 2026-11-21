@@ -346,7 +346,7 @@ export const kWorldFrame: EmitterFrame = [
 ];
 
 /** A world-space triangle of a MeshSurface emitter, in the instance's index order. */
-export type SurfaceTriangle = readonly [Vector3, Vector3, Vector3];
+export type EmitterTriangle = readonly [Vector3, Vector3, Vector3];
 
 /** Birth state of a particle: where it is born and how it is launched. */
 export interface ParticleBirth {
@@ -365,7 +365,7 @@ export function particleBirth(
     eventSeed: number,
     index: number,
     frame: EmitterFrame = kWorldFrame,
-    triangles: readonly SurfaceTriangle[] = [],
+    triangles: readonly EmitterTriangle[] = [],
     cdf: readonly number[] = [],
 ): ParticleBirth {
     const uniform = (stream: number): number => seededUniform(eventSeed, index, stream);
@@ -465,7 +465,7 @@ export interface EvaluatedParticle {
 export function evaluateParticles(
     settings: ParticleEmitterSettings,
     frame: EmitterFrame = kWorldFrame,
-    triangles: readonly SurfaceTriangle[] = [],
+    triangles: readonly EmitterTriangle[] = [],
 ): EvaluatedParticle[] {
     const clock = emitterClock(settings);
     const cdf = surfaceCdf(triangles);
@@ -480,7 +480,7 @@ export function evaluateParticles(
 }
 
 /** Inclusive prefix sums of the triangle areas (the unnormalised CDF of the area-weighted triangle choice). */
-export function surfaceCdf(triangles: readonly SurfaceTriangle[]): number[] {
+export function surfaceCdf(triangles: readonly EmitterTriangle[]): number[] {
     let total = 0;
     return triangles.map(([a, b, c]) => (total += 0.5 * length(cross(subtract(b, a), subtract(c, a)))));
 }
