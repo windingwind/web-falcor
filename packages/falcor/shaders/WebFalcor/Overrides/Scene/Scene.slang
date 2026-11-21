@@ -73,7 +73,7 @@ import Rendering.Materials.TexLODHelpers;
 // in the same order), so the results stay bit-identical.
 
 /** Bits of the float32 exponent field; all set = inf or NaN (IEEE 754 binary32). */
-static const uint kFloatExponentMask = 0x7f800000u;
+static const uint kFaceNormalFloatExponentMask = 0x7f800000u;
 
 /** Smallest squared length that normalize() maps to a finite unit vector: FLT_MIN = 2^-126, the smallest normal
     float32. From there on rsqrt(lengthSq) <= 2^63 stays finite; below it the vector is zero or denormal (and denormals
@@ -89,28 +89,28 @@ static const float3 kDegenerateFaceNormal = float3(0.f, 0.f, 1.f);
 
 /** True when x is neither inf nor NaN. A bit test rather than isinf/isnan: WGSL lets implementations assume that
     floats are finite and fold those checks away. */
-bool isFiniteFloat(float x)
+bool isFiniteSceneFloat(float x)
 {
-    return (asuint(x) & kFloatExponentMask) != kFloatExponentMask;
+    return (asuint(x) & kFaceNormalFloatExponentMask) != kFaceNormalFloatExponentMask;
 }
 
 /** True when every component of v is finite. */
 bool isAllFinite(float3 v)
 {
-    return isFiniteFloat(v.x) && isFiniteFloat(v.y) && isFiniteFloat(v.z);
+    return isFiniteSceneFloat(v.x) && isFiniteSceneFloat(v.y) && isFiniteSceneFloat(v.z);
 }
 
 /** True when every component of v is finite. */
 bool isAllFinite(float4 v)
 {
-    return isFiniteFloat(v.x) && isFiniteFloat(v.y) && isFiniteFloat(v.z) && isFiniteFloat(v.w);
+    return isFiniteSceneFloat(v.x) && isFiniteSceneFloat(v.y) && isFiniteSceneFloat(v.z) && isFiniteSceneFloat(v.w);
 }
 
 /** True when normalize(n) is a finite unit vector (finite squared length of at least kMinNormalizableLengthSq). */
 bool isNormalizable(float3 n)
 {
     const float lengthSq = dot(n, n);
-    return isFiniteFloat(lengthSq) && lengthSq >= kMinNormalizableLengthSq;
+    return isFiniteSceneFloat(lengthSq) && lengthSq >= kMinNormalizableLengthSq;
 }
 
 /** Face normal to use for a degenerate triangle: the (unnormalized) shading normal when it normalizes, else
