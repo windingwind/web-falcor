@@ -28,10 +28,16 @@ export interface SubsurfaceProfileBinding {
 }
 
 /**
- * Default scatter distance: a skin-like look on metre-scaled characters. Red scatters farthest and blue least, the
- * ordering of skin; the magnitudes (a kernel reach of 6.4 cm in red) are an art-directed choice, not measured data.
+ * Default scatter distance for metre-scaled characters seen at gallery distances (a few metres).
+ * Channel ratios: measured skin. Jensen et al. ("A Practical Model for Subsurface Light Transport", SIGGRAPH 2001)
+ * give skin1 sigma_s' = (0.74, 0.88, 1.01) /mm and sigma_a = (0.032, 0.17, 0.48) /mm; the diffuse mean free paths
+ * 1 / sqrt(3 sigma_a (sigma_a + sigma_s')) are (3.67, 1.37, 0.68) mm, i.e. red : green : blue = 1 : 0.37 : 0.19.
+ * Magnitude: art-directed. The physically matching Burley d in red is about 1 mm (the diffuse mean free path divided
+ * by Christensen and Burley's scaling of about 3.5), which shifts a character's light by well under a pixel at a few
+ * metres. 1 cm in red (a kernel reach of 16 cm, the size of a head) makes the softened terminator read there; the
+ * pass conserves energy, so a larger distance blurs but never brightens. Lower it for face close-ups.
  */
-export const kDefaultScatterDistance: Readonly<RgbVector> = [0.004, 0.0016, 0.0008];
+export const kDefaultScatterDistance: Readonly<RgbVector> = [0.01, 0.0037, 0.0019];
 // At d = 1 the kernel reaches 16 scene units (kKernelExtent); anything larger is a screen blur, not translucency, and a
 // value that large is almost always a unit mistake (centimetres in a metre-scaled scene).
 const kMaximumScatterDistance = 1;
@@ -65,7 +71,7 @@ export class SubsurfaceProfiles {
 
     /**
      * Parses the property form used by graph scripts:
-     * `[{ material: "skin", match: "NameContains", scatterDistance: [0.004, 0.0016, 0.0008], strength: 1 }, ...]`.
+     * `[{ material: "skin", match: "NameContains", scatterDistance: [0.01, 0.0037, 0.0019], strength: 1 }, ...]`.
      * `match` defaults to Index for numbers and Name for strings; scatterDistance and strength have defaults.
      */
     static fromValue(value: unknown): SubsurfaceProfiles {

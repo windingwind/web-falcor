@@ -29,18 +29,25 @@ A profile binding is `{ material, match, scatterDistance, strength }`:
 |---|---|---|
 | material | index or name / required | Material selector |
 | match | `Index`, `Name`, `NameContains` / `Index` for numbers, `Name` for strings | As in `CharacterStyleBindings`; `NameContains` ignores case |
-| scatterDistance | 3 × [0, 1] scene units / [0.004, 0.0016, 0.0008] | Burley scatter distance d per channel (red, green, blue) |
+| scatterDistance | 3 × [0, 1] scene units / [0.01, 0.0037, 0.0019] | Burley scatter distance d per channel (red, green, blue) |
 | strength | 0–1 / 1 | Blend between unscattered (0) and fully scattered (1) diffuse light |
 
 Later bindings override earlier ones, so a broad `NameContains` binding can be refined by an exact name. Materials no
 binding selects do not scatter. A selector that matches no material throws when the pass executes, so a misspelt name
-fails loudly. The default scatter distance is an art-directed skin look for metre-scaled characters (red reaches
-6.4 cm, blue 1.3 cm); it is not measured data.
+fails loudly.
+
+The default scatter distance targets metre-scaled characters seen from a few metres. Its channel ratios come from
+measured skin: Jensen et al. (SIGGRAPH 2001) give skin1 σs' = (0.74, 0.88, 1.01) /mm and σa = (0.032, 0.17, 0.48) /mm.
+Their diffuse mean free paths, 1 / √(3 σa (σa + σs')), are (3.67, 1.37, 0.68) mm, so red : green : blue = 1 : 0.37 : 0.19.
+The magnitude is art-directed. The physically matching Burley d in red is about 1 mm (the diffuse mean free path over
+Christensen and Burley's scaling of about 3.5), which moves light by well under a pixel at gallery distances. 1 cm in
+red (a 16 cm kernel reach, about one head) makes the softened terminator read there. The pass conserves energy, so a
+larger distance blurs but never brightens; use a smaller one for face close-ups.
 
 ```ts
 const sss = new SubsurfaceScattering(device, new Properties({
     profiles: [
-        { material: "skin", match: "NameContains", scatterDistance: [0.004, 0.0016, 0.0008] },
+        { material: "skin", match: "NameContains", scatterDistance: [0.01, 0.0037, 0.0019] },
         { material: "Candle_Wax", scatterDistance: [0.02, 0.015, 0.008], strength: 0.8 },
     ],
 }));
@@ -79,13 +86,23 @@ cross a gap deeper than the profile reaches. Skin over a far surface, or a hand 
 bleed. Different scattering materials at similar depth do exchange light, as skin materials split along a seam
 should. Because rejected and equal taps add exactly 0, the weights never need renormalising.
 
-**Demodulation.** With `albedo` connected, the blur spreads `diffuse / albedo` (albedo floored at 1/1024) and multiplies
-the receiving pixel's albedo back: Jimenez et al.'s post-scatter texturing. Pores and freckles stay sharp while the
-lighting softens. Without it, the texture is blurred along with the light.
+**Demodulation.** With `albedo` connected, the blur spreads `diffuse / albedo` and multiplies the receiving pixel's
+albedo back: Jimenez et al.'s post-scatter texturing. Pores and freckles stay sharp while the lighting softens. Without
+it, the texture is blurred along with the light.
+
+Demodulation is per channel and only where the albedo is at least 0.01 (linear; 8-bit sRGB 25, below the darkest
+channel of real skin and wax textures). A channel below that floor, or not a number, is scattered as plain diffuse
+light, exactly as without the `albedo` input. Dividing by a (near-)zero albedo would amplify the light without bound,
+and remodulating would remove it again. This happens when the G-buffer reports a zero diffuse albedo while the
+lighting's `diffuse` still carries light: DeferredLighting's `Material` model puts the whole analytic BSDF term into
+`diffuse`. A tap is accepted per channel only when it carries the same unit as the centre (both demodulated or both
+not), so black texels neither darken their neighbours' irradiance nor receive irradiance they would remodulate to
+nothing.
 
 **Exactness.** Pixels that do not scatter are copied from `color` bit for bit. Strength 0 (global or per profile) and an
 empty profile list are the identity. A constant scattering region is unchanged bit for bit, frame edges included,
-with or without a `diffuse` input. With `albedo` connected it is unchanged up to one rounding of `(d / a) · a`.
+with or without a `diffuse` input. With `albedo` connected it is unchanged up to one rounding of `(d / a) · a`. Channels below the albedo floor give the
+same bits as without the `albedo` input.
 Specular and emission in `color` pass through untouched when `diffuse` is connected.
 
 **Cost.** There are three compute dispatches. The setup decodes the V-buffer and reads two small tables per pixel. Each
