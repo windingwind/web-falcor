@@ -76,16 +76,18 @@ const kResourceFormats: Readonly<Record<StereoOutputFormat, ResourceFormat>> = {
 };
 
 /**
- * The default eye graph: a center-sampled G-buffer and deferred lighting with ray-traced shadows. Shadow maps would be
- * fitted to each eye's frustum separately and could disagree between the eyes; ray-traced visibility does not depend
- * on the view.
+ * The default eye graph: a center-sampled G-buffer and deferred lighting with ray-traced shadows, i.e. the usual mono
+ * raster graph. Shadow maps would be fitted to each eye's frustum separately and could disagree between the eyes;
+ * ray-traced visibility does not depend on the view. GBuffer.viewW is deliberately not connected: GBufferRaster
+ * clears it to zero where there is no geometry, and DeferredLighting would then look the env map up in the zero
+ * direction (one flat colour instead of the sky). Without it DeferredLighting takes each pixel's direction from the
+ * eye camera (computeRayPinhole, which includes the off-axis shift), for geometry and background alike.
  */
 function litEyeGraph(device: Device, view: DerivedView): RenderGraph {
     const graph = new RenderGraph(device, `${kPassName}:${view.name}`);
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
     graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced" }), "Lighting");
     graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
-    graph.addEdge("GBuffer.viewW", "Lighting.viewW");
     return graph;
 }
 
