@@ -158,3 +158,7 @@ export * from "./SubsurfaceScattering/SubsurfaceProfiles.js";
 export * from "./SubsurfaceScattering/SubsurfaceScattering.js";
 export * from "./Layers/PointCloudModel.js";
 export * from "./Layers/PointCloudLayer.js";
+export * from "./WorldDistortion/WorldDistortion.js";
+export * from "./WorldDistortion/WorldHeatHazeSettings.js";
+export * from "./WorldDistortion/HeatHazeField.js";
+export * from "./WorldDistortion/WorldHeatHaze.js";

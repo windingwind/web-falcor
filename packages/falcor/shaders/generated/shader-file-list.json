@@ -1082,6 +1082,18 @@
     {
       "path": "RenderPasses/Weather/RainWetness.cs.slang",
       "url": "/packages/render-passes/src/Weather/RainWetness.cs.slang"
+    },
+    {
+      "path": "RenderPasses/WorldDistortion/HeatHazeField.slang",
+      "url": "/packages/render-passes/src/WorldDistortion/HeatHazeField.slang"
+    },
+    {
+      "path": "RenderPasses/WorldDistortion/WorldDistortion.slang",
+      "url": "/packages/render-passes/src/WorldDistortion/WorldDistortion.slang"
+    },
+    {
+      "path": "RenderPasses/WorldDistortion/WorldHeatHaze.cs.slang",
+      "url": "/packages/render-passes/src/WorldDistortion/WorldHeatHaze.cs.slang"
     }
   ]
 }
