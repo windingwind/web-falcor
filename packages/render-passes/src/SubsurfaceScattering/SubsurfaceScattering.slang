@@ -8,7 +8,36 @@
  *                        along the blur axis (BurleyProfile.ts builds them).
  * Surface texture (written by SubsurfaceSetup): r = view depth, g = profile index of a scattering pixel, or
  * kNotScattering on pixels that keep their colour (background, unselected materials, zero strength or zero reach).
+ * Light textures (irradiance, horizontal): rgb = light per channel, a = demodulation mask (bit c set when channel c was
+ * divided by the albedo; 0 everywhere without the albedo input).
  */
+
+/**
+ * Albedo floor of demodulation, per channel. A channel whose albedo is below it (or not a number) is scattered as
+ * diffuse light, not divided by the albedo: dividing by a (near-)zero albedo amplifies the light without bound, and
+ * remodulating by it removes all of it again. That happens on materials whose G-buffer diffuse albedo is zero while the
+ * lighting's diffuse output still carries their light (DeferredLighting's Material model puts the whole analytic BSDF
+ * term into `diffuse`, e.g. on metallic-flagged imported skin). 0.01 linear is 8-bit sRGB 25: below the darkest channel
+ * of real skin and wax albedo textures, so ordinary textures stay demodulated.
+ */
+static const float kMinimumDemodulationAlbedo = 0.01f;
+
+/** Bit c set where channel c of `albedo` is at least kMinimumDemodulationAlbedo (NaN compares false: not set). */
+uint demodulationMask(float3 albedo)
+{
+    uint mask = 0;
+    for (uint channel = 0; channel < 3; channel++)
+    {
+        if (albedo[channel] >= kMinimumDemodulationAlbedo) mask |= 1u << channel;
+    }
+    return mask;
+}
+
+/** 1 for the channels whose bit is set in `mask`, else 0. */
+float3 maskedChannels(uint mask)
+{
+    return float3(float(mask & 1u), float((mask >> 1) & 1u), float((mask >> 2) & 1u));
+}
 
 /** Mirrors kNoProfile in SubsurfaceProfiles.ts. */
 static const uint kNoProfile = 0xffffffff;
@@ -53,9 +82,13 @@ float subsurfaceViewDepth(SubsurfaceCamera camera, float4 positionW)
  * A sample is accepted only on a scattering pixel inside the frame, with a weight falling linearly from 1 at equal depth
  * to 0 at a depth difference of the kernel reach: light diffusing under the skin cannot cross a gap deeper than the
  * profile's reach, so a silhouette over a farther surface does not bleed (Jimenez et al. 2015 fade by depth likewise).
+ * Per channel, a sample is also accepted only when it carries the same unit as the centre (both demodulated irradiance
+ * or both undemodulated light, see kMinimumDemodulationAlbedo), so a black texel neither darkens the irradiance of its
+ * neighbours nor receives irradiance it would remodulate to nothing.
  * Taps snap to the nearest pixel (floor(offset + 0.5)), which keeps the gather exact and the response CPU-computable.
+ * Returns the blurred light (rgb) and the centre's demodulation mask (a), unchanged.
  */
-float3 gatherSubsurface(
+float4 gatherSubsurface(
     Texture2D<float4> source,
     Texture2D<float2> surface,
     StructuredBuffer<float4> taps,
@@ -66,7 +99,9 @@ float3 gatherSubsurface(
     uint2 frameDim
 )
 {
-    const float3 center = source[pixel].rgb;
+    const float4 centerLight = source[pixel];
+    const float3 center = centerLight.rgb;
+    const uint centerMask = uint(centerLight.a);
     const float centerDepth = surface[pixel].r;
     float pixelsPerUnit = camera.pixelsPerUnitAtUnitDepth / centerDepth;
     // Shrink the kernel rather than spread its taps past kMaximumScreenRadius (see there).
@@ -81,8 +116,11 @@ float3 gatherSubsurface(
         if (any(samplePixel < 0) || any(samplePixel >= int2(frameDim))) continue;
         const float2 sampleSurface = surface[samplePixel];
         if (sampleSurface.g == kNotScattering) continue;
+        const float4 sampleLight = source[samplePixel];
+        // Channels whose demodulation state differs from the centre's are rejected (bitwise XNOR of the masks).
+        const float3 sameUnit = maskedChannels(~(uint(sampleLight.a) ^ centerMask));
         const float acceptance = saturate(1.f - abs(sampleSurface.r - centerDepth) / profile.radius);
-        sum += weightsAndOffset.rgb * (acceptance * (source[samplePixel].rgb - center));
+        sum += weightsAndOffset.rgb * sameUnit * (acceptance * (sampleLight.rgb - center));
     }
-    return center + sum;
+    return float4(center + sum, centerLight.a);
 }

@@ -2,9 +2,10 @@
  * SubsurfaceScattering, setup kernel: per pixel, whether it scatters (and with which profile), its view depth, and the
  * light the blur spreads.
  *  gSurface    : r = view depth, g = profile index, or kNotScattering (SubsurfaceScattering.slang);
- *  gIrradiance : the diffuse light to scatter: the `diffuse` input, or `color` when none is connected; divided by the
- *                albedo when the `albedo` input is connected (the resolve kernel multiplies the receiver's albedo back,
- *                so texture detail stays sharp: Jimenez et al.'s post-scatter texturing).
+ *  gIrradiance : rgb = the diffuse light to scatter: the `diffuse` input, or `color` when none is connected; with the
+ *                `albedo` input connected, divided by the albedo in every channel whose albedo is at least
+ *                kMinimumDemodulationAlbedo (the resolve kernel multiplies the receiver's albedo back, so texture detail
+ *                stays sharp: Jimenez et al.'s post-scatter texturing); a = the demodulation mask of those channels.
  */
 #include "Scene/SceneDefines.slangh"
 
@@ -12,10 +13,6 @@ import Scene.Scene;
 import Scene.HitInfo;
 import RenderPasses.SubsurfaceScattering.SubsurfaceScattering;
 
-// Albedo below this is treated as this when demodulating: such a pixel reflects (almost) no diffuse light, and the
-// floor keeps the division finite. 1/1024 is below any albedo of a real skin or wax texture (8-bit sRGB 1 is 3e-4
-// linear, but texels that dark have no diffuse light to spread).
-static const float kMinimumAlbedo = 1.f / 1024.f;
 // Pixels this close to the camera plane cannot be measured in pixels per unit; they keep their colour.
 static const float kMinimumDepth = 1e-6f;
 
@@ -64,7 +61,14 @@ void main(uint3 threadId: SV_DispatchThreadID)
     const uint profileIndex = scatteringProfile(pixel, depth);
     gSurface[pixel] = float2(depth, profileIndex == kNoProfile ? kNotScattering : float(profileIndex));
 
-    float3 light = gHasDiffuse != 0 ? gDiffuse[pixel].rgb : gColor[pixel].rgb;
-    if (gHasAlbedo != 0) light /= max(gAlbedo[pixel].rgb, kMinimumAlbedo);
-    gIrradiance[pixel] = float4(light, 1.f);
+    const float3 light = gHasDiffuse != 0 ? gDiffuse[pixel].rgb : gColor[pixel].rgb;
+    const float3 albedo = gAlbedo[pixel].rgb;
+    const uint mask = gHasAlbedo != 0 ? demodulationMask(albedo) : 0u;
+    // Only masked channels are divided, so the division never sees an albedo below the floor.
+    float3 irradiance = light;
+    for (uint channel = 0; channel < 3; channel++)
+    {
+        if (((mask >> channel) & 1u) != 0u) irradiance[channel] = light[channel] / albedo[channel];
+    }
+    gIrradiance[pixel] = float4(irradiance, float(mask));
 }

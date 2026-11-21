@@ -11,7 +11,7 @@
  *
  * Three dispatches per frame:
  *  1. SubsurfaceSetup   : per pixel the profile (V-buffer material -> profile table), the view depth and the light to
- *                         spread (the diffuse light, divided by the albedo when `albedo` is connected);
+ *                         spread (the diffuse light, divided by the albedo where `albedo` is connected and above its floor);
  *  2. SubsurfaceBlur    : the horizontal kernel;
  *  3. SubsurfaceResolve : the vertical kernel and the composite dst = color + strength x (scattered - diffuse).
  * Samples off scattering pixels, outside the frame or across a depth gap of the kernel's reach are rejected (they add

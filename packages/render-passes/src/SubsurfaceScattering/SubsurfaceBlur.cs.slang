@@ -30,6 +30,6 @@ void main(uint3 threadId: SV_DispatchThreadID)
         return;
     }
     const SubsurfaceProfile profile = gProfiles[uint(profileIndex)];
-    const float3 blurred = gatherSubsurface(gIrradiance, gSurface, gTaps, profile, gCamera, pixel, int2(1, 0), gFrameDim);
-    gHorizontal[pixel] = float4(blurred, 1.f);
+    // The demodulation mask (a) travels with the light to the vertical step.
+    gHorizontal[pixel] = gatherSubsurface(gIrradiance, gSurface, gTaps, profile, gCamera, pixel, int2(1, 0), gFrameDim);
 }

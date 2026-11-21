@@ -6,7 +6,8 @@
  *  - a constant region stays bit-identical, a sinusoid keeps its mean and is convolved with the binned kernel;
  *  - pixels of materials no profile selects, strength 0 and empty profiles are bit-identical to the input;
  *  - bleed across a depth gap is scaled by the depth acceptance, and vanishes past the kernel's reach;
- *  - the albedo demodulates (texture detail survives) and only the `diffuse` input scatters;
+ *  - the albedo demodulates (texture detail survives) and only the `diffuse` input scatters; a zero, tiny or NaN albedo
+ *    channel is not divided by (it scatters as without the albedo input), and black texels do not darken their neighbours;
  *  - character skin is selected by material name on a lit scene; cold, consecutive and fresh graphs agree bit for bit;
  *  - invalid property updates are rejected as a whole.
  */
@@ -418,6 +419,70 @@ gpuTest("SubsurfaceScattering.albedoAndDiffuseInputs", async ({ device }) => {
     }
     log(`diffuse input: worst deviation from scattered diffuse + specular ${worstError.toExponential(2)}`);
     expectEq(worstError < 1e-5, true, `dst = scattered diffuse + untouched specular (error ${worstError})`);
+});
+
+gpuTest("SubsurfaceScattering.albedoBelowFloorScattersUndemodulated", async ({ device }) => {
+    const scene = planeScene(device, [{ depth: kPlaneDepth, side: PlaneSide.Full, material: "m014_head" }]);
+    const { distances } = impulseKernel(scene, kImpulseReachPixels, kImpulseSampleCount);
+    const properties = skinProfile(distances, "head");
+    // Diffuse light with detail to scatter (a hard terminator and a texture), as a lit face under a single light.
+    const lit = paint((x, y) => {
+        const shade = x < kCenter ? 2 : 0.2;
+        const detail = 1 + 0.25 * (((x >> 1) + (y >> 1)) & 1);
+        return [shade * detail, 0.6 * shade * detail, 0.4 * shade * detail];
+    });
+    const plain = await new ScatterFixture(device, scene, properties, { color: lit }).render();
+    expectEq(changedPixels(plain, lit) > (kSize * kSize) / 4, true, "the diffuse light is scattered without the albedo input");
+
+    // A zero, tiny (below the 0.01 floor) or not-a-number albedo is not divided by: the light scatters as without the
+    // albedo input, bit for bit, instead of being amplified and remodulated to black.
+    for (const [label, value] of [
+        ["zero", 0],
+        ["tiny", 0.001],
+        ["NaN", Number.NaN],
+    ] as const) {
+        const output = await new ScatterFixture(device, scene, properties, {
+            color: lit,
+            albedo: paint(() => [value, value, value]),
+        }).render();
+        expectEq(bitwiseEqual(output, plain), true, `a ${label} albedo scatters the light undemodulated`);
+    }
+
+    // The floor applies per channel: green below it scatters undemodulated (bit for bit), red and blue are demodulated
+    // by a constant albedo, which matches the plain blur up to rounding.
+    const mixed = await new ScatterFixture(device, scene, properties, { color: lit, albedo: paint(() => [0.5, 0, 0.5]) }).render();
+    let greenSame = true;
+    let worstRelative = 0;
+    for (let index = 0; index < kSize * kSize; index++) {
+        greenSame &&= Object.is(mixed[index * 4 + 1], plain[index * 4 + 1]);
+        for (const component of [0, 2]) {
+            const reference = plain[index * 4 + component]!;
+            worstRelative = Math.max(worstRelative, Math.abs(mixed[index * 4 + component]! - reference) / reference);
+        }
+    }
+    log(`per-channel floor: green bit-identical ${greenSame}, red/blue worst relative deviation ${worstRelative.toExponential(2)}`);
+    expectEq(greenSame, true, "the channel below the floor is scattered undemodulated");
+    expectEq(worstRelative < 1e-5, true, `demodulated channels match the plain blur under a constant albedo (${worstRelative})`);
+
+    // A texture with black texels under constant irradiance: the black texels keep exactly 0 and do not darken the
+    // irradiance of their neighbours, so the textured texels keep their light.
+    const kIrradiance = 2;
+    const albedoTexture = (x: number, y: number): RgbVector => ((((x >> 2) + (y >> 2)) & 1) === 1 ? [0.6, 0.45, 0.3] : [0, 0, 0]);
+    const textured = paint((x, y) => albedoTexture(x, y).map((albedo) => albedo * kIrradiance) as RgbVector);
+    const output = await new ScatterFixture(device, scene, properties, { color: textured, albedo: paint(albedoTexture) }).render();
+    let blackExact = true;
+    let worstTextured = 0;
+    for (let index = 0; index < kSize * kSize; index++) {
+        for (let component = 0; component < 3; component++) {
+            const input = textured[index * 4 + component]!;
+            const value = output[index * 4 + component]!;
+            if (input === 0) blackExact &&= value === 0;
+            else worstTextured = Math.max(worstTextured, Math.abs(value - input) / input);
+        }
+    }
+    log(`black-texel checker: black texels exact ${blackExact}, textured worst relative change ${worstTextured.toExponential(2)}`);
+    expectEq(blackExact, true, "black texels stay black");
+    expectEq(worstTextured < 1e-6, true, `textured texels keep their light (relative change ${worstTextured})`);
 });
 
 // Lit-scene tests: the stylize test scene (floor, box A, box B) under DeferredLighting, box A named like a character's
