@@ -1,6 +1,7 @@
 /**
  * GlassRefraction CPU side: the optics reference (GlassOptics.ts) that the shader mirrors, checked against closed-form
- * facts of Snell's law, the Fresnel equations and a parallel slab, and the pass's validated, atomic property updates.
+ * facts of Snell's law, the Fresnel equations and a parallel slab, the fixed ray pattern of rough glass in the
+ * ray-traced modes, and the pass's validated, atomic property updates.
  */
 import { describe, expect, it } from "vitest";
 import { Properties, type Device } from "@web-falcor/falcor";
@@ -9,7 +10,9 @@ import {
     fresnelDielectric,
     kBlurTapRadius,
     kBlurTapSpacing,
+    kGoldenAngle,
     refractDirection,
+    roughConeOffsets,
     roughnessBlurTaps,
     slabLateralShift,
     type GlassVector3,
@@ -123,24 +126,64 @@ describe("GlassOptics.beerLambert and roughnessBlurTaps", () => {
     });
 });
 
+describe("GlassOptics.roughConeOffsets", () => {
+    it("is the unperturbed ray for one ray", () => {
+        expect(roughConeOffsets(1)).toEqual([{ x: 0, y: 0 }]);
+    });
+
+    it("spreads the rays over the unit disc on a Vogel spiral, centred on the ray", () => {
+        const count = 16;
+        const offsets = roughConeOffsets(count);
+        expect(offsets).toHaveLength(count);
+        offsets.forEach((offset, k) => {
+            expect(Math.hypot(offset.x, offset.y)).toBeCloseTo(Math.sqrt((k + 0.5) / count), 12);
+            expect(Math.atan2(offset.y, offset.x)).toBeCloseTo(Math.atan2(Math.sin(k * kGoldenAngle), Math.cos(k * kGoldenAngle)), 12);
+        });
+        expect(Math.max(...offsets.map((offset) => Math.hypot(offset.x, offset.y)))).toBeLessThan(1);
+        // Equal-area rings and the golden-angle turn put the pattern's centroid near the ray: no directional bias.
+        const meanX = offsets.reduce((sum, offset) => sum + offset.x, 0) / count;
+        const meanY = offsets.reduce((sum, offset) => sum + offset.y, 0) / count;
+        expect(Math.hypot(meanX, meanY)).toBeLessThan(0.1);
+    });
+
+    it("turns the whole pattern by the per-pixel rotation without changing the radii", () => {
+        const rotation = 1.25;
+        const turned = roughConeOffsets(8, rotation);
+        roughConeOffsets(8).forEach((offset, k) => {
+            const expectedX = offset.x * Math.cos(rotation) - offset.y * Math.sin(rotation);
+            const expectedY = offset.x * Math.sin(rotation) + offset.y * Math.cos(rotation);
+            expect(turned[k]!.x).toBeCloseTo(expectedX, 12);
+            expect(turned[k]!.y).toBeCloseTo(expectedY, 12);
+        });
+    });
+});
+
 describe("GlassRefraction properties", () => {
     // Property handling never touches the device.
     const kNoDevice = {} as Device;
 
-    it("defaults to material-driven thickness, 5 cm slabs and full strength, and round-trips", () => {
+    it("defaults to a ray-traced background and reflection, material-driven 5 cm slabs and full strength, and round-trips", () => {
         const pass = new GlassRefraction(kNoDevice, new Properties({}));
         expect(pass.getProperties().toJSON()).toEqual({
+            backgroundSource: "RayTraced",
+            reflectionSource: "RayTraced",
+            roughRays: 4,
             thicknessModel: "Material",
             thickness: 0.05,
             backgroundDistance: 2,
             roughnessBlur: 8,
             offscreen: "Clamp",
             envReflection: true,
+            shadowsThroughGlass: false,
+            skyVisibility: true,
             strength: 1,
         });
         pass.setProperties(new Properties({ thicknessModel: "Slab", thickness: 0.3, offscreen: "EnvMap", strength: 0.5 }));
+        // The batch-6 screen-space behaviour is one property update away.
+        pass.setProperties(new Properties({ backgroundSource: "ScreenSpace", reflectionSource: "EnvMap", roughRays: 1 }));
         const changed = pass.getProperties();
         expect(changed.get("thicknessModel")).toBe("Slab");
+        expect(changed.get("backgroundSource")).toBe("ScreenSpace");
         pass.setProperties(changed);
         expect(pass.getProperties().toJSON()).toEqual(changed.toJSON());
     });
@@ -152,6 +195,11 @@ describe("GlassRefraction properties", () => {
             "GlassRefraction: property 'strength' must be a finite number in [0, 1], got 2",
         );
         expect(() => pass.setProperties(new Properties({ thicknessModel: 2 }))).toThrow(/one of Material, Thin, Slab/);
+        expect(() => pass.setProperties(new Properties({ backgroundSource: "Raster" }))).toThrow(/one of RayTraced, ScreenSpace/);
+        expect(() => pass.setProperties(new Properties({ reflectionSource: "Screen" }))).toThrow(/one of RayTraced, EnvMap/);
+        expect(() => pass.setProperties(new Properties({ roughRays: 2.5 }))).toThrow(/an integer in \[1, 16\]/);
+        expect(() => pass.setProperties(new Properties({ shadowsThroughGlass: "yes" }))).toThrow(/true or false/);
+        expect(() => pass.setProperties(new Properties({ backgroundSource: "ScreenSpace", roughRays: 0 }))).toThrow(/roughRays/);
         expect(() => pass.setProperties(new Properties({ ior: 1.5 }))).toThrow(/unknown property 'ior'/);
         expect(JSON.stringify(pass.getProperties().toJSON())).toBe(before);
     });

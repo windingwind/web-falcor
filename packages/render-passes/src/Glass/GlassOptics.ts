@@ -1,8 +1,8 @@
 /**
  * CPU reference of the optics GlassRefraction evaluates per transmissive pixel (GlassRefraction.cs.slang mirrors every
  * function here in float32): Snell refraction at a dielectric interface, the exact unpolarised Fresnel reflectance,
- * the lateral shift of a ray through a parallel-sided slab, Beer-Lambert absorption, and the weights of the roughness
- * blur kernel. Callers use it to predict what the pass shows; the CPU and GPU tests use it as their expectation.
+ * the lateral shift of a ray through a parallel-sided slab, Beer-Lambert absorption, the weights of the screen-space
+ * roughness blur kernel and the fixed ray pattern of the ray-traced rough-glass cone. Callers use it to predict what the pass shows; the CPU and GPU tests use it as their expectation.
  *
  * Conventions: directions are unit vectors; `normal` faces the side the ray comes from (dot(normal, -incident) > 0);
  * `eta` is the ratio of refractive indices n_incident / n_transmitted (1 / 1.5 when entering glass from air).
@@ -112,6 +112,38 @@ export function roughnessBlurTaps(sigma: number): BlurTap[] {
         }
     }
     return taps.map((tap) => ({ ...tap, weight: tap.weight / total }));
+}
+
+/**
+ * Golden angle pi (3 - sqrt 5) in radians: successive points of a Vogel spiral turned by it never line up, so any
+ * prefix of the spiral covers the disc evenly (H. Vogel, "A better way to construct the sunflower head",
+ * Mathematical Biosciences 44, 1979). Mirrors kGoldenAngle in GlassSceneRadiance.slangh.
+ */
+export const kGoldenAngle = Math.PI * (3 - Math.sqrt(5));
+
+/** Offset of one ray of the rough-glass cone, in units of the GGX alpha, in the plane perpendicular to the ray. */
+export interface ConeOffset {
+    readonly x: number;
+    readonly y: number;
+}
+
+/**
+ * The offsets of the `count` rays that average rough glass in the ray-traced modes: a Vogel spiral over the unit disc
+ * (radius sqrt((k + 0.5) / count), angle k times the golden angle plus `rotation`), evenly spread and centred on the
+ * ray. The shader turns the pattern per pixel by a stateless hash (so neighbours sample different directions and the
+ * blur dispatch averages them), turns a direction d into normalize(d + alpha (x t + y b)), with alpha = roughness^2
+ * (the GGX width) and (t, b) an orthonormal basis of d, and averages the rays with equal weights. One ray is d itself.
+ * Mirrors coneRayDirection in GlassSceneRadiance.slangh.
+ */
+export function roughConeOffsets(count: number, rotation = 0): ConeOffset[] {
+    if (count <= 1) return [{ x: 0, y: 0 }];
+    const offsets: ConeOffset[] = [];
+    for (let k = 0; k < count; k++) {
+        const radius = Math.sqrt((k + 0.5) / count);
+        const angle = k * kGoldenAngle + rotation;
+        offsets.push({ x: radius * Math.cos(angle), y: radius * Math.sin(angle) });
+    }
+    return offsets;
 }
 
 function dot(a: GlassVector3, b: GlassVector3): number {

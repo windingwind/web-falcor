@@ -692,6 +692,14 @@
       "url": "/packages/render-passes/src/Glass/GlassRefraction.cs.slang"
     },
     {
+      "path": "RenderPasses/Glass/GlassRoughBlur.cs.slang",
+      "url": "/packages/render-passes/src/Glass/GlassRoughBlur.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Glass/GlassSceneRadiance.slangh",
+      "url": "/packages/render-passes/src/Glass/GlassSceneRadiance.slangh"
+    },
+    {
       "path": "RenderPasses/Layers/DepthComposite.cs.slang",
       "url": "/packages/render-passes/src/Layers/DepthComposite.cs.slang"
     },

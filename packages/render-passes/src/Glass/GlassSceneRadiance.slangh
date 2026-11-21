@@ -1,0 +1,226 @@
+/**
+ * GlassSceneRadiance: the scene radiance a ray sees once it has passed through glass, for GlassRefraction's ray-traced
+ * background and reflection (GlassRefraction.ts documents when each is used).
+ *
+ *   float3 glassSceneRadiance(float3 origin, float3 direction, float missLod, bool envOnMiss, GlassTraceSettings settings,
+ *                             out float3 hitPosW, out bool hit)
+ *     Traces a closest-hit ray through the scene's software BVH (the traversal behind SceneRayQuery, as in LidarScan and
+ *     DeferredLighting's ray-traced shadows), skipping every transmissive triangle, and returns what the first opaque
+ *     hit sends back along the ray; on a miss the env map at lod missLod (black without envOnMiss or an env map).
+ *   bool traceAnyRay(Ray ray, out TriangleHit hit, out float hitT)
+ *     Closest triangle of any material, glass included (the inside of a glass body meets its own back faces).
+ *   float3 coneRayDirection(float3 direction, float alpha, uint ray, uint rayCount, float rotation)
+ *     One ray of the rough-glass cone (GlassOptics.roughConeOffsets), turned by `rotation` radians.
+ *
+ * The opaque hit is shaded like DeferredLighting's default configuration (brdf Material, ray-traced shadows, env
+ * specular occlusion) so a surface seen through glass matches the same surface seen directly: emission, every
+ * analytic light through evalLightApproximate and the material's own BSDF (IMaterialInstance::eval), shadowed by a
+ * visibility ray, and the env light as SH9 diffuse irradiance plus the env map in the mirror direction times the
+ * specular albedo, dropped where the mirror ray hits geometry. Shadow rays stop at glass unless
+ * settings.shadowsThroughGlass (DeferredLighting's shadows and PathTracer's light samples both stop there); the
+ * env-occlusion ray passes glass, since the sky is seen through windows.
+ * Only triangle meshes are traced; SDF grids, curves and displaced triangles are invisible to these rays.
+ *
+ * Host defines: USE_ANALYTIC_LIGHTS, USE_ENV_LIGHT (gEnvSH bound), USE_ENV_MAP (miss radiance), the sample generator
+ * defines. The including shader imports Scene.Shading (gScene) and includes this file at global scope.
+ */
+#pragma once
+
+#include "Utils/Math/MathConstants.slangh"
+
+import Scene.RaytracingInline;
+import Utils.Geometry.GeometryHelpers;
+import Utils.Sampling.SampleGenerator;
+import Rendering.Lights.LightHelpers;
+
+/** Mirrors kGoldenAngle in GlassOptics.ts: pi (3 - sqrt 5), the Vogel spiral's turn per ray. */
+static const float kGoldenAngle = 2.39996322972865332f;
+
+/** How traced hits are shaded. */
+struct GlassTraceSettings
+{
+    float envLodScale;        ///< Env map lod = roughness * scale for the hit's specular term (DeferredLighting's gEnvSpecLodScale).
+    bool shadowsThroughGlass; ///< true = shadow rays pass transmissive triangles; false = glass blocks analytic light.
+    bool skyVisibility;       ///< true = the SH sky light is scaled by the share of kSkyVisibilityRays that escape.
+};
+
+// Sky-visibility rays per traced hit: four cosine-distributed directions (a 2 x 2 stratified pattern) tell a room's
+// walls (no sky, or sky through its windows) from open ground; more rays only refine the share.
+static const uint kSkyVisibilityRays = 4;
+
+#if USE_ENV_LIGHT
+StructuredBuffer<float4> gEnvSH; ///< SH9 radiance coefficients of the env map (DeferredLighting's EnvSH projection).
+
+/** Diffuse irradiance from the SH9 env projection; the same evaluation as DeferredLighting's shIrradiance. */
+float3 envIrradiance(const float3 n)
+{
+    // E(n) = sum_l A_l sum_m L_lm Y_lm(n); A0 = pi, A1 = 2 pi / 3, A2 = pi / 4 (Ramamoorthi and Hanrahan 2001).
+    const float a0 = M_PI, a1 = 2.f * M_PI / 3.f, a2 = M_PI / 4.f;
+    float3 irradiance = a0 * 0.282095f * gEnvSH[0].rgb;
+    irradiance += a1 * 0.488603f * (n.y * gEnvSH[1].rgb + n.z * gEnvSH[2].rgb + n.x * gEnvSH[3].rgb);
+    irradiance += a2 * (1.092548f * (n.x * n.y * gEnvSH[4].rgb + n.y * n.z * gEnvSH[5].rgb + n.x * n.z * gEnvSH[7].rgb)
+                        + 0.315392f * (3.f * n.z * n.z - 1.f) * gEnvSH[6].rgb + 0.546274f * (n.x * n.x - n.y * n.y) * gEnvSH[8].rgb);
+    return max(irradiance, float3(0.f));
+}
+#endif
+
+/** True for glass: a StandardMaterial with specularTransmission > 0 (the test GlassRefraction uses for its pixels). */
+bool isTransmissiveMaterial(const uint materialID)
+{
+    const MaterialHeader header = gScene.materials.getMaterialHeader(materialID);
+    if (header.getMaterialType() != MaterialType::Standard) return false;
+    return float(gScene.materials.getBasicMaterialData(materialID).specularTransmission) > 0.f;
+}
+
+/** Candidate filter: glass is skipped when skipGlass, alpha-tested cut-outs are skipped where they discard. */
+struct GlassAwareHitFilter : ITriangleHitFilter
+{
+    bool skipGlass;
+
+    bool accept(const uint instance, const uint primitive, const float2 barycentrics, const float t)
+    {
+        GeometryInstanceID instanceID;
+        instanceID.index = instance;
+        if (skipGlass && isTransmissiveMaterial(gScene.getMaterialID(instanceID))) return false;
+        AlphaTestHitFilter alphaTest = { true };
+        return alphaTest.accept(instance, primitive, barycentrics, t);
+    }
+};
+
+/** Closest triangle along the ray accepted by `filter`; false on a miss. */
+bool traceFilteredRay(const Ray ray, const GlassAwareHitFilter filter, out TriangleHit hit, out float hitT)
+{
+    uint instance, primitive;
+    float2 barycentrics;
+    const bool found = traverseBvhFiltered(ray, false, filter, instance, primitive, barycentrics, hitT);
+    hit.instanceID.index = instance;
+    hit.primitiveIndex = primitive;
+    hit.barycentrics = barycentrics;
+    return found;
+}
+
+/** Closest opaque triangle along the ray (glass skipped); false on a miss. */
+bool traceOpaqueRay(const Ray ray, out TriangleHit hit, out float hitT)
+{
+    GlassAwareHitFilter filter = { true };
+    return traceFilteredRay(ray, filter, hit, hitT);
+}
+
+/** Closest triangle of any material along the ray, glass included; false on a miss. */
+bool traceAnyRay(const Ray ray, out TriangleHit hit, out float hitT)
+{
+    GlassAwareHitFilter filter = { false };
+    return traceFilteredRay(ray, filter, hit, hitT);
+}
+
+/** Whether nothing blocks `distance` along `direction` from posW; ray origin offset as DeferredLighting's shadows. */
+bool isPathOpen(const float3 posW, const float3 faceNormal, const float3 direction, const float distance, const bool skipGlass)
+{
+    const float3 origin = computeRayOrigin(posW, dot(faceNormal, direction) >= 0.f ? faceNormal : -faceNormal);
+    GlassAwareHitFilter filter = { skipGlass };
+    uint instance, primitive;
+    float2 barycentrics;
+    float t;
+    return !traverseBvhFiltered(Ray(origin, direction, 0.f, distance), true, filter, instance, primitive, barycentrics, t,
+                                RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH);
+}
+
+/**
+ * Share of the sky a hit sees, for its SH sky light: DeferredLighting lights every surface with the unshadowed sky,
+ * which indoors is far brighter than a path tracer, where sky light only enters through the windows. Four fixed
+ * cosine-distributed rays (stratified 2 x 2 over the hemisphere around the shading normal, Malley's method) that pass
+ * glass but stop at opaque geometry estimate it; 1 without settings.skyVisibility.
+ */
+float skyVisibility(const ShadingData sd, const GlassTraceSettings settings)
+{
+    if (!settings.skyVisibility) return 1.f;
+    uint open = 0;
+    for (uint ray = 0; ray < kSkyVisibilityRays; ray++)
+    {
+        // Cell centres of a 2 x 2 grid mapped to the disc (concentric radius sqrt(u), angle 2 pi v) and lifted.
+        const float u = (float(ray & 1u) + 0.5f) * 0.5f;
+        const float v = (float(ray >> 1u) + 0.5f) * 0.5f;
+        const float radius = sqrt(u);
+        const float3 local = float3(radius * cos(M_2PI * v), radius * sin(M_2PI * v), sqrt(max(0.f, 1.f - u)));
+        if (isPathOpen(sd.posW, sd.faceN, sd.frame.fromLocal(local), FLT_MAX, true)) open++;
+    }
+    return float(open) / float(kSkyVisibilityRays);
+}
+
+/** Radiance leaving an opaque hit back along `rayDirection` (see the file comment for the terms). */
+float3 shadeOpaqueHit(const TriangleHit hit, const float3 rayDirection, const GlassTraceSettings settings)
+{
+    const VertexData vertex = gScene.getVertexData(hit);
+    const uint materialID = gScene.getMaterialID(hit.instanceID);
+    const ShadingData sd = gScene.materials.prepareShadingData(vertex, materialID, -rayDirection);
+    // Level 0, as DeferredLighting's primary hits: a texel footprint per ray cone is not tracked.
+    let lod = ExplicitLodTextureSampler(0.f);
+    let mi = gScene.materials.getMaterialInstance(sd, lod);
+    const BSDFProperties properties = mi.getProperties(sd);
+    float3 radiance = properties.emission;
+
+#if USE_ANALYTIC_LIGHTS
+    // StandardBSDF::eval draws no random numbers; the generator only satisfies the interface.
+    SampleGenerator sg = SampleGenerator(uint2(0), 0);
+    const uint lobeTypes = mi.getLobeTypes(sd);
+    const bool hasReflection = (lobeTypes & uint(LobeType::Reflection)) != 0;
+    const bool hasTransmission = (lobeTypes & uint(LobeType::Transmission)) != 0;
+    const float3 faceNormal = sd.getOrientedFaceNormal();
+    const uint lightCount = gScene.getLightCount();
+    for (uint i = 0; i < lightCount; i++)
+    {
+        AnalyticLightSample light;
+        if (!evalLightApproximate(sd.posW, gScene.getLight(i), light)) continue;
+        const float cosLight = dot(faceNormal, light.dir);
+        if ((cosLight <= kMinCosTheta && !hasTransmission) || (cosLight >= -kMinCosTheta && !hasReflection)) continue;
+        if (!isPathOpen(sd.posW, sd.faceN, light.dir, light.distance, settings.shadowsThroughGlass)) continue;
+        radiance += mi.eval(sd, light.dir, sg) * light.Li;
+    }
+#endif
+
+#if USE_ENV_LIGHT
+    const float3 normal = sd.frame.N;
+    radiance += properties.diffuseReflectionAlbedo * envIrradiance(normal) * M_1_PI * skyVisibility(sd, settings);
+    // As DeferredLighting's ENV_SPEC_OCCLUSION: indoors the env map only reaches a surface if its mirror ray escapes.
+    const float3 mirror = reflect(-sd.V, normal);
+    if (isPathOpen(sd.posW, sd.faceN, mirror, FLT_MAX, true))
+    {
+        radiance += gScene.envMap.eval(mirror, properties.roughness * settings.envLodScale) * properties.specularReflectionAlbedo;
+    }
+#endif
+    return radiance;
+}
+
+/** Radiance arriving at `origin` from `direction` past every glass surface; see the file comment. */
+float3 glassSceneRadiance(const float3 origin, const float3 direction, const float missLod, const bool envOnMiss,
+                          const GlassTraceSettings settings, out float3 hitPosW, out bool hit)
+{
+    TriangleHit triangleHit;
+    float hitT;
+    hit = traceOpaqueRay(Ray(origin, direction, 0.f, FLT_MAX), triangleHit, hitT);
+    hitPosW = origin + direction * hitT;
+    if (hit) return shadeOpaqueHit(triangleHit, direction, settings);
+#if USE_ENV_MAP
+    if (envOnMiss) return gScene.envMap.eval(direction, missLod);
+#endif
+    return float3(0.f);
+}
+
+/**
+ * One ray of the rough-glass cone: direction + alpha * (x t + y b), normalised, where (x, y) is point `ray` of a Vogel
+ * spiral over the unit disc turned by `rotation` and (t, b) an orthonormal basis of the direction (branchless
+ * construction of Duff et al., "Building an Orthonormal Basis, Revisited", JCGT 6(1), 2017). A single ray, or alpha 0,
+ * is the direction itself.
+ */
+float3 coneRayDirection(const float3 direction, const float alpha, const uint ray, const uint rayCount, const float rotation)
+{
+    if (rayCount <= 1 || !(alpha > 0.f)) return direction;
+    const float radius = sqrt((float(ray) + 0.5f) / float(rayCount));
+    const float angle = float(ray) * kGoldenAngle + rotation;
+    const float sign = direction.z >= 0.f ? 1.f : -1.f;
+    const float a = -1.f / (sign + direction.z);
+    const float b = direction.x * direction.y * a;
+    const float3 tangent = float3(1.f + sign * direction.x * direction.x * a, sign * b, -sign * direction.x);
+    const float3 bitangent = float3(b, sign + direction.y * direction.y * a, -direction.y);
+    return normalize(direction + alpha * radius * (cos(angle) * tangent + sin(angle) * bitangent));
+}
