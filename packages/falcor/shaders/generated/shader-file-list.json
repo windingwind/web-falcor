@@ -628,6 +628,18 @@
       "url": "/packages/render-passes/src/Camera/ThinLens.slang"
     },
     {
+      "path": "RenderPasses/Caustics/CausticComposite.cs.slang",
+      "url": "/packages/render-passes/src/Caustics/CausticComposite.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Caustics/CausticPhotons.cs.slang",
+      "url": "/packages/render-passes/src/Caustics/CausticPhotons.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Caustics/CausticsOptics.slang",
+      "url": "/packages/render-passes/src/Caustics/CausticsOptics.slang"
+    },
+    {
       "path": "RenderPasses/Depth/DepthSensorMap.cs.slang",
       "url": "/packages/render-passes/src/Depth/DepthSensorMap.cs.slang"
     },

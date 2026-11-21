@@ -147,3 +147,6 @@ export * from "./Sensors/EventCameraModel.js";
 export * from "./Sensors/EventCamera.js";
 export * from "./PlaceableVolume/PlaceableVolume.js";
 export * from "./PlaceableVolume/VolumeField.js";
+export * from "./Caustics/CausticsSettings.js";
+export * from "./Caustics/CausticsOptics.js";
+export * from "./Caustics/Caustics.js";
