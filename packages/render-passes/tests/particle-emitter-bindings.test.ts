@@ -28,7 +28,7 @@ import {
     surfaceCdf,
     type EmitterFrame,
     type ParticleEmitterSettings,
-    type SurfaceTriangle,
+    type EmitterTriangle,
     type Vector3,
 } from "../src/index.js";
 
@@ -41,7 +41,7 @@ function emitterOf(properties: Record<string, unknown>): ParticleEmitterSettings
 }
 
 /** Two triangles of very different areas (2 and 0.125) in the plane y = 1. */
-const kTriangles: SurfaceTriangle[] = [
+const kTriangles: EmitterTriangle[] = [
     [
         [0, 1, 0],
         [2, 1, 0],

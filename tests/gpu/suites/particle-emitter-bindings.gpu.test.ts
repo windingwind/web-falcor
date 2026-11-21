@@ -43,7 +43,7 @@ import {
     type ParticleRecordData,
     type ParticleSpriteSettings,
     type ParticleView,
-    type SurfaceTriangle,
+    type EmitterTriangle,
     type Vector3,
 } from "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
@@ -62,7 +62,7 @@ const kEmitterInstance = 1;
 const kLayerOutputs = ["P.color", "P.depth"];
 
 /** Emitter mesh in its local frame: three triangles in the plane z = 0 with areas 0.5, 0.18 and 0.02. */
-const kLocalTriangles: SurfaceTriangle[] = [
+const kLocalTriangles: EmitterTriangle[] = [
     [
         [-1, 0, 0],
         [0, 0, 0],
@@ -99,11 +99,11 @@ const kOccluder: [Vector3, Vector3] = [
 ];
 
 /** Emitter mesh triangles in world space (float64), the CPU reference input. */
-const kWorldTriangles: SurfaceTriangle[] = kLocalTriangles.map(
+const kWorldTriangles: EmitterTriangle[] = kLocalTriangles.map(
     (triangle) =>
         triangle.map((vertex) =>
             [0, 1, 2].map((row) => kEmitterRows[row]!.reduce((sum, value, column) => sum + value * (column < 3 ? vertex[column]! : 1), 0)),
-        ) as unknown as SurfaceTriangle,
+        ) as unknown as EmitterTriangle,
 );
 
 type MeshVertex = { position: float3; normal: float3; tangent: float4; texCrd: float2 };
@@ -306,7 +306,7 @@ function distance3(a: readonly number[], b: readonly number[]): number {
 }
 
 /** Compares GPU records with the CPU reference; returns counts for the log and the assertions. */
-function compareRecords(gpu: ParticleRecordData[], emitter: ParticleEmitterSettings, frame: EmitterFrame, triangles: SurfaceTriangle[]) {
+function compareRecords(gpu: ParticleRecordData[], emitter: ParticleEmitterSettings, frame: EmitterFrame, triangles: EmitterTriangle[]) {
     const cpu = evaluateParticles(emitter, frame, triangles);
     let alive = 0;
     let aliveMismatch = 0;
@@ -435,7 +435,7 @@ function toLocal(world: Vector3): Vector3 {
 }
 
 /** Point-in-triangle test in the local plane z = 0 (barycentrics with a float32 margin). */
-function insideTriangle(point: Vector3, [a, b, c]: SurfaceTriangle): boolean {
+function insideTriangle(point: Vector3, [a, b, c]: EmitterTriangle): boolean {
     const margin = 1e-4;
     const denominator = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
     const first = ((b[1] - c[1]) * (point[0] - c[0]) + (c[0] - b[0]) * (point[1] - c[1])) / denominator;
