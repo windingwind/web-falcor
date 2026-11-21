@@ -8,6 +8,9 @@
  * stepSeq frame hooks (stack/3.1, all opt-in, so stack/3 items replay unchanged): `frameIndex` (frame clock of datamosh,
  * impact frames, speed lines), `shake` (event camera shake on the item camera) and `shutter` (multi-clock shutter
  * sub-samples, box-accumulated); see frame-controls.ts, item-camera.ts and shutter-frames.ts.
+ * Stack/4 deformation hook (opt-in): `deformation` on a stepSeq frame or a run() still installs the WorldBend /
+ * ConsistentDeformationStage fold of that sample's explicit time and previous time before the scene is posed; samples
+ * without it render without a stage. See deformation-hook.ts.
  * run() takes the typed graph IR (graph.json, see ir/) and returns images, per-pass GPU ms, timings and errors.
  */
 import {
@@ -24,6 +27,7 @@ import {
 } from "./frame-controls.js";
 import { applyItemCamera, applyShakenItemCamera, createCameraShake, type ItemCamera, type ItemCameraShake } from "./item-camera.js";
 import { renderShutterSubSamples, type ItemShutterRequest } from "./shutter-frames.js";
+import { clearItemDeformation, installItemDeformation, type ItemDeformation } from "./deformation-hook.js";
 
 type Cam = ItemCamera;
 /** One stepSeq frame. frameIndex, presentationTime, shake and shutter are the stack/3.1 hooks. */
@@ -37,6 +41,8 @@ type SeqFrame = {
     shake?: ItemCameraShake;
     /** Render the frame as shutter sub-samples (needs frameIndex; cameras and times come from the request). */
     shutter?: ItemShutterRequest;
+    /** Stack/4: the scene deformation of this frame (explicit time and previous time); absent renders without a stage. */
+    deformation?: ItemDeformation;
 };
 type IRPass = { id: string; type: string; params?: Record<string, unknown> };
 type SceneLoadOptions = { lightAnimation?: string };
@@ -108,6 +114,16 @@ async function renderShutterFrame(
         images[name] = image ? { w: image.width, h: image.height, format: image.format, b64: b64(new Uint8Array(image.data.buffer)) } : null;
     }
     return { images, frameMs: rendered.frameMs, posed: rendered.posed, shutter: rendered.shutter };
+}
+
+/**
+ * Stack/4 deformation hook for one sample: installs the request's stage (recording the evaluated times and angles in
+ * `res.deformation`), or removes a stage an earlier hooked sample left, before the scene is posed.
+ */
+function applyFrameDeformation(res: Record<string, unknown>, request: ItemDeformation | undefined, frameTime: number, withScene: boolean): void {
+    if (!request) { clearItemDeformation(scene); return; }
+    if (!scene || !withScene) throw new Error("A deformed sample needs a loaded scene bound to the graph.");
+    res.deformation = installItemDeformation(scene, request, frameTime);
 }
 
 const V2R = {
@@ -226,6 +242,7 @@ const V2R = {
         seq?.g && (seq = null);
         const t0 = performance.now();
         const g = new RenderGraph(device, "V2R-seq");
+        clearItemDeformation(scene);
         if (scene) restoreLighting(scene);
         g.onResize(o.width, o.height);
         for (const p of ir.passes) g.addPass(createPass(device, p.type, p.params ?? {}), p.id);
@@ -249,13 +266,16 @@ const V2R = {
             const aspect = f.aspect ?? seq.o.width / seq.o.height;
             if (f.bind) for (const [k, v] of Object.entries(f.bind)) alias.set(k, v);
             if (f.cut) res.epoch = tclock().cut();
+            if (f.shutter && f.deformation) throw new Error("A shutter frame takes no deformation: its sub-samples have their own times.");
             if (f.shutter) {
+                clearItemDeformation(scene);
                 Object.assign(res, await renderShutterFrame(seq, f, f.shutter, frameIndex, aspect));
             } else {
                 const frameTime = f.time ?? seq.t / tclock().fps;
                 if (f.shake && !f.camera) throw new Error("A shaken frame needs its explicit camera: the shake is layered on it.");
                 if (f.camera && f.shake) applyShakenItemCamera(scene!.camera, f.camera, aspect, createCameraShake(f.shake), f.presentationTime ?? frameTime);
                 else if (f.camera) V2R.setCamera(f.camera, aspect);
+                applyFrameDeformation(res, f.deformation, frameTime, seq.o.withScene !== false);
                 if (scene && seq.o.withScene !== false) res.posed = poseScene(scene, frameTime, f.cut === true);
                 sampleFrame(seq.g, frameTime, frameIndex);
                 const t1 = performance.now();
@@ -288,7 +308,7 @@ const V2R = {
         res.errors = errs; res.logs = [...logs];
         return res;
     },
-    endSeq() { const n = seq?.t ?? 0; seq = null; alias.clear(); return { frames: n }; },
+    endSeq() { const n = seq?.t ?? 0; seq = null; alias.clear(); clearItemDeformation(scene); return { frames: n }; },
     /** Program cache control/stats (web-falcor branch program-cache; absent on upstream e969701). */
     programCache(enabled?: boolean, clear?: boolean) {
         const pm = device.programManager as unknown as { programCacheEnabled?: boolean; clearProgramCache?: () => void; programCacheSize?: number; getCompilationStats(): unknown };
@@ -297,7 +317,7 @@ const V2R = {
         return { supported: "programCacheEnabled" in pm, enabled: pm.programCacheEnabled ?? false, size: pm.programCacheSize ?? 0, stats: pm.getCompilationStats() };
     },
     /** Independent still: the scene is posed at `time` (default 0, the load-time pose), so a preceding sequence never leaks its last pose. */
-    async run(ir: IR, o: { width: number; height: number; frames?: number; warmup?: number; readback?: string[]; withScene?: boolean; time?: number }) {
+    async run(ir: IR, o: { width: number; height: number; frames?: number; warmup?: number; readback?: string[]; withScene?: boolean; time?: number; deformation?: ItemDeformation }) {
         logs.length = 0;
         const res: Record<string, unknown> = { ok: false };
         const ctx = device.renderContext;
@@ -307,6 +327,7 @@ const V2R = {
             const t0 = performance.now();
             const g = new RenderGraph(device, "V2R");
             if (scene) restoreLighting(scene);
+            applyFrameDeformation(res, o.deformation, o.time ?? 0, o.withScene !== false);
             if (scene && o.withScene !== false) res.posed = poseScene(scene, o.time ?? 0, true);
             g.onResize(o.width, o.height);
             for (const p of ir.passes) g.addPass(createPass(device, p.type, p.params ?? {}), p.id);
@@ -340,6 +361,8 @@ const V2R = {
         } catch (e) {
             errs.push(String((e as Error)?.stack ?? e).slice(0, 60000));
         }
+        // A still's deformation belongs to that still only.
+        clearItemDeformation(scene);
         const ve = await device.gpuDevice.popErrorScope();
         if (ve) errs.push(`WebGPU validation: ${ve.message.slice(0, 2000)}`);
         res.errors = errs; res.logs = [...logs];

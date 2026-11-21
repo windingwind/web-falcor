@@ -86,10 +86,11 @@ def seq_begin(ir, width, height, fps=24.0, with_scene=True):
 
 
 def seq_step(readback, camera=None, bind=None, cut=False, state=None, aspect=None, time=None, frame_index=None,
-             presentation_time=None, shake=None, shutter=None):
+             presentation_time=None, shake=None, shutter=None, deformation=None):
     """One sequence frame. Stack/3.1 hooks (all optional; see app.ts SeqFrame): frame_index sets passes' frameIndex,
     shake (CameraShakeOptions as a dict, events in presentation seconds at presentation_time) shakes the camera,
-    shutter (ItemShutterRequest as a dict) renders and accumulates shutter sub-samples."""
+    shutter (ItemShutterRequest as a dict) renders and accumulates shutter sub-samples. Stack/4: deformation
+    (ItemDeformation as a dict, see deformation-hook.ts) folds the scene at this frame's time and previous time."""
     f = {"readback": list(readback), "cut": bool(cut)}
     if camera is not None:
         f["camera"] = camera
@@ -99,7 +100,8 @@ def seq_step(readback, camera=None, bind=None, cut=False, state=None, aspect=Non
         f["bind"] = bind
     if state:
         f["state"] = list(state)
-    optional = {"time": time, "frameIndex": frame_index, "presentationTime": presentation_time, "shake": shake, "shutter": shutter}
+    optional = {"time": time, "frameIndex": frame_index, "presentationTime": presentation_time, "shake": shake, "shutter": shutter,
+                "deformation": deformation}
     f.update({key: value for key, value in optional.items() if value is not None})
     r = call("stepSeq", f)["out"]
     if r.get("ok"):
