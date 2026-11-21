@@ -41,7 +41,12 @@ struct GlassTraceSettings
 {
     float envLodScale;        ///< Env map lod = roughness * scale for the hit's specular term (DeferredLighting's gEnvSpecLodScale).
     bool shadowsThroughGlass; ///< true = shadow rays pass transmissive triangles; false = glass blocks analytic light.
+    bool skyVisibility;       ///< true = the SH sky light is scaled by the share of kSkyVisibilityRays that escape.
 };
+
+// Sky-visibility rays per traced hit: four cosine-distributed directions (a 2 x 2 stratified pattern) tell a room's
+// walls (no sky, or sky through its windows) from open ground; more rays only refine the share.
+static const uint kSkyVisibilityRays = 4;
 
 #if USE_ENV_LIGHT
 StructuredBuffer<float4> gEnvSH; ///< SH9 radiance coefficients of the env map (DeferredLighting's EnvSH projection).
@@ -120,6 +125,28 @@ bool isPathOpen(const float3 posW, const float3 faceNormal, const float3 directi
                                 RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH);
 }
 
+/**
+ * Share of the sky a hit sees, for its SH sky light: DeferredLighting lights every surface with the unshadowed sky,
+ * which indoors is far brighter than a path tracer, where sky light only enters through the windows. Four fixed
+ * cosine-distributed rays (stratified 2 x 2 over the hemisphere around the shading normal, Malley's method) that pass
+ * glass but stop at opaque geometry estimate it; 1 without settings.skyVisibility.
+ */
+float skyVisibility(const ShadingData sd, const GlassTraceSettings settings)
+{
+    if (!settings.skyVisibility) return 1.f;
+    uint open = 0;
+    for (uint ray = 0; ray < kSkyVisibilityRays; ray++)
+    {
+        // Cell centres of a 2 x 2 grid mapped to the disc (concentric radius sqrt(u), angle 2 pi v) and lifted.
+        const float u = (float(ray & 1u) + 0.5f) * 0.5f;
+        const float v = (float(ray >> 1u) + 0.5f) * 0.5f;
+        const float radius = sqrt(u);
+        const float3 local = float3(radius * cos(M_2PI * v), radius * sin(M_2PI * v), sqrt(max(0.f, 1.f - u)));
+        if (isPathOpen(sd.posW, sd.faceN, sd.frame.fromLocal(local), FLT_MAX, true)) open++;
+    }
+    return float(open) / float(kSkyVisibilityRays);
+}
+
 /** Radiance leaving an opaque hit back along `rayDirection` (see the file comment for the terms). */
 float3 shadeOpaqueHit(const TriangleHit hit, const float3 rayDirection, const GlassTraceSettings settings)
 {
@@ -153,7 +180,7 @@ float3 shadeOpaqueHit(const TriangleHit hit, const float3 rayDirection, const Gl
 
 #if USE_ENV_LIGHT
     const float3 normal = sd.frame.N;
-    radiance += properties.diffuseReflectionAlbedo * envIrradiance(normal) * M_1_PI;
+    radiance += properties.diffuseReflectionAlbedo * envIrradiance(normal) * M_1_PI * skyVisibility(sd, settings);
     // As DeferredLighting's ENV_SPEC_OCCLUSION: indoors the env map only reaches a surface if its mirror ray escapes.
     const float3 mirror = reflect(-sd.V, normal);
     if (isPathOpen(sd.posW, sd.faceN, mirror, FLT_MAX, true))

@@ -151,6 +151,8 @@ export class GlassRefraction extends RenderPass {
     private mEnvReflection = true;
     /** Shadow rays of traced hits pass glass (true) or stop there (false, as DeferredLighting and PathTracer). */
     private mShadowsThroughGlass = false;
+    /** Traced hits scale their SH sky light by the share of four rays that escape (false = unshadowed, as DeferredLighting). */
+    private mSkyVisibility = true;
     /** Scales every material's transmission weight; 0 bypasses the pass (dst = color bit for bit). */
     private mStrength = 1;
 
@@ -190,6 +192,7 @@ export class GlassRefraction extends RenderPass {
         const offscreen = reader.enumeration("offscreen", this.mOffscreen, OffscreenFallback);
         const envReflection = reader.boolean("envReflection", this.mEnvReflection);
         const shadowsThroughGlass = reader.boolean("shadowsThroughGlass", this.mShadowsThroughGlass);
+        const skyVisibility = reader.boolean("skyVisibility", this.mSkyVisibility);
         const strength = reader.number("strength", this.mStrength, 0, 1);
         reader.rejectUnknown();
         this.mBackgroundSource = backgroundSource;
@@ -202,6 +205,7 @@ export class GlassRefraction extends RenderPass {
         this.mOffscreen = offscreen;
         this.mEnvReflection = envReflection;
         this.mShadowsThroughGlass = shadowsThroughGlass;
+        this.mSkyVisibility = skyVisibility;
         this.mStrength = strength;
     }
 
@@ -218,6 +222,7 @@ export class GlassRefraction extends RenderPass {
             offscreen: OffscreenFallback[this.mOffscreen]!,
             envReflection: this.mEnvReflection,
             shadowsThroughGlass: this.mShadowsThroughGlass,
+            skyVisibility: this.mSkyVisibility,
             strength: this.mStrength,
         });
     }
@@ -316,6 +321,7 @@ export class GlassRefraction extends RenderPass {
         constants["gStrength"] = this.mStrength;
         constants["gEnvReflection"] = this.mEnvReflection ? 1 : 0;
         constants["gShadowsThroughGlass"] = this.mShadowsThroughGlass ? 1 : 0;
+        constants["gSkyVisibility"] = this.mSkyVisibility ? 1 : 0;
         // As DeferredLighting: roughness 1 reads the env map's coarsest mip.
         constants["gEnvLodScale"] = environmentMap ? Math.max(0, environmentMap.texture.mipCount - 1) : 0;
         root["gVBuffer"] = vbuffer;
