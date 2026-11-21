@@ -41,7 +41,7 @@ import {
 import "../GBuffer/GBufferRaster.js";
 import "../RasterLighting/DeferredLighting.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
-import { StereoProjection, createStereoEyeViews, stereoLensOf, type StereoRigSettings } from "./StereoRig.js";
+import { StereoEye, StereoProjection, createStereoEyeViews, stereoLensOf, type StereoRigSettings } from "./StereoRig.js";
 
 const kPassName = "StereoViews";
 const kShader = "RenderPasses/Camera/StereoViews.cs.slang";
@@ -111,8 +111,11 @@ export class StereoViews extends RenderPass {
     private mEyesKey = "";
 
     private mComposePass: ComputePass | null = null;
-    /** Bound to unconnected per-eye outputs (WebGPU needs every binding filled; the kernel skips them). */
-    private mPlaceholderOutput: Texture | null = null;
+    /**
+     * Bound to unconnected per-eye outputs, one per eye (index = StereoEye): WebGPU needs every binding filled (the kernel
+     * skips them), and one texture bound to two writable storage bindings of a dispatch fails validation as aliasing.
+     */
+    private mPlaceholderOutputs: (Texture | null)[] = [null, null];
 
     constructor(device: Device, properties: Properties) {
         super(device);
@@ -192,6 +195,10 @@ export class StereoViews extends RenderPass {
     /** Releases all owned GPU memory; the pass stays usable and re-renders the eyes on its next execute. */
     dispose(context: RenderContext): void {
         this.mEyes?.dispose(context);
+        const placeholders = this.mPlaceholderOutputs.filter((placeholder): placeholder is Texture => placeholder !== null);
+        if (placeholders.length > 0) context.submit();
+        for (const placeholder of placeholders) placeholder.destroy();
+        this.mPlaceholderOutputs = [null, null];
     }
 
     override reflect(compileData: CompileData): RenderPassReflection {
@@ -257,30 +264,32 @@ export class StereoViews extends RenderPass {
         constants["gClampToUnit"] = this.mOutputFormat === StereoOutputFormat.RGBA8Unorm ? 1 : 0;
         root["gEyes"] = eyeArray;
         root["gSideBySide"] = sideBySide;
-        root["gLeft"] = left ?? this.placeholderOutput(context, sideBySide.format);
-        root["gRight"] = right ?? this.placeholderOutput(context, sideBySide.format);
+        root["gLeft"] = left ?? this.placeholderOutput(context, StereoEye.Left, sideBySide.format);
+        root["gRight"] = right ?? this.placeholderOutput(context, StereoEye.Right, sideBySide.format);
         this.mComposePass.execute(context, sideBySide.width, sideBySide.height);
     }
 
-    /** A 1 x 1 storage texture in the output format, for unconnected per-eye outputs. */
-    private placeholderOutput(context: RenderContext, format: ResourceFormat): Texture {
-        if (this.mPlaceholderOutput?.format !== format) {
-            if (this.mPlaceholderOutput) {
-                // Recorded commands may still reference the old placeholder; submit before destroying it.
-                context.submit();
-                this.mPlaceholderOutput.destroy();
-            }
-            this.mPlaceholderOutput = this.device.createTexture2D(
-                1,
-                1,
-                format,
-                1,
-                1,
-                undefined,
-                ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource,
-            );
+    /** The 1 x 1 storage texture in the output format standing in for the unconnected output of `eye`. */
+    private placeholderOutput(context: RenderContext, eye: StereoEye, format: ResourceFormat): Texture {
+        const current = this.mPlaceholderOutputs[eye] ?? null;
+        if (current?.format === format) return current;
+        if (current) {
+            // Recorded commands may still reference the old placeholder; submit before destroying it.
+            context.submit();
+            current.destroy();
         }
-        return this.mPlaceholderOutput;
+        const placeholder = this.device.createTexture2D(
+            1,
+            1,
+            format,
+            1,
+            1,
+            undefined,
+            ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource,
+        );
+        placeholder.name = `${kPassName}::placeholder${StereoEye[eye]}`;
+        this.mPlaceholderOutputs[eye] = placeholder;
+        return placeholder;
     }
 }
 
