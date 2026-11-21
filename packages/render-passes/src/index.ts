@@ -134,3 +134,5 @@ export * from "./Depth/DepthSensorMath.js";
 export * from "./Depth/DepthSensorMap.js";
 export * from "./Segmentation/SegmentationIds.js";
 export * from "./Segmentation/SegmentationMap.js";
+export * from "./Glass/GlassOptics.js";
+export * from "./Glass/GlassRefraction.js";
