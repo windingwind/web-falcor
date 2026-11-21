@@ -18,6 +18,7 @@ export * from "./OverlaySamplePass.js";
 export * from "./GBuffer/GBufferRT.js";
 export * from "./MinimalPathTracer/MinimalPathTracer.js";
 export * from "./PathTracer/PathTracer.js";
+export * from "./PathTracer/PathTracedGridVolume.js";
 export * from "./Utils/Composite.js";
 export * from "./Utils/CrossFade.js";
 export * from "./Utils/GaussianBlur.js";
