@@ -772,6 +772,10 @@
       "url": "/packages/render-passes/src/MotionStats/MotionStats.cs.slang"
     },
     {
+      "path": "RenderPasses/Particles/GraphicSmokeFire.cs.slang",
+      "url": "/packages/render-passes/src/Particles/GraphicSmokeFire.cs.slang"
+    },
+    {
       "path": "RenderPasses/Particles/LitDustMotes.cs.slang",
       "url": "/packages/render-passes/src/Particles/LitDustMotes.cs.slang"
     },
