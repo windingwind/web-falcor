@@ -68,7 +68,7 @@ function sameMatrix(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
 
 /** Several derived views of one scene, each rendered by its own inner graph, with per-view camera history. */
 export class MultiViewSubgraph {
-    private readonly mViews: readonly DerivedView[];
+    private mViews: readonly DerivedView[];
     private readonly mWidth: number;
     private readonly mHeight: number;
     private readonly mChannels: readonly Channel[];
@@ -136,6 +136,21 @@ export class MultiViewSubgraph {
 
     get maxBytes(): number {
         return this.mMaxBytes;
+    }
+
+    /**
+     * Replaces the views without rebuilding anything: the same number of views (the channel arrays keep one layer per
+     * view), each still rendered by the graph built for its index. Use it for views that change over time, such as a
+     * stereo rig following the main camera's zoom or an animated eye separation. Poses are rebuilt on the next execute;
+     * the view cameras keep their history, so a changed view moves like a moving camera (motion vectors include the
+     * change). Validated before anything is replaced.
+     */
+    setViews(views: readonly DerivedView[]): void {
+        validateDerivedViews(views);
+        if (views.length !== this.mViews.length) {
+            throw new Error(`${this.mName}: setViews needs ${this.mViews.length} views (one per channel layer), got ${views.length}`);
+        }
+        this.mViews = Object.freeze([...views]);
     }
 
     /** Names of the channels, in configuration order. */

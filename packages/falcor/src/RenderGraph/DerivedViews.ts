@@ -32,6 +32,11 @@ export interface DerivedView {
     readonly nearZ?: number;
     /** Far plane; defaults to the main camera's. */
     readonly farZ?: number;
+    /**
+     * Principal-point offset in normalized device coordinates (Camera.setProjectionShift): an off-axis frustum, e.g.
+     * a stereo eye whose image planes coincide at the convergence distance. +x moves the image content right. Default 0.
+     */
+    readonly projectionShift?: readonly [number, number];
 }
 
 /** A camera pose as Camera stores it (world space). */
@@ -145,6 +150,13 @@ export function validateDerivedViews(views: readonly DerivedView[]): void {
         if (!(Number.isFinite(view.aspectRatio) && view.aspectRatio > 0)) {
             throw new Error(`${label}: aspectRatio must be a positive number, got ${view.aspectRatio}`);
         }
+        const shift = view.projectionShift;
+        const validShift =
+            shift === undefined ||
+            (Array.isArray(shift) &&
+                shift.length === 2 &&
+                shift.every((component) => typeof component === "number" && Number.isFinite(component)));
+        if (!validShift) throw new Error(`${label}: projectionShift must be two finite numbers, got ${JSON.stringify(shift)}`);
         const near = view.nearZ;
         const far = view.farZ;
         if (near !== undefined && !(Number.isFinite(near) && near > 0)) throw new Error(`${label}: nearZ must be positive, got ${near}`);
@@ -184,8 +196,8 @@ export function deriveViewPose(main: CameraPose, view: DerivedView): CameraPose 
 }
 
 /**
- * Points `camera` along `view` relative to `main`: pose, field of view, aspect ratio, depth range, focal distance and
- * exposure. Views are pinhole cameras (aperture 0): a thin-lens focal plane perpendicular to each view's own axis would
+ * Points `camera` along `view` relative to `main`: pose, field of view, aspect ratio, projection shift, depth range,
+ * focal distance and exposure. Views are pinhole cameras (aperture 0): a thin-lens focal plane perpendicular to each view's own axis would
  * not match across views. Jitter is left to the passes that render the view (GBuffer passes set it per frame).
  */
 export function poseDerivedViewCamera(camera: Camera, main: Camera, view: DerivedView): void {
@@ -195,6 +207,8 @@ export function poseDerivedViewCamera(camera: Camera, main: Camera, view: Derive
     camera.setUpVector(new float3(...pose.up));
     camera.setFocalLength(fovYToFocalLength(view.fovYDegrees * kDegreesToRadians, camera.getFrameHeight()));
     camera.setAspectRatio(view.aspectRatio);
+    const shift = view.projectionShift ?? [0, 0];
+    camera.setProjectionShift(shift[0], shift[1]);
     camera.setDepthRange(view.nearZ ?? main.getNearPlane(), view.farZ ?? main.getFarPlane());
     camera.setFocalDistance(main.getFocalDistance());
     camera.setApertureRadius(0);

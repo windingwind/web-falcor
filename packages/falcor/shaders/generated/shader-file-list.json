@@ -624,6 +624,10 @@
       "url": "/packages/render-passes/src/Camera/FocusField.slang"
     },
     {
+      "path": "RenderPasses/Camera/StereoViews.cs.slang",
+      "url": "/packages/render-passes/src/Camera/StereoViews.cs.slang"
+    },
+    {
       "path": "RenderPasses/Camera/ThinLens.slang",
       "url": "/packages/render-passes/src/Camera/ThinLens.slang"
     },

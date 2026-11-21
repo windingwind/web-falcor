@@ -6,9 +6,10 @@
  */
 
 import { ScriptWriter } from "../../Utils/Scripting/ScriptWriter.js";
+import type { CPUSampleGenerator } from "../../Utils/SampleGenerators/CPUSampleGenerator.js";
 import { float2, float3 } from "../../Utils/Math/Vector.js";
 import {
-    float4x4,
+    type float4x4,
     inverse,
     matrixFromLookAt,
     mulMat,
@@ -75,9 +76,11 @@ export class Camera {
     private nearZ = 0.1;
     private farZ = 1000;
     private jitter = new float2(0, 0);
+    /** Web addition: principal-point offset in NDC (off-axis frustum); see setProjectionShift. */
+    private projectionShift = new float2(0, 0);
     private dirty = true;
     private data: CameraData | null = null;
-    private jitterPattern: { generator: import("../../Utils/SampleGenerators/CPUSampleGenerator.js").CPUSampleGenerator | null; scale: float2 } = {
+    private jitterPattern: { generator: CPUSampleGenerator | null; scale: float2 } = {
         generator: null,
         scale: new float2(0, 0),
     };
@@ -196,6 +199,17 @@ export class Camera {
     getFarPlane(): number { return this.farZ; }
     setJitter(x: number, y: number): void { this.jitter = new float2(x, y); this.dirty = true; }
 
+    /**
+     * Web addition (native Falcor has no lens shift): moves the principal point by (x, y) in normalized device
+     * coordinates, which turns the symmetric frustum into an off-axis (asymmetric) one, as a shifted view camera or a
+     * stereo eye needs. A view-space point that projects to NDC (u, v) without shift projects to (u + x, v + y): +x
+     * moves the image content right, +y up. Unlike jitter, the shift is part of the jitter-free matrices (motion vectors
+     * stay those of the camera's own motion) and of the ray-generation basis: cameraW becomes the direction through the
+     * NDC origin, so pinhole and thin-lens rays agree with the rasterized projection. GBuffer passes do not touch it.
+     */
+    setProjectionShift(x: number, y: number): void { this.projectionShift = new float2(x, y); this.dirty = true; }
+    getProjectionShift(): float2 { return this.projectionShift.clone(); }
+
     getFovY(): number {
         return focalLengthToFovY(this._focalLength, this.getFrameHeight());
     }
@@ -204,13 +218,21 @@ export class Camera {
     /** State behind native Camera::Changes except Jitter and History (movement, frustum, exposure, focus). */
     getChangeKey(): string {
         const [p, t, u] = [this._position, this._target, this._up];
-        return [p.x, p.y, p.z, t.x, t.y, t.z, u.x, u.y, u.z, this._focalLength, this.getFrameHeight(), this._aspectRatio, this.nearZ, this.farZ, this._focalDistance, this._apertureRadius, this._shutterSpeed, this._ISOSpeed].join();
+        return [p.x, p.y, p.z, t.x, t.y, t.z, u.x, u.y, u.z, this._focalLength, this.getFrameHeight(), this._aspectRatio, this.nearZ, this.farZ, this._focalDistance, this._apertureRadius, this._shutterSpeed, this._ISOSpeed, this.projectionShift.x, this.projectionShift.y].join();
     }
 
     getData(): CameraData {
         if (this.dirty || !this.data) {
             const viewMat = matrixFromLookAt(this._position, this._target, this._up);
-            const projMatNoJitter = perspective(this.getFovY(), this._aspectRatio, this.nearZ, this.farZ);
+            const shift = this.projectionShift;
+            let projMatNoJitter = perspective(this.getFovY(), this._aspectRatio, this.nearZ, this.farZ);
+            // Off-axis frustum: clip x gains -shift.x * z_view, i.e. +shift.x after the divide by w = -z_view.
+            // A zero shift leaves the matrix untouched (bitwise the upstream projection).
+            if (shift.x !== 0 || shift.y !== 0) {
+                projMatNoJitter = projMatNoJitter.clone();
+                projMatNoJitter.set(0, 2, projMatNoJitter.get(0, 2) - shift.x);
+                projMatNoJitter.set(1, 2, projMatNoJitter.get(1, 2) - shift.y);
+            }
             let projMat = projMatNoJitter;
             // Camera jitter offsets clip-space positions (mirrors Camera::calculateCameraParameters).
             if (this.jitter.x !== 0 || this.jitter.y !== 0) {
@@ -231,6 +253,13 @@ export class Camera {
             const tanHalfFovY = Math.tan(0.5 * this.getFovY());
             const ulen = this._focalDistance * tanHalfFovY * this._aspectRatio;
             const vlen = this._focalDistance * tanHalfFovY;
+            let cameraW = new float3(fwd.x * this._focalDistance, fwd.y * this._focalDistance, fwd.z * this._focalDistance);
+            // Rays are ndc.x * U + ndc.y * V + W: shifting the principal point by `shift` moves W to the ray through
+            // NDC (0, 0) of the shifted frustum, W - shift.x * U - shift.y * V (still on the focal plane).
+            if (shift.x !== 0 || shift.y !== 0) {
+                const [su, sv] = [shift.x * ulen, shift.y * vlen];
+                cameraW = new float3(cameraW.x - su * right.x - sv * upV.x, cameraW.y - su * right.y - sv * upV.y, cameraW.z - su * right.z - sv * upV.z);
+            }
 
             this.data = {
                 viewMat,
@@ -249,7 +278,7 @@ export class Camera {
                 farZ: this.farZ,
                 cameraV: new float3(upV.x * vlen, upV.y * vlen, upV.z * vlen),
                 jitterX: this.jitter.x,
-                cameraW: new float3(fwd.x * this._focalDistance, fwd.y * this._focalDistance, fwd.z * this._focalDistance),
+                cameraW,
                 jitterY: this.jitter.y,
                 frameHeight: this.getFrameHeight(),
                 frameWidth: this.getFrameWidth(),
