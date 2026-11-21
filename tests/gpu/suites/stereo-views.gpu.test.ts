@@ -119,7 +119,9 @@ function positionEyeGraph(gbufferType: "GBufferRaster" | "GBufferRT"): ViewGraph
 
 let graphCount = 0;
 
-/** A graph with only the StereoViews pass "S" at the eye resolution, all three outputs marked. */
+const kAllOutputs: readonly string[] = ["S.sideBySide", "S.left", "S.right"];
+
+/** A graph with only the StereoViews pass "S" at the eye resolution, `outputs` marked (default: all three). */
 function stereoGraph(
     device: Device,
     scene: Scene,
@@ -127,13 +129,14 @@ function stereoGraph(
     eyeGraph: ViewGraphBuilder | null = null,
     width = kEyeWidth,
     height = kEyeHeight,
+    outputs: readonly string[] = kAllOutputs,
 ): { graph: RenderGraph; pass: StereoViews } {
     const graph = new RenderGraph(device, `StereoViewsTest${++graphCount}`);
     graph.onResize(width, height);
     const pass = createPass(device, "StereoViews", properties) as StereoViews;
     if (eyeGraph) pass.setViewGraph(eyeGraph, "G.posW");
     graph.addPass(pass, "S");
-    for (const output of ["S.sideBySide", "S.left", "S.right"]) graph.markOutput(output);
+    for (const output of outputs) graph.markOutput(output);
     graph.setScene(scene);
     return { graph, pass };
 }
@@ -405,6 +408,31 @@ gpuTest(
         expectEq(bitwiseEqual(sideBySideHalf(sideBySide!, StereoEye.Right), reference), true, "right half equals mono");
     },
 );
+
+gpuTest("StereoViews.partialOutputs: only sideBySide, or only left, connected renders without validation errors", async ({ device }) => {
+    const scene = makeLitScene(device);
+    await warmUp(device, scene);
+    const rig = { ...kWideRig, projection: "OffAxis" };
+    const [fullSideBySide, fullLeft] = await renderStereo(device, stereoGraph(device, scene, rig).graph);
+    // Unconnected per-eye outputs get placeholders; one texture on two writable storage bindings would fail validation.
+    for (const [outputs, expected] of [
+        [["S.sideBySide"], [fullSideBySide!]],
+        [["S.left"], [fullLeft!]],
+    ] as const) {
+        const { graph, pass } = stereoGraph(device, scene, rig, null, kEyeWidth, kEyeHeight, outputs);
+        device.gpuDevice.pushErrorScope("validation");
+        graph.execute(device.renderContext);
+        device.renderContext.submit();
+        const error = await device.gpuDevice.popErrorScope();
+        expectEq(error?.message ?? null, null, `validation error with only ${outputs.join(", ")} connected`);
+        expectEq(graph.getOutput("S.right") ?? null, null, `right output allocated with only ${outputs.join(", ")} connected`);
+        for (const [index, output] of outputs.entries()) {
+            const image = await read(device, graph.getOutput(output)!);
+            expectEq(bitwiseEqual(image, expected[index]!), true, `${output} equals the fully connected render`);
+        }
+        pass.dispose(device.renderContext);
+    }
+});
 
 /** Raw readback of a texture, decoded to floats from RGBA16Float or RGBA8Unorm. */
 async function readDecoded(device: Device, texture: Texture): Promise<Float32Array> {
