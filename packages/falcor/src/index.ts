@@ -101,6 +101,7 @@ export * from "./Scene/Camera/Camera.js";
 export * from "./Scene/Camera/CameraAnimation.js";
 export * from "./Scene/Camera/CameraShake.js";
 export * from "./Scene/Animation/AnimationCurve.js";
+export * from "./Scene/Deformation/VertexDeformation.js";
 export * from "./Utils/Timing/ShotTimeline.js";
 export * from "./Scene/Camera/CameraController.js";
 export * from "./Utils/Math/Vector.js";
