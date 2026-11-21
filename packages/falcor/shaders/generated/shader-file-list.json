@@ -627,6 +627,10 @@
       "url": "/packages/render-passes/src/Camera/ThinLens.slang"
     },
     {
+      "path": "RenderPasses/Depth/DepthSensorMap.cs.slang",
+      "url": "/packages/render-passes/src/Depth/DepthSensorMap.cs.slang"
+    },
+    {
       "path": "RenderPasses/Depth/DepthWrite.cs.slang",
       "url": "/packages/render-passes/src/Depth/DepthWrite.cs.slang"
     },
