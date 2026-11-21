@@ -565,6 +565,7 @@ gpuTest("GlassRefraction.invalidPropertiesRejectedAtomically", async ({ device }
         { roughRays: 0 },
         { roughRays: 17 },
         { roughRays: 2.5 },
+        { shadowsThroughGlass: 1 },
         { offscreen: "Mirror" },
         { envReflection: 1 },
         { strength: 1.5 },
@@ -621,8 +622,8 @@ function stripeIndex(x: number): number {
     return Math.floor((x - kStripeStart) / kStripeWidth);
 }
 
-/** Ground of emissive stripes (materials 0-2, black base colour) under a glass sheet at kSlabTop (material 3). */
-function stripeScene(device: Device, glass: GlassMaterial): Scene {
+/** Ground of emissive stripes (materials 0-2, black base colour) under a glass sheet at kSlabTop (material 3), or `glassMesh`. */
+function stripeScene(device: Device, glass: GlassMaterial, glassMesh?: ReturnType<typeof quad>): Scene {
     const materials: Record<string, unknown>[] = kStripeColors.map((color, i) => ({
         name: `stripe${i}`,
         header: { emissive: true },
@@ -646,7 +647,7 @@ function stripeScene(device: Device, glass: GlassMaterial): Scene {
             ),
         );
     }
-    meshes.push(horizontalQuad(kSlabTop, kGlassHalfSize, kStripeColors.length));
+    meshes.push(glassMesh ?? horizontalQuad(kSlabTop, kGlassHalfSize, kStripeColors.length));
     const scene = new Scene(device, meshes, materials as never, []);
     setCamera(scene, kSlabCamera);
     return scene;
@@ -868,9 +869,12 @@ async function deferredFrame(device: Device, scene: Scene): Promise<Float32Array
 
 gpuTest("GlassRefraction.seeThroughShadesLikeDeferredLighting", async ({ device }) => {
     // Index-matched thin glass bends nothing and reflects nothing, so each glass pixel shows the traced ground point
-    // that DeferredLighting shades at the same pixel of the glass-free twin scene, shadow of the card included.
+    // that DeferredLighting shades at the same pixel of the glass-free twin scene, shadow of the card included. The
+    // twin has no glass, so the traced shadow rays pass the glass here too (shadowsThroughGlass).
     const sceneWithGlass = shadedScene(device, true);
-    const frame = await new GlassFixture(device, sceneWithGlass, { thicknessModel: "Thin" }).render({ color: uniformImage(kOpaqueColor) });
+    const frame = await new GlassFixture(device, sceneWithGlass, { thicknessModel: "Thin", shadowsThroughGlass: true }).render({
+        color: uniformImage(kOpaqueColor),
+    });
     const reference = await deferredFrame(device, shadedScene(device, false));
     const glassPixels = glassPixelsOf(frame);
     let maxError = 0;
@@ -958,4 +962,218 @@ gpuTest("GlassRefraction.seeThroughColdVsConsecutive", async ({ device }) => {
         );
         expectEq(result.equalFrames, result.frames, `stateless: cold = consecutive (${result.method})`);
     }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Solid glass bodies, glass shadows and rough glass.
+
+const kSphereCenter: GlassVector3 = [0, 0.7, 0];
+const kSphereRadius = 0.5;
+// Tessellation of the test sphere: fine enough that the flat facets (sagitta r (1 - cos(pi / 96)) = 2.7e-4) and the
+// interpolated normals stay close to the analytic sphere the CPU traces.
+const kSphereSegmentsU = 96;
+const kSphereSegmentsV = 64;
+const kSphereCamera = { position: [0, 2.2, 1.6] as GlassVector3, target: [0, 0.4, 0] as GlassVector3 };
+// Analytic vs tessellated sphere: hits within ~2 mm of the CPU point on the backdrop, colour within float16-exact
+// emission times a Fresnel and absorption that differ by the normal's facet error.
+const kSphereStripeMargin = 0.01;
+const kSphereColorTolerance = 2e-3;
+const kSphereMatchShare = 0.97;
+const kSphereGlass: GlassMaterial = { ior: kGlassIor, roughness: 0, tint: [1, 1, 1], absorption: [0.25, 0.5, 0], thinSurface: false };
+
+/** A UV sphere (outward winding and normals, tangents along the longitude) of material `materialID`. */
+function sphereMesh(center: GlassVector3, radius: number, materialID: number) {
+    const vertices = [];
+    for (let v = 0; v <= kSphereSegmentsV; v++) {
+        for (let u = 0; u <= kSphereSegmentsU; u++) {
+            const theta = (2 * Math.PI * u) / kSphereSegmentsU;
+            const phi = (Math.PI * v) / kSphereSegmentsV;
+            const direction: GlassVector3 = [Math.cos(theta) * Math.sin(phi), Math.cos(phi), Math.sin(theta) * Math.sin(phi)];
+            vertices.push({
+                position: new float3(...addScaled(center, direction, radius)),
+                normal: new float3(...direction),
+                tangent: new float4(-Math.sin(theta), 0, Math.cos(theta), 1),
+                texCrd: new float2(u / kSphereSegmentsU, v / kSphereSegmentsV),
+            });
+        }
+    }
+    const indices: number[] = [];
+    for (let v = 0; v < kSphereSegmentsV; v++) {
+        for (let u = 0; u < kSphereSegmentsU; u++) {
+            const i0 = v * (kSphereSegmentsU + 1) + u;
+            const i1 = i0 + 1;
+            const i2 = i0 + kSphereSegmentsU + 1;
+            const i3 = i2 + 1;
+            indices.push(i0, i1, i2, i2, i1, i3);
+        }
+    }
+    return { vertices, indices: new Uint32Array(indices), materialID };
+}
+
+/** The stripe ground of stripeScene with a solid glass sphere instead of the sheet. */
+function sphereScene(device: Device): Scene {
+    const scene = stripeScene(device, kSphereGlass, sphereMesh(kSphereCenter, kSphereRadius, kStripeColors.length));
+    setCamera(scene, kSphereCamera);
+    return scene;
+}
+
+function dot3v(a: GlassVector3, b: GlassVector3): number {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function subtract(a: GlassVector3, b: GlassVector3): GlassVector3 {
+    return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+}
+
+gpuTest("GlassRefraction.seeThroughSolidSphereRefracts", async ({ device }) => {
+    // A solid glass ball (no thin-surface flag, Material model) inverts the stripes behind it: the ray refracts in,
+    // crosses the ball to its back face, refracts out and meets the ground; nothing is brighter than the stripes.
+    const scene = sphereScene(device);
+    const fixture = new GlassFixture(device, scene, {});
+    const color = unusualImage();
+    const frame = await fixture.render({ color });
+    const camera = camInfo(scene);
+    const glassPixels = glassPixelsOf(frame);
+    const brightest = Math.max(...kStripeColors.flat());
+    let checked = 0;
+    let matched = 0;
+    let inverted = 0;
+    let overBright = 0;
+    for (const index of glassPixels) {
+        const value = rgbAt(frame.dst, index);
+        if (Math.max(...value) > brightest) overBright++;
+        const position = frame.posW.subarray(index * 4, index * 4 + 3);
+        const surface: GlassVector3 = [position[0]!, position[1]!, position[2]!];
+        const incident = viewRay(camera, position);
+        const entryNormal = normalize(subtract(surface, kSphereCenter));
+        const cosIncident = -dot3v(incident, entryNormal);
+        const inside = refractDirection(incident, entryNormal, 1 / kGlassIor).direction!;
+        const chord = -2 * dot3v(subtract(surface, kSphereCenter), inside);
+        const exit = addScaled(surface, inside, chord);
+        const exitNormal = normalize(subtract(kSphereCenter, exit));
+        const outgoing = refractDirection(inside, exitNormal, kGlassIor).direction;
+        if (!outgoing || outgoing[1] >= 0) continue;
+        const ground = addScaled(exit, outgoing, exit[1] / -outgoing[1]);
+        const straight = addScaled(surface, incident, surface[1] / -incident[1]);
+        const stripe = stripeIndex(ground[0]);
+        const borderDistance = Math.abs(ground[0] - (kStripeStart + Math.round((ground[0] - kStripeStart) / kStripeWidth) * kStripeWidth));
+        if (borderDistance < kSphereStripeMargin || stripe < 0 || stripe >= kStripeCount) continue;
+        checked++;
+        if (stripe !== stripeIndex(straight[0])) inverted++;
+        const emission = kStripeColors[stripe % kStripeColors.length]!;
+        const fresnel = fresnelDielectric(cosIncident, 1 / kGlassIor);
+        const expected = [0, 1, 2].map(
+            (c) => (1 - fresnel) * Math.exp(-kSphereGlass.absorption[c]! * chord) * emission[c]!,
+        ) as GlassVector3;
+        if (maxDifference(value, expected) <= kSphereColorTolerance) matched++;
+    }
+    log(
+        `GlassRefraction sphere: ${glassPixels.length} glass px, ${checked} checked, ${matched} match the analytic ball, ${inverted} show another stripe than the straight ray, ${overBright} brighter than any stripe`,
+    );
+    expectEq(checked >= kMinimumGlassPixels, true, "enough glass pixels away from stripe borders");
+    expectEq(
+        matched >= kSphereMatchShare * checked,
+        true,
+        `colour = refraction through the analytic ball on ${kSphereMatchShare * 100} % of the pixels`,
+    );
+    expectEq(inverted > 0.3 * checked, true, "the ball shows other stripes than a straight ray would (refraction through the body)");
+    expectEq(overBright, 0, "no glass pixel is brighter than the brightest stripe");
+    expectEq(changedOpaquePixels(frame.dst, color, glassPixels), 0, "pixels without glass are untouched bit for bit");
+});
+
+gpuTest("GlassRefraction.seeThroughGlassBlocksShadowRays", async ({ device }) => {
+    // The lit glass-sheet scene seen through the sheet: the sun reaches the ground under the glass only through it.
+    // Glass stops the traced shadow rays by default (as DeferredLighting's shadows and PathTracer's light samples), so
+    // that ground is darker than with shadowsThroughGlass.
+    const scene = shadedScene(device, true);
+    const inputs = { color: uniformImage(kOpaqueColor) };
+    const blocked = await new GlassFixture(device, scene, { thicknessModel: "Thin" }).render(inputs);
+    const open = await new GlassFixture(device, scene, { thicknessModel: "Thin", shadowsThroughGlass: true }).render(inputs);
+    const glassPixels = glassPixelsOf(blocked);
+    let darker = 0;
+    let brighter = 0;
+    for (const index of glassPixels) {
+        if (blocked.dst[index * 4]! < open.dst[index * 4]! - 1e-3) darker++;
+        if (blocked.dst[index * 4]! > open.dst[index * 4]! + 1e-6) brighter++;
+    }
+    log(
+        `GlassRefraction glass shadows: ${darker} of ${glassPixels.length} glass px darker with glass blocking the sun, ${brighter} brighter`,
+    );
+    expectEq(darker > 0.5 * glassPixels.length, true, "most of the ground behind the glass loses the sun");
+    expectEq(brighter, 0, "blocking light never brightens a pixel");
+});
+
+// A thin emissive line under rough glass: one peak per row, without the copies of a fixed ray pattern.
+const kLineHalfWidth = 0.03;
+const kLineEmission: GlassVector3 = [4, 4, 4];
+const kRoughGlass: GlassMaterial = { ior: kGlassIor, roughness: 0.5, tint: [1, 1, 1], absorption: [0, 0, 0], thinSurface: true };
+// A local maximum counts when it rises this share of the row's peak above both neighbours: one ray of four is 25 %,
+// the blurred residual grain (about 100 rays per pixel) a few per cent.
+const kPeakProminence = 0.15;
+const kMinimumProfileRows = 20;
+
+/** A dark ground (no light, no env) with one emissive line along z at x = 0 under a horizontal glass sheet. */
+function lineScene(device: Device, glass: GlassMaterial): Scene {
+    const materials = [
+        { name: "dark", basic: { baseColor: new float4(0, 0, 0, 1), specular: new float4(0, 1, 0, 0) } },
+        {
+            name: "line",
+            header: { emissive: true },
+            basic: { baseColor: new float4(0, 0, 0, 1), specular: new float4(0, 1, 0, 0), emissive: new float3(...kLineEmission) },
+        },
+        glassMaterialDesc(glass),
+    ];
+    const w = kLineHalfWidth;
+    const z = kGroundHalfSize;
+    const line = quad(
+        [
+            [-w, 0.001, z],
+            [w, 0.001, z],
+            [w, 0.001, -z],
+            [-w, 0.001, -z],
+        ],
+        1,
+    );
+    const meshes = [horizontalQuad(0, kGroundHalfSize, 0), line, horizontalQuad(kSlabTop, kGlassHalfSize, 2)];
+    const scene = new Scene(device, meshes, materials as never, []);
+    setCamera(scene, { position: [0, 2.0, 0.6], target: [0, 0, -0.1] });
+    return scene;
+}
+
+/** Rows (with signal) whose luminance profile over the glass pixels has more than one prominent peak. */
+function multiPeakRows(frame: GlassFrame): { rows: number; multiPeak: number } {
+    let rows = 0;
+    let multiPeak = 0;
+    for (let y = 0; y < kSize; y++) {
+        const profile: number[] = [];
+        for (let x = 0; x < kSize; x++) {
+            const index = y * kSize + x;
+            if (frame.transmission[index]! > 0) profile.push(frame.dst[index * 4]!);
+        }
+        const peak = Math.max(0, ...profile);
+        if (profile.length < 3 || peak < 0.05) continue;
+        rows++;
+        let peaks = 0;
+        for (let i = 1; i + 1 < profile.length; i++) {
+            const rise = kPeakProminence * peak;
+            if (profile[i]! > profile[i - 1]! + rise && profile[i]! > profile[i + 1]! + rise) peaks++;
+        }
+        if (peaks > 1) multiPeak++;
+    }
+    return { rows, multiPeak };
+}
+
+gpuTest("GlassRefraction.seeThroughRoughGlassIsSmooth", async ({ device }) => {
+    // Without the blur (roughnessBlur 0) the per-pixel turned cone of 4 rays is grain; with it the line is one smooth
+    // band per row.
+    const scene = lineScene(device, kRoughGlass);
+    const inputs = { color: uniformImage(kOpaqueColor) };
+    const blurred = multiPeakRows(await new GlassFixture(device, scene, {}).render(inputs));
+    const grainy = multiPeakRows(await new GlassFixture(device, scene, { roughnessBlur: 0 }).render(inputs));
+    log(
+        `GlassRefraction rough glass: blurred ${blurred.multiPeak} of ${blurred.rows} rows with several peaks, without blur ${grainy.multiPeak} of ${grainy.rows}`,
+    );
+    expectEq(blurred.rows >= kMinimumProfileRows, true, "the line is seen through the rough glass in enough rows");
+    expectEq(blurred.multiPeak, 0, "rough glass shows one band per row: no copies, no grain peaks");
+    expectEq(grainy.multiPeak > 0, true, "control: the cone alone (no blur) leaves several peaks");
 });

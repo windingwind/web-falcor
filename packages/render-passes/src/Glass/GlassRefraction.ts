@@ -7,10 +7,13 @@
  * dielectric Fresnel reflectance.
  *
  * Where the background comes from (`backgroundSource`):
- *  - RayTraced (default): the pass traces the displaced ray itself through the scene's software BVH (SceneRayQuery
- *    traversal, as LidarScan and DeferredLighting's ray-traced shadows), skipping every transmissive triangle, and
- *    shades the first opaque hit with the scene's analytic lights (ray-traced shadows), env light and emission
- *    (GlassSceneRadiance.slangh). This needs no glass-free G-buffer, so it works in any graph.
+ *  - RayTraced (default): the pass traces the refracted ray itself through the scene's software BVH (SceneRayQuery
+ *    traversal, as LidarScan and DeferredLighting's ray-traced shadows). Solid glass (no thin-surface flag, Material
+ *    model) is followed through its own back faces and refracted out; past the glass the ray skips every transmissive
+ *    triangle and the first opaque hit is shaded with the scene's analytic lights (ray-traced shadows, stopped by glass
+ *    unless `shadowsThroughGlass`), env light and emission (GlassSceneRadiance.slangh). Rough glass traces a per-pixel
+ *    turned cone of `roughRays` rays and a second dispatch (GlassRoughBlur.cs.slang) blurs the traced background by
+ *    roughness * `roughnessBlur` pixels. This needs no glass-free G-buffer, so it works in any graph.
  *  - ScreenSpace: the batch-6 behaviour. The ray's offset is looked up in the `background` image (a glass-free frame
  *    the graph provides, default `color`) and blurred in pixels by roughness.
  * Where the reflection comes from (`reflectionSource`): RayTraced (default) traces the mirror ray the same way; EnvMap
@@ -20,7 +23,7 @@
  * reconstruction as DeferredLighting) and a StandardMaterial with specularTransmission > 0 is glass, with that value
  * as its blend weight. The IoR and thin-surface flag come from the material header, the transmission colour (and
  * texture) and volume absorption from the material data, roughness and the normal-mapped normal from the material
- * instance. Rough glass averages a fixed cone of `roughRays` rays in the ray-traced modes. Every other pixel copies
+ * instance. Every other pixel copies
  * `color` bit for bit. The path tracers handle glass by sampling the full BSDF (see docs/glass-refraction.md); this
  * pass is the one-bounce approximation for raster frames.
  *
@@ -66,6 +69,9 @@ const kShaderFile = "RenderPasses/Glass/GlassRefraction.cs.slang";
 // DeferredLighting's SH9 projection of the env map, reused so a hit behind glass gets the same diffuse sky light as a
 // surface DeferredLighting shades directly. One workgroup of kEnvShThreads threads; 9 float4 coefficients.
 const kEnvShShaderFile = "RenderPasses/RasterLighting/EnvSH.cs.slang";
+const kBlurShaderFile = "RenderPasses/Glass/GlassRoughBlur.cs.slang";
+// Intermediate images of the rough-glass blur (GlassRefraction.cs.slang ROUGH_BLUR -> GlassRoughBlur.cs.slang).
+const kBlurTextures = ["gBlurPartial", "gBlurFactor", "gBlurBackground"] as const;
 const kEnvShThreads = 64;
 const kEnvShCoefficients = 9;
 const kEnvShStride = 16;
@@ -82,8 +88,8 @@ const kMaximumBackgroundDistance = 1e4;
 // The 5 x 5 kernel spans +-1.5 sigma, so 64 px (a 192 px footprint) is the widest blur that still looks continuous.
 const kDefaultRoughnessBlur = 8;
 const kMaximumRoughnessBlur = 64;
-// Rays per rough glass pixel and direction in the ray-traced modes. Four rays (one per Vogel-spiral ring step) keep
-// moderately rough glass smooth at 1080p for 4 x the ray cost; 16 is enough for frosted glass, more only costs.
+// Rays per rough glass pixel and direction in the ray-traced modes. The cone is turned per pixel and the blur averages
+// 25 neighbours, so four rays already give a smooth frosted image; 16 only lowers the residual grain.
 const kDefaultRoughRays = 4;
 const kMaximumRoughRays = 16;
 
@@ -143,6 +149,8 @@ export class GlassRefraction extends RenderPass {
     private mRoughnessBlur = kDefaultRoughnessBlur;
     private mOffscreen = OffscreenFallback.Clamp;
     private mEnvReflection = true;
+    /** Shadow rays of traced hits pass glass (true) or stop there (false, as DeferredLighting and PathTracer). */
+    private mShadowsThroughGlass = false;
     /** Scales every material's transmission weight; 0 bypasses the pass (dst = color bit for bit). */
     private mStrength = 1;
 
@@ -153,6 +161,9 @@ export class GlassRefraction extends RenderPass {
     private mEnvShBuffer: Buffer | null = null;
     /** The env map mEnvShBuffer was projected from; a new env map is projected again. */
     private mEnvShSource: EnvMap | null = null;
+    private mBlurPass: ComputePass | null = null;
+    /** Intermediate images of the rough-glass blur, in kBlurTextures order; reallocated when the output size changes. */
+    private mBlurTextures: Texture[] = [];
 
     constructor(device: Device, properties: Properties) {
         super(device);
@@ -178,6 +189,7 @@ export class GlassRefraction extends RenderPass {
         const roughnessBlur = reader.number("roughnessBlur", this.mRoughnessBlur, 0, kMaximumRoughnessBlur);
         const offscreen = reader.enumeration("offscreen", this.mOffscreen, OffscreenFallback);
         const envReflection = reader.boolean("envReflection", this.mEnvReflection);
+        const shadowsThroughGlass = reader.boolean("shadowsThroughGlass", this.mShadowsThroughGlass);
         const strength = reader.number("strength", this.mStrength, 0, 1);
         reader.rejectUnknown();
         this.mBackgroundSource = backgroundSource;
@@ -189,6 +201,7 @@ export class GlassRefraction extends RenderPass {
         this.mRoughnessBlur = roughnessBlur;
         this.mOffscreen = offscreen;
         this.mEnvReflection = envReflection;
+        this.mShadowsThroughGlass = shadowsThroughGlass;
         this.mStrength = strength;
     }
 
@@ -204,6 +217,7 @@ export class GlassRefraction extends RenderPass {
             roughnessBlur: this.mRoughnessBlur,
             offscreen: OffscreenFallback[this.mOffscreen]!,
             envReflection: this.mEnvReflection,
+            shadowsThroughGlass: this.mShadowsThroughGlass,
             strength: this.mStrength,
         });
     }
@@ -274,6 +288,7 @@ export class GlassRefraction extends RenderPass {
             TRACE_SCENE: tracesScene ? 1 : 0,
             USE_ENV_LIGHT: useEnvLight ? 1 : 0,
             USE_ANALYTIC_LIGHTS: tracesScene && scene.useAnalyticLights ? 1 : 0,
+            ROUGH_BLUR: screenSpace ? 0 : 1,
             is_valid_gBackgroundPosW: backgroundPosition ? 1 : 0,
             is_valid_gReflection: reflectionInput ? 1 : 0,
         });
@@ -300,6 +315,7 @@ export class GlassRefraction extends RenderPass {
         constants["gOffscreen"] = this.mOffscreen;
         constants["gStrength"] = this.mStrength;
         constants["gEnvReflection"] = this.mEnvReflection ? 1 : 0;
+        constants["gShadowsThroughGlass"] = this.mShadowsThroughGlass ? 1 : 0;
         // As DeferredLighting: roughness 1 reads the env map's coarsest mip.
         constants["gEnvLodScale"] = environmentMap ? Math.max(0, environmentMap.texture.mipCount - 1) : 0;
         root["gVBuffer"] = vbuffer;
@@ -310,7 +326,33 @@ export class GlassRefraction extends RenderPass {
         if (useEnvLight) root["gEnvSH"] = this.mEnvShBuffer!;
         root["gOutput"] = destination;
         for (const output of outputs) if (output.texture) root[output.texname] = output.texture;
+        const blurTextures = screenSpace ? [] : this.blurTextures(destination.width, destination.height);
+        blurTextures.forEach((texture, i) => (root[kBlurTextures[i]!] = texture));
         this.mPass.execute(context, destination.width, destination.height);
+        if (!screenSpace) this.executeRoughBlur(context, destination, blurTextures);
+    }
+
+    /** The blur's intermediate images at the output size (RGBA32Float, written by the main dispatch). */
+    private blurTextures(width: number, height: number): Texture[] {
+        const current = this.mBlurTextures[0];
+        if (!current || current.width !== width || current.height !== height) {
+            for (const texture of this.mBlurTextures) texture.destroy();
+            const flags = ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess;
+            this.mBlurTextures = kBlurTextures.map(() =>
+                this.device.createTexture2D(width, height, ResourceFormat.RGBA32Float, 1, 1, undefined, flags),
+            );
+        }
+        return this.mBlurTextures;
+    }
+
+    /** Second dispatch: rough glass pixels get their blurred traced background (GlassRoughBlur.cs.slang). */
+    private executeRoughBlur(context: RenderContext, destination: Texture, blurTextures: readonly Texture[]): void {
+        if (!this.mBlurPass) this.mBlurPass = ComputePass.create(this.device, { path: kBlurShaderFile });
+        const root = this.mBlurPass.getRootVar();
+        root["CB"]["gFrameDim"] = [destination.width, destination.height];
+        blurTextures.forEach((texture, i) => (root[kBlurTextures[i]!] = texture));
+        root["gOutput"] = destination;
+        this.mBlurPass.execute(context, destination.width, destination.height);
     }
 
     /** Projects the env map onto SH9 (DeferredLighting's EnvSH shader) once per env map. */

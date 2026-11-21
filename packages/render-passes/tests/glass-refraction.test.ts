@@ -145,6 +145,17 @@ describe("GlassOptics.roughConeOffsets", () => {
         const meanY = offsets.reduce((sum, offset) => sum + offset.y, 0) / count;
         expect(Math.hypot(meanX, meanY)).toBeLessThan(0.1);
     });
+
+    it("turns the whole pattern by the per-pixel rotation without changing the radii", () => {
+        const rotation = 1.25;
+        const turned = roughConeOffsets(8, rotation);
+        roughConeOffsets(8).forEach((offset, k) => {
+            const expectedX = offset.x * Math.cos(rotation) - offset.y * Math.sin(rotation);
+            const expectedY = offset.x * Math.sin(rotation) + offset.y * Math.cos(rotation);
+            expect(turned[k]!.x).toBeCloseTo(expectedX, 12);
+            expect(turned[k]!.y).toBeCloseTo(expectedY, 12);
+        });
+    });
 });
 
 describe("GlassRefraction properties", () => {
@@ -163,6 +174,7 @@ describe("GlassRefraction properties", () => {
             roughnessBlur: 8,
             offscreen: "Clamp",
             envReflection: true,
+            shadowsThroughGlass: false,
             strength: 1,
         });
         pass.setProperties(new Properties({ thicknessModel: "Slab", thickness: 0.3, offscreen: "EnvMap", strength: 0.5 }));
@@ -185,6 +197,7 @@ describe("GlassRefraction properties", () => {
         expect(() => pass.setProperties(new Properties({ backgroundSource: "Raster" }))).toThrow(/one of RayTraced, ScreenSpace/);
         expect(() => pass.setProperties(new Properties({ reflectionSource: "Screen" }))).toThrow(/one of RayTraced, EnvMap/);
         expect(() => pass.setProperties(new Properties({ roughRays: 2.5 }))).toThrow(/an integer in \[1, 16\]/);
+        expect(() => pass.setProperties(new Properties({ shadowsThroughGlass: "yes" }))).toThrow(/true or false/);
         expect(() => pass.setProperties(new Properties({ backgroundSource: "ScreenSpace", roughRays: 0 }))).toThrow(/roughRays/);
         expect(() => pass.setProperties(new Properties({ ior: 1.5 }))).toThrow(/unknown property 'ior'/);
         expect(JSON.stringify(pass.getProperties().toJSON())).toBe(before);

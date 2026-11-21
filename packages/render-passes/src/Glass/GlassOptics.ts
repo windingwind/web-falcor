@@ -128,18 +128,19 @@ export interface ConeOffset {
 }
 
 /**
- * The fixed offsets of the `count` rays that average rough glass in the ray-traced modes: a Vogel spiral over the unit
- * disc (radius sqrt((k + 0.5) / count), angle k times the golden angle), deterministic, evenly spread and centred on
- * the ray. The shader turns a direction d into normalize(d + alpha (x t + y b)), with alpha = roughness^2 (the GGX
- * width) and (t, b) an orthonormal basis of d, and averages the radiance of the rays with equal weights. One ray is d
- * itself. Mirrors coneRayDirection in GlassSceneRadiance.slangh.
+ * The offsets of the `count` rays that average rough glass in the ray-traced modes: a Vogel spiral over the unit disc
+ * (radius sqrt((k + 0.5) / count), angle k times the golden angle plus `rotation`), evenly spread and centred on the
+ * ray. The shader turns the pattern per pixel by a stateless hash (so neighbours sample different directions and the
+ * blur dispatch averages them), turns a direction d into normalize(d + alpha (x t + y b)), with alpha = roughness^2
+ * (the GGX width) and (t, b) an orthonormal basis of d, and averages the rays with equal weights. One ray is d itself.
+ * Mirrors coneRayDirection in GlassSceneRadiance.slangh.
  */
-export function roughConeOffsets(count: number): ConeOffset[] {
+export function roughConeOffsets(count: number, rotation = 0): ConeOffset[] {
     if (count <= 1) return [{ x: 0, y: 0 }];
     const offsets: ConeOffset[] = [];
     for (let k = 0; k < count; k++) {
         const radius = Math.sqrt((k + 0.5) / count);
-        const angle = k * kGoldenAngle;
+        const angle = k * kGoldenAngle + rotation;
         offsets.push({ x: radius * Math.cos(angle), y: radius * Math.sin(angle) });
     }
     return offsets;
