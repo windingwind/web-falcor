@@ -40,3 +40,33 @@ for frame in range(24):
   shutter with stateless graphs.
 
 Tests: GPU suite `tests/gpu/suites/v2r-frame-hooks.gpu.test.ts` (filter `V2RFrameHooks`).
+
+## Deformation hook (v2r-stack/4)
+
+`deformation` on a `stepSeq` frame or a `run()` still folds the scene for that sample: WorldBend (N03,
+`docs/world-bend.md`) on the ConsistentDeformationStage (H07, `docs/consistent-deformation-stage.md`). It is
+opt-in like the stack/3.1 hooks; a sample without it renders without a stage, so earlier items replay unchanged.
+
+```json
+{"bend": {"pivot": [0, 0, -4], "direction": [0, 0, -1], "up": [0, 1, 0], "bendLength": 6, "angleDeg": 90},
+ "angleCurve": {"keys": [{"time": 0, "value": 0}, {"time": 1, "value": 120}], "interpolation": "Linear"},
+ "time": 0.5, "previousTime": 0.4583}
+```
+
+- `bend` holds WorldBend properties (validated atomically; unknown names are rejected). `angleCurve`, if present,
+  gives the angle in degrees over shot time and overrides `angleDeg`.
+- `time` (default: the frame's scene time) and `previousTime` (default: `time`, i.e. no fold motion, as at a cut)
+  are explicit, so the current and previous deformed geometry and the motion vectors depend on the request only:
+  a cold render of a frame equals the same frame inside a clip, whatever was rendered before.
+- The driver installs the stage before the scene is posed and removes a stage it installed before a sample without
+  the field, after every still, and at `beginSeq`/`endSeq`. A removed or angle-0 stage renders bit for bit like no
+  stage. Shutter frames take no deformation.
+- The response carries `deformation: {time, previousTime, angleDeg, previousAngleDeg}`.
+
+```python
+seq_step(["OUT.dst"], camera=cameras[k], time=times[k], cut=k == 0,
+         deformation={"bend": bend, "angleCurve": curve, "time": times[k], "previousTime": times[max(k - 1, 0)]})
+```
+
+Code: `v2r/deformation-hook.ts`; tests: GPU suite `tests/gpu/suites/v2r-deformation-hook.gpu.test.ts` (filter
+`V2RDeformationHook`).
