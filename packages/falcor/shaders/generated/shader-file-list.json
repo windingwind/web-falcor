@@ -744,6 +744,14 @@
       "url": "/packages/render-passes/src/PhysicalSky/PhysicalSky.cs.slang"
     },
     {
+      "path": "RenderPasses/PlaceableVolume/PlaceableVolume.cs.slang",
+      "url": "/packages/render-passes/src/PlaceableVolume/PlaceableVolume.cs.slang"
+    },
+    {
+      "path": "RenderPasses/PlaceableVolume/PlaceableVolumeField.cs.slang",
+      "url": "/packages/render-passes/src/PlaceableVolume/PlaceableVolumeField.cs.slang"
+    },
+    {
       "path": "RenderPasses/RasterLighting/DeferredLighting.cs.slang",
       "url": "/packages/render-passes/src/RasterLighting/DeferredLighting.cs.slang"
     },

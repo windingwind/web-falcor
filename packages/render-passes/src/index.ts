@@ -145,3 +145,5 @@ export * from "./Sensors/LidarScanModel.js";
 export * from "./Sensors/LidarScan.js";
 export * from "./Sensors/EventCameraModel.js";
 export * from "./Sensors/EventCamera.js";
+export * from "./PlaceableVolume/PlaceableVolume.js";
+export * from "./PlaceableVolume/VolumeField.js";

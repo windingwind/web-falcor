@@ -1,0 +1,501 @@
+/**
+ * PlaceableVolume: a smoke puff or a fire placed in the scene as a box of density (and temperature), ray-marched per
+ * pixel against the scene depth with single scattering of one light and composited over the lit colour. It gives the
+ * raster and stylised pipelines local volumetric smoke and fire (catalogue V03 VolumetricFire, V04 LocalSmokeSimulation);
+ * unlike FroxelFog's analytic box / sphere media it marches an explicit voxel field, which may come from
+ *  - Procedural: built on the GPU every frame from `medium`, `seed`, `time`, `noiseFrequency` and `riseSpeed`
+ *    (PlaceableVolumeField.cs.slang documents the smoke puff and the fire cone);
+ *  - Field: voxels supplied by script or test through setField() (VolumeField.ts documents the layout);
+ *  - GridVolume: the density (and emission) grid of a scene GridVolume, placed where the scene put it (including a
+ *    node transform, SceneBuilder.addGridVolume(volume, nodeID)).
+ * Procedural and Field volumes fill a box of `size` metres centred on `center`, turned by `rotation` (Euler XYZ
+ * degrees, as a pyscene Transform's rotationEulerDeg); the field's local +y is the box's up axis.
+ *
+ * Shading (PlaceableVolume.cs.slang): Beer-Lambert transmittance, Henyey-Greenstein single scattering of one
+ * directional or point light with optional self-shadowing, an isotropic ambient term, and for fire the emission ramp
+ * of VolumeField.ts. dst = color * T + L. The march uses `steps` fixed midpoint samples between the camera (or the box
+ * face) and the scene surface from posW, so geometry in front of the volume hides it and geometry inside cuts it.
+ *
+ * Determinism: no jitter, no history, no wall clock; animation follows only the `time` property, so a frame depends on
+ * its properties, inputs and camera alone (bit-identical across fresh graphs and after any frame sequence). With
+ * densityScale 0 and no emission the output equals the input colour bit for bit.
+ *
+ * Inputs : color (linear HDR), posW (GBufferRaster posW; w = 0 where there is no geometry)
+ * Output : dst (RGBA32Float; alpha = color alpha)
+ */
+
+import {
+    ComputePass,
+    Properties,
+    RenderPass,
+    RenderPassReflection,
+    ResourceBindFlags,
+    ResourceFormat,
+    float3,
+    type float4x4,
+    getFormatBytesPerBlock,
+    inverse,
+    matrixFromQuat,
+    matrixFromScaling,
+    matrixFromTranslation,
+    mulMat,
+    quatFromEulerAngles,
+    registerRenderPass,
+    type CompileData,
+    type Device,
+    type Grid,
+    type GridVolume,
+    type RenderContext,
+    type RenderData,
+    type Scene,
+    type Texture,
+} from "@web-falcor/falcor";
+import { addColorOutput, addTexInput } from "../Stylize/StyleCommon.js";
+import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
+import { gridVolumeToField, gridVolumeWorldToField, packVolumeField, validateVolumeField, type VolumeField } from "./VolumeField.js";
+
+const kPassName = "PlaceableVolume";
+const kMarchShader = "RenderPasses/PlaceableVolume/PlaceableVolume.cs.slang";
+const kFieldShader = "RenderPasses/PlaceableVolume/PlaceableVolumeField.cs.slang";
+
+const kFieldFormat = ResourceFormat.RGBA32Float;
+
+// Procedural fields: 8^3 voxels still show a puff; 128^3 (32 MiB of RGBA32Float) is plenty for a screen-sized volume.
+const kMinimumResolution = 8;
+const kMaximumResolution = 128;
+// Primary march samples: 4 already gives a soft blob; 512 bounds the per-pixel cost.
+const kMinimumSteps = 4;
+const kMaximumSteps = 512;
+const kMaximumShadowSteps = 128;
+// Positions and box sizes in metres; 10 km covers any scene we render.
+const kMaximumCoordinate = 1e4;
+const kMinimumSize = 1e-3;
+// Extinction per metre at density 1: 1000 /m makes a 1 cm layer opaque.
+const kMaximumDensityScale = 1000;
+// |g| near 1 turns the HG lobe into a spike that a midpoint march cannot resolve.
+const kMaximumAnisotropy = 0.95;
+const kMaximumRadiance = 1e6;
+const kMaximumEmissionStrength = 1e4;
+const kMaximumNoiseFrequency = 64;
+const kMinimumNoiseFrequency = 0.5;
+const kMaximumRiseSpeed = 100;
+const kMaximumSeed = 0xffffffff;
+// Time in seconds; float32 noise coordinates keep sub-cell precision for time * riseSpeed below about 1e5.
+const kMaximumTime = 1e6;
+const kMaximumRotationDegrees = 360;
+const kRadiansPerDegree = Math.PI / 180;
+// Mirrors kHuge in PlaceableVolume.cs.slang (an infinitely distant point light never occurs: it is a parameter).
+const kZeroDirectionEpsilon = 1e-12;
+
+/** Where the voxels come from; see the file comment. */
+export enum VolumeSource {
+    Procedural = 0,
+    Field = 1,
+    GridVolume = 2,
+}
+
+/** The kind of medium. Values mirror kMediumFire in PlaceableVolumeField.cs.slang. */
+export enum VolumeMedium {
+    /** Scattering only; the field's temperature is ignored. */
+    Smoke = 0,
+    /** Scattering plus emission from the temperature through the fire ramp. */
+    Fire = 1,
+}
+
+/** The light the volume scatters. Values mirror kLightPoint in PlaceableVolume.cs.slang. */
+export enum VolumeLightType {
+    /** lightDirection is the direction of travel; lightIntensity is the irradiance. */
+    Directional = 0,
+    /** lightPosition is the light; lightIntensity / distance^2 is the irradiance. */
+    Point = 1,
+}
+
+/** Every property of the pass, as stored after validation. */
+interface PlaceableVolumeSettings {
+    readonly source: VolumeSource;
+    readonly medium: VolumeMedium;
+    readonly gridVolume: number;
+    readonly center: Vector3;
+    readonly size: Vector3;
+    readonly rotation: Vector3;
+    readonly resolution: number;
+    readonly densityScale: number;
+    readonly albedo: Vector3;
+    readonly anisotropy: number;
+    readonly lightType: VolumeLightType;
+    readonly lightDirection: Vector3;
+    readonly lightPosition: Vector3;
+    readonly lightIntensity: Vector3;
+    readonly ambient: Vector3;
+    readonly emissionStrength: number;
+    readonly steps: number;
+    readonly shadowSteps: number;
+    readonly noiseFrequency: number;
+    readonly riseSpeed: number;
+    readonly seed: number;
+    readonly time: number;
+}
+
+/** The defaults: a 1 m smoke puff standing on the origin, lit from above at an angle. */
+export const kDefaultPlaceableVolumeSettings: Readonly<PlaceableVolumeSettings> = {
+    source: VolumeSource.Procedural,
+    medium: VolumeMedium.Smoke,
+    gridVolume: 0,
+    center: [0, 0.5, 0],
+    size: [1, 1, 1],
+    rotation: [0, 0, 0],
+    resolution: 48,
+    // About 2 optical depths across the dense core: visibly thick, still see-through at the edges.
+    densityScale: 4,
+    albedo: [0.9, 0.9, 0.9],
+    // Mild forward scattering, typical of smoke particles.
+    anisotropy: 0.2,
+    lightType: VolumeLightType.Directional,
+    lightDirection: [0.4, -1, 0.3],
+    lightPosition: [0, 3, 0],
+    lightIntensity: [3, 3, 3],
+    ambient: [0.05, 0.05, 0.05],
+    emissionStrength: 8,
+    steps: 64,
+    shadowSteps: 16,
+    noiseFrequency: 4,
+    // Noise cells per second: at frequency 4 the pattern climbs a quarter of the box in about 3 s.
+    riseSpeed: 0.3,
+    seed: 1,
+    time: 0,
+};
+
+/** The field the march reads this frame, the matrix into its unit cube and the field's own density multiplier. */
+interface PreparedField {
+    readonly texture: Texture;
+    readonly worldToField: float4x4;
+    /** Multiplies the pass's densityScale (a GridVolume's densityScale; 1 otherwise). */
+    readonly densityScale: number;
+}
+
+/** What a GridVolume field upload was converted from. */
+interface GridVolumeOrigin {
+    readonly densityGrid: Grid | undefined;
+    readonly emissionGrid: Grid | undefined;
+    readonly emissionScale: number;
+}
+
+/** Placed smoke / fire volume, ray-marched and composited over the colour; see the file comment. */
+export class PlaceableVolume extends RenderPass {
+    private mSettings: PlaceableVolumeSettings = kDefaultPlaceableVolumeSettings;
+    /** Voxels set by setField() (VolumeSource.Field), validated. */
+    private mUserField: VolumeField | null = null;
+
+    private mMarchPass: ComputePass | null = null;
+    private mFieldPass: ComputePass | null = null;
+    /** The procedural field texture, reused while the resolution stays. */
+    private mProceduralTexture: Texture | null = null;
+    /** The uploaded texture of mUploadedFrom (a user field or a converted GridVolume grid). */
+    private mUploadedTexture: Texture | null = null;
+    /** The object the uploaded texture was made from; a new object means a new upload. */
+    private mUploadedFrom: object | null = null;
+    /** The upload key of the GridVolume source; see gridVolumeOrigin(). */
+    private mGridVolumeOrigin: GridVolumeOrigin | null = null;
+
+    constructor(device: Device, properties: Properties) {
+        super(device);
+        this.setProperties(properties);
+    }
+
+    /** Validates the whole update before applying any of it; an invalid value throws and keeps the previous state. */
+    override setProperties(properties: Properties): void {
+        const reader = new PropertyReader(kPassName, properties);
+        const current = this.mSettings;
+        const settings: PlaceableVolumeSettings = {
+            source: reader.enumeration("source", current.source, VolumeSource),
+            medium: reader.enumeration("medium", current.medium, VolumeMedium),
+            gridVolume: reader.integer("gridVolume", current.gridVolume, 0, Number.MAX_SAFE_INTEGER),
+            center: reader.vector3("center", current.center, -kMaximumCoordinate, kMaximumCoordinate),
+            size: reader.vector3("size", current.size, kMinimumSize, kMaximumCoordinate),
+            rotation: reader.vector3("rotation", current.rotation, -kMaximumRotationDegrees, kMaximumRotationDegrees),
+            resolution: reader.integer("resolution", current.resolution, kMinimumResolution, kMaximumResolution),
+            densityScale: reader.number("densityScale", current.densityScale, 0, kMaximumDensityScale),
+            albedo: reader.vector3("albedo", current.albedo, 0, 1),
+            anisotropy: reader.number("anisotropy", current.anisotropy, -kMaximumAnisotropy, kMaximumAnisotropy),
+            lightType: reader.enumeration("lightType", current.lightType, VolumeLightType),
+            lightDirection: reader.vector3("lightDirection", current.lightDirection, -kMaximumCoordinate, kMaximumCoordinate),
+            lightPosition: reader.vector3("lightPosition", current.lightPosition, -kMaximumCoordinate, kMaximumCoordinate),
+            lightIntensity: reader.vector3("lightIntensity", current.lightIntensity, 0, kMaximumRadiance),
+            ambient: reader.vector3("ambient", current.ambient, 0, kMaximumRadiance),
+            emissionStrength: reader.number("emissionStrength", current.emissionStrength, 0, kMaximumEmissionStrength),
+            steps: reader.integer("steps", current.steps, kMinimumSteps, kMaximumSteps),
+            shadowSteps: reader.integer("shadowSteps", current.shadowSteps, 0, kMaximumShadowSteps),
+            noiseFrequency: reader.number("noiseFrequency", current.noiseFrequency, kMinimumNoiseFrequency, kMaximumNoiseFrequency),
+            riseSpeed: reader.number("riseSpeed", current.riseSpeed, 0, kMaximumRiseSpeed),
+            seed: reader.integer("seed", current.seed, 0, kMaximumSeed),
+            time: reader.number("time", current.time, 0, kMaximumTime),
+        };
+        reader.rejectUnknown();
+        if (Math.hypot(...settings.lightDirection) <= kZeroDirectionEpsilon) {
+            throw new Error(`${kPassName}: property 'lightDirection' must not be the zero vector`);
+        }
+        this.mSettings = settings;
+    }
+
+    /** Every property, enums by name; feeding it back to setProperties is a no-op. */
+    override getProperties(): Properties {
+        const s = this.mSettings;
+        return new Properties({
+            source: VolumeSource[s.source]!,
+            medium: VolumeMedium[s.medium]!,
+            gridVolume: s.gridVolume,
+            center: [...s.center],
+            size: [...s.size],
+            rotation: [...s.rotation],
+            resolution: s.resolution,
+            densityScale: s.densityScale,
+            albedo: [...s.albedo],
+            anisotropy: s.anisotropy,
+            lightType: VolumeLightType[s.lightType]!,
+            lightDirection: [...s.lightDirection],
+            lightPosition: [...s.lightPosition],
+            lightIntensity: [...s.lightIntensity],
+            ambient: [...s.ambient],
+            emissionStrength: s.emissionStrength,
+            steps: s.steps,
+            shadowSteps: s.shadowSteps,
+            noiseFrequency: s.noiseFrequency,
+            riseSpeed: s.riseSpeed,
+            seed: s.seed,
+            time: s.time,
+        });
+    }
+
+    /**
+     * Sets the voxels VolumeSource.Field marches (null clears them). The field is validated first; an invalid field
+     * throws and keeps the previous one. The voxels are uploaded on the next execute; call setField again after
+     * changing the arrays of a field already set.
+     */
+    setField(field: VolumeField | null): void {
+        if (field) validateVolumeField(field);
+        this.mUserField = field;
+        // Force a new upload even for the same object: its arrays may have changed.
+        this.mUploadedFrom = null;
+    }
+
+    /** Bytes of GPU memory owned by the pass (the field textures). */
+    get allocatedBytes(): number {
+        return [this.mProceduralTexture, this.mUploadedTexture].reduce(
+            (total: number, texture: Texture | null) => total + (texture ? textureBytes(texture) : 0),
+            0,
+        );
+    }
+
+    /** Releases the field textures; the pass stays usable and recreates them on its next execute. */
+    dispose(context: RenderContext): void {
+        context.submit();
+        this.mProceduralTexture?.destroy();
+        this.mUploadedTexture?.destroy();
+        this.mProceduralTexture = null;
+        this.mUploadedTexture = null;
+        this.mUploadedFrom = null;
+    }
+
+    override reflect(compileData: CompileData): RenderPassReflection {
+        const reflection = new RenderPassReflection();
+        addTexInput(reflection, "color", "Linear HDR color");
+        addTexInput(reflection, "posW", "World position (GBufferRaster posW; w = 0 without geometry)");
+        addColorOutput(reflection, "dst", "Color with the placed volume composited", ...compileData.defaultTexDims);
+        return reflection;
+    }
+
+    override execute(context: RenderContext, renderData: RenderData): void {
+        const color = renderData.getTexture("color");
+        const position = renderData.getTexture("posW");
+        const destination = renderData.getTexture("dst");
+        if (!color || !position || !destination) return;
+        validateInputSizes(destination, [color, position]);
+
+        const scene = this.scene;
+        const field = scene ? this.prepareField(context, scene) : null;
+        this.march(context, color, position, destination, scene, field);
+    }
+
+    /** The field of the source in effect, or null when there is nothing to march (no field, no grid volume). */
+    private prepareField(context: RenderContext, scene: Scene): PreparedField | null {
+        const s = this.mSettings;
+        switch (s.source) {
+            case VolumeSource.Procedural:
+                return { texture: this.buildProceduralField(context), worldToField: boxWorldToField(s), densityScale: 1 };
+            case VolumeSource.Field: {
+                if (!this.mUserField) return null;
+                const texture = this.uploadField(context, this.mUserField, this.mUserField);
+                return { texture, worldToField: boxWorldToField(s), densityScale: 1 };
+            }
+            case VolumeSource.GridVolume: {
+                const volume = scene.gridVolumes[s.gridVolume];
+                if (!volume?.densityGrid) return null;
+                // The voxels are converted once per grid and emission scale (a sequence frame is a new grid); the
+                // placement is read every frame, so moving the volume needs no conversion.
+                const origin = this.gridVolumeOrigin(volume);
+                const texture =
+                    this.mUploadedFrom === origin ? this.mUploadedTexture! : this.uploadField(context, gridVolumeToField(volume), origin);
+                return { texture, worldToField: gridVolumeWorldToField(volume), densityScale: volume.densityScale };
+            }
+        }
+    }
+
+    /** One object per (density grid, emission grid, emission scale) of a volume, the upload cache key. */
+    private gridVolumeOrigin(volume: GridVolume): object {
+        const previous = this.mGridVolumeOrigin;
+        if (
+            previous &&
+            previous.densityGrid === volume.densityGrid &&
+            previous.emissionGrid === volume.emissionGrid &&
+            previous.emissionScale === volume.emissionScale
+        ) {
+            return previous;
+        }
+        this.mGridVolumeOrigin = {
+            densityGrid: volume.densityGrid,
+            emissionGrid: volume.emissionGrid,
+            emissionScale: volume.emissionScale,
+        };
+        return this.mGridVolumeOrigin;
+    }
+
+    /** PlaceableVolumeField.cs.slang into the procedural texture (rebuilt every frame: it depends on time). */
+    private buildProceduralField(context: RenderContext): Texture {
+        const s = this.mSettings;
+        const resolution = s.resolution;
+        if (!this.mProceduralTexture || this.mProceduralTexture.width !== resolution) {
+            context.submit();
+            this.mProceduralTexture?.destroy();
+            this.mProceduralTexture = this.device.createTexture3D(
+                resolution,
+                resolution,
+                resolution,
+                kFieldFormat,
+                1,
+                ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess,
+            );
+        }
+        this.mFieldPass ??= ComputePass.create(this.device, { path: kFieldShader });
+        const root = this.mFieldPass.getRootVar();
+        const constants = root["CB"];
+        constants["gResolution"] = [resolution, resolution, resolution];
+        constants["gMedium"] = s.medium;
+        constants["gSeed"] = s.seed;
+        constants["gTime"] = s.time;
+        constants["gNoiseFrequency"] = s.noiseFrequency;
+        constants["gRiseSpeed"] = s.riseSpeed;
+        root["gField"] = this.mProceduralTexture;
+        this.mFieldPass.execute(context, resolution, resolution, resolution);
+        return this.mProceduralTexture;
+    }
+
+    /** Uploads `field` unless the texture already holds the voxels of `origin`. */
+    private uploadField(context: RenderContext, field: VolumeField, origin: object): Texture {
+        if (this.mUploadedFrom === origin && this.mUploadedTexture) return this.mUploadedTexture;
+        context.submit();
+        this.mUploadedTexture?.destroy();
+        this.mUploadedTexture = this.device.createTexture3D(
+            field.width,
+            field.height,
+            field.depth,
+            kFieldFormat,
+            1,
+            ResourceBindFlags.ShaderResource,
+        );
+        this.mUploadedTexture.setSubresourceBlob(0, 0, packVolumeField(field));
+        this.mUploadedFrom = origin;
+        return this.mUploadedTexture;
+    }
+
+    /** PlaceableVolume.cs.slang: march and composite (a straight copy without a scene or a field). */
+    private march(
+        context: RenderContext,
+        color: Texture,
+        position: Texture,
+        destination: Texture,
+        scene: Scene | null,
+        field: PreparedField | null,
+    ): void {
+        this.mMarchPass ??= ComputePass.create(this.device, { path: kMarchShader });
+        const s = this.mSettings;
+        const root = this.mMarchPass.getRootVar();
+        const constants = root["CB"];
+        const bypass = !scene || !field;
+        constants["gFrameDim"] = [destination.width, destination.height];
+        constants["gBypass"] = bypass ? 1 : 0;
+        if (scene && field) {
+            const camera = scene.camera;
+            const eye = camera.getPosition();
+            constants["gCameraPos"] = [eye.x, eye.y, eye.z];
+            constants["gInvViewProj"] = matrixRows(inverse(camera.getViewProjMatrix()), 4);
+            constants["gWorldToField"] = matrixRows(field.worldToField, 3);
+            constants["gFieldDim"] = [field.texture.width, field.texture.height, field.texture.depth];
+            root["gField"] = field.texture;
+        } else {
+            // The bypass copies colour; the field binding only has to be valid.
+            root["gField"] = this.placeholderField(context);
+        }
+        constants["gSteps"] = s.steps;
+        constants["gShadowSteps"] = s.shadowSteps;
+        constants["gEmissive"] = s.medium === VolumeMedium.Fire ? 1 : 0;
+        constants["gAlbedo"] = [...s.albedo];
+        constants["gSigmaScale"] = s.densityScale * (field?.densityScale ?? 1);
+        constants["gLightRadiance"] = [...s.lightIntensity];
+        constants["gAnisotropy"] = s.anisotropy;
+        constants["gLightVector"] = s.lightType === VolumeLightType.Point ? [...s.lightPosition] : [...s.lightDirection];
+        constants["gLightType"] = s.lightType;
+        constants["gAmbient"] = [...s.ambient];
+        constants["gEmissionStrength"] = s.emissionStrength;
+        root["gColor"] = color;
+        root["gPosition"] = position;
+        root["gOutput"] = destination;
+        this.mMarchPass.execute(context, destination.width, destination.height);
+    }
+
+    /** A one-voxel empty field for the bypass binding. */
+    private placeholderField(context: RenderContext): Texture {
+        const empty: VolumeField = { width: 1, height: 1, depth: 1, density: new Float32Array(1) };
+        return this.uploadField(context, empty, kPlaceholderOrigin);
+    }
+}
+
+/** Identity of the placeholder field's upload. */
+const kPlaceholderOrigin = {};
+
+/**
+ * World -> unit-cube matrix of the placed box: the box is translate(center) * rotate(rotation) * scale(size) applied
+ * to the cube [-0.5, 0.5]^3, and the field's unit cube is that cube shifted by +0.5.
+ */
+export function boxWorldToField(settings: Pick<PlaceableVolumeSettings, "center" | "size" | "rotation">): float4x4 {
+    const radians = settings.rotation.map((degrees) => degrees * kRadiansPerDegree);
+    const rotation = matrixFromQuat(quatFromEulerAngles(new float3(radians[0]!, radians[1]!, radians[2]!)));
+    const fieldToWorld = mulMat(
+        mulMat(mulMat(matrixFromTranslation(new float3(...settings.center)), rotation), matrixFromScaling(new float3(...settings.size))),
+        matrixFromTranslation(new float3(-0.5, -0.5, -0.5)),
+    );
+    return inverse(fieldToWorld);
+}
+
+/** The first `count` rows of a row-major matrix, as float4s. */
+function matrixRows(matrix: float4x4, count: number): number[][] {
+    return Array.from({ length: count }, (_row, row) => [matrix.get(row, 0), matrix.get(row, 1), matrix.get(row, 2), matrix.get(row, 3)]);
+}
+
+function textureBytes(texture: Texture): number {
+    return texture.width * texture.height * Math.max(texture.depth, 1) * getFormatBytesPerBlock(texture.format);
+}
+
+/** Every input must match the output size: the kernel addresses all of them by the same pixel. */
+function validateInputSizes(destination: Texture, inputs: readonly Texture[]): void {
+    for (const input of inputs) {
+        if (input.width !== destination.width || input.height !== destination.height) {
+            throw new Error(
+                `${kPassName}: an input is ${input.width}x${input.height} but the output is ${destination.width}x${destination.height}`,
+            );
+        }
+    }
+}
+
+registerRenderPass(kPassName, (device, properties) => new PlaceableVolume(device, properties), {
+    desc: "Placed volumetric smoke or fire (procedural, scripted voxels or a scene GridVolume) ray-marched over the colour",
+});

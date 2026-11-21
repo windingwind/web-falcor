@@ -1,0 +1,237 @@
+/**
+ * PlaceableVolume, march kernel: per pixel, ray-march the placed field (VolumeField layout: r = density,
+ * g = temperature) between the camera and the scene surface and composite over the input colour:
+ *     dst.rgb = color.rgb * T + L,   dst.a = color.a,
+ * with T the transmittance through the volume and L the radiance it adds. Along the segment inside the unit cube
+ * (clipped to [0, surface distance]) gSteps midpoint samples each contribute
+ *     sigma_t = density * gSigmaScale (extinction per metre), sigma_s = sigma_t * gAlbedo,
+ *     S = sigma_s * (HG(cos) * lightRadiance * shadowTransmittance + gAmbient) + E(temperature),
+ * integrated over the step with Beer-Lambert transmittance as L += T * S * (1 - exp(-sigma_t dt)) / sigma_t (the
+ * energy-conserving per-step form; S * dt where sigma_t is 0) and T *= exp(-sigma_t dt). E is the fire ramp kFireRamp
+ * (mirrors VolumeField.ts) times gEmissionStrength, only when gEmissive. The light is either directional
+ * (gLightVector = direction of travel, gLightRadiance = irradiance) or a point (gLightVector = position,
+ * gLightRadiance / distance^2); shadowTransmittance marches gShadowSteps samples towards the light inside the cube
+ * (1 with gShadowSteps = 0). The scene does not shadow the volume and the volume does not shadow the scene.
+ * Where nothing is added (T = 1, L = 0) the input colour is written unchanged, bit for bit.
+ * Original implementation (clean-room); single scattering and HG phase follow the standard textbook formulation
+ * (Pharr, Jakob and Humphreys, Physically Based Rendering, 4th ed., ch. 11).
+ */
+
+cbuffer CB
+{
+    uint2 gFrameDim;
+    uint gSteps;
+    uint gShadowSteps;
+    float3 gCameraPos;
+    uint gBypass;
+    float4 gInvViewProj[4];
+    float4 gWorldToField[3];
+    uint3 gFieldDim;
+    uint gEmissive;
+    float3 gAlbedo;
+    float gSigmaScale;
+    float3 gLightRadiance;
+    float gAnisotropy;
+    float3 gLightVector;
+    uint gLightType;
+    float3 gAmbient;
+    float gEmissionStrength;
+};
+
+Texture2D<float4> gColor;
+Texture2D<float4> gPosition;
+Texture3D<float4> gField;
+RWTexture2D<float4> gOutput;
+
+// Mirrors VolumeLightType in PlaceableVolume.ts.
+static const uint kLightPoint = 1u;
+
+static const float kInvFourPi = 0.07957747154594767f;
+// A ray direction component this small is treated as parallel to the slab (its inverse is +-kHuge).
+static const float kParallelEpsilon = 1e-12f;
+static const float kHuge = 1e30f;
+// Below this extinction (per metre) a step is integrated as optically thin (S * dt), avoiding 0 / 0.
+static const float kThinExtinction = 1e-6f;
+// Keeps the point light's inverse-square falloff finite at the light's position.
+static const float kMinimumLightDistanceSquared = 1e-6f;
+
+// Fire ramp keys: normalised temperature (x) and radiance per metre (yzw); mirrors kFireRamp in VolumeField.ts.
+static const uint kFireRampKeys = 5u;
+static const float4 kFireRamp[kFireRampKeys] = {
+    float4(0.f, 0.f, 0.f, 0.f),
+    float4(0.25f, 0.08f, 0.005f, 0.f),
+    float4(0.5f, 0.6f, 0.12f, 0.01f),
+    float4(0.75f, 1.6f, 0.75f, 0.15f),
+    float4(1.f, 3.f, 2.4f, 1.4f),
+};
+
+/** World point or direction (w = 0) into the field's unit cube. */
+float3 toField(float3 v, float w)
+{
+    const float4 h = float4(v, w);
+    return float3(dot(gWorldToField[0], h), dot(gWorldToField[1], h), dot(gWorldToField[2], h));
+}
+
+/** Entry and exit ray parameters of the unit cube for a field-space ray (empty when x >= y). */
+float2 intersectUnitCube(float3 origin, float3 direction)
+{
+    float3 inverseDirection;
+    [unroll]
+    for (uint axis = 0u; axis < 3u; axis++)
+    {
+        const float d = direction[axis];
+        inverseDirection[axis] = abs(d) > kParallelEpsilon ? 1.f / d : (d < 0.f ? -kHuge : kHuge);
+    }
+    const float3 t0 = -origin * inverseDirection;
+    const float3 t1 = (1.f - origin) * inverseDirection;
+    const float3 tMin = min(t0, t1);
+    const float3 tMax = max(t0, t1);
+    return float2(max(max(tMin.x, tMin.y), tMin.z), min(min(tMax.x, tMax.y), tMax.z));
+}
+
+/** Trilinear field sample between voxel centres, clamped at the faces (eight loads, no sampler state). */
+float2 sampleField(float3 local)
+{
+    const int3 last = int3(gFieldDim) - 1;
+    const float3 position = local * float3(gFieldDim) - 0.5f;
+    const float3 lattice = floor(position);
+    const float3 fraction = position - lattice;
+    const int3 base = int3(lattice);
+    float2 corners[8];
+    for (uint corner = 0u; corner < 8u; corner++)
+    {
+        const int3 offset = int3(int(corner & 1u), int((corner >> 1u) & 1u), int((corner >> 2u) & 1u));
+        corners[corner] = gField.Load(int4(clamp(base + offset, int3(0), last), 0)).xy;
+    }
+    const float2 x00 = lerp(corners[0], corners[1], fraction.x);
+    const float2 x10 = lerp(corners[2], corners[3], fraction.x);
+    const float2 x01 = lerp(corners[4], corners[5], fraction.x);
+    const float2 x11 = lerp(corners[6], corners[7], fraction.x);
+    return lerp(lerp(x00, x10, fraction.y), lerp(x01, x11, fraction.y), fraction.z);
+}
+
+float3 fireEmission(float temperature)
+{
+    const float t = saturate(temperature);
+    for (uint key = 1u; key < kFireRampKeys; key++)
+    {
+        if (t <= kFireRamp[key].x || key == kFireRampKeys - 1u)
+        {
+            const float4 lower = kFireRamp[key - 1u];
+            const float4 upper = kFireRamp[key];
+            return lerp(lower.yzw, upper.yzw, (t - lower.x) / (upper.x - lower.x));
+        }
+    }
+    return kFireRamp[kFireRampKeys - 1u].yzw;
+}
+
+/** Henyey-Greenstein phase function; cosTheta between the light's travel direction and the scattered direction. */
+float henyeyGreenstein(float cosTheta, float g)
+{
+    const float denominator = 1.f + g * g - 2.f * g * cosTheta;
+    return kInvFourPi * (1.f - g * g) / (denominator * sqrt(denominator));
+}
+
+/** Transmittance from a point inside the volume towards the light, up to the cube's face or the point light. */
+float shadowTransmittance(float3 position, float3 towardsLight, float lightDistance)
+{
+    if (gShadowSteps == 0u) return 1.f;
+    const float3 origin = toField(position, 1.f);
+    const float3 direction = toField(towardsLight, 0.f);
+    const float segmentLength = min(intersectUnitCube(origin, direction).y, lightDistance);
+    if (!(segmentLength > 0.f)) return 1.f;
+    const float dt = segmentLength / float(gShadowSteps);
+    float opticalDepth = 0.f;
+    for (uint step = 0u; step < gShadowSteps; step++)
+    {
+        opticalDepth += sampleField(origin + (float(step) + 0.5f) * dt * direction).x;
+    }
+    return exp(-opticalDepth * gSigmaScale * dt);
+}
+
+/** Camera ray direction through the centre of `pixel` (unprojected from the near plane). */
+float3 pixelRay(uint2 pixel)
+{
+    const float2 ndc = float2((float(pixel.x) + 0.5f) / float(gFrameDim.x) * 2.f - 1.f, 1.f - (float(pixel.y) + 0.5f) / float(gFrameDim.y) * 2.f);
+    const float4 clip = float4(ndc, 0.f, 1.f);
+    const float4 world = float4(dot(gInvViewProj[0], clip), dot(gInvViewProj[1], clip), dot(gInvViewProj[2], clip), dot(gInvViewProj[3], clip));
+    return normalize(world.xyz / world.w - gCameraPos);
+}
+
+[numthreads(16, 16, 1)]
+void main(uint3 threadId: SV_DispatchThreadID)
+{
+    const uint2 pixel = threadId.xy;
+    if (any(pixel >= gFrameDim)) return;
+    const float4 color = gColor[pixel];
+    if (gBypass != 0u)
+    {
+        gOutput[pixel] = color;
+        return;
+    }
+
+    // The ray ends at the scene surface (posW.w != 0) or runs to infinity on background pixels.
+    const float4 surface = gPosition[pixel];
+    const bool hasSurface = surface.w != 0.f;
+    const float3 toSurface = surface.xyz - gCameraPos;
+    const float3 direction = hasSurface ? normalize(toSurface) : pixelRay(pixel);
+    const float surfaceDistance = hasSurface ? length(toSurface) : kHuge;
+
+    const float3 fieldOrigin = toField(gCameraPos, 1.f);
+    const float3 fieldDirection = toField(direction, 0.f);
+    const float2 span = intersectUnitCube(fieldOrigin, fieldDirection);
+    const float tNear = max(span.x, 0.f);
+    const float tFar = min(span.y, surfaceDistance);
+    if (!(tNear < tFar))
+    {
+        gOutput[pixel] = color;
+        return;
+    }
+
+    const float dt = (tFar - tNear) / float(gSteps);
+    float transmittance = 1.f;
+    float3 radiance = float3(0.f);
+    for (uint step = 0u; step < gSteps; step++)
+    {
+        const float t = tNear + (float(step) + 0.5f) * dt;
+        const float2 voxel = sampleField(fieldOrigin + t * fieldDirection);
+        const float extinction = voxel.x * gSigmaScale;
+        float3 source = gEmissive != 0u ? fireEmission(voxel.y) * gEmissionStrength : float3(0.f);
+        if (extinction > 0.f)
+        {
+            const float3 position = gCameraPos + t * direction;
+            float3 towardsLight;
+            float lightDistance;
+            float3 incident;
+            if (gLightType == kLightPoint)
+            {
+                const float3 toLight = gLightVector - position;
+                const float distanceSquared = max(dot(toLight, toLight), kMinimumLightDistanceSquared);
+                lightDistance = sqrt(distanceSquared);
+                towardsLight = toLight / lightDistance;
+                incident = gLightRadiance / distanceSquared;
+            }
+            else
+            {
+                towardsLight = -normalize(gLightVector);
+                lightDistance = kHuge;
+                incident = gLightRadiance;
+            }
+            // cos between the light's travel direction (-towardsLight) and the scattered one (-direction).
+            const float phase = henyeyGreenstein(dot(towardsLight, direction), gAnisotropy);
+            const float3 inScattered = phase * incident * shadowTransmittance(position, towardsLight, lightDistance) + gAmbient;
+            source += extinction * gAlbedo * inScattered;
+        }
+        const float stepTransmittance = exp(-extinction * dt);
+        const float3 weight = extinction > kThinExtinction ? float3((1.f - stepTransmittance) / extinction) : float3(dt);
+        radiance += transmittance * source * weight;
+        transmittance *= stepTransmittance;
+    }
+
+    if (transmittance == 1.f && all(radiance == 0.f))
+    {
+        gOutput[pixel] = color;
+        return;
+    }
+    gOutput[pixel] = float4(color.rgb * transmittance + radiance, color.a);
+}
