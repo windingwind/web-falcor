@@ -1,0 +1,44 @@
+{
+  "I10": {
+    "id": "I10",
+    "title": "Habitat ReplicaCAD - FRL apartment",
+    "batch": "batch-01",
+    "splitGroup": "habitat-replicacad",
+    "v1Exposure": "none",
+    "sha256": "3ec177aa49309635b95ce79b89970488fe9474f42bda6e5ce1029914f6595682",
+    "entrypoint": "scenes/I10/scene.glb",
+    "license": "CC BY 4.0",
+    "credit": "ReplicaCAD authors and Meta AI Habitat, Szot et al., Habitat 2.0 (NeurIPS 2021)",
+    "licenseUrl": "https://aihabitat.org/datasets/replica_cad/",
+    "sourceUrl": "https://huggingface.co/datasets/ai-habitat/ReplicaCAD_baked_lighting/resolve/00b703684f113b9b7699c45392d693c4e3244af0/",
+    "changes": "Add original live actors and change camera. Selected indoor light intensities are scaled for the physics examples."
+  },
+  "G02": {
+    "id": "G02",
+    "title": "Lumberyard Bistro - interior",
+    "batch": "batch-02",
+    "splitGroup": "bistro",
+    "v1Exposure": "v1_train",
+    "sha256": "a9f10ca86b6c955257dac4975468d4864ec24293db40bba936f7dbe4e5ec5383",
+    "entrypoint": "scenes/G02/scene.glb",
+    "license": "CC BY 4.0",
+    "credit": "Amazon Lumberyard Bistro via NVIDIA ORCA",
+    "licenseUrl": "https://developer.nvidia.com/orca/amazon-lumberyard-bistro",
+    "sourceUrl": "https://developer.nvidia.com/bistro",
+    "changes": "Add original live actors and change camera. Selected indoor light intensities are scaled for the physics examples."
+  },
+  "D03": {
+    "id": "D03",
+    "title": "Town03 - metro and roundabout",
+    "batch": "batch-03",
+    "splitGroup": "carla",
+    "v1Exposure": "none",
+    "sha256": "d6768b54b821819b4f401561db4e2edea55fe22ba8053b42a49b980c2e0fe1a0",
+    "entrypoint": "scenes/D03/scene.glb",
+    "license": "CC BY 4.0",
+    "credit": "CARLA Team (Computer Vision Center); upstream static conversion by ThreeMojo",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+    "sourceUrl": "https://github.com/carla-simulator/carla/releases/tag/0.9.16",
+    "changes": "Add original live actors and change camera. Selected indoor light intensities are scaled for the physics examples."
+  }
+}

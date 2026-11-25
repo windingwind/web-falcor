@@ -1,12 +1,8 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { boxProp, clothProp, writePhysicsScene } from "./physics-scene.mjs";
 import { kStepSeconds, runPhysicsDemo, stateBytes } from "./physics-replay.mjs";
-
-const [kind, output, backgroundPath] = process.argv.slice(2);
-if (!["cloth", "rigid"].includes(kind) || !output || !backgroundPath) {
-    throw new Error("Usage: bistro-physics.mjs <cloth|rigid> <output-directory> <G02.glb>");
-}
 
 function curtain() {
     const settings = {
@@ -69,7 +65,7 @@ function curtain() {
     };
 }
 
-function revolve(name, profile, color, roughness) {
+export function revolve(name, profile, color, roughness) {
     const sides = 32;
     const positions = [];
     const indices = [];
@@ -173,17 +169,24 @@ function bottles() {
     };
 }
 
-const { props, removeActors, ...demo } = kind === "cloth" ? curtain() : bottles();
-const sceneUrl = await writePhysicsScene(backgroundPath, join(output, "scene.glb"), props, {
-    removeActors,
-    lightScale: 0.065,
-});
-await runPhysicsDemo({
-    ...demo,
-    output,
-    sceneUrl,
-    sky: [2.8, 2.3, 1.9],
-    exposureCompensation: -2.7,
-    ...(kind === "cloth" && { lightOptions: { envSpecularOcclusionMaxRoughness: 0.75 } }),
-    onSceneLoaded: ({ instances, ms }) => console.error(`Loaded ${instances} instances in ${Math.round(ms / 1000)} s`),
-});
+export function bistroDemo(kind) {
+    if (kind !== "cloth" && kind !== "rigid") throw new Error("Unknown Bistro physics demo.");
+    return {
+        ...(kind === "cloth" ? curtain() : bottles()),
+        lightScale: 0.065,
+        sky: [2.8, 2.3, 1.9],
+        exposureCompensation: -2.7,
+        ...(kind === "cloth" && { lightOptions: { envSpecularOcclusionMaxRoughness: 0.75 } }),
+    };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    const [kind, output, backgroundPath] = process.argv.slice(2);
+    if (!output || !backgroundPath) throw new Error("Usage: bistro-physics.mjs <cloth|rigid> <output> <G02.glb>");
+    const { props, removeActors, lightScale, ...demo } = bistroDemo(kind);
+    const sceneUrl = await writePhysicsScene(backgroundPath, join(output, "scene.glb"), props, {
+        removeActors,
+        lightScale,
+    });
+    await runPhysicsDemo({ ...demo, output, sceneUrl });
+}

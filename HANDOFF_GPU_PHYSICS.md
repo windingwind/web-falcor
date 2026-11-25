@@ -27,4 +27,31 @@
 
 固定三角网格会默认由显卡更新光追索引。已有动画或曲线的场景可沿用自动选择，或显式传 `physics.bvh: "cpu"`。一道题的两次复核需使用相同模式。
 
-液面题可选择 24×10×11 的细档。`sph-liquid.mjs` 使用环境变量 `V2R_LIQUID_FINE=1`。默认仍是 18×8×9。评分配置需锁定网格尺寸，粗细两档可以复用同一份粒子对照。
+液面题要固定网格尺寸。`sph-liquid.mjs` 默认使用 36×12×15 的平滑网格与整数压力求解。液面网格和粒子状态可以分别读回。
+
+## HQ 场景的物理 DEV 模板
+
+这一批只用 v2r-v2items 确认的三个场景。G02 是 Bistro Interior，D03 是 CARLA Town03，I10 是 ReplicaCAD 公寓。每个模板都记录 `split: "dev"`、`physical` 标签、原场景组和 `v1Exposure`。场景组随登记保留。尺度按题目的最终机位测量，灯光按该题使用的灯光判断。
+
+| 模板 | 场景 | 给模型的任务 | 复核指标 |
+| --- | --- | --- | --- |
+| `bistro-curtain` | G02 | 第 13 步松开布帘右角，再给布帘吹风。 | 右角下降，左角固定。 |
+| `bistro-bottles` | G02 | 第 10 步从瓶颈侧面推绿瓶。 | 绿瓶倾倒。 |
+| `bistro-chair` | G02 | 改椅子的初始速度，让椅子朝过道滑动。 | 椅子沿过道移开。 |
+| `replica-cups` | I10 | 给珊瑚色杯子一次推力，带动蓝绿色杯子。 | 第二只杯子因接触移位。 |
+| `replica-carton` | I10 | 从箱体靠上的位置推纸箱。 | 纸箱越过台沿并下降。 |
+| `replica-sink` | I10 | 第 7 步提隔板，第 13 步提高水的黏度。 | 水跨过隔板，并有水面数据可读。 |
+| `town-spring` | D03 | 新增 TypeScript 和 Slang 计算阶段，让缓冲板受力后压缩并回弹。 | 第 21 步压缩，第 36 步回弹。 |
+
+使用本地 `feat/gpu-physics` 上的 [模板入口](v2r/examples/physics-dev/run.mjs)。在 web-falcor 根目录启动驱动，再用对应的 NAS 原场景重跑。
+
+```sh
+node v2r/driver.mjs --api-port 8765
+V2R_PHYSICS_BVH=gpu node v2r/examples/physics-dev/run.mjs replica-sink /path/to/dev-output /path/to/I10/scene.glb
+```
+
+[原场景清单](v2r/examples/physics-dev/scenes.json) 给出批次、相对路径、SHA-256、许可和署名。入口检查源文件散列，再生成临时的合成场景。生成的 `template.json` 固定合成场景散列、相机、帧、灯光、对照和目标阶段、动作顺序及网格绑定。输出 `result.json` 记录原始数据散列和物理指标。新增阶段的 [TypeScript](v2r/examples/physics-dev/DevSpringBuffer.ts) 声明缓冲区， [Slang](v2r/examples/physics-dev/DevSpringBuffer.cs.slang) 计算弹簧。入口用 `/pass` 加载，再用 `checkPhysics` 检查编译、缓冲区预算和回放。
+
+纸箱台面与水槽边壁用简化的碰撞形状。街边缓冲板沿一条轴移动，接触时间由题目设定。交接包提供 DEV 模板、同帧对照和评分卡回放记录，正式 E 收录时由题目构建器测尺度、可见性、起始分和难度。
+
+七份模板的台账和对照图放在 NAS 的 `/data/nas/ac146902/v2r/runs/2026-11-25_a6000_physics-dev-templates/`。从 `index.json` 进入每份模板。编写器用 `control` 作为起始状态，用 `target` 和 `actions` 复现作者结果。街边题的起始状态用普通静止刚体，目标改接新增弹簧阶段。

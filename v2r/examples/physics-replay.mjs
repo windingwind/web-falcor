@@ -73,9 +73,11 @@ export async function runPhysicsDemo({
     output,
     sceneUrl,
     makePhysics,
+    makeControlPhysics = makePhysics,
     at,
     end,
-    actions,
+    actions = [],
+    followupSteps = [],
     evaluate,
     camera = kCamera,
     otherCamera = kOtherCamera,
@@ -89,15 +91,20 @@ export async function runPhysicsDemo({
     const { instances, ms } = await call("loadScene", sceneUrl, sky);
     onSceneLoaded?.({ instances, ms });
     const physics = makePhysics(instances);
-    if (process.env.V2R_PHYSICS_BVH) physics.bvh = process.env.V2R_PHYSICS_BVH;
+    const control = makeControlPhysics === makePhysics ? physics : makeControlPhysics(instances);
+    if (process.env.V2R_PHYSICS_BVH) {
+        physics.bvh = process.env.V2R_PHYSICS_BVH;
+        control.bvh = process.env.V2R_PHYSICS_BVH;
+    }
     const raw = physics.graph.outputs;
+    assert.deepEqual(control.graph.outputs, raw, "controls must expose the same raw outputs");
     const passes = graph.passes.map((pass) => {
         if (pass.id === "Tone") return { ...pass, params: { ...pass.params, exposureCompensation } };
         if (pass.id === "Light" && lightOptions) return { ...pass, params: { ...pass.params, ...lightOptions } };
         return pass;
     });
     const render = { ...graph, passes, outputs: [...kOutputs] };
-    const start = () => call("beginSeq", render, { width: 512, height: 512, physics, fps: 60 });
+    const start = (spec = physics) => call("beginSeq", render, { width: 512, height: 512, physics: spec, fps: 60 });
     const frame = (step, pose = camera, read = false, cut = false) =>
         call("stepSeq", {
             physicsStep: step,
@@ -108,9 +115,9 @@ export async function runPhysicsDemo({
             physicsReadback: read ? raw : [],
         });
     const intervene = async () => {
-        for (const [pass, action] of actions) await call("physicsAction", pass, at, action);
+        for (const [pass, action, step = at] of actions) await call("physicsAction", pass, step, action);
     };
-    await start();
+    await start(control);
     const before = await frame(end, camera, true, true);
     await call("endSeq");
     await start();
@@ -123,6 +130,11 @@ export async function runPhysicsDemo({
     }
     const after = await frame(end, camera, true);
     const afterCut = await frame(end, camera, true, true);
+    const followups = new Map();
+    for (const step of followupSteps) {
+        assert.ok(step > end && !followups.has(step), "follow-ups must be unique and later than the sample");
+        followups.set(step, await frame(step, camera, true, true));
+    }
     await call("endSeq");
 
     await start();
@@ -131,14 +143,26 @@ export async function runPhysicsDemo({
     const cut = await frame(end, camera, true, true);
     await frame(4);
     const rewound = await frame(end, camera, true, true);
+    for (const [step, observed] of followups) {
+        const replayed = await frame(step, camera, true, true);
+        for (const name of raw)
+            assert.ok(
+                stateBytes(observed, name).equals(stateBytes(replayed, name)),
+                name + " follow-up replay mismatch",
+            );
+        for (const name of kOutputs)
+            assert.ok(pixels(observed, name).equals(pixels(replayed, name)), name + " follow-up replay mismatch");
+    }
     await call("endSeq");
 
     for (const name of raw) {
         const sequential = stateBytes(after, name);
         for (const [operation, expected] of Object.entries({ afterCut, skipped, cut, rewound })) {
             const actual = stateBytes(expected, name);
-            assert.ok(sequential.equals(actual),
-                `${name} replay mismatch at ${operation}: ${digest(sequential)} vs ${digest(actual)}`);
+            assert.ok(
+                sequential.equals(actual),
+                `${name} replay mismatch at ${operation}: ${digest(sequential)} vs ${digest(actual)}`,
+            );
         }
     }
     for (const name of [kColor, kRay]) {
@@ -150,12 +174,15 @@ export async function runPhysicsDemo({
         assert.ok(pixels(afterCut, kMotion).equals(pixels(expected, kMotion)), "cut motion replay mismatch");
     const motion = pixels(after, kMotion);
     const settled = pixels(afterCut, kMotion);
-    assert.ok(settled.every((byte) => byte === 0), "a physics cut must write exact zero motion");
+    assert.ok(
+        settled.every((byte) => byte === 0),
+        "a physics cut must write exact zero motion",
+    );
     if (physics.bindings.some((binding) => binding.previous !== undefined)) {
         assert.ok(!motion.equals(settled), "geometry motion must disappear on a cut");
     }
     assert.ok(!pixels(after, kColor).equals(pixels(skipped, kColor)), "alternate camera must move the projection");
-    const metrics = evaluate(before, after);
+    const metrics = evaluate(before, after, followups);
     const median = (name) =>
         timings.map((record) => record[name]).sort((a, b) => a - b)[Math.floor(timings.length / 2)];
     const total = timings.map(({ prepare, pose, render }) => prepare + pose + render).sort((a, b) => a - b);
@@ -178,11 +205,16 @@ export async function runPhysicsDemo({
         sha256: Object.fromEntries([
             ...raw.map((name) => [name, digest(stateBytes(after, name))]),
             ...kOutputs.map((name) => [name, digest(pixels(afterCut, name))]),
+            ...Array.from(followups, ([step, sample]) => [
+                ...raw.map((name) => [`step${step}/${name}`, digest(stateBytes(sample, name))]),
+                ...kOutputs.map((name) => [`step${step}/${name}`, digest(pixels(sample, name))]),
+            ]).flat(),
         ]),
     };
     await mkdir(output, { recursive: true });
     await writePreview(join(output, "before.ppm"), before);
     await writePreview(join(output, "after.ppm"), after);
+    for (const [step, sample] of followups) await writePreview(join(output, `step-${step}.ppm`), sample);
     await writeFile(join(output, "result.json"), JSON.stringify(result, null, 2) + "\n");
     console.log(JSON.stringify(result, null, 2));
 }
