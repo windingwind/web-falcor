@@ -2,7 +2,14 @@ import { Buffer, RenderGraph, createPass, type Device, type PropertyValue } from
 import { RigidBodies } from "@web-falcor/render-passes";
 import { expectEq, gpuTest } from "../harness/registry.js";
 
-type Body = { shape: string; center: number[]; extent: number[]; velocity?: number[]; mass?: number };
+type Body = {
+    shape: string;
+    center: number[];
+    extent: number[];
+    velocity?: number[];
+    mass?: number;
+    orientation?: number[];
+};
 
 function fixture(device: Device, bodies: Body[], props: Record<string, PropertyValue> = {}) {
     const graph = new RenderGraph(device, "RigidBodies fixture");
@@ -67,4 +74,48 @@ gpuTest("RigidBodies.mixedContactAndPastImpulseReplay", async ({ device }) => {
         new Uint32Array(after.buffer).every((word, i) => word === rewind[i]),
         true,
     );
+});
+
+gpuTest("RigidBodies.offCenterImpulseAndAngularReplay", async ({ device }) => {
+    const body = { shape: "box", center: [0, 2, 0], extent: [0.5, 0.5, 0.5], mass: 2 };
+    const { pass, sample } = fixture(device, [body], { rotation: true, gravity: [0, 0, 0] });
+    pass.schedulePhysicsAction(1, { kind: "impulse", body: 0, momentum: [2, 0, 0], arm: [0, 0.5, 0] });
+    const first = await sample(1);
+    expectEq(Math.abs(first[8]! - 1) < 1e-6, true);
+    expectEq(Math.abs(first[22]! + 3) < 1e-5, true, "torque divided by cube inertia");
+    expectEq(first[15]! < 1 && first[14]! < 0, true);
+    const end = await sample(18);
+    await sample(0);
+    const replay = new Uint32Array((await sample(18)).buffer);
+    expectEq(
+        new Uint32Array(end.buffer).every((word, index) => word === replay[index]),
+        true,
+    );
+});
+
+gpuTest("RigidBodies.floorFrictionSpinsSphere", async ({ device }) => {
+    const { sample } = fixture(
+        device,
+        [{ shape: "sphere", center: [0, 0.25, 0], extent: [0.25, 0.25, 0.25], velocity: [2, 0, 0], mass: 1 }],
+        { rotation: true, friction: 0.8 },
+    );
+    const end = await sample(60);
+    expectEq(Math.abs(end[8]! + 0.25 * end[22]!) < 0.02, true, "rolling contact is nearly stationary");
+    expectEq(end[22]! < -1, true);
+});
+
+gpuTest("RigidBodies.rotatedBoxesTransferOffAxisImpulse", async ({ device }) => {
+    const angle = Math.PI / 8;
+    const box = { shape: "box", extent: [0.33, 0.28, 0.3], mass: 1 };
+    const { sample } = fixture(
+        device,
+        [
+            { ...box, center: [-0.9, 1.5, 0.17], velocity: [2.5, 0, 0] },
+            { ...box, center: [0, 1.5, 0], orientation: [0, Math.sin(angle), 0, Math.cos(angle)] },
+        ],
+        { rotation: true, gravity: [0, 0, 0], friction: 0.4 },
+    );
+    const state = await sample(20);
+    expectEq(state[32]! > 0.2, true, "oriented contact transfers linear momentum");
+    expectEq(Math.abs(state[45]!) > 0.05, true, "an off-axis impact turns the target");
 });

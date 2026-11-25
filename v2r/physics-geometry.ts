@@ -2,6 +2,9 @@ import {
     Buffer,
     RenderGraph,
     createPass,
+    float3,
+    quatf,
+    rotateVector,
     type Device,
     type RenderPass,
     type Scene,
@@ -52,19 +55,21 @@ export type MeshPoseBinding = {
     previous?: number;
     /** Interpret a single record as a translation of the mesh's local vertices. */
     body?: number;
+    /** Current and previous xyzw quaternions in the same body record. */
+    orientation?: [number, number];
 };
 
-export type PhysicsGeometrySpec = { graph: GraphSpec; bindings: MeshPoseBinding[] };
+export type PhysicsGeometrySpec = { graph: GraphSpec; bindings: MeshPoseBinding[]; bvh?: "gpu" | "cpu" };
 type ResolvedBinding = MeshPoseBinding & { count: number; local?: Float32Array };
 
-const kMaxPoseVertices = 60000;
+const kMaxPoseVertices = 100000;
 
 function resolveBindings(spec: PhysicsGeometrySpec, scene: Scene): ResolvedBinding[] {
     if (spec.bindings.length < 1 || spec.bindings.length > 32) throw new Error("Provide 1–32 physics mesh bindings.");
     const seen = new Set<number>();
     let total = 0;
     return spec.bindings.map((binding) => {
-        const { mesh, output, stride, previous, body } = binding;
+        const { mesh, output, stride, previous, body, orientation } = binding;
         const vertices = scene.getTriangleMeshSources()[mesh]?.vertices;
         const count = vertices?.length;
         if (
@@ -76,6 +81,11 @@ function resolveBindings(spec: PhysicsGeometrySpec, scene: Scene): ResolvedBindi
             stride < 3 ||
             stride > 64 ||
             (body !== undefined && (!Number.isInteger(body) || body < 0 || body >= 32)) ||
+            (orientation !== undefined &&
+                (body === undefined ||
+                    !Array.isArray(orientation) ||
+                    orientation.length !== 2 ||
+                    !orientation.every((offset) => Number.isInteger(offset) && offset >= 3 && offset + 4 <= stride))) ||
             (previous !== undefined && (!Number.isInteger(previous) || previous < 3 || previous + 3 > stride))
         ) {
             throw new Error(`Invalid physics mesh binding for mesh ${mesh}.`);
@@ -97,13 +107,28 @@ function unpackPose(bytes: Uint8Array, binding: ResolvedBinding, cut: boolean): 
     const records = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
     const current = new Float32Array(3 * count);
     const previous = new Float32Array(3 * count);
+    const quaternionAt = (offset: number) => {
+        const start = (body ?? 0) * stride + offset;
+        const q = new quatf(records[start]!, records[start + 1]!, records[start + 2]!, records[start + 3]!);
+        if (!Number.isFinite(Math.hypot(q.x, q.y, q.z, q.w))) throw new Error("Nonfinite body rotation.");
+        return q;
+    };
+    const orientation = binding.orientation ? quaternionAt(binding.orientation[0]) : undefined;
+    const previousOrientation = binding.orientation
+        ? cut
+            ? orientation
+            : quaternionAt(binding.orientation[1])
+        : undefined;
     for (let i = 0; i < count; i++) {
+        const offset = 3 * i;
+        const source =
+            orientation && local ? new float3(local[offset]!, local[offset + 1]!, local[offset + 2]!) : undefined;
+        const moved = orientation && source ? rotateVector(orientation, source).toArray() : undefined;
+        const prior = previousOrientation && source ? rotateVector(previousOrientation, source).toArray() : undefined;
         const record = (body ?? i) * stride;
         for (let j = 0; j < 3; j++) {
-            const offset = 3 * i + j;
-            const base = local?.[offset] ?? 0;
-            current[offset] = records[record + j]! + base;
-            previous[offset] = records[record + previousOffset + j]! + base;
+            current[offset + j] = records[record + j]! + (moved?.[j] ?? local?.[offset + j] ?? 0);
+            previous[offset + j] = records[record + previousOffset + j]! + (prior?.[j] ?? local?.[offset + j] ?? 0);
         }
     }
     return { mesh, current, previous };
@@ -113,6 +138,7 @@ function unpackPose(bytes: Uint8Array, binding: ResolvedBinding, cut: boolean): 
 export class PhysicsGeometry {
     readonly graph: RenderGraph;
     private readonly bindings: ResolvedBinding[];
+    private readonly refitMode: "auto" | "gpu" | "cpu";
 
     constructor(
         device: Device,
@@ -120,6 +146,9 @@ export class PhysicsGeometry {
         private readonly scene: Scene,
     ) {
         this.bindings = resolveBindings(spec, scene);
+        if (spec.bvh !== undefined && spec.bvh !== "gpu" && spec.bvh !== "cpu")
+            throw new Error("Invalid BVH refit mode.");
+        this.refitMode = spec.bvh ?? "auto";
         this.graph = buildPhysicsGraph(device, spec.graph);
     }
 
@@ -147,7 +176,7 @@ export class PhysicsGeometry {
         const poses = await Promise.all(
             this.bindings.map(async (binding) => unpackPose(await pending.get(binding.output)!, binding, cut)),
         );
-        this.scene.setVertexPoses(poses);
+        this.scene.setVertexPoses(poses, this.refitMode);
     }
 }
 

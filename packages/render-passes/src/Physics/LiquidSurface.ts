@@ -33,7 +33,7 @@ function readSettings(properties: Properties) {
         iso: reader.number("iso", 0.6, 0.05, 32),
     };
     reader.rejectUnknown();
-    if (settings.x * settings.y * settings.z > 1600) throw new Error("LiquidSurface supports at most 1,600 cells.");
+    if (settings.x * settings.y * settings.z > 2700) throw new Error("LiquidSurface supports at most 2,700 cells.");
     return settings;
 }
 

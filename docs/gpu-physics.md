@@ -41,7 +41,7 @@ These solvers are fixed-step render passes. Build the physics graph alongside th
 posing the scene. Each binding selects one mesh instance by its index in `scene.getTriangleMeshSources()` and one
 marked raw output. The driver reads the bound geometry, then Scene updates the shared vertex and previous-vertex
 buffers, the light collection and the software ray-tracing BVH. Raster, shadow maps and ray passes see the same
-world-space positions. The existing CPU-side scene/BVH path remains the synchronization point.
+world-space positions. The host prepares scene geometry and uploads the vertex buffers. Supported physics meshes use GPU BVH refitting as described below.
 
 - A vertex binding uses `{ mesh, output, stride, previous }`. Each record starts with current xyz, and both offsets
   are in floats. The vertex count must exactly match the imported mesh. With `body: i`, record `i` instead supplies
@@ -74,7 +74,7 @@ workgroup, a plane and an optional sphere. It supports a 32×32 sheet. The rigid
 order with discrete substeps. Contact impulses act on translation. SPH uses a fixed neighbour summation order and
 limits the number of particles to 1,024. The surface stage uses marching tetrahedra, writes fixed triangle slots,
 and collapses inactive triangles. A tetrahedron whose occupancy changes uses its current position as its previous
-position for that sample. The 1,600-cell limit keeps the shared CPU BVH path bounded. These prototype solvers use
+position for that sample. The 2,700-cell limit bounds the mesh and its readback. These prototype solvers use
 simple contact geometry, and the liquid surface has faceted shading at the demonstrated resolution.
 
 Start the normal driver and pass the original courtyard GLB listed above as the second argument.
@@ -92,3 +92,28 @@ through a camera switch, skipped frames, a cut and rewind. They also compare sam
 outputs and cut motion vectors. The code example submits two versions of a Slang particle stage, checks that its
 output changes with the code, and exercises compile and resource-budget failures. These are development samples.
 Formal scoring releases still follow the project's driver and cross-node reproducibility rules.
+
+## Rotation and GPU ray-tracing updates
+
+- `RigidBodies` with `rotation: true` accepts initial `orientation` (normalized xyzw quaternion) and
+  `angularVelocity` (world radians per second). A timed impulse can include `arm`, the world-space offset
+  from the center of mass to the application point, in meters. Friction and off-center contacts produce spin.
+  Use a 24-float mesh binding with `previous: 4`, `body: i`, and `orientation: [12, 16]`.
+  The state appends current quaternion, previous quaternion, then angular velocity (xyz plus padding) to
+  the original 12-float linear layout. The original layout remains available for saved linear-motion clips.
+  The oriented solver uses discrete substeps, stable ordering, and one contact point per body pair.
+- Physics mesh bindings automatically use GPU refit for fixed triangle meshes. The tree topology is built
+  once from the bind pose. The GPU updates triangle coefficients and bounds, then combines bounds bottom-up
+  on ordered dispatches. Raster and rays use the same packed positions. Use `physics.bvh: "cpu"` for the
+  original implementation or `"gpu"` to require GPU support. Scenes with animated source meshes, procedural
+  deformation, curves, or mirrored bound meshes use the CPU path in auto mode. The GPU path keeps the
+  starting tree topology, while the host still prepares vertex normals and a conservative bound used by
+  camera-dependent passes.
+- Replay example `v2r/examples/rigid-rotation.mjs` takes the same arguments as the courtyard demos.
+  Set `V2R_PHYSICS_BVH=cpu` or `gpu` to compare the ray-tracing paths in a demo.
+
+### Liquid resolution preset
+
+The default courtyard example uses an 18×8×9 lattice. Set `V2R_LIQUID_FINE=1` for a 24×10×11 lattice at the same
+world-space extent, particle count and time step. This changes only the surface stage. Benchmark the full clip,
+since the fixed triangle slots increase both scene geometry processing and ray traversal work.

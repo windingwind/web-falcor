@@ -20,7 +20,7 @@ const settings = {
     stepSeconds: kStepSeconds,
     substeps: 4,
 };
-const surface = {
+const coarseSurface = {
     x: 18,
     y: 8,
     z: 9,
@@ -29,6 +29,20 @@ const surface = {
     radius: 0.19,
     iso: 0.51,
 };
+const surface =
+    process.env.V2R_LIQUID_FINE === "1"
+        ? {
+              ...coarseSurface,
+              x: 24,
+              y: 10,
+              z: 11,
+              cellSize: [
+                  (coarseSurface.x * coarseSurface.cellSize[0]) / 24,
+                  (coarseSurface.y * coarseSurface.cellSize[1]) / 10,
+                  (coarseSurface.z * coarseSurface.cellSize[2]) / 11,
+              ],
+          }
+        : coarseSurface;
 const vertexCount = surface.x * surface.y * surface.z * 36;
 const name = "Water.particles";
 const gate = "Water.gate";
@@ -113,6 +127,13 @@ await runPhysicsDemo({
             `gate must change flow (${openPastGate} crossed)`,
         );
         assert.ok(closedTriangles > 0 && openTriangles > 0, "surface must contain triangles in both variants");
-        return { particles, closedPastGate, openPastGate, closedTriangles, openTriangles };
+        return {
+            particles,
+            closedPastGate,
+            openPastGate,
+            closedTriangles,
+            openTriangles,
+            cells: surface.x * surface.y * surface.z,
+        };
     },
 });

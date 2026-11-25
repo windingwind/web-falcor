@@ -20,6 +20,7 @@ import { FirstPersonCameraController, OrbiterCameraController, SixDoFCameraContr
 import { KeyboardEventType, ModifierFlags, type GamepadEvent, type GamepadState, type KeyboardEvent, type MouseEvent } from "../Utils/UI/InputTypes.js";
 import { float4x4, transpose, inverse } from "../Utils/Math/Matrix.js";
 import { buildBvh, buildBvhParallel, buildAabbBvh, bvhTriangleCount, PackedBvhTriangleWriter, type PackedBvhTriangles, refitBvh, refitBvhIndexed, refreshStitchedBvh, stitchBvhs, bvhStackDepth, kBvhTraversalStackSize, type BvhBuildResult, type BvhTriangle } from "./SoftwareRT/Bvh.js";
+import { GpuBvhRefit } from "./SoftwareRT/GpuBvhRefit.js";
 import { WorkerPool } from "../Utils/Threading/WorkerPool.js";
 import { packLights, LightType, PackedVertex, SceneLight, type AnalyticLight } from "./SceneData.js";
 import { TextureManager, kMaxTextureBuckets } from "./Material/TextureManager.js";
@@ -960,6 +961,8 @@ export class Scene {
     private deformationStage: DeformationStage | null = null;
     /** True once a stage was installed: animate() then poses every mesh on each call (see enableDeformation). */
     private deformationEnabled = false;
+    private gpuRefitRequested = false;
+    private gpuBvhRefit: GpuBvhRefit | null = null;
     private vertexPoses = new Map<number, { current: StaticVertex[]; previous: { position: float3 }[] }>();
     /** Per mesh: whether the last animate() wrote it deformed (world-space vertices, identity matrices, dynamic flag). */
     private deformedMeshes: boolean[] = [];
@@ -2250,7 +2253,7 @@ export class Scene {
      * The next animate() publishes them to raster vertices, previous vertices, lights and the ray-tracing BVH.
      * Poses replace any procedural deformation on the same mesh for that sample.
      */
-    setVertexPoses(poses: readonly VertexPose[]): void {
+    setVertexPoses(poses: readonly VertexPose[], refitMode: "auto" | "gpu" | "cpu" = "cpu"): void {
         if (poses.length === 0 && this.vertexPoses.size === 0) return;
         const next = new Map<number, { current: StaticVertex[]; previous: { position: float3 }[] }>();
         for (const pose of poses) {
@@ -2263,6 +2266,21 @@ export class Scene {
             next.set(pose.mesh, { current: poseVertices(source.vertices, source.indices, current), previous });
         }
         if (next.size > 0 && !this.deformationEnabled) this.enableDeformation();
+        const supportsGpu =
+            this.sceneCurves.length === 0 && !this.selfAnimatedMeshes.some(Boolean) && !this.deformationStage &&
+            [...next.keys()].every((mesh) => windingFlipFlag(this.mTriangleMeshSources[mesh]?.transform ?? float4x4.identity()) === 0);
+        if (next.size > 0 && refitMode === "gpu" && !supportsGpu) {
+            throw new Error("GPU BVH refit requires fixed triangle meshes and unmirrored physics bindings.");
+        }
+        const enabled = next.size > 0 && refitMode !== "cpu" && supportsGpu;
+        if (!enabled && this.gpuRefitRequested) {
+            this.gpuBvhRefit?.destroy();
+            this.gpuBvhRefit = null;
+            this.animatedBvh = this.uploadedBvh = this.staticBvh = this.dynamicBvh = null;
+            this.dynamicVerts = this.dynamicTriVerts = null;
+            this.dynamicVertBase.clear();
+        }
+        this.gpuRefitRequested = enabled;
         this.vertexPoses = next;
         this.invalidateAnimation();
         this.bumpUpdates();
@@ -2435,7 +2453,8 @@ export class Scene {
                 if (deformed) {
                     // Like a skinned mesh: world-space vertices on an identity matrix; the BVH reads the stored float32 positions.
                     worldMats.push(float4x4.identity());
-                    if (this.dynamicVerts) {
+                    if (this.gpuRefitRequested) worldPos.push([]);
+                    else if (this.dynamicVerts) {
                         const b = this.dynamicVertBase.get(meshID)! * 3;
                         deformed.forEach((v, i) => this.dynamicVerts!.set([Math.fround(v.position.x), Math.fround(v.position.y), Math.fround(v.position.z)], b + i * 3));
                         worldPos.push([]);
@@ -2468,7 +2487,8 @@ export class Scene {
                     if (isEmissive) emissiveChanged = true;
                 }
                 worldMats.push(m);
-                if (this.dynamicVerts) {
+                if (this.gpuRefitRequested) worldPos.push([]);
+                else if (this.dynamicVerts) {
                     // transformPoint inlined into the flat refit input (same float64 arithmetic).
                     const [out, d] = [this.dynamicVerts, m.data];
                     let o = this.dynamicVertBase.get(meshID)! * 3;
@@ -2531,6 +2551,24 @@ export class Scene {
         }
         this.lastWorldMats = world;
         this.buffers["worldMatrices"]!.setBlob(world);
+
+        if (this.gpuRefitRequested) {
+            const gpu = (this.gpuBvhRefit ??= new GpuBvhRefit(this.device, this.buffers["bvhNodes"]!, meshes));
+            this.bvhTrisOffset = gpu.triangleOffset;
+            gpu.refit(this.buffers["vertices"]!, this.buffers["worldMatrices"]!);
+            // The CPU shadow camera uses conservative world bounds. The traversal reads the GPU's tighter root bounds.
+            const min: [number, number, number] = [...gpu.bindBounds.min];
+            const max: [number, number, number] = [...gpu.bindBounds.max];
+            for (const pose of this.vertexPoses.values()) {
+                for (const { position } of pose.current) {
+                    min[0] = Math.min(min[0], position.x); max[0] = Math.max(max[0], position.x);
+                    min[1] = Math.min(min[1], position.y); max[1] = Math.max(max[1], position.y);
+                    min[2] = Math.min(min[2], position.z); max[2] = Math.max(max[2], position.z);
+                }
+            }
+            this.worldBounds = { min, max };
+            return true;
+        }
 
         // The world-space triangle BVH: static geometry is built once, dynamic geometry refit per frame
         // (rebuilt when the refit degrades; see refitBvh), both under one root (stitchBvhs).

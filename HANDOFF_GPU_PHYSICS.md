@@ -20,3 +20,9 @@
 | 打开水闸 | 第 9 帧开闸，并保留可计算的水面。`Water` 用 `{kind:"gate"}`，把 `Water.particles` 连到 `Surface.particles`。 | 关闸对照组没有粒子越线。第 38 帧统计越线粒子数，检查 `Surface.vertices` 的有效三角面，并保留同机位画面。 |
 
 运行及字段布局见 [GPU 物理说明](docs/gpu-physics.md)。庭院来源在 NAS 的 `/data/nas/ac146902/v2r/scenes/2026-11-25_physics-world/batch-02/physics_plaza_fountain/frames/0016.glb`。三个 DEV 样例分别由 `v2r/examples/xpbd-cloth.mjs`、`rigid-bodies.mjs` 和 `sph-liquid.mjs` 生成。
+
+## 旋转与光追接入
+
+刚体题可用 `RigidBodies` 的 `rotation: true`。初始朝向用四个数 `[x,y,z,w]` 表示，初始角速度用 `angularVelocity`，单位为弧度每秒。想从物体一侧推时，在冲量动作加 `arm`，表示施力点相对质心的偏移，单位为米。网格用 `stride: 24, previous: 4, body: i, orientation: [12,16]` 绑定。庭院样例 `v2r/examples/rigid-rotation.mjs` 给出转倒和滚动的画面与状态读回。
+
+固定三角网格会默认由显卡更新光追索引。已有动画或曲线的场景可沿用自动选择，或显式传 `physics.bvh: "cpu"`。一道题的两次复核需使用相同模式。

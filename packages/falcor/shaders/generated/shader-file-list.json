@@ -344,6 +344,7 @@
     "RenderPasses/WhittedRayTracer/WhittedRayTracerTypes.slang"
   ],
   "localFiles": [
+    "WebFalcor/Scene/GpuBvhRefit.cs.slang",
     "DefineTest.cs.slang",
     "FullScreenTest.ps.slang",
     "LightCollectionSmoke.cs.slang",
@@ -822,6 +823,10 @@
     {
       "path": "RenderPasses/Physics/RigidBodies.cs.slang",
       "url": "/packages/render-passes/src/Physics/RigidBodies.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Physics/RotatingRigidBodies.cs.slang",
+      "url": "/packages/render-passes/src/Physics/RotatingRigidBodies.cs.slang"
     },
     {
       "path": "RenderPasses/Physics/SPHLiquid.cs.slang",

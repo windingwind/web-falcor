@@ -74,6 +74,7 @@ export async function runPhysicsDemo({ output, sceneUrl, makePhysics, at, end, a
     const adapter = await call("adapterReport");
     const { instances } = await call("loadScene", sceneUrl, [0.095, 0.11, 0.13]);
     const physics = makePhysics(instances);
+    if (process.env.V2R_PHYSICS_BVH) physics.bvh = process.env.V2R_PHYSICS_BVH;
     const raw = physics.graph.outputs;
     const render = { ...graph, outputs: [...kOutputs] };
     const start = () => call("beginSeq", render, { width: 512, height: 512, physics, fps: 60 });
@@ -96,7 +97,10 @@ export async function runPhysicsDemo({ output, sceneUrl, makePhysics, at, end, a
     for (let step = 0; step < at; step++) await frame(step);
     await intervene();
     const timings = [];
-    for (let step = at; step < end; step++) timings.push((await frame(step)).physicsPrepareMs);
+    for (let step = at; step < end; step++) {
+        const sampled = await frame(step);
+        timings.push({ prepare: sampled.physicsPrepareMs, pose: sampled.scenePoseMs, render: sampled.frameMs });
+    }
     const after = await frame(end, camera, true);
     const afterCut = await frame(end, camera, true, true);
     await call("endSeq");
@@ -128,6 +132,9 @@ export async function runPhysicsDemo({ output, sceneUrl, makePhysics, at, end, a
     }
     assert.ok(!pixels(after, kColor).equals(pixels(skipped, kColor)), "alternate camera must move the projection");
     const metrics = evaluate(before, after);
+    const median = (name) =>
+        timings.map((record) => record[name]).sort((a, b) => a - b)[Math.floor(timings.length / 2)];
+    const total = timings.map(({ prepare, pose, render }) => prepare + pose + render).sort((a, b) => a - b);
     const result = {
         at,
         end,
@@ -136,8 +143,13 @@ export async function runPhysicsDemo({ output, sceneUrl, makePhysics, at, end, a
         exactStateReplay: true,
         exactSameCameraBeautyAndRayHits: true,
         preparationMs: {
-            median: timings.sort((a, b) => a - b)[Math.floor(timings.length / 2)],
+            median: median("prepare"),
             coldSeek: skipped.physicsPrepareMs,
+        },
+        frameTimingMs: {
+            poseMedian: median("pose"),
+            renderMedian: median("render"),
+            totalMedian: total[Math.floor(total.length / 2)],
         },
         sha256: Object.fromEntries([
             ...raw.map((name) => [name, digest(stateBytes(after, name))]),

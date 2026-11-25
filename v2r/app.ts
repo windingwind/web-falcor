@@ -320,7 +320,11 @@ const V2R = {
                     await seq.physics.sample(frameTime, f.physicsStep, f.cut === true);
                     res.physicsPrepareMs = performance.now() - start;
                 }
-                if (scene && seq.o.withScene !== false) res.posed = poseScene(scene, frameTime, f.cut === true);
+                if (scene && seq.o.withScene !== false) {
+                    const start = performance.now();
+                    res.posed = poseScene(scene, frameTime, f.cut === true);
+                    if (seq.physics) res.scenePoseMs = performance.now() - start;
+                }
                 sampleFrame(seq.g, frameTime, frameIndex, f.physicsStep);
                 const t1 = performance.now();
                 seq.g.execute(ctx); await ctx.submitAndWait();

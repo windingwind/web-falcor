@@ -27,12 +27,24 @@ function readBody(value: unknown) {
     const extent = reader.vector3("extent", [0.25, 0.25, 0.25], 0.005, 10);
     const center = reader.vector3("center", [0, 1, 0], -1000, 1000);
     const velocity = reader.vector3("velocity", [0, 0, 0], -100, 100);
+    const angularVelocity = reader.vector3("angularVelocity", [0, 0, 0], -100, 100);
+    const orientation = reader.numberList("orientation", [0, 0, 0, 1], -1, 1, 4, 4);
+    const length = Math.hypot(...orientation);
+    if (length < 1e-6) throw new Error("A body needs a nonzero orientation quaternion.");
     const mass = reader.number("mass", 1, 0, 1000);
     reader.rejectUnknown();
     if (shape === "sphere" && !extent.every((axis) => axis === extent[0]))
         throw new Error("A sphere needs equal extents.");
     if (mass !== 0 && mass < 0.01) throw new Error("A moving body must weigh at least 0.01 kg.");
-    return { shape, extent, center, velocity, mass };
+    return {
+        shape,
+        extent,
+        center,
+        velocity,
+        mass,
+        angularVelocity,
+        orientation: orientation.map((axis) => axis / length),
+    };
 }
 
 function readSettings(properties: Properties) {
@@ -44,6 +56,7 @@ function readSettings(properties: Properties) {
     });
     const settings = {
         bodies,
+        rotation: reader.boolean("rotation", false),
         stepSeconds: reader.number("stepSeconds", 1 / 60, 0.001, 0.05),
         substeps: reader.integer("substeps", 4, 1, 12),
         iterations: reader.integer("iterations", 8, 1, 16),
@@ -56,9 +69,9 @@ function readSettings(properties: Properties) {
     return settings;
 }
 
-type Impulse = { body: number; momentum: Vector3 };
+type Impulse = { body: number; momentum: Vector3; arm: Vector3 };
 
-/** Ordered contacts in one GPU invocation, for a bounded group of translation-only rigid bodies. */
+/** Ordered contacts in one GPU invocation, with an optional oriented-body solver. */
 export class RigidBodies extends RenderPass implements PhysicsStepPass {
     private readonly mSettings: ReturnType<typeof readSettings>;
     private readonly mTimeline = new FixedStepTimeline();
@@ -74,24 +87,21 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
         this.mSettings = readSettings(properties);
         const bodies = this.mSettings.bodies;
         this.mInitial = new Float32Array(
-            bodies.flatMap(({ center, velocity, mass }) => [
-                ...center,
-                1,
-                ...center,
-                1,
-                ...(mass > 0 ? velocity : [0, 0, 0]),
-                0,
-            ]),
+            bodies.flatMap(({ center, velocity, mass, angularVelocity, orientation }) => {
+                const linear = [...center, 1, ...center, 1, ...(mass > 0 ? velocity : [0, 0, 0]), 0];
+                if (!this.mSettings.rotation) return linear;
+                return [...linear, ...orientation, ...orientation, ...(mass > 0 ? angularVelocity : [0, 0, 0]), 0];
+            }),
         );
         this.mShapes = new Float32Array(
-            bodies.flatMap(({ shape, extent, mass }) => [
-                ...extent,
-                Number(shape === "sphere"),
-                mass === 0 ? 0 : 1 / mass,
-                0,
-                0,
-                0,
-            ]),
+            bodies.flatMap(({ shape, extent: [x, y, z], mass }) => {
+                const invMass = mass === 0 ? 0 : 1 / mass;
+                const sphere = shape === "sphere";
+                const rotational = sphere
+                    ? Array<number>(3).fill((2.5 * invMass) / (x * x))
+                    : [y * y + z * z, x * x + z * z, x * x + y * y].map((sum) => (3 * invMass) / sum);
+                return [x, y, z, Number(sphere), invMass, ...rotational];
+            }),
         );
     }
 
@@ -108,8 +118,9 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
         const body = reader.integer("body", 0, 0, this.mSettings.bodies.length - 1);
         if (this.mSettings.bodies[body]!.mass === 0) throw new Error("Cannot apply an impulse to a static body.");
         const momentum = reader.vector3("momentum", [0, 0, 0], -100, 100);
+        const arm = this.mSettings.rotation ? reader.vector3("arm", [0, 0, 0], -10, 10) : ([0, 0, 0] as Vector3);
         reader.rejectUnknown();
-        this.mActions.add(step, { body, momentum });
+        this.mActions.add(step, { body, momentum, arm });
     }
 
     setPhysicsStep(step: number): void {
@@ -127,7 +138,7 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
     override reflect(): RenderPassReflection {
         const reflection = new RenderPassReflection();
         reflection
-            .addOutput("bodies", "Current position, previous position and velocity per rigid body")
+            .addOutput("bodies", "Current and previous rigid poses and velocities")
             .rawBuffer(this.mInitial.byteLength)
             .bindFlags(kStorage);
         reflection
@@ -157,7 +168,9 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
         const s = this.mSettings;
         const actions = this.mActions.at(step);
         const pass = (this.mIntegrate ??= ComputePass.create(this.device, {
-            path: "RenderPasses/Physics/RigidBodies.cs.slang",
+            path: s.rotation
+                ? "RenderPasses/Physics/RotatingRigidBodies.cs.slang"
+                : "RenderPasses/Physics/RigidBodies.cs.slang",
             csEntry: "integrate",
         }));
         const root = pass.getRootVar();
@@ -176,8 +189,10 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
         for (const action of actions) {
             cb["gImpulseBody"] = action.body;
             cb["gImpulse"] = action.momentum;
+            if (s.rotation) cb["gArm"] = action.arm;
             pass.execute(context, 1);
         }
+        if (s.rotation) cb["gArm"] = [0, 0, 0];
         cb["gImpulseBody"] = 0xffffffff;
         cb["gImpulse"] = [0, 0, 0];
         cb["gSubsteps"] = s.substeps;
