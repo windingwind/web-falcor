@@ -4,7 +4,7 @@ import { boxProp, physicsSceneUrl } from "./physics-scene.mjs";
 import { runPhysicsDemo, stateBytes, kStepSeconds } from "./physics-replay.mjs";
 
 const [output, backgroundPath] = process.argv.slice(2);
-const splashsurf = process.env.V2R_LIQUID_RECONSTRUCTION === "splashsurf";
+const splashsurf = (process.env.V2R_LIQUID_RECONSTRUCTION ?? "splashsurf") === "splashsurf";
 const imported = process.env.V2R_IMPORTED_SET === "1";
 const scale = imported ? 1.72 : 1;
 const scaled = (vector) => vector.map((v) => v * scale);

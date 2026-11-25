@@ -4,7 +4,7 @@ import { boxProp, clothProp, physicsSceneUrl } from "./physics-scene.mjs";
 import { kStepSeconds, runPhysicsDemo, stateBytes } from "./physics-replay.mjs";
 
 const [output, backgroundPath] = process.argv.slice(2);
-const useReference = process.env.V2R_CLOTH_CONTACTS === "newton";
+const useReference = (process.env.V2R_CLOTH_CONTACTS ?? "newton") === "newton";
 const z = 0.71;
 const settings = {
     origin: [-0.96, 2.39, z],

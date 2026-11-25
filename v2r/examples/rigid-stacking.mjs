@@ -19,7 +19,7 @@ const settings = {
         { shape: "sphere", extent: [radius, radius, radius], center: [-1.04, floor + radius, 0.12], mass: 4 },
     ],
     rotation: true,
-    contactManifold: process.env.V2R_RIGID_CONTACTS === "jolt",
+    contactManifold: (process.env.V2R_RIGID_CONTACTS ?? "jolt") === "jolt",
     stepSeconds: kStepSeconds,
     friction: 0.58,
     restitution: 0.08,
