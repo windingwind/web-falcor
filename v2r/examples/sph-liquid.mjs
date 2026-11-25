@@ -4,7 +4,9 @@ import { boxProp, physicsSceneUrl } from "./physics-scene.mjs";
 import { runPhysicsDemo, stateBytes, kStepSeconds } from "./physics-replay.mjs";
 
 const [output, backgroundPath] = process.argv.slice(2);
-const splashsurf = (process.env.V2R_LIQUID_RECONSTRUCTION ?? "splashsurf") === "splashsurf";
+const reconstruction = process.env.V2R_LIQUID_RECONSTRUCTION ?? "mesh";
+const splashsurf = reconstruction !== "legacy";
+const meshReconstruction = reconstruction === "mesh";
 const imported = process.env.V2R_IMPORTED_SET === "1";
 const scale = imported ? 1.72 : 1;
 const scaled = (vector) => vector.map((v) => v * scale);
@@ -35,36 +37,37 @@ const coarseSurface = {
     radius: 0.19 * scale,
     iso: 0.51,
 };
-const surface =
-    process.env.V2R_LIQUID_FINE === "1"
-        ? {
-              ...coarseSurface,
-              x: 24,
-              y: 10,
-              z: 11,
-              cellSize: [
-                  (coarseSurface.x * coarseSurface.cellSize[0]) / 24,
-                  (coarseSurface.y * coarseSurface.cellSize[1]) / 10,
-                  (coarseSurface.z * coarseSurface.cellSize[2]) / 11,
-              ],
-          }
-        : coarseSurface;
-const vertexCount = surface.x * surface.y * surface.z * 36;
+const dimensions = meshReconstruction
+    ? [36, 12, 15]
+    : process.env.V2R_LIQUID_FINE === "1"
+      ? [24, 10, 11]
+      : [coarseSurface.x, coarseSurface.y, coarseSurface.z];
+const surface = {
+    ...coarseSurface,
+    x: dimensions[0],
+    y: dimensions[1],
+    z: dimensions[2],
+    cellSize: coarseSurface.cellSize.map(
+        (unit, i) => (unit * [coarseSurface.x, coarseSurface.y, coarseSurface.z][i]) / dimensions[i],
+    ),
+};
+const slots = meshReconstruction ? 15 : 36;
+const vertexCount = surface.x * surface.y * surface.z * slots;
 const name = "Water.particles";
 const gate = "Water.gate";
 const mesh = "Surface.vertices";
 
-// Each vertex is unique on import, so the fixed tetrahedron slot numbers survive glTF vertex merging.
+// Each vertex is unique on import, so the fixed triangle slot numbers survive glTF vertex merging.
 const positions = new Float32Array(vertexCount * 3);
 const indices = Uint32Array.from({ length: vertexCount }, (_, i) => i);
 for (let i = 0; i < vertexCount; i++) {
-    const cell = Math.floor(i / 36);
+    const cell = Math.floor(i / slots);
     const col = cell % surface.x,
         row = Math.floor(cell / surface.x) % surface.y;
     const layer = Math.floor(cell / (surface.x * surface.y));
     positions.set(
         [
-            surface.origin[0] + col * surface.cellSize[0] + (i % 36) * 0.001,
+            surface.origin[0] + col * surface.cellSize[0] + (i % slots) * 0.001,
             surface.origin[1] + 0.07 + row * surface.cellSize[1] + (i % 3 === 1 ? 0.01 : 0),
             surface.origin[2] + layer * surface.cellSize[2] + (i % 3 === 2 ? 0.01 : 0),
         ],
@@ -124,7 +127,11 @@ await runPhysicsDemo({
         graph: {
             passes: [
                 { id: "Water", type: "SPHLiquid", params: settings },
-                { id: "Surface", type: "LiquidSurface", params: { ...surface, splashsurf, ...(splashsurf && { iso: 0.31 }) } },
+                {
+                    id: "Surface",
+                    type: "LiquidSurface",
+                    params: { ...surface, splashsurf, meshReconstruction, ...(splashsurf && { iso: 0.31 }) },
+                },
             ],
             edges: [`${name} -> Surface.particles`],
             outputs: [name, gate, mesh],

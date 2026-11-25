@@ -115,6 +115,13 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
   existing bounded grid using ascending particle indices. It interpolates the
   sampled gradient at each mesh vertex and uses the solver's recorded density
   for relative particle volume.
+- `SplashsurfCases.ts` packs the upstream classic case table from
+  `splashsurf_lib/src/marching_cubes/marching_cubes_lut.rs`.
+  `LiquidMesh.slangh` uses its edge interpolation and shared connectivity,
+  the weighted-neighbour feature term from `splashsurf/src/reconstruct.rs`,
+  and the mesh and normal Laplacian smoothing from `postprocessing.rs`.
+  The Slang adaptation uses bounded, stable GPU slots and reconstructs the
+  previous mesh alongside the current mesh for replayable motion.
 
 ## Jolt Physics
 

@@ -845,6 +845,10 @@
       "url": "/packages/render-passes/src/Physics/Splashsurf.slang"
     },
     {
+      "path": "RenderPasses/Physics/LiquidMesh.slangh",
+      "url": "/packages/render-passes/src/Physics/LiquidMesh.slangh"
+    },
+    {
       "path": "RenderPasses/Physics/LiquidSurface.cs.slang",
       "url": "/packages/render-passes/src/Physics/LiquidSurface.cs.slang"
     },

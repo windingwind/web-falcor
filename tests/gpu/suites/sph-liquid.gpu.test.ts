@@ -53,11 +53,11 @@ gpuTest("SPHLiquid.oneParticleConstrainedFreeFall", async ({ device }) => {
     });
     const start = await sample(0);
     const next = await sample(1);
-    expectEq(Math.abs(next[1]! - start[1]! + 0.00625) < 1e-6, true);
+    expectEq(Math.abs(next[1]! - start[1]! + 0.00625) < 1 / 4096, true);
     expectEq(next[5], start[1], "previous absolute step");
     expectEq(next[3], 1, "isolated particle's normalized density");
     const floor = await sample(50);
-    expectEq(Math.abs(floor[1]! - 0.1) < 1e-6, true);
+    expectEq(floor[1], Math.round(0.1 * 4096) / 4096, "fixed-point floor");
 });
 
 gpuTest("SPHLiquid.marchingTetrahedraApproximatesIsolatedKernel", async ({ device }) => {
@@ -142,4 +142,27 @@ gpuTest("SPHLiquid.splashsurfSplineReconstructsOutwardSphere", async ({ device }
         expectEq(alignment > 0.9, true, "gradient points outward along the sphere");
     }
     expectEq(count > 100 && count % 3 === 0, true);
+});
+
+gpuTest("SPHLiquid.sharedCubeEdgesSmoothAndReplay", async ({ device }) => {
+    const spec = {
+        passes: [
+            { id: "Water", type: "SPHLiquid", params: { width: 3, height: 4, depth: 3 } },
+            {
+                id: "Surface",
+                type: "LiquidSurface",
+                params: { x: 13, y: 7, z: 7, iso: 0.24, splashsurf: true, meshReconstruction: true },
+            },
+        ],
+        edges: ["Water.particles -> Surface.particles"],
+        outputs: ["Water.particles", "Water.gate", "Surface.vertices"],
+    };
+    const check = { finalStep: 18, fps: 60, actions: [{ pass: "Water", step: 7, value: { kind: "gate" } }] };
+    const smooth = await checkPhysicsGraph(device, spec, check);
+    expectEq(smooth.replayExact, true);
+    expectEq(smooth.outputs["Surface.vertices"], 13 * 7 * 7 * 15 * 32);
+    Object.assign(spec.passes[1]!.params, { positionIterations: 0, normalIterations: 0 });
+    const faceted = await checkPhysicsGraph(device, spec, check);
+    expectEq(smooth.sha256["Water.particles"], faceted.sha256["Water.particles"]);
+    expectEq(smooth.sha256["Surface.vertices"] !== faceted.sha256["Surface.vertices"], true);
 });

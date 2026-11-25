@@ -45,3 +45,19 @@ the sharp reflected window grid on rough cloth. The targeted lighting regression
 vp11, and two cold Chromium runs matched the cloth state, same-camera image, ray hits and
 zero cut motion byte for byte. Frame medians were 46 and 72 ms. The archive includes the
 matched-state comparison and the curtain release: `/data/nas/ac146902/v2r/runs/2026-11-25_a6000_bistro-cloth-clean/`.
+
+### Complete splashsurf reconstruction and liquid replay
+
+The imported gate sample uses shared marching-cubes edge vertices, crowding-weighted position
+smoothing and smoothed normals. On RTX A6000 / 615.71.10 its 512 × 512 complete-frame medians
+were 137 and 140 ms. With the same particle and gate bytes, the old mesh took 121 ms and the
+gradient-only port took 126 ms. The original published frame used the floating-point solver and
+took 97–102 ms.
+
+The original replay investigation found 951 unequal float words at the first simulation step,
+mostly velocities, after matching initial bytes and before the gate action. The solver now steps
+on an integer grid to keep those rounding differences out of particle state. The old and new
+mesh modes both passed 39 exact intermediate particle comparisons with the revised solver.
+Five targeted GPU tests and two independent full-mesh runs also passed, comparing particle and
+mesh data, image, ray hits and zero cut motion. The archive contains both three-panel rows,
+per-step evidence and replay logs: `/data/nas/ac146902/v2r/runs/2026-11-25_a6000_physics-full-water/`.

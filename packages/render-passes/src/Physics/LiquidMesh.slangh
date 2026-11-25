@@ -1,0 +1,263 @@
+// Mesh reconstruction adapted from splashsurf, copyright (c) 2020 Fabian Löschner (MIT).
+// See THIRD-PARTY-NOTICES.md and licenses/splashsurf-MIT.txt.
+
+static const uint2 kCubeEdges[12] = {
+    uint2(0, 1), uint2(1, 2), uint2(2, 3), uint2(3, 0),
+    uint2(4, 5), uint2(5, 6), uint2(6, 7), uint2(7, 4),
+    uint2(0, 4), uint2(1, 5), uint2(2, 6), uint2(3, 7)
+};
+
+struct MeshEdge
+{
+    float4 position; // xyz plus smoothing weight; negative w means no crossing
+    float4 previous;
+    float4 normal;
+};
+
+StructuredBuffer<uint2> gCaseTable;
+RWStructuredBuffer<uint2> gCubeCases;
+RWStructuredBuffer<float2> gNeighbourCounts;
+StructuredBuffer<MeshEdge> gEdgeSource;
+RWStructuredBuffer<MeshEdge> gEdgeTarget;
+
+uint3 gridSize() { return gCells + 1u; }
+
+float cubicAtDistance(float distance)
+{
+    return splashsurfCubic((2.f * distance) / gRadius);
+}
+
+[numthreads(64, 1, 1)]
+void countNeighbours(uint3 thread : SV_DispatchThreadID)
+{
+    const uint i = thread.x;
+    if (i >= gParticleCount) return;
+    const LiquidParticle p = gParticles[i];
+    float2 count = 0.f;
+    const float r2 = gRadius * gRadius;
+    for (uint j = 0u; j < gParticleCount; ++j)
+    {
+        if (i == j) continue;
+        const LiquidParticle q = gParticles[j];
+        const float3 a = p.position.xyz - q.position.xyz, b = p.previous.xyz - q.previous.xyz;
+        count += saturate(1.f - float2(dot(a, a), dot(b, b)) / r2);
+    }
+    gNeighbourCounts[i] = count;
+}
+
+[numthreads(64, 1, 1)]
+void classifyCubes(uint3 thread : SV_DispatchThreadID)
+{
+    const uint i = thread.x;
+    if (i >= gCells.x * gCells.y * gCells.z) return;
+    const uint3 cell = coordinate(i, gCells);
+    uint2 code = 0u;
+    for (uint corner = 0u; corner < 8u; ++corner)
+    {
+        const FieldSample f = gField[linearIndex(cell + kCorners[corner], gridSize())];
+        code |= uint2(f.densityNow >= 0.f, f.densityBefore >= 0.f) << corner;
+    }
+    gCubeCases[i] = code;
+}
+
+uint cubeEdge(uint3 cell, uint edge)
+{
+    const uint2 pair = kCubeEdges[edge];
+    const uint3 a = kCorners[pair.x], b = kCorners[pair.y];
+    const uint axis = a.x != b.x ? 0u : (a.y != b.y ? 1u : 2u);
+    return 3u * linearIndex(cell + min(a, b), gridSize()) + axis;
+}
+
+uint tableEdge(uint code, uint slot)
+{
+    const uint words = gCaseTable[code][slot / 8u];
+    return (words >> (4u * (slot % 8u))) & 15u;
+}
+
+float featureWeight(float3 p, uint pose)
+{
+    float num = 0.f, den = 0.f;
+    for (uint j = 0u; j < gParticleCount; ++j)
+    {
+        const LiquidParticle q = gParticles[j];
+        const float4 record = pose == 0u ? q.position : q.previous;
+        const float d = distance(p, record.xyz);
+        if (d >= gRadius) continue;
+        const float w = cubicAtDistance(d) / max(record.w, 1e-6f);
+        num += w * gNeighbourCounts[j][pose];
+        den += w;
+    }
+    const float x = saturate(num / max(den * gFeatureNeighbours, 1e-6f));
+    return x * x * x * (x * (6.f * x - 15.f) + 10.f);
+}
+
+[numthreads(64, 1, 1)]
+void makeMeshEdges(uint3 thread : SV_DispatchThreadID)
+{
+    const uint id = thread.x, axis = id % 3u;
+    const uint3 dims = gridSize();
+    if (id >= 3u * dims.x * dims.y * dims.z) return;
+    const uint3 a = coordinate(id / 3u, dims);
+    uint3 b = a;
+    b[axis]++;
+    MeshEdge result = {};
+    result.position.w = result.previous.w = -1.f;
+    if (b[axis] < dims[axis])
+    {
+        const FieldSample left = gField[id / 3u], right = gField[linearIndex(b, dims)];
+        const float3 p = worldPoint(a), q = worldPoint(b);
+        if ((left.densityNow >= 0.f) != (right.densityNow >= 0.f))
+        {
+            const float3 point = lerp(p, q, edgeWeight(left.densityNow, right.densityNow));
+            result.position = float4(point, featureWeight(point, 0u));
+        }
+        if ((left.densityBefore >= 0.f) != (right.densityBefore >= 0.f))
+        {
+            const float3 point = lerp(p, q, edgeWeight(left.densityBefore, right.densityBefore));
+            result.previous = float4(point, featureWeight(point, 1u));
+        }
+    }
+    gEdgeTarget[id] = result;
+}
+
+// Each lattice edge belongs to up to four cubes. Visit them and their triangles in
+// fixed order, gathering unique mesh neighbours without atomic floating-point sums.
+uint adjacentEdges(uint id, uint pose, out uint neighbours[24])
+{
+    const uint axis = id % 3u;
+    const uint u = (axis + 1u) % 3u, v = (axis + 2u) % 3u;
+    const int3 anchor = int3(coordinate(id / 3u, gridSize()));
+    uint count = 0u;
+    for (uint i = 0u; i < 4u; ++i)
+    {
+        int3 base = anchor;
+        base[u] -= int(i & 1u);
+        base[v] -= int(i >> 1u);
+        if (any(base < 0) || any(base >= int3(gCells))) continue;
+        const uint3 cell = uint3(base);
+        const uint code = gCubeCases[linearIndex(cell, gCells)][pose];
+        for (uint slot = 0u; slot < 15u; slot += 3u)
+        {
+            if (tableEdge(code, slot) == 15u) break;
+            uint3 ids;
+            for (uint k = 0u; k < 3u; ++k) ids[k] = cubeEdge(cell, tableEdge(code, slot + k));
+            if (!any(ids == id)) continue;
+            for (uint k = 0u; k < 3u; ++k)
+            {
+                const uint other = ids[k];
+                if (other == id) continue;
+                bool found = false;
+                for (uint j = 0u; j < count; ++j) found = found || neighbours[j] == other;
+                if (!found && count < 24u) neighbours[count++] = other;
+            }
+        }
+    }
+    return count;
+}
+
+float4 smoothPosition(uint id, float4 point, uint pose)
+{
+    if (point.w < 0.f) return point;
+    uint edges[24];
+    const uint count = adjacentEdges(id, pose, edges);
+    if (count == 0u) return point;
+    float3 sum = 0.f;
+    for (uint k = 0u; k < count; ++k)
+    {
+        const MeshEdge q = gEdgeSource[edges[k]];
+        sum += pose == 0u ? q.position.xyz : q.previous.xyz;
+    }
+    return float4(lerp(point.xyz, sum / float(count), gMeshRelaxation * point.w), point.w);
+}
+
+[numthreads(64, 1, 1)]
+void smoothMeshPositions(uint3 thread : SV_DispatchThreadID)
+{
+    const uint id = thread.x;
+    const uint3 dims = gridSize();
+    if (id >= 3u * dims.x * dims.y * dims.z) return;
+    MeshEdge edge = gEdgeSource[id];
+    edge.position = smoothPosition(id, edge.position, 0u);
+    edge.previous = smoothPosition(id, edge.previous, 1u);
+    gEdgeTarget[id] = edge;
+}
+
+[numthreads(64, 1, 1)]
+void sampleMeshNormals(uint3 thread : SV_DispatchThreadID)
+{
+    const uint id = thread.x;
+    const uint3 dims = gridSize();
+    if (id >= 3u * dims.x * dims.y * dims.z) return;
+    MeshEdge edge = gEdgeSource[id];
+    float3 outward = 0.f;
+    if (edge.position.w >= 0.f)
+    {
+        for (uint j = 0u; j < gParticleCount; ++j)
+        {
+            const float4 q = gParticles[j].position;
+            const float3 delta = edge.position.xyz - q.xyz;
+            const float d = length(delta);
+            if (d >= gRadius || d < 1e-7f) continue;
+            const float factor = -splashsurfCubicDerivative(2.f * d / gRadius) / (d * max(q.w, 1e-6f));
+            outward += factor * delta;
+        }
+    }
+    edge.normal = float4(dot(outward, outward) > 1e-12f ? normalize(outward) : float3(0.f), 0.f);
+    gEdgeTarget[id] = edge;
+}
+
+[numthreads(64, 1, 1)]
+void smoothMeshNormals(uint3 thread : SV_DispatchThreadID)
+{
+    const uint id = thread.x;
+    const uint3 dims = gridSize();
+    if (id >= 3u * dims.x * dims.y * dims.z) return;
+    MeshEdge edge = gEdgeSource[id];
+    if (edge.position.w >= 0.f)
+    {
+        uint edges[24];
+        const uint count = adjacentEdges(id, 0u, edges);
+        float3 sum = 0.f;
+        for (uint k = 0u; k < count; ++k) sum += gEdgeSource[edges[k]].normal.xyz;
+        if (dot(sum, sum) > 1e-12f) edge.normal.xyz = normalize(sum);
+    }
+    gEdgeTarget[id] = edge;
+}
+
+[numthreads(64, 1, 1)]
+void emitMesh(uint3 thread : SV_DispatchThreadID)
+{
+    const uint id = thread.x;
+    if (id >= gCells.x * gCells.y * gCells.z) return;
+    const uint3 cell = coordinate(id, gCells);
+    const uint2 code = gCubeCases[id];
+    for (uint slot = 0u; slot < 15u; slot += 3u)
+    {
+        const uint base = id * 15u + slot;
+        if (tableEdge(code.x, slot) == 15u)
+        {
+            clearTriangle(base, worldPoint(cell));
+            continue;
+        }
+        // Splashsurf reverses the classic cases for the outward winding.
+        uint3 order = uint3(slot, slot + 2u, slot + 1u);
+        MeshEdge a = gEdgeSource[cubeEdge(cell, tableEdge(code.x, order.x))];
+        MeshEdge b = gEdgeSource[cubeEdge(cell, tableEdge(code.x, order.y))];
+        MeshEdge c = gEdgeSource[cubeEdge(cell, tableEdge(code.x, order.z))];
+        const float3 face = cross(b.position.xyz - a.position.xyz, c.position.xyz - a.position.xyz);
+        const float3 normal = a.normal.xyz + b.normal.xyz + c.normal.xyz;
+        if (dot(normal, face) < 0.f) { const MeshEdge swap = b; b = c; c = swap; }
+        const bool matching = code.x == code.y;
+        MeshEdge triangle[3] = { a, b, c };
+        for (uint k = 0u; k < 3u; ++k)
+        {
+            const MeshEdge edge = triangle[k];
+            SurfaceVertex result;
+            result.position = float4(edge.position.xyz, 1.f);
+            result.previous = matching ? edge.previous.xyz : edge.position.xyz;
+            const float3 n = dot(edge.normal.xyz, edge.normal.xyz) > 0.f ? edge.normal.xyz : face;
+            result.shading = encodeNormal2x16(dot(n, n) > 1e-12f ? normalize(n) : float3(0.f, 1.f, 0.f));
+            gSurface[base + k] = result;
+        }
+    }
+}

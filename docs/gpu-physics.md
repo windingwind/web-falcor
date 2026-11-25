@@ -67,15 +67,15 @@ world-space positions. The host prepares scene geometry and uploads the vertex b
 | `XPBDCloth` | Grid dimensions and spacing, compliance, damping, iterations, substeps, gravity and wind. `{ kind: "pins", mask: 1 }` keeps the left pin patch and releases the right. `{ kind: "wind", acceleration: [0, 0, 4] }` sets wind acceleration in m/s². | `vertices`, 12 floats per vertex. Current xyz at 0, previous xyz at 4, velocity xyz at 8. |
 | `RigidBodies` | Up to 32 spheres or axis-aligned boxes, initial center and velocity, extents, mass, friction, restitution and substeps. Mass 0 fixes a body. `{ kind: "impulse", body: 0, momentum: [19, 0, 0] }` adds momentum in kg·m/s. | `bodies`, 12 floats per body, same position and velocity offsets. |
 | `SPHLiquid` | Seed, initial block, smoothing and pressure, viscosity, gravity, bounded domain and substeps. `{ kind: "gate" }` opens the divider. `{ kind: "viscosity", value: 8 }` changes the solver's viscosity coefficient. | `particles`, 12 floats per particle. Position w carries the density at the start of the last substep. `gate`, eight floats for current/previous gate center. |
-| `LiquidSurface` | Connect `SPHLiquid.particles` to `particles`. The grid origin, cell dimensions, kernel radius and isovalue define the low-resolution surface. | `vertices`, eight floats per slot, current and previous xyz with w = 1 on active triangles. Reserve 36 vertices per grid cell. |
+| `LiquidSurface` | Connect `SPHLiquid.particles` to `particles`. The grid origin, cell dimensions, kernel radius and isovalue define the low-resolution surface. | `vertices`, eight floats per slot, current and previous xyz with w = 1 on active triangles. Reserve 36 vertices per tetrahedral grid cell or 15 for marching cubes. |
 
 The XPBD pass uses distance constraints on structural and diagonal edges, an edge colouring of disjoint writes, one
 workgroup, a plane and an optional sphere. It supports a 32×32 sheet. The rigid pass processes contacts in stable body
 order with discrete substeps. Contact impulses act on translation. SPH uses a fixed neighbour summation order and
-limits the number of particles to 1,024. The surface stage uses marching tetrahedra, writes fixed triangle slots,
-and collapses inactive triangles. A tetrahedron whose occupancy changes uses its current position as its previous
-position for that sample. The 2,700-cell limit bounds the mesh and its readback. These prototype solvers use
-simple contact geometry, and the liquid surface has faceted shading at the demonstrated resolution.
+limits the number of particles to 1,024. Both surface modes write fixed triangle slots and collapse inactive
+triangles. A changed occupancy uses the current position as the previous position for that sample. The grid
+limits are 2,700 cells for tetrahedra and 6,600 for marching cubes. These prototype solvers use simple
+contact geometry.
 
 Start the normal driver and pass the original courtyard GLB listed above as the second argument.
 
@@ -128,17 +128,28 @@ with zero starting flat. It is useful for authoring controlled release tests.
 
 ### Liquid resolution preset
 
-The default courtyard example uses an 18×8×9 lattice. Set `V2R_LIQUID_FINE=1` for a 24×10×11 lattice at the same
-world-space extent, particle count and time step. This changes only the surface stage. Benchmark the full clip,
-since the fixed triangle slots increase both scene geometry processing and ray traversal work.
+The liquid demo uses a 36×12×15 lattice for splashsurf's dense marching-cubes reconstruction by default.
+With either tetrahedral variant, the lattice is 18×8×9 or 24×10×11 when `V2R_LIQUID_FINE=1`.
+The choices keep the same world-space extent, particles and time step. Benchmark the whole frame because mesh
+size also affects scene geometry processing and ray traversal.
 
-The liquid demo uses the volume-weighted cubic-spline surface by default. Set
-`V2R_LIQUID_RECONSTRUCTION=legacy` for its original surface. The spline variant samples
-the density and its outward gradient on the same fixed grid in particle index order. Surface triangles
-use the interpolated gradient for lighting. This changes the surface and its ray hits, without changing
-the SPH trajectories or the gate. In a custom graph, pass `splashsurf: true` to `LiquidSurface`, tune
-`iso` for the volume-weighted field, and bind `normalOct: 7` to read the encoded world-space normals.
-A graph that omits `splashsurf` keeps the original density field and per-triangle normals.
+Particle initialization and step updates use integer arithmetic in stable particle order. The solver keeps
+position and velocity on a 1/4096 grid and density on a 1/1024 grid. The public float records represent these
+binary fractions exactly within the supported domain. The timestep is rounded to the nearest 1/32768 second
+per substep. Very small displacements round to zero. Mesh extraction and shading still use floating point
+and must pass the scoring adapter's end-to-end replay check.
+
+The reconstruction deduplicates vertices on lattice edges, interpolates particle crowding to limit
+smoothing near drops, averages each vertex with its mesh neighbours, then samples and smooths the shading normals. Current and
+previous meshes use fixed edge slots and ascending particle order. A changed cube case settles the
+new triangles' motion to their current shape.
+
+Set `V2R_LIQUID_RECONSTRUCTION=splashsurf` for the earlier cubic-spline density and normals with
+tetrahedral geometry, or `legacy` for the original faceted surface. In a custom graph, set
+`splashsurf: true` and `meshReconstruction: true` on `LiquidSurface`, allocate 15 vertex slots
+per cell, and bind `normalOct: 7` for the encoded world-space normals. Tune `iso` for the selected
+particle radius and density scale. `positionIterations` and `normalIterations` control the two
+smoothing stages. Use `featureNeighbours` to adjust where smoothing protects isolated drops.
 
 ### Imported batch sets
 
@@ -154,8 +165,7 @@ original project-built, train-side scene release under
 | `rigid-rotation.mjs` | `batch-02/game_bowling_lane/frames/0001.glb` |
 | `sph-liquid.mjs` | `batch-01/physics_dam_break/frames/0002.glb` |
 
-The liquid report images use `V2R_LIQUID_FINE=1`. The scripts still run camera-switch, skip, cut and rewind
-checks and save the raw-output hashes with the images.
+The demo scripts run camera-switch, skip, cut and rewind checks and save the raw-output hashes with the images.
 
 For the DEV room demonstrations, run either variant with the locally staged G02 Bistro Interior GLB
 from the D37 batch-02 release. The example writes the composed binary scene to its output directory.
@@ -166,6 +176,7 @@ node v2r/examples/bistro-physics.mjs rigid /tmp/bistro-rigid /path/to/G02/scene.
 ```
 
 The Bistro demos keep the source room and its materials, rebalance the imported lights for their
-camera and add live cloth or rigid objects. Amazon Lumberyard Bistro Interior is attributed to
+camera and add live cloth or rigid objects. The curtain limits single-ray specular occlusion to materials
+with roughness up to 0.75, so the rough cloth does not show sharp silhouettes of window mullions. Amazon Lumberyard Bistro Interior is attributed to
 Amazon via [NVIDIA ORCA](https://developer.nvidia.com/orca/amazon-lumberyard-bistro) under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

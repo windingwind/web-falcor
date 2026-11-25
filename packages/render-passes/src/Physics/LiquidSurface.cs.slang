@@ -12,6 +12,8 @@ cbuffer CB
     float3 gCellSize;
     float gRadius;
     float gIso;
+    float gFeatureNeighbours;
+    float gMeshRelaxation;
 };
 
 struct LiquidParticle
@@ -31,7 +33,7 @@ struct FieldSample
 {
     float densityNow;
     float densityBefore;
-#if SPLASHSURF
+#if SPLASHSURF && !RECONSTRUCT_MESH
     float outwardX;
     float outwardY;
     float outwardZ;
@@ -74,7 +76,7 @@ void sampleDensity(uint3 thread : SV_DispatchThreadID)
     const float radiusSquared = gRadius * gRadius;
     FieldSample field;
     float2 density = 0.f;
-#if SPLASHSURF
+#if SPLASHSURF && !RECONSTRUCT_MESH
     float3 outward = 0.f;
 #endif
     for (uint j = 0u; j < gParticleCount; ++j)
@@ -90,8 +92,10 @@ void sampleDensity(uint3 thread : SV_DispatchThreadID)
             const float weight = 1.f / particle.position.w;
             const float q = (2.f * distance) / gRadius;
             density.x += weight * splashsurfCubic(q);
+#if !RECONSTRUCT_MESH
             if (distance > 0.f)
                 outward += ((-splashsurfCubicDerivative(q) * weight) / distance) * a;
+#endif
         }
         if (distanceSquared.y < radiusSquared)
             density.y += splashsurfCubic((2.f * sqrt(distanceSquared.y)) / gRadius) / particle.previous.w;
@@ -100,7 +104,7 @@ void sampleDensity(uint3 thread : SV_DispatchThreadID)
         density += q * q * q;
 #endif
     }
-#if SPLASHSURF
+#if SPLASHSURF && !RECONSTRUCT_MESH
     field.outwardX = outward.x;
     field.outwardY = outward.y;
     field.outwardZ = outward.z;
@@ -196,7 +200,7 @@ void extract(uint3 thread : SV_DispatchThreadID)
             previous[next] = matchingTopology
                 ? lerp(p[a], p[b], edgeWeight(samples[a].densityBefore, samples[b].densityBefore))
                 : points[next];
-#if SPLASHSURF
+#if SPLASHSURF && !RECONSTRUCT_MESH
             const float3 gradientA = float3(samples[a].outwardX, samples[a].outwardY, samples[a].outwardZ);
             const float3 gradientB = float3(samples[b].outwardX, samples[b].outwardY, samples[b].outwardZ);
             const float3 normal = lerp(gradientA, gradientB, blend);
@@ -212,3 +216,7 @@ void extract(uint3 thread : SV_DispatchThreadID)
     if (next == 4u) writeTriangle(base + 3u, uint3(2u, 1u, 3u), points, previous, shading, outward);
     else clearTriangle(base + 3u, p[0]);
 }
+
+#if RECONSTRUCT_MESH
+#include "RenderPasses/Physics/LiquidMesh.slangh"
+#endif

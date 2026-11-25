@@ -18,6 +18,10 @@ import { boundedPhysicsStep, PhysicsActions, readAction } from "./PhysicsActions
 const kName = "SPHLiquid";
 const kShader = "RenderPasses/Physics/SPHLiquid.cs.slang";
 const kMaxParticles = 1024;
+const kWorldUnits = 4096;
+const kDensityUnits = 1024;
+const kForceCoefficientUnits = 256;
+const kTicksPerSecond = 32768;
 const kStorage = ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource;
 /** Three float4s per particle: current position/density, previous position/density, and velocity. */
 export const kLiquidParticleBytes = 48;
@@ -143,6 +147,7 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
             this.mTimeline.invalidate();
         }
         const s = this.mSettings;
+        const world = (value: number) => Math.round(value * kWorldUnits);
         this.mTimeline.advanceTo(
             this.mStep,
             () => {
@@ -157,9 +162,9 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
                 cb["gWidth"] = s.width;
                 cb["gHeight"] = s.height;
                 cb["gSeed"] = s.seed;
-                cb["gSpacing"] = s.spacing;
-                cb["gOrigin"] = s.origin;
-                cb["gRestDensity"] = s.restDensity;
+                cb["gSpacing"] = world(s.spacing);
+                cb["gOrigin"] = s.origin.map(world);
+                cb["gRestDensity"] = Math.round(s.restDensity * kDensityUnits);
                 pass.execute(ctx, this.mCount);
             },
             (step) => {
@@ -175,7 +180,7 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
                 densityRoot["gState"] = state;
                 densityRoot["gDensity"] = density;
                 densityRoot["CB"]!["gCount"] = this.mCount;
-                densityRoot["CB"]!["gSmoothing"] = s.smoothing;
+                densityRoot["CB"]!["gSmoothing"] = world(s.smoothing);
                 const root = prediction.getRootVar();
                 root["gState"] = state;
                 root["gNext"] = next;
@@ -183,15 +188,15 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
                 const cb = root["CB"]!;
                 cb["gCount"] = this.mCount;
                 cb["gGateOpen"] = Number(this.mGateOpen);
-                cb["gStepSeconds"] = s.stepSeconds / s.substeps;
-                cb["gSmoothing"] = s.smoothing;
-                cb["gRestDensity"] = s.restDensity;
-                cb["gPressure"] = s.pressure;
-                cb["gViscosity"] = this.mViscosity;
-                cb["gGateX"] = s.gateX;
-                cb["gGravity"] = s.gravity;
-                cb["gLow"] = s.low;
-                cb["gHigh"] = s.high;
+                cb["gStepTicks"] = Math.round(s.stepSeconds * kTicksPerSecond / s.substeps);
+                cb["gSmoothing"] = world(s.smoothing);
+                cb["gRestDensity"] = Math.round(s.restDensity * kDensityUnits);
+                cb["gPressure"] = Math.round(s.pressure * kForceCoefficientUnits);
+                cb["gViscosity"] = Math.round(this.mViscosity * kForceCoefficientUnits);
+                cb["gGateX"] = world(s.gateX);
+                cb["gGravity"] = s.gravity.map(world);
+                cb["gLow"] = s.low.map(world);
+                cb["gHigh"] = s.high.map(world);
                 const publishRoot = publish.getRootVar();
                 publishRoot["gState"] = state;
                 publishRoot["gNext"] = next;
