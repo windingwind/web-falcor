@@ -26,3 +26,5 @@
 刚体题可用 `RigidBodies` 的 `rotation: true`。初始朝向用四个数 `[x,y,z,w]` 表示，初始角速度用 `angularVelocity`，单位为弧度每秒。想从物体一侧推时，在冲量动作加 `arm`，表示施力点相对质心的偏移，单位为米。网格用 `stride: 24, previous: 4, body: i, orientation: [12,16]` 绑定。庭院样例 `v2r/examples/rigid-rotation.mjs` 给出转倒和滚动的画面与状态读回。
 
 固定三角网格会默认由显卡更新光追索引。已有动画或曲线的场景可沿用自动选择，或显式传 `physics.bvh: "cpu"`。一道题的两次复核需使用相同模式。
+
+液面题可选择 24×10×11 的细档。`sph-liquid.mjs` 使用环境变量 `V2R_LIQUID_FINE=1`。默认仍是 18×8×9。评分配置需锁定网格尺寸，粗细两档可以复用同一份粒子对照。
