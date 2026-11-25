@@ -1,7 +1,12 @@
+import { createWriteStream } from "node:fs";
+import { mkdir, readFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { readBackground } from "./particle-baffle-scene.mjs";
 
 /** Composes a self-contained batch snapshot with bind-pose meshes for the live solver. */
-export function physicsSceneUrl(background, additions, removeActors) {
+function composePhysicsScene(background, additions, removeActors) {
     const { gltf, binary } = readBackground(background);
     const buffers = [binary];
     let offset = binary.length;
@@ -51,13 +56,36 @@ export function physicsSceneUrl(background, additions, removeActors) {
         roots.push(gltf.nodes.length);
         gltf.nodes.push({ name, mesh });
     }
-    gltf.buffers = [
-        {
-            byteLength: offset,
-            uri: "data:application/octet-stream;base64," + Buffer.concat(buffers).toString("base64"),
-        },
-    ];
+    gltf.buffers = [{ byteLength: offset }];
+    return { gltf, buffers };
+}
+
+export function physicsSceneUrl(background, additions, removeActors) {
+    const { gltf, buffers } = composePhysicsScene(background, additions, removeActors);
+    gltf.buffers[0].uri = "data:application/octet-stream;base64," + Buffer.concat(buffers).toString("base64");
     return "data:model/gltf+json;base64," + Buffer.from(JSON.stringify(gltf)).toString("base64");
+}
+
+/** Large assets stay in binary form and are served by the loopback driver. */
+export async function writePhysicsScene(backgroundPath, output, additions, { removeActors, lightScale = 1 } = {}) {
+    const path = resolve(output);
+    const { gltf, buffers } = composePhysicsScene(await readFile(backgroundPath), additions, removeActors);
+    for (const light of gltf.extensions?.KHR_lights_punctual?.lights ?? [])
+        light.intensity = (light.intensity ?? 1) * lightScale;
+    const json = Buffer.from(JSON.stringify(gltf));
+    const padding = Buffer.alloc((4 - json.length % 4) % 4, 0x20);
+    const header = Buffer.alloc(20);
+    const binaryHeader = Buffer.alloc(8);
+    header.writeUInt32LE(0x46546c67, 0);
+    header.writeUInt32LE(2, 4);
+    header.writeUInt32LE(28 + json.length + padding.length + gltf.buffers[0].byteLength, 8);
+    header.writeUInt32LE(json.length + padding.length, 12);
+    header.writeUInt32LE(0x4e4f534a, 16);
+    binaryHeader.writeUInt32LE(gltf.buffers[0].byteLength, 0);
+    binaryHeader.writeUInt32LE(0x004e4942, 4);
+    await mkdir(dirname(path), { recursive: true });
+    await pipeline(Readable.from([header, json, padding, binaryHeader, ...buffers]), createWriteStream(path));
+    return "/@fs/" + path.split("/").map(encodeURIComponent).join("/");
 }
 
 export function boxProp(name, center, extent, color) {

@@ -80,14 +80,19 @@ export async function runPhysicsDemo({
     camera = kCamera,
     otherCamera = kOtherCamera,
     sky = [0.095, 0.11, 0.13],
+    exposureCompensation = 0,
+    onSceneLoaded,
 }) {
     await call("init");
     const adapter = await call("adapterReport");
-    const { instances } = await call("loadScene", sceneUrl, sky);
+    const { instances, ms } = await call("loadScene", sceneUrl, sky);
+    onSceneLoaded?.({ instances, ms });
     const physics = makePhysics(instances);
     if (process.env.V2R_PHYSICS_BVH) physics.bvh = process.env.V2R_PHYSICS_BVH;
     const raw = physics.graph.outputs;
-    const render = { ...graph, outputs: [...kOutputs] };
+    const passes = graph.passes.map((pass) => pass.id === "Tone"
+        ? { ...pass, params: { ...pass.params, exposureCompensation } } : pass);
+    const render = { ...graph, passes, outputs: [...kOutputs] };
     const start = () => call("beginSeq", render, { width: 512, height: 512, physics, fps: 60 });
     const frame = (step, pose = camera, read = false, cut = false) =>
         call("stepSeq", {
@@ -125,8 +130,11 @@ export async function runPhysicsDemo({
     await call("endSeq");
 
     for (const name of raw) {
-        for (const expected of [afterCut, skipped, cut, rewound]) {
-            assert.ok(stateBytes(after, name).equals(stateBytes(expected, name)), name + " replay mismatch");
+        const sequential = stateBytes(after, name);
+        for (const [operation, expected] of Object.entries({ afterCut, skipped, cut, rewound })) {
+            const actual = stateBytes(expected, name);
+            assert.ok(sequential.equals(actual),
+                `${name} replay mismatch at ${operation}: ${digest(sequential)} vs ${digest(actual)}`);
         }
     }
     for (const name of [kColor, kRay]) {

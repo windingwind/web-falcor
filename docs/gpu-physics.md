@@ -132,12 +132,13 @@ The default courtyard example uses an 18×8×9 lattice. Set `V2R_LIQUID_FINE=1` 
 world-space extent, particle count and time step. This changes only the surface stage. Benchmark the full clip,
 since the fixed triangle slots increase both scene geometry processing and ray traversal work.
 
-Set `V2R_LIQUID_RECONSTRUCTION=splashsurf` for the volume-weighted cubic-spline surface. It samples
+The liquid demo uses the volume-weighted cubic-spline surface by default. Set
+`V2R_LIQUID_RECONSTRUCTION=legacy` for its original surface. The spline variant samples
 the density and its outward gradient on the same fixed grid in particle index order. Surface triangles
 use the interpolated gradient for lighting. This changes the surface and its ray hits, without changing
 the SPH trajectories or the gate. In a custom graph, pass `splashsurf: true` to `LiquidSurface`, tune
 `iso` for the volume-weighted field, and bind `normalOct: 7` to read the encoded world-space normals.
-The default uses the original density field and per-triangle normals.
+A graph that omits `splashsurf` keeps the original density field and per-triangle normals.
 
 ### Imported batch sets
 
@@ -155,3 +156,16 @@ original project-built, train-side scene release under
 
 The liquid report images use `V2R_LIQUID_FINE=1`. The scripts still run camera-switch, skip, cut and rewind
 checks and save the raw-output hashes with the images.
+
+For the DEV room demonstrations, run either variant with the locally staged G02 Bistro Interior GLB
+from the D37 batch-02 release. The example writes the composed binary scene to its output directory.
+
+```sh
+node v2r/examples/bistro-physics.mjs cloth /tmp/bistro-cloth /path/to/G02/scene.glb
+node v2r/examples/bistro-physics.mjs rigid /tmp/bistro-rigid /path/to/G02/scene.glb
+```
+
+The Bistro demos keep the source room and its materials, rebalance the imported lights for their
+camera and add live cloth or rigid objects. Amazon Lumberyard Bistro Interior is attributed to
+Amazon via [NVIDIA ORCA](https://developer.nvidia.com/orca/amazon-lumberyard-bistro) under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
