@@ -19,7 +19,7 @@
  * Identity: no particles (rate 0 and no bursts) or opacity 0 gives an empty layer, which DepthComposite passes through
  * bit for bit.
  *
- * Inputs : posW? (scene world position; without it every particle is in front)
+ * Inputs : posW? (scene world position); records? (external simulator records, in place of the emitter)
  * Outputs: color (premultiplied rgb radiance, coverage a), depth (r = nearest particle view depth) (RGBA32Float)
  * Cost   : one thread per slot for the evaluation, one per slot for the splat (at most (2 maxSpriteRadius + 1)^2 pixels
  *          each); MeshSurface adds one thread per triangle and a serial prefix sum over the triangles.
@@ -27,6 +27,8 @@
 
 import {
     ComputePass,
+    FieldFlags,
+    ResourceBindFlags,
     Properties,
     RenderPass,
     RenderPassReflection,
@@ -45,6 +47,7 @@ import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 import {
     kDefaultParticleEmitter,
     kFirstRenderStream,
+    kParticleRecordBytes,
     particleEmitterProperties,
     readParticleEmitterSettings,
     type ParticleEmitterSettings,
@@ -206,6 +209,7 @@ export class ParticleEmitterBindings extends RenderPass {
     private readonly mKernels = new Map<Kernel, ComputePass>();
     private readonly mEvaluator: ParticleEmitterEvaluator;
     private readonly mTarget: ParticleSplatTarget;
+    private mExternalRecords: Buffer | null = null;
 
     constructor(device: Device, properties: Properties) {
         super(device);
@@ -246,12 +250,12 @@ export class ParticleEmitterBindings extends RenderPass {
 
     /** The particle records of the last frame (ParticleRecord, kParticleRecordBytes per slot), for tests and tools. */
     get records(): Buffer | null {
-        return this.mEvaluator.records;
+        return this.mExternalRecords ?? this.mEvaluator.records;
     }
 
     /** Slots evaluated in the last frame. */
     get slotCount(): number {
-        return this.mEvaluator.slotCount;
+        return this.mExternalRecords ? this.mExternalRecords.size / kParticleRecordBytes : this.mEvaluator.slotCount;
     }
 
     /** Triangle area prefix sums of the last MeshSurface frame, for tests. */
@@ -263,6 +267,11 @@ export class ParticleEmitterBindings extends RenderPass {
         const reflection = new RenderPassReflection();
         const [width, height] = compileData.defaultTexDims;
         addTexInput(reflection, "posW", "Scene world position (depth test and soft depth fade)", true);
+        reflection
+            .addInput("records", "Optional ParticleRecord buffer from a simulator")
+            .rawBuffer(0)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         addColorOutput(reflection, "color", "Particle layer: radiance (rgb, premultiplied), coverage (a)", width, height);
         addColorOutput(reflection, "depth", "Nearest particle view depth (r)", width, height, true);
         return reflection;
@@ -274,8 +283,13 @@ export class ParticleEmitterBindings extends RenderPass {
         const width = color.width;
         const height = color.height;
         const posW = renderData.getTexture("posW");
-        const records = this.mEvaluator.evaluate(context, this.scene, this.mEmitter);
-        const slots = this.mEvaluator.slotCount;
+        const external = renderData.getBuffer("records");
+        if (external && external.size % kParticleRecordBytes !== 0) {
+            throw new Error(`${kPassName}: records must contain whole ParticleRecord entries.`);
+        }
+        this.mExternalRecords = external ?? null;
+        const records = external ?? this.mEvaluator.evaluate(context, this.scene, this.mEmitter);
+        const slots = this.slotCount;
         this.mTarget.prepare(width, height);
 
         const bindings: KernelBindings = {

@@ -14,13 +14,13 @@
  * run() takes the typed graph IR (graph.json, see ir/) and returns images, per-pass GPU ms, timings and errors.
  */
 import {
-    Device, Profiler, initProgramSystem, GltfImporter, EnvMap, RenderGraph, createPass, float3, fovYToFocalLength,
+    Buffer, Device, Profiler, initProgramSystem, GltfImporter, EnvMap, RenderGraph, createPass, float3, fovYToFocalLength,
     RenderPass, RenderPassReflection, ResourceBindFlags, ResourceFormat, registerRenderPass, Properties,
     loadPluginLibrary, getRegisteredRenderPasses, PluginManager, FieldVisibility, FieldType,
     initScripting, runSceneScript, runPbrtScene, runMitsubaScene,
     type Scene, type CompileData, type RenderContext, type RenderData,
 } from "@web-falcor/falcor";
-import "@web-falcor/render-passes";
+import { WorldParticlePhysics } from "@web-falcor/render-passes";
 import {
     applyAnimationPolicy, countAnimatedLights, getLightAnimationMode, parseFrameIndex, parseLightAnimationMode, poseScene, restoreLighting,
     sampleFrame, sampleStillPhysics, snapshotLighting,
@@ -126,6 +126,27 @@ function applyFrameDeformation(res: Record<string, unknown>, request: ItemDeform
     if (!request) { clearItemDeformation(scene); return; }
     if (!scene || !withScene) throw new Error("A deformed sample needs a loaded scene bound to the graph.");
     res.deformation = installItemDeformation(scene, request, frameTime);
+}
+
+/** Reads texture outputs and opt-in raw graph buffers after the graph has run. */
+async function readGraphOutputs(graph: RenderGraph, names: readonly string[]): Promise<Record<string, unknown>> {
+    const outputs: Record<string, unknown> = {};
+    for (const name of names) {
+        const resource = graph.getOutputResource(name);
+        if (resource instanceof Buffer) {
+            const bytes = await device.renderContext.readBuffer(resource);
+            outputs[name] = { format: "raw", byteLength: bytes.byteLength, b64: b64(bytes) };
+            continue;
+        }
+        const texture = graph.getOutput(name);
+        if (!texture) {
+            outputs[name] = null;
+            continue;
+        }
+        const bytes = await device.renderContext.readTextureSubresource(texture);
+        outputs[name] = { w: texture.width, h: texture.height, format: texture.gpuFormat, b64: b64(bytes) };
+    }
+    return outputs;
 }
 
 const V2R = {
@@ -285,14 +306,7 @@ const V2R = {
                 seq.g.execute(ctx); await ctx.submitAndWait();
                 res.frameMs = performance.now() - t1;
                 await new Promise((r) => setTimeout(r, 30));
-                const imgs: Record<string, unknown> = {};
-                for (const name of f.readback ?? []) {
-                    const t = seq.g.getOutput(name);
-                    if (!t) { imgs[name] = null; continue; }
-                    const bytes = await ctx.readTextureSubresource(t);
-                    imgs[name] = { w: t.width, h: t.height, format: t.gpuFormat, b64: b64(bytes) };
-                }
-                res.images = imgs;
+                res.images = await readGraphOutputs(seq.g, f.readback ?? []);
             }
             res.gpuPassMs = Object.fromEntries(profiler.getStats());
             const st: Record<string, unknown> = {};
@@ -310,6 +324,14 @@ const V2R = {
         if (ve) errs.push(`WebGPU validation: ${ve.message.slice(0, 2000)}`);
         res.errors = errs; res.logs = [...logs];
         return res;
+    },
+    /** Schedules a move before the named simulation step on the active sequence. */
+    movePhysicsBaffle(passId: string, step: number, center: unknown) {
+        if (!seq) throw new Error("Start a sequence before scheduling a baffle move.");
+        const pass = seq.g.getPass(passId);
+        if (!(pass instanceof WorldParticlePhysics)) throw new Error(`${passId} is not a WorldParticlePhysics pass.`);
+        pass.scheduleBaffleMove(step, center);
+        return { step, center };
     },
     endSeq() { const n = seq?.t ?? 0; seq = null; alias.clear(); clearItemDeformation(scene); return { frames: n }; },
     /** Program cache control/stats (web-falcor branch program-cache; absent on upstream e969701). */
@@ -353,14 +375,7 @@ const V2R = {
             res.frames = n; res.msPerFrame = wall / n; res.fps = (1000 * n) / wall;
             await new Promise((r) => setTimeout(r, 100)); // profiler timestamps commit asynchronously
             res.gpuPassMs = Object.fromEntries(profiler.getStats());
-            const imgs: Record<string, unknown> = {};
-            for (const name of o.readback ?? []) {
-                const t = g.getOutput(name);
-                if (!t) { imgs[name] = null; continue; }
-                const bytes = await ctx.readTextureSubresource(t);
-                imgs[name] = { w: t.width, h: t.height, format: t.gpuFormat, b64: b64(bytes) };
-            }
-            res.images = imgs;
+            res.images = await readGraphOutputs(g, o.readback ?? []);
             res.ok = true;
         } catch (e) {
             errs.push(String((e as Error)?.stack ?? e).slice(0, 60000));

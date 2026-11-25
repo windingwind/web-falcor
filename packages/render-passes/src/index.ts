@@ -178,3 +178,4 @@ export * from "./Particles/LitDustMotes.js";
 export * from "./Particles/GraphicSmokeFireModel.js";
 export * from "./Particles/GraphicSmokeFire.js";
 export * from "./Physics/FixedStepTimeline.js";
+export * from "./Physics/WorldParticlePhysics.js";

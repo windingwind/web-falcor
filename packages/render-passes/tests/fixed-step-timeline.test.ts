@@ -57,7 +57,15 @@ describe("FixedStepTimeline", () => {
         solver.sample(2);
         expect(() => solver.sample(-1)).toThrow(/nonnegative/);
         expect(solver.timeline.completedStep).toBe(2);
-        expect(() => solver.timeline.advanceTo(4, () => {}, () => { throw new Error("step failure"); })).toThrow("step failure");
+        expect(() =>
+            solver.timeline.advanceTo(
+                4,
+                () => {},
+                () => {
+                    throw new Error("step failure");
+                },
+            ),
+        ).toThrow("step failure");
         expect(solver.timeline.completedStep).toBeNull();
         expect(solver.sample(2)).toBe(makeSolver().sample(2));
     });

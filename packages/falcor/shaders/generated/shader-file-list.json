@@ -812,6 +812,10 @@
       "url": "/packages/render-passes/src/PhysicalSky/PhysicalSky.cs.slang"
     },
     {
+      "path": "RenderPasses/Physics/WorldParticlePhysics.cs.slang",
+      "url": "/packages/render-passes/src/Physics/WorldParticlePhysics.cs.slang"
+    },
+    {
       "path": "RenderPasses/PlaceableVolume/PlaceableVolume.cs.slang",
       "url": "/packages/render-passes/src/PlaceableVolume/PlaceableVolume.cs.slang"
     },

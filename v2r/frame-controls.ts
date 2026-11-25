@@ -114,14 +114,14 @@ export function sampleFrame(graph: RenderGraph, time: number, frameIndex?: numbe
     if (physicsStep !== undefined) validatePhysicsStep(physicsStep);
     for (const { pass } of graph.getPasses()) {
         const sampled = pass as TimeSampledPass;
-        if (sampled.setTime) sampled.setTime(time);
+        if (physicsStep !== undefined && sampled.setPhysicsStep) sampled.setPhysicsStep(physicsStep);
+        else if (sampled.setTime) sampled.setTime(time);
         else if (pass.getProperties().has("time")) {
             pass.setProperties(new Properties({ time }));
             if (Number(pass.getProperties().get("time", Number.NaN)) !== time) {
                 throw new Error(`${pass.name}: explicit time update was not applied.`);
             }
         }
-        if (physicsStep !== undefined) sampled.setPhysicsStep?.(physicsStep);
         if (frameIndex !== undefined && pass.getProperties().has(kFrameIndexProperty)) {
             pass.setProperties(new Properties({ [kFrameIndexProperty]: frameIndex }));
             if (Number(pass.getProperties().get(kFrameIndexProperty, Number.NaN)) !== frameIndex) {
@@ -151,6 +151,7 @@ export function poseScene(scene: Scene, time: number, settle = false): boolean {
 
 /** Samples only physics in still renders, preserving the existing clock of other passes. */
 export function sampleStillPhysics(graph: RenderGraph, time?: number, step?: number): void {
+    if (time === undefined && step === undefined) return;
     if (step !== undefined) validatePhysicsStep(step);
     for (const { pass } of graph.getPasses()) {
         const physics = pass as TimeSampledPass;
