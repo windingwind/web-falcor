@@ -69,10 +69,21 @@ function writePreview(destination, result) {
 }
 
 /** Compares live intervention to an untouched control at the same moment, then seeks by two other paths. */
-export async function runPhysicsDemo({ output, sceneUrl, makePhysics, at, end, actions, evaluate, camera = kCamera }) {
+export async function runPhysicsDemo({
+    output,
+    sceneUrl,
+    makePhysics,
+    at,
+    end,
+    actions,
+    evaluate,
+    camera = kCamera,
+    otherCamera = kOtherCamera,
+    sky = [0.095, 0.11, 0.13],
+}) {
     await call("init");
     const adapter = await call("adapterReport");
-    const { instances } = await call("loadScene", sceneUrl, [0.095, 0.11, 0.13]);
+    const { instances } = await call("loadScene", sceneUrl, sky);
     const physics = makePhysics(instances);
     if (process.env.V2R_PHYSICS_BVH) physics.bvh = process.env.V2R_PHYSICS_BVH;
     const raw = physics.graph.outputs;
@@ -107,7 +118,7 @@ export async function runPhysicsDemo({ output, sceneUrl, makePhysics, at, end, a
 
     await start();
     await intervene();
-    const skipped = await frame(end, kOtherCamera, true, true);
+    const skipped = await frame(end, otherCamera, true, true);
     const cut = await frame(end, camera, true, true);
     await frame(4);
     const rewound = await frame(end, camera, true, true);

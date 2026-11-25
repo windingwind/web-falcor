@@ -117,3 +117,20 @@ Formal scoring releases still follow the project's driver and cross-node reprodu
 The default courtyard example uses an 18×8×9 lattice. Set `V2R_LIQUID_FINE=1` for a 24×10×11 lattice at the same
 world-space extent, particle count and time step. This changes only the surface stage. Benchmark the full clip,
 since the fixed triangle slots increase both scene geometry processing and ray traversal work.
+
+### Imported batch sets
+
+Set `V2R_IMPORTED_SET=1` to opt into each sample's authored placement, camera and baked-actor exclusions.
+Pass the matching unmodified static snapshot as the second argument. The environment, existing materials and
+lights come from the source scene. The demo supplies the live actor geometry and action. The source is from the
+original project-built, train-side scene release under
+`/data/nas/ac146902/v2r/scenes/2026-11-25_physics-world/`.
+
+| Example | Source relative to the release |
+| --- | --- |
+| `xpbd-cloth.mjs` | `batch-01/physics_cloth_drape/frames/0001.glb` |
+| `rigid-rotation.mjs` | `batch-02/game_bowling_lane/frames/0001.glb` |
+| `sph-liquid.mjs` | `batch-01/physics_dam_break/frames/0002.glb` |
+
+The liquid report images use `V2R_LIQUID_FINE=1`. The scripts still run camera-switch, skip, cut and rewind
+checks and save the raw-output hashes with the images.

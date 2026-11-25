@@ -1,22 +1,27 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { boxProp, courtyardSceneUrl } from "./physics-scene.mjs";
+import { boxProp, physicsSceneUrl } from "./physics-scene.mjs";
 import { runPhysicsDemo, stateBytes, kStepSeconds } from "./physics-replay.mjs";
 
 const [output, backgroundPath] = process.argv.slice(2);
+const imported = process.env.V2R_IMPORTED_SET === "1";
+const scale = imported ? 1.72 : 1;
+const scaled = (vector) => vector.map((v) => v * scale);
+const point = ([x, y, z]) => (imported ? [scale * x, 0.15 + scale * (y - 0.165), scale * (z - 5.86)] : [x, y, z]);
 const settings = {
     width: 7,
     height: 8,
     depth: 7,
-    spacing: 0.087,
-    smoothing: 0.192,
+    spacing: 0.087 * scale,
+    smoothing: 0.192 * scale,
     restDensity: 3.5,
-    pressure: 530,
+    pressure: 530 * scale,
+    gravity: scaled([0, -9.81, 0]),
     viscosity: 7,
-    low: [-1.47, 0.165, 5.28],
-    high: [1.47, 1.12, 6.44],
-    origin: [-1.34, 0.185, 5.6],
-    gateX: -0.58,
+    low: point([-1.47, 0.165, 5.28]),
+    high: point([1.47, 1.12, 6.44]),
+    origin: point([-1.34, 0.185, 5.6]),
+    gateX: -0.58 * scale,
     stepSeconds: kStepSeconds,
     substeps: 4,
 };
@@ -24,9 +29,9 @@ const coarseSurface = {
     x: 18,
     y: 8,
     z: 9,
-    cellSize: [0.18, 0.153, 0.16],
-    origin: [-1.61, 0.035, 5.12],
-    radius: 0.19,
+    cellSize: scaled([0.18, 0.153, 0.16]),
+    origin: point([-1.61, 0.035, 5.12]),
+    radius: 0.19 * scale,
     iso: 0.51,
 };
 const surface =
@@ -67,22 +72,53 @@ for (let i = 0; i < vertexCount; i++) {
 }
 const sand = [0.41, 0.32, 0.21],
     brick = [0.26, 0.15, 0.075],
-    bronze = [0.51, 0.27, 0.1];
+    bronze = imported ? [0.71, 0.43, 0.17] : [0.51, 0.27, 0.1];
 const props = [
-    boxProp("Limestone channel", [0, 0.08, 5.86], [1.55, 0.08, 0.64], sand),
-    boxProp("Low foreground coping", [0, 0.13, 6.52], [1.58, 0.13, 0.075], brick),
-    boxProp("Rear coping", [0, 0.25, 5.2], [1.58, 0.25, 0.075], brick),
-    boxProp("Left end", [-1.56, 0.24, 5.86], [0.08, 0.24, 0.64], brick),
-    boxProp("Right end", [1.56, 0.24, 5.86], [0.08, 0.24, 0.64], brick),
-    boxProp("Near sluice rail", [settings.gateX, 0.88, 6.49], [0.055, 0.88, 0.037], bronze),
-    boxProp("Far sluice rail", [settings.gateX, 0.88, 5.23], [0.055, 0.88, 0.037], bronze),
-    boxProp("Sluice gate", [0, 0, 0], [0.035, 0.479, 0.57], bronze),
-    { name: "Extracted water", positions, indices, color: [0.027, 0.33, 0.51], metallic: 0.35, roughness: 0.23 },
+    ...(!imported
+        ? [
+              boxProp("Limestone channel", [0, 0.08, 5.86], [1.55, 0.08, 0.64], sand),
+              boxProp("Low foreground coping", [0, 0.13, 6.52], [1.58, 0.13, 0.075], brick),
+              boxProp("Rear coping", [0, 0.25, 5.2], [1.58, 0.25, 0.075], brick),
+              boxProp("Left end", [-1.56, 0.24, 5.86], [0.08, 0.24, 0.64], brick),
+              boxProp("Right end", [1.56, 0.24, 5.86], [0.08, 0.24, 0.64], brick),
+          ]
+        : []),
+    boxProp(
+        "Near sluice rail",
+        imported ? point([-0.58, 0.93, 6.49]) : [settings.gateX, 0.88, 6.49],
+        scaled(imported ? [0.055, 0.8, 0.037] : [0.055, 0.88, 0.037]),
+        bronze,
+    ),
+    boxProp(
+        "Far sluice rail",
+        imported ? point([-0.58, 0.93, 5.23]) : [settings.gateX, 0.88, 5.23],
+        scaled(imported ? [0.055, 0.8, 0.037] : [0.055, 0.88, 0.037]),
+        bronze,
+    ),
+    boxProp("Sluice gate", [0, 0, 0], scaled([0.035, 0.479, 0.57]), bronze),
+    {
+        name: "Extracted water",
+        positions,
+        indices,
+        color: imported ? [0.06, 0.49, 0.67] : [0.027, 0.33, 0.51],
+        metallic: imported ? 0.2 : 0.35,
+        roughness: 0.23,
+    },
 ];
 await runPhysicsDemo({
     output,
-    sceneUrl: courtyardSceneUrl(await readFile(backgroundPath), props),
-    camera: { origin: [1.65, 3.1, 9.52], target: [0, 0.56, 5.4], fov: 56 },
+    sceneUrl: physicsSceneUrl(
+        await readFile(backgroundPath),
+        props,
+        imported ? /^(Split-flow obstacle|Liquid surface)[.]/ : undefined,
+    ),
+    ...(imported && {
+        otherCamera: { origin: [-3.8, 3.55, 5.2], target: [0, 0.7, 0], fov: 57 },
+        sky: [0.16, 0.18, 0.2],
+    }),
+    camera: imported
+        ? { origin: [2.7, 3.65, 5.3], target: [0, 0.59, -0.12], fov: 59 }
+        : { origin: [1.65, 3.1, 9.52], target: [0, 0.56, 5.4], fov: 56 },
     makePhysics: (instances) => ({
         graph: {
             passes: [

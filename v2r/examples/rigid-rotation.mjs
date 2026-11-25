@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { boxProp, courtyardSceneUrl, sphereProp } from "./physics-scene.mjs";
+import { boxProp, physicsSceneUrl, sphereProp } from "./physics-scene.mjs";
 import { runPhysicsDemo, stateBytes, kStepSeconds } from "./physics-replay.mjs";
 
 const [output, backgroundPath] = process.argv.slice(2);
-const z = 5.95;
+const imported = process.env.V2R_IMPORTED_SET === "1";
+const z = imported ? 0 : 5.95;
+const deck = imported ? 0.2 : 0;
 const radius = 0.32;
 const extent = [0.18, 0.65, 0.27];
-const pedestal = { shape: "box", extent: [0.45, 0.34, 0.42], center: [-1.35, 0.34, z], mass: 0 };
+const pedestal = { shape: "box", extent: [0.45, 0.34, 0.42], center: [-1.35, deck + 0.34, z], mass: 0 };
 const bodies = [
-    { shape: "sphere", extent: [radius, radius, radius], center: [-1.34, radius + 0.68, z], mass: 3 },
-    { shape: "box", extent, center: [0.12, extent[1] + 0.015, z], mass: 1.5 },
+    { shape: "sphere", extent: [radius, radius, radius], center: [-1.34, deck + radius + 0.68, z], mass: 3 },
+    { shape: "box", extent, center: [0.12, deck + extent[1] + 0.015, z], mass: 1.5 },
     pedestal,
 ];
 const settings = {
@@ -19,7 +21,7 @@ const settings = {
     stepSeconds: kStepSeconds,
     substeps: 8,
     iterations: 12,
-    floor: 0.015,
+    floor: deck + 0.015,
     friction: 0.46,
     restitution: 0.12,
 };
@@ -38,8 +40,20 @@ const props = [
 const name = "Bodies.bodies";
 await runPhysicsDemo({
     output,
-    sceneUrl: courtyardSceneUrl(await readFile(backgroundPath), props),
-    camera: { origin: [1.7, 2.55, 10.35], target: [0.6, 0.58, 4.7], fov: 55 },
+    sceneUrl: physicsSceneUrl(
+        await readFile(backgroundPath),
+        props,
+        imported
+            ? /^(Arcade ball launch ramp|Lacquered bowling ball|Weighted bowling pin|Red pin collar)[.]/
+            : undefined,
+    ),
+    ...(imported && {
+        otherCamera: { origin: [-4.1, 2.5, 5.2], target: [0, 0.55, 0], fov: 52 },
+        sky: [0.055, 0.065, 0.085],
+    }),
+    camera: imported
+        ? { origin: [3.2, 3.6, 6.1], target: [0, 0.64, -0.22], fov: 56 }
+        : { origin: [1.7, 2.55, 10.35], target: [0.6, 0.58, 4.7], fov: 55 },
     makePhysics: (instances) => ({
         graph: { passes: [{ id: "Bodies", type: "RigidBodies", params: settings }], edges: [], outputs: [name] },
         bindings: [0, 0, 1].map((body, i) => ({

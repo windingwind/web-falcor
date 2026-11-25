@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { boxProp, courtyardSceneUrl, sphereProp } from "./physics-scene.mjs";
+import { boxProp, physicsSceneUrl, sphereProp } from "./physics-scene.mjs";
 import { runPhysicsDemo, stateBytes, kStepSeconds } from "./physics-replay.mjs";
 
 const [output, backgroundPath] = process.argv.slice(2);
@@ -25,7 +25,7 @@ const name = "Bodies.bodies";
 
 await runPhysicsDemo({
     output,
-    sceneUrl: courtyardSceneUrl(await readFile(backgroundPath), props),
+    sceneUrl: physicsSceneUrl(await readFile(backgroundPath), props),
     camera: { origin: [1.7, 2.55, 10.35], target: [0.45, 0.67, 4.75], fov: 55 },
     makePhysics: (instances) => ({
         graph: { passes: [{ id: "Bodies", type: "RigidBodies", params: settings }], edges: [], outputs: [name] },

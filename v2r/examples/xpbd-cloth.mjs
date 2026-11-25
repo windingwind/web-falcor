@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { boxProp, clothProp, courtyardSceneUrl } from "./physics-scene.mjs";
+import { boxProp, clothProp, physicsSceneUrl } from "./physics-scene.mjs";
 import { runPhysicsDemo, stateBytes, kStepSeconds } from "./physics-replay.mjs";
 
 const [output, backgroundPath] = process.argv.slice(2);
+const imported = process.env.V2R_IMPORTED_SET === "1";
+const z = imported ? 0.71 : 5.95;
 const settings = {
-    origin: [-1.05, 2.39, 5.95],
+    origin: [-1.05, 2.39, z],
     columns: 32,
     rows: 32,
     spacing: 0.059,
@@ -18,15 +20,20 @@ const settings = {
     floor: 0.015,
 };
 const props = [
-    boxProp("Left wrought iron post", [-1.13, 1.24, 5.95], [0.039, 1.24, 0.039], [0.095, 0.085, 0.068]),
-    boxProp("Right wrought iron post", [0.86, 1.24, 5.95], [0.039, 1.24, 0.039], [0.095, 0.085, 0.068]),
-    boxProp("Canopy crossbar", [-0.135, 2.44, 5.95], [1.04, 0.033, 0.033], [0.12, 0.1, 0.076]),
+    boxProp("Left wrought iron post", [-1.13, 1.24, z], [0.039, 1.24, 0.039], [0.095, 0.085, 0.068]),
+    boxProp("Right wrought iron post", [0.86, 1.24, z], [0.039, 1.24, 0.039], [0.095, 0.085, 0.068]),
+    boxProp("Canopy crossbar", [-0.135, 2.44, z], [1.04, 0.033, 0.033], [0.12, 0.1, 0.076]),
     clothProp(settings),
 ];
 const name = "Cloth.vertices";
 await runPhysicsDemo({
     output,
-    sceneUrl: courtyardSceneUrl(await readFile(backgroundPath), props),
+    sceneUrl: physicsSceneUrl(await readFile(backgroundPath), props, imported ? /^Striped fabric[.]/ : undefined),
+    ...(imported && {
+        camera: { origin: [3.3, 2.95, 5.8], target: [0, 1.1, -0.28], fov: 54 },
+        otherCamera: { origin: [-3.2, 2.65, 5.6], target: [0, 1.12, 0], fov: 50 },
+        sky: [0.055, 0.065, 0.085],
+    }),
     makePhysics: (instances) => ({
         graph: { passes: [{ id: "Cloth", type: "XPBDCloth", params: settings }], edges: [], outputs: [name] },
         bindings: [{ mesh: instances - 1, output: name, stride: 12, previous: 4 }],

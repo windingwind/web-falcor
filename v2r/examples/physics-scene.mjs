@@ -1,7 +1,7 @@
 import { readBackground } from "./particle-baffle-scene.mjs";
 
-/** Extends the existing self-contained courtyard with static props and bind-pose meshes for the GPU solver. */
-export function courtyardSceneUrl(background, additions) {
+/** Composes a self-contained batch snapshot with bind-pose meshes for the live solver. */
+export function physicsSceneUrl(background, additions, removeActors) {
     const { gltf, binary } = readBackground(background);
     const buffers = [binary];
     let offset = binary.length;
@@ -22,6 +22,11 @@ export function courtyardSceneUrl(background, additions) {
         return accessor;
     }
     const roots = gltf.scenes[gltf.scene ?? 0].nodes;
+    if (removeActors) {
+        const retained = roots.filter((index) => !removeActors.test(gltf.nodes[index].name ?? ""));
+        if (retained.length === roots.length) throw new Error("The imported snapshot has no matching baked actors.");
+        roots.splice(0, roots.length, ...retained);
+    }
     for (const { name, positions, indices, color, metallic = 0, roughness = 0.7 } of additions) {
         const min = [Infinity, Infinity, Infinity],
             max = [-Infinity, -Infinity, -Infinity];
