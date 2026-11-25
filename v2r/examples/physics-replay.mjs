@@ -146,6 +146,7 @@ export async function runPhysicsDemo({
         assert.ok(pixels(afterCut, kMotion).equals(pixels(expected, kMotion)), "cut motion replay mismatch");
     const motion = pixels(after, kMotion);
     const settled = pixels(afterCut, kMotion);
+    assert.ok(settled.every((byte) => byte === 0), "a physics cut must write exact zero motion");
     if (physics.bindings.some((binding) => binding.previous !== undefined)) {
         assert.ok(!motion.equals(settled), "geometry motion must disappear on a cut");
     }

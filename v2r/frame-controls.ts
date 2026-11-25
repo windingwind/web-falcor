@@ -15,7 +15,10 @@ import { Properties, float3, type RenderGraph, type RenderPass, type Scene } fro
 import { validatePhysicsStep, type PhysicsStepPass } from "@web-falcor/render-passes";
 
 interface LightingSnapshot { intensities: number[][]; environment: number; }
-interface TimeSampledPass extends RenderPass, Partial<PhysicsStepPass> { setTime?(time: number): void; }
+interface TimeSampledPass extends RenderPass, Partial<PhysicsStepPass> {
+    setTime?(time: number): void;
+    setMotionReset?(reset: boolean): void;
+}
 const kLightingSnapshots = new WeakMap<Scene, LightingSnapshot>();
 // Passes keep their frame clocks as uint32 (BlockMotionDatamosh, ImpactFrames, MotionSpeedLines read it into a hash).
 const kMaxFrameIndex = 0xffffffff;
@@ -107,13 +110,16 @@ export function parseFrameIndex(value: unknown): number | undefined {
  * it, frame-addressed passes keep the index their graph was built with (stack/3
  * behaviour, so stack/3 clips replay unchanged); with it, every pass that has a
  * `frameIndex` property is set to it before the frame executes. An explicit
- * physics step selects solver state independently of both clocks.
+ * physics step selects solver state independently of both clocks. On a physics cut, raster motion is zero.
  */
-export function sampleFrame(graph: RenderGraph, time: number, frameIndex?: number, physicsStep?: number): void {
+export function sampleFrame(
+    graph: RenderGraph, time: number, frameIndex?: number, physicsStep?: number, resetMotion = false,
+): void {
     if (!Number.isFinite(time)) throw new Error("Frame time must be finite.");
     if (physicsStep !== undefined) validatePhysicsStep(physicsStep);
     for (const { pass } of graph.getPasses()) {
         const sampled = pass as TimeSampledPass;
+        sampled.setMotionReset?.(resetMotion);
         if (physicsStep !== undefined && sampled.setPhysicsStep) sampled.setPhysicsStep(physicsStep);
         else if (sampled.setTime) sampled.setTime(time);
         else if (pass.getProperties().has("time")) {

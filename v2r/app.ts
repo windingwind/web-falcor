@@ -325,7 +325,7 @@ const V2R = {
                     res.posed = poseScene(scene, frameTime, f.cut === true);
                     if (seq.physics) res.scenePoseMs = performance.now() - start;
                 }
-                sampleFrame(seq.g, frameTime, frameIndex, f.physicsStep);
+                sampleFrame(seq.g, frameTime, frameIndex, f.physicsStep, seq.physics !== undefined && f.cut === true);
                 const t1 = performance.now();
                 seq.g.execute(ctx); await ctx.submitAndWait();
                 res.frameMs = performance.now() - t1;

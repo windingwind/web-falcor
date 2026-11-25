@@ -16,7 +16,7 @@
  * instances past the end of the buffer are not clipped). The optional `clipEdge` output (R32Float) then holds
  * 1 - (noise - threshold) / edge width, saturated, on the surviving fragments of clipped instances (0 elsewhere).
  * Without a clip buffer nothing changes: the define is off, the shader and the outputs are those of the plain pass,
- * and `clipEdge` (if connected) is cleared to 0. The pass keeps no state.
+ * and `clipEdge` (if connected) is cleared to 0. Clipping keeps no history.
  */
 
 import {
@@ -114,6 +114,7 @@ export class GBufferRaster extends RenderPass {
     private sampleCount = 16;
     private sampleGenerator: CPUSampleGenerator | null = null;
     private samplePattern = "Center";
+    private motionReset = false;
     private useAlphaTest = true;
     private adjustShadingNormals = true;
     /** Native GBufferBase forceCullMode/cull; web default without forcing is None (raster == software-RT coverage). */
@@ -146,6 +147,11 @@ export class GBufferRaster extends RenderPass {
             : this.samplePattern === "DirectX" ? new DxSamplePattern(c)
             : null;
         if (this.sampleGenerator) this.sampleCount = this.sampleGenerator.getSampleCount();
+    }
+
+    /** A cut has no predecessor. Its motion target contains exact zero, including clipped triangles. */
+    setMotionReset(reset: boolean): void {
+        this.motionReset = reset;
     }
 
     override getProperties(): Properties {
@@ -410,6 +416,10 @@ export class GBufferRaster extends RenderPass {
                 }
             }
             pass.end();
+        }
+        if (this.motionReset) {
+            const motion = renderData.getTexture("mvec");
+            if (motion) ctx.clearTexture(motion);
         }
     }
 }

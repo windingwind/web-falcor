@@ -263,15 +263,15 @@ export async function renderShutterSubSamples(options: ShutterRenderOptions): Pr
         const itemCamera = interpolateItemCamera(itemShutter.cameras, cameraTime);
         if (shake) applyShakenItemCamera(scene.camera, itemCamera, aspect, shake, cameraTime);
         else applyItemCamera(scene.camera, itemCamera, aspect);
+        const settle = options.cut && subSample.index === 0;
         if (options.withScene) {
-            const settle = options.cut && subSample.index === 0;
             if (options.prepareGeometry) {
                 if (settle) scene.camera.resetHistory();
                 await options.prepareGeometry(sceneTime, settle);
             }
             posed = poseScene(scene, sceneTime, settle) || posed;
         }
-        sampleFrame(graph, sceneTime, frameIndex);
+        sampleFrame(graph, sceneTime, frameIndex, undefined, settle && !!options.prepareGeometry);
         const executeStart = performance.now();
         graph.execute(renderContext);
         await renderContext.submitAndWait();
