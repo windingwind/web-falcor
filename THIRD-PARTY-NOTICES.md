@@ -115,3 +115,15 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
   existing bounded grid using ascending particle indices. It interpolates the
   sampled gradient at each mesh vertex and uses the solver's recorded density
   for relative particle volume.
+
+## Jolt Physics
+
+- Project: https://github.com/jrouwe/JoltPhysics
+- Revision: `cb1a6244912555d12b580265ce7540de262eab44`
+- License: [MIT](licenses/JoltPhysics-MIT.txt)
+- `JoltManifold.slang` adapts the convex clipping and contact selection
+  from `Jolt/Geometry/ClipPoly.h` and
+  `Jolt/Physics/Collision/ManifoldBetweenTwoFaces.cpp`. The clamped cumulative
+  normal impulse and warm start follow the contact constraint implementation.
+- This variant specializes Jolt's approach for box faces, spheres and a
+  stationary floor, with a fixed iteration and contact order on the GPU.

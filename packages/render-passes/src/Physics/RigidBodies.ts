@@ -17,6 +17,7 @@ import { boundedPhysicsStep, PhysicsActions, readAction } from "./PhysicsActions
 
 const kName = "RigidBodies";
 const kMaxBodies = 32;
+const kContactBytesPerPair = 4 * 64;
 const kStorage = ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource;
 const kDefaultBody = { shape: "sphere", extent: [0.25, 0.25, 0.25], center: [0, 1, 0], velocity: [0, 0, 0], mass: 1 };
 
@@ -57,6 +58,7 @@ function readSettings(properties: Properties) {
     const settings = {
         bodies,
         rotation: reader.boolean("rotation", false),
+        contactManifold: reader.boolean("contactManifold", false),
         stepSeconds: reader.number("stepSeconds", 1 / 60, 0.001, 0.05),
         substeps: reader.integer("substeps", 4, 1, 12),
         iterations: reader.integer("iterations", 8, 1, 16),
@@ -66,6 +68,8 @@ function readSettings(properties: Properties) {
         friction: reader.number("friction", 0.35, 0, 1),
     };
     reader.rejectUnknown();
+    if (settings.contactManifold && !settings.rotation)
+        throw new Error("Contact manifolds require rotation.");
     return settings;
 }
 
@@ -145,6 +149,11 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
             .addInternal("shapes", "Fixed collider shapes and masses")
             .rawBuffer(this.mShapes.byteLength)
             .bindFlags(kStorage);
+        if (this.mSettings.contactManifold)
+            reflection
+                .addInternal("contacts", "Contact points and previously accumulated impulses")
+                .rawBuffer(kContactBytesPerPair * this.mSettings.bodies.length ** 2)
+                .bindFlags(kStorage);
         return reflection;
     }
 
@@ -157,14 +166,19 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
             this.mTimeline.invalidate();
             shapes.setBlob(this.mShapes);
         }
+        const contacts = this.mSettings.contactManifold ? data.getBuffer("contacts") : undefined;
+        if (this.mSettings.contactManifold && !contacts) throw new Error("Missing rigid contact cache.");
         this.mTimeline.advanceTo(
             this.mStep,
-            () => state.setBlob(this.mInitial),
-            (step) => this.integrate(context, state, shapes, step),
+            () => {
+                state.setBlob(this.mInitial);
+                if (contacts) context.clearBuffer(contacts);
+            },
+            (step) => this.integrate(context, state, shapes, contacts, step),
         );
     }
 
-    private integrate(context: RenderContext, state: Buffer, shapes: Buffer, step: number): void {
+    private integrate(context: RenderContext, state: Buffer, shapes: Buffer, contacts: Buffer | undefined, step: number): void {
         const s = this.mSettings;
         const actions = this.mActions.at(step);
         const pass = (this.mIntegrate ??= ComputePass.create(this.device, {
@@ -172,10 +186,12 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
                 ? "RenderPasses/Physics/RotatingRigidBodies.cs.slang"
                 : "RenderPasses/Physics/RigidBodies.cs.slang",
             csEntry: "integrate",
+            defines: { JOLT_CONTACTS: Number(s.contactManifold) },
         }));
         const root = pass.getRootVar();
         root["gShapes"] = shapes;
         root["gBodies"] = state;
+        if (contacts) root["gContacts"] = contacts;
         const cb = root["CB"]!;
         cb["gCount"] = s.bodies.length;
         cb["gGravity"] = s.gravity;

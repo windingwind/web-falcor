@@ -102,6 +102,10 @@ Formal scoring releases still follow the project's driver and cross-node reprodu
   The state appends current quaternion, previous quaternion, then angular velocity (xyz plus padding) to
   the original 12-float linear layout. The original layout remains available for saved linear-motion clips.
   The oriented solver uses discrete substeps, stable ordering, and one contact point per body pair.
+  Set `contactManifold: true` with `rotation: true` to use up to four clipped contacts for a box face
+  or floor. Contacts match local anchors within an ordered body pair and reuse the prior accumulated
+  impulses. The cache clears on replay reset and does not change the public pose layout.
+  This discrete path still needs short enough substeps for fast objects.
 - Physics mesh bindings automatically use GPU refit for fixed triangle meshes. The tree topology is built
   once from the bind pose. The GPU updates triangle coefficients and bounds, then combines bounds bottom-up
   on ordered dispatches. Raster and rays use the same packed positions. Use `physics.bvh: "cpu"` for the

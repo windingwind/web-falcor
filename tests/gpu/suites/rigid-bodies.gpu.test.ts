@@ -119,3 +119,30 @@ gpuTest("RigidBodies.rotatedBoxesTransferOffAxisImpulse", async ({ device }) => 
     expectEq(state[32]! > 0.2, true, "oriented contact transfers linear momentum");
     expectEq(Math.abs(state[45]!) > 0.05, true, "an off-axis impact turns the target");
 });
+
+gpuTest("RigidBodies.joltManifoldSupportsOffsetStackAndReplaysImpact", async ({ device }) => {
+    const angle = 0.08;
+    const box = { shape: "box", extent: [0.27, 0.25, 0.27], mass: 1 };
+    const bodies = [
+        ...Array.from({ length: 4 }, (_, i) => ({
+            ...box,
+            center: [0.035 * i, 0.252 + 0.504 * i, -0.014 * i],
+            orientation: [0, Math.sin(i * angle), 0, Math.cos(i * angle)],
+        })),
+        { shape: "sphere", extent: [0.22, 0.22, 0.22], center: [-1.2, 0.221, 0.13], mass: 4 },
+    ];
+    const { pass, sample } = fixture(device, bodies, {
+        rotation: true, contactManifold: true, friction: 0.58, restitution: 0.08, substeps: 4, iterations: 12,
+    });
+    pass.schedulePhysicsAction(31, { kind: "impulse", body: 4, momentum: [24, 0, 0] });
+    const standing = await sample(30);
+    const top = 3 * 24;
+    expectEq(Math.abs(standing[top + 1]! - bodies[3]!.center[1]!) < 0.03, true, "standing stack height");
+    expectEq(Math.abs(standing[top]! - bodies[3]!.center[0]!) < 0.03, true, "standing stack drift");
+    for (let frame = 31; frame < 78; ++frame) await sample(frame);
+    const struck = await sample(78);
+    expectEq(struck[top + 1]! < standing[top + 1]! - 0.15, true, `stack top falls to ${struck[top + 1]}`);
+    await sample(4);
+    const replay = new Uint32Array((await sample(78)).buffer);
+    expectEq(new Uint32Array(struck.buffer).every((word, index) => word === replay[index]), true);
+});

@@ -1,4 +1,7 @@
 /** Ordered rigid contacts with world-space angular velocity and body-space inertia. */
+#if JOLT_CONTACTS
+import RenderPasses.Physics.JoltManifold;
+#endif
 cbuffer CB
 {
     uint gCount;
@@ -205,6 +208,236 @@ void integratePose(inout Body b, Shape s, float dt)
     b.angularVelocity.xyz = inertia(b, s, momentum);
 }
 
+#if JOLT_CONTACTS
+static const float kContactSlop = 0.002f;
+static const uint kPointsPerPair = 4u;
+
+struct CachedContact
+{
+    float4 localA;
+    float4 localB;
+    float4 normal; // xyz separating normal, w target separating speed
+    float4 impulse;
+};
+RWStructuredBuffer<CachedContact> gContacts;
+
+uint dominantAxis(float3 v)
+{
+    v = abs(v);
+    return v.x >= v.y && v.x >= v.z ? 0u : (v.y >= v.z ? 1u : 2u);
+}
+
+void supportingFace(Body body, float3 extent, float3 direction, out float3 face[4])
+{
+    const float3 localDirection = unrotate(body.orientation, direction);
+    const uint axis = dominantAxis(localDirection);
+    const uint u = (axis + 1u) % 3u, v = (axis + 2u) % 3u;
+    for (uint i = 0u; i < 4u; ++i)
+    {
+        float3 local = 0.f;
+        local[axis] = (localDirection[axis] < 0.f ? -1.f : 1.f) * extent[axis];
+        local[u] = (i == 0u || i == 3u ? -1.f : 1.f) * extent[u];
+        local[v] = (i < 2u ? -1.f : 1.f) * extent[v];
+        face[i] = body.position.xyz + rotate(body.orientation, local);
+    }
+}
+
+// Clip the incident face in the local frame of the box whose face most closely matches the SAT axis.
+uint faceContacts(Body reference, Shape refShape, Body other, Shape otherShape, float3 normal,
+    out float3 onRef[4], out float3 onOther[4])
+{
+    const float3 direction = unrotate(reference.orientation, normal);
+    const uint axis = dominantAxis(direction);
+    if (abs(direction[axis]) < 0.999f) return 0u; // A separating edge axis uses a single contact.
+    const uint u = (axis + 1u) % 3u, v = (axis + 2u) % 3u;
+    const float faceSign = direction[axis] < 0.f ? -1.f : 1.f;
+    const float facePlane = faceSign * refShape.extent[axis];
+    float3 face[4];
+    supportingFace(other, otherShape.extent.xyz, -normal, face);
+    float3 polygon[8], scratch[8];
+    for (uint i = 0u; i < 4u; ++i)
+        polygon[i] = unrotate(reference.orientation, face[i] - reference.position.xyz);
+    uint count = clipBoxFace(polygon, 4u, u, 1.f, refShape.extent[u], scratch);
+    count = clipBoxFace(scratch, count, u, -1.f, refShape.extent[u], polygon);
+    count = clipBoxFace(polygon, count, v, 1.f, refShape.extent[v], scratch);
+    count = clipBoxFace(scratch, count, v, -1.f, refShape.extent[v], polygon);
+
+    float3 candidates[8];
+    float depths[8];
+    uint kept = 0u;
+    for (uint i = 0u; i < count; ++i)
+    {
+        const float depth = (facePlane - polygon[i][axis]) * faceSign;
+        if (depth < -kContactSlop) continue;
+        candidates[kept] = polygon[i];
+        depths[kept++] = depth;
+    }
+    uint retained[4];
+    const uint contacts = reduceBoxContacts(candidates, depths, kept, direction, retained);
+    for (uint i = 0u; i < contacts; ++i)
+    {
+        float3 point = candidates[retained[i]];
+        onOther[i] = reference.position.xyz + rotate(reference.orientation, point);
+        point[axis] = facePlane;
+        onRef[i] = reference.position.xyz + rotate(reference.orientation, point);
+    }
+    return contacts;
+}
+
+uint buildContactPoints(Body a, Shape sa, Body b, Shape sb, bool ground,
+    out float3 normal, out float3 onA[4], out float3 onB[4])
+{
+    if (ground)
+    {
+        normal = float3(0.f, -1.f, 0.f);
+        float3 face[4];
+        uint count = 1u;
+        if (sa.extent.w == 1.f) face[0] = a.position.xyz + normal * sa.extent.x;
+        else { supportingFace(a, sa.extent.xyz, normal, face); count = 4u; }
+        uint written = 0u;
+        for (uint i = 0u; i < count; ++i)
+        {
+            if (face[i].y > gFloor + kContactSlop) continue;
+            onA[written] = face[i];
+            onB[written++] = float3(face[i].x, gFloor, face[i].z);
+        }
+        return written;
+    }
+    float3 point;
+    float depth;
+    if (!contact(a, sa, b, sb, normal, point, depth)) return 0u;
+    if (sa.extent.w == 0.f && sb.extent.w == 0.f)
+    {
+        const float3 dirA = abs(unrotate(a.orientation, normal));
+        const float3 dirB = abs(unrotate(b.orientation, normal));
+        const uint count = dirA[dominantAxis(dirA)] >= dirB[dominantAxis(dirB)]
+            ? faceContacts(a, sa, b, sb, normal, onA, onB)
+            : faceContacts(b, sb, a, sa, -normal, onB, onA);
+        if (count > 0u) return count;
+    }
+    onA[0] = point + 0.5f * depth * normal;
+    onB[0] = point - 0.5f * depth * normal;
+    return 1u;
+}
+
+void applyContactImpulse(inout Body a, Shape sa, float3 armA, inout Body b, Shape sb, float3 armB, float3 impulse)
+{
+    applyImpulse(a, sa, armA, -impulse);
+    applyImpulse(b, sb, armB, impulse);
+}
+
+void refreshPair(inout Body a, Shape sa, inout Body b, Shape sb, uint base, bool ground, float dt)
+{
+    float3 normal, onA[4], onB[4];
+    const uint count = buildContactPoints(a, sa, b, sb, ground, normal, onA, onB);
+    CachedContact old[4];
+    for (uint k = 0u; k < kPointsPerPair; ++k) old[k] = gContacts[base + k];
+    uint reused = 0u;
+    for (uint k = 0u; k < kPointsPerPair; ++k)
+    {
+        CachedContact next = {};
+        if (k < count)
+        {
+            const float3 armA = onA[k] - a.position.xyz;
+            const float3 armB = onB[k] - b.position.xyz;
+            next.localA = float4(unrotate(a.orientation, armA), 1.f);
+            next.localB = float4(unrotate(b.orientation, armB), 0.f);
+            const float speed = dot(pointVelocity(b, armB) - pointVelocity(a, armA), normal);
+            const float depth = dot(onA[k] - onB[k], normal);
+            const float correction = min(3.f, (0.22f / dt) * max(0.f, depth - kContactSlop));
+            next.normal = float4(normal, max(correction, speed < -0.5f ? -gRestitution * speed : 0.f));
+
+            // Match anchors in body space, with a stable tie break and no double use.
+            uint match = kPointsPerPair;
+            float best = 0.0008f;
+            for (uint j = 0u; j < kPointsPerPair; ++j)
+            {
+                if (old[j].localA.w == 0.f || (reused & (1u << j)) != 0u || dot(normal, old[j].normal.xyz) < 0.98f)
+                    continue;
+                const float3 da = next.localA.xyz - old[j].localA.xyz;
+                const float3 db = next.localB.xyz - old[j].localB.xyz;
+                const float score = dot(da, da) + dot(db, db);
+                if (score < best) { match = j; best = score; }
+            }
+            if (match < kPointsPerPair)
+            {
+                reused |= 1u << match;
+                next.impulse = old[match].impulse * 0.85f;
+                next.impulse.xyz -= dot(next.impulse.xyz, normal) * normal;
+                applyContactImpulse(a, sa, armA, b, sb, armB, next.impulse.w * normal + next.impulse.xyz);
+            }
+        }
+        gContacts[base + k] = next;
+    }
+}
+
+void solvePair(inout Body a, Shape sa, inout Body b, Shape sb, uint base)
+{
+    for (uint k = 0u; k < kPointsPerPair; ++k)
+    {
+        CachedContact p = gContacts[base + k];
+        if (p.localA.w == 0.f) break;
+        const float3 n = p.normal.xyz;
+        const float3 armA = rotate(a.orientation, p.localA.xyz);
+        const float3 armB = rotate(b.orientation, p.localB.xyz);
+        const float speed = dot(pointVelocity(b, armB) - pointVelocity(a, armA), n);
+        const float denominator = effectiveMass(a, sa, armA, n) + effectiveMass(b, sb, armB, n);
+        const float next = clampedContactImpulse(p.impulse.w, speed, p.normal.w, denominator);
+        applyContactImpulse(a, sa, armA, b, sb, armB, (next - p.impulse.w) * n);
+        p.impulse.w = next;
+
+        const float3 velocity = pointVelocity(b, armB) - pointVelocity(a, armA);
+        const float3 tangent = velocity - dot(velocity, n) * n;
+        const float slip = length(tangent);
+        float3 friction = p.impulse.xyz;
+        if (slip > 1e-6f)
+        {
+            const float3 direction = tangent / slip;
+            friction -= tangent / (effectiveMass(a, sa, armA, direction) + effectiveMass(b, sb, armB, direction));
+        }
+        const float limit = gFriction * next;
+        const float applied = length(friction);
+        if (applied > limit) friction *= limit / applied;
+        applyContactImpulse(a, sa, armA, b, sb, armB, friction - p.impulse.xyz);
+        p.impulse.xyz = friction;
+        gContacts[base + k] = p;
+    }
+}
+
+void solveContacts(float dt)
+{
+    Shape fixedShape = {};
+    Body floor = {};
+    floor.orientation.w = 1.f;
+    // Each ordered pair owns one stable cache slot; diagonal slots are floor contacts.
+    for (uint iteration = 0u; iteration <= gIterations; ++iteration)
+    {
+        for (uint i = 0u; i < gCount; ++i)
+        {
+            const Shape sa = gShapes[i];
+            Body a = gBodies[i];
+            const uint base = kPointsPerPair * (i * gCount + i);
+            if (sa.mass.x > 0.f)
+            {
+                if (iteration == 0u) refreshPair(a, sa, floor, fixedShape, base, true, dt);
+                else solvePair(a, sa, floor, fixedShape, base);
+            }
+            for (uint j = i + 1u; j < gCount; ++j)
+            {
+                const Shape sb = gShapes[j];
+                if (sa.mass.x + sb.mass.x == 0.f) continue;
+                Body b = gBodies[j];
+                const uint pair = base + kPointsPerPair * (j - i);
+                if (iteration == 0u) refreshPair(a, sa, b, sb, pair, false, dt);
+                else solvePair(a, sa, b, sb, pair);
+                gBodies[j] = b;
+            }
+            gBodies[i] = a;
+        }
+    }
+}
+#endif
+
 [numthreads(1, 1, 1)]
 void integrate()
 {
@@ -233,6 +466,9 @@ void integrate()
             integratePose(b, shape, dt);
             gBodies[i] = b;
         }
+#if JOLT_CONTACTS
+        solveContacts(dt);
+#else
         for (uint iteration = 0u; iteration < gIterations; ++iteration)
         {
             for (uint i = 0u; i < gCount; ++i)
@@ -265,5 +501,6 @@ void integrate()
                 gBodies[i] = a;
             }
         }
+#endif
     }
 }
