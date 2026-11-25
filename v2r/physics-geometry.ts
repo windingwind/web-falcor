@@ -1,0 +1,252 @@
+import {
+    Buffer,
+    RenderGraph,
+    createPass,
+    type Device,
+    type RenderPass,
+    type Scene,
+    type VertexPose,
+} from "@web-falcor/falcor";
+import { sampleFrame } from "./frame-controls.js";
+
+type PassSpec = { id: string; type: string; params?: Record<string, unknown> };
+export type GraphSpec = { passes: PassSpec[]; edges: (string | { src: string; dst: string })[]; outputs: string[] };
+
+export function buildGraph(device: Device, spec: GraphSpec, name: string, width: number, height: number): RenderGraph {
+    const graph = new RenderGraph(device, name);
+    graph.onResize(width, height);
+    for (const pass of spec.passes) graph.addPass(createPass(device, pass.type, pass.params ?? {}), pass.id);
+    for (const edge of spec.edges) {
+        const [src, dst] = typeof edge === "string" ? edge.split(/\s*(?:->|→)\s*/) : [edge.src, edge.dst];
+        if (!src || !dst) throw new Error("Malformed graph edge.");
+        graph.addEdge(src, dst);
+    }
+    for (const output of spec.outputs) graph.markOutput(output);
+    return graph;
+}
+
+function buildPhysicsGraph(device: Device, spec: GraphSpec): RenderGraph {
+    if (
+        spec.passes.length < 1 ||
+        spec.passes.length > 16 ||
+        spec.edges.length > 32 ||
+        spec.outputs.length < 1 ||
+        spec.outputs.length > 8
+    ) {
+        throw new Error("Physics graphs may use 1–16 passes, up to 32 edges and 1–8 outputs.");
+    }
+    if (new Set(spec.passes.map(({ id }) => id)).size !== spec.passes.length) {
+        throw new Error("Physics graphs need unique pass IDs.");
+    }
+    const graph = buildGraph(device, spec, "V2R-physics", 1, 1);
+    graph.setRawBufferBudget(16 * 1024 * 1024);
+    return graph;
+}
+
+export type MeshPoseBinding = {
+    mesh: number;
+    output: string;
+    /** Floats per record, with current xyz at offset zero. */
+    stride: number;
+    /** Offset to previous xyz, in floats inside the same record. Omit for topology changes. */
+    previous?: number;
+    /** Interpret a single record as a translation of the mesh's local vertices. */
+    body?: number;
+};
+
+export type PhysicsGeometrySpec = { graph: GraphSpec; bindings: MeshPoseBinding[] };
+type ResolvedBinding = MeshPoseBinding & { count: number; local?: Float32Array };
+
+const kMaxPoseVertices = 60000;
+
+function resolveBindings(spec: PhysicsGeometrySpec, scene: Scene): ResolvedBinding[] {
+    if (spec.bindings.length < 1 || spec.bindings.length > 32) throw new Error("Provide 1–32 physics mesh bindings.");
+    const seen = new Set<number>();
+    let total = 0;
+    return spec.bindings.map((binding) => {
+        const { mesh, output, stride, previous, body } = binding;
+        const vertices = scene.getTriangleMeshSources()[mesh]?.vertices;
+        const count = vertices?.length;
+        if (
+            !Number.isInteger(mesh) ||
+            !count ||
+            seen.has(mesh) ||
+            !spec.graph.outputs.includes(output) ||
+            !Number.isInteger(stride) ||
+            stride < 3 ||
+            stride > 64 ||
+            (body !== undefined && (!Number.isInteger(body) || body < 0 || body >= 32)) ||
+            (previous !== undefined && (!Number.isInteger(previous) || previous < 3 || previous + 3 > stride))
+        ) {
+            throw new Error(`Invalid physics mesh binding for mesh ${mesh}.`);
+        }
+        total += count;
+        if (total > kMaxPoseVertices) throw new Error(`Physics geometry exceeds ${kMaxPoseVertices} vertices.`);
+        seen.add(mesh);
+        const local =
+            body === undefined
+                ? undefined
+                : Float32Array.from(vertices!.flatMap(({ position }) => [position.x, position.y, position.z]));
+        return { ...binding, count, local };
+    });
+}
+
+function unpackPose(bytes: Uint8Array, binding: ResolvedBinding, cut: boolean): VertexPose {
+    const { mesh, count, stride, body, local } = binding;
+    const previousOffset = cut ? 0 : (binding.previous ?? 0);
+    const records = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+    const current = new Float32Array(3 * count);
+    const previous = new Float32Array(3 * count);
+    for (let i = 0; i < count; i++) {
+        const record = (body ?? i) * stride;
+        for (let j = 0; j < 3; j++) {
+            const offset = 3 * i + j;
+            const base = local?.[offset] ?? 0;
+            current[offset] = records[record + j]! + base;
+            previous[offset] = records[record + previousOffset + j]! + base;
+        }
+    }
+    return { mesh, current, previous };
+}
+
+/** Executes the solver graph before Scene.animate, whose shared geometry path updates the CPU BVH and GPU vertices. */
+export class PhysicsGeometry {
+    readonly graph: RenderGraph;
+    private readonly bindings: ResolvedBinding[];
+
+    constructor(
+        device: Device,
+        spec: PhysicsGeometrySpec,
+        private readonly scene: Scene,
+    ) {
+        this.bindings = resolveBindings(spec, scene);
+        this.graph = buildPhysicsGraph(device, spec.graph);
+    }
+
+    async sample(time: number, step: number | undefined, cut: boolean): Promise<void> {
+        sampleFrame(this.graph, time, undefined, step);
+        const context = this.graph.device.renderContext;
+        this.graph.execute(context);
+        const resources = new Map<string, Buffer>();
+        for (const binding of this.bindings) {
+            const resource = this.graph.getOutputResource(binding.output);
+            const recordBytes = binding.stride * 4;
+            const validSize =
+                resource instanceof Buffer &&
+                (binding.body === undefined
+                    ? resource.size === binding.count * recordBytes
+                    : resource.size % recordBytes === 0 &&
+                      resource.size >= (binding.body + 1) * recordBytes &&
+                      resource.size <= 32 * recordBytes);
+            if (!validSize || !(resource instanceof Buffer)) {
+                throw new Error(`${binding.output} does not match the fixed record layout for mesh ${binding.mesh}.`);
+            }
+            resources.set(binding.output, resource);
+        }
+        const pending = new Map([...resources].map(([name, resource]) => [name, context.readBuffer(resource)]));
+        const poses = await Promise.all(
+            this.bindings.map(async (binding) => unpackPose(await pending.get(binding.output)!, binding, cut)),
+        );
+        this.scene.setVertexPoses(poses);
+    }
+}
+
+export function scheduleAction(pass: RenderPass | undefined, step: number, action: unknown): void {
+    const receiver = pass as
+        | (RenderPass & { schedulePhysicsAction?: (step: number, action: unknown) => void })
+        | undefined;
+    if (!receiver?.schedulePhysicsAction) throw new Error("The selected pass does not accept physics actions.");
+    receiver.schedulePhysicsAction(step, action);
+}
+
+export type PhysicsCheck = {
+    finalStep: number;
+    fps: number;
+    actions?: { pass: string; step: number; value: unknown }[];
+};
+
+/** Compile and map marked outputs, comparing a stepped run to skips, a rewind and a fresh graph. */
+export async function checkPhysicsGraph(device: Device, spec: GraphSpec, check: PhysicsCheck) {
+    const { finalStep, fps, actions = [] } = check;
+    if (
+        !Number.isInteger(finalStep) ||
+        finalStep < 2 ||
+        finalStep > 240 ||
+        !Number.isFinite(fps) ||
+        fps < 1 ||
+        fps > 240 ||
+        actions.length > 512
+    ) {
+        throw new Error("Invalid physics check settings (2–240 steps, 1–240 Hz, up to 512 actions).");
+    }
+    const context = device.renderContext;
+    const compile = () => buildPhysicsGraph(device, spec);
+    const stepped = compile();
+    const fresh = compile();
+    const tick = (graph: RenderGraph, step: number) => {
+        sampleFrame(graph, step / fps, undefined, step);
+        graph.execute(context);
+    };
+    const snapshot = async (graph: RenderGraph) => {
+        const buffers = spec.outputs.map((name) => {
+            const output = graph.getOutputResource(name);
+            if (!(output instanceof Buffer)) throw new Error(`Physics output '${name}' is missing or not a buffer.`);
+            return output;
+        });
+        return Promise.all(buffers.map((resource) => context.readBuffer(resource)));
+    };
+    const schedule = (graph: RenderGraph, event: NonNullable<PhysicsCheck["actions"]>[number]) =>
+        scheduleAction(graph.getPass(event.pass), event.step, event.value);
+    device.gpuDevice.pushErrorScope("validation");
+    let errorScopeOpen = true;
+    try {
+        stepped.compile(context);
+        fresh.compile(context);
+        for (const event of actions) {
+            if (!Number.isInteger(event.step) || event.step < 1 || event.step > finalStep) {
+                throw new Error("A replay action must occur inside the checked interval.");
+            }
+            schedule(fresh, event);
+        }
+        for (let step = 0; step <= finalStep; step++) {
+            for (const event of actions) if (event.step === step) schedule(stepped, event);
+            tick(stepped, step);
+        }
+        const expected = await snapshot(stepped);
+        tick(fresh, finalStep);
+        const skipped = await snapshot(fresh);
+        tick(fresh, 1);
+        tick(fresh, finalStep);
+        const rewound = await snapshot(fresh);
+        const error = await device.gpuDevice.popErrorScope();
+        errorScopeOpen = false;
+        if (error) throw new Error(`WebGPU validation: ${error.message}`);
+        for (const sampled of [skipped, rewound]) {
+            expected.forEach((buffer, i) => {
+                if (
+                    buffer.length !== sampled[i]!.length ||
+                    !buffer.every((byte, index) => byte === sampled[i]![index])
+                ) {
+                    throw new Error(`Physics replay mismatch for '${spec.outputs[i]}'.`);
+                }
+            });
+        }
+        const hashes = await Promise.all(
+            expected.map(async (data) => {
+                const digest = await crypto.subtle.digest("SHA-256", Uint8Array.from(data));
+                return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+            }),
+        );
+        return {
+            ok: true,
+            replayExact: true,
+            allocatedBytes: stepped.getAllocatedBytes(),
+            outputs: Object.fromEntries(spec.outputs.map((name, i) => [name, expected[i]!.byteLength])),
+            sha256: Object.fromEntries(spec.outputs.map((name, i) => [name, hashes[i]])),
+        };
+    } finally {
+        if (errorScopeOpen) await device.gpuDevice.popErrorScope();
+        stepped.releaseResources(context);
+        fresh.releaseResources(context);
+    }
+}

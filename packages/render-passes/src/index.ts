@@ -179,3 +179,7 @@ export * from "./Particles/GraphicSmokeFireModel.js";
 export * from "./Particles/GraphicSmokeFire.js";
 export * from "./Physics/FixedStepTimeline.js";
 export * from "./Physics/WorldParticlePhysics.js";
+export * from "./Physics/XPBDCloth.js";
+export * from "./Physics/RigidBodies.js";
+export * from "./Physics/SPHLiquid.js";
+export * from "./Physics/LiquidSurface.js";

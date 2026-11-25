@@ -230,6 +230,8 @@ export interface ShutterRenderOptions {
     readonly readbacks: readonly string[];
     /** Optional camera shake, evaluated at each sub-sample's camera clock. */
     readonly shake?: CameraShake;
+    /** Optional physics geometry sampled on the scene clock before posing. */
+    readonly prepareGeometry?: (time: number, cut: boolean) => Promise<void>;
 }
 
 /** The accumulated readbacks of one shutter frame and how it was sampled. */
@@ -263,6 +265,10 @@ export async function renderShutterSubSamples(options: ShutterRenderOptions): Pr
         else applyItemCamera(scene.camera, itemCamera, aspect);
         if (options.withScene) {
             const settle = options.cut && subSample.index === 0;
+            if (options.prepareGeometry) {
+                if (settle) scene.camera.resetHistory();
+                await options.prepareGeometry(sceneTime, settle);
+            }
             posed = poseScene(scene, sceneTime, settle) || posed;
         }
         sampleFrame(graph, sceneTime, frameIndex);

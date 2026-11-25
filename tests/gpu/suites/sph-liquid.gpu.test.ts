@@ -1,0 +1,106 @@
+import { Buffer, RenderGraph, createPass, type Device, type PropertyValue } from "@web-falcor/falcor";
+import type { SPHLiquid } from "@web-falcor/render-passes";
+import { checkPhysicsGraph } from "../../../v2r/physics-geometry.js";
+import { expectEq, gpuTest } from "../harness/registry.js";
+
+function fixture(device: Device, options: Record<string, PropertyValue>, extract = false) {
+    const graph = new RenderGraph(device, "SPHLiquid fixture");
+    const water = createPass(device, "SPHLiquid", options) as SPHLiquid;
+    graph.addPass(water, "Water");
+    graph.markOutput("Water.particles");
+    if (extract) {
+        graph.addPass(
+            createPass(device, "LiquidSurface", {
+                x: 8,
+                y: 8,
+                z: 8,
+                origin: [-0.4, 0.1, -0.4],
+                cellSize: [0.1, 0.1, 0.1],
+                radius: 0.29,
+                iso: 0.2,
+            }),
+            "Surface",
+        );
+        graph.addEdge("Water.particles", "Surface.particles");
+        graph.markOutput("Surface.vertices");
+    }
+    async function sample(step: number, field = "Water.particles") {
+        water.setPhysicsStep(step);
+        graph.execute(device.renderContext);
+        const result = graph.getOutputResource(field);
+        if (!(result instanceof Buffer)) throw new Error("Missing SPH output.");
+        const bytes = await device.renderContext.readBuffer(result);
+        return new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+    }
+    return { water, sample };
+}
+
+gpuTest("SPHLiquid.oneParticleConstrainedFreeFall", async ({ device }) => {
+    const { sample } = fixture(device, {
+        width: 1,
+        height: 1,
+        depth: 1,
+        origin: [-1.12, 0.46, 0],
+        gravity: [0, -10, 0],
+        substeps: 1,
+        stepSeconds: 0.025,
+    });
+    const start = await sample(0);
+    const next = await sample(1);
+    expectEq(Math.abs(next[1]! - start[1]! + 0.00625) < 1e-6, true);
+    expectEq(next[5], start[1], "previous absolute step");
+    expectEq(next[3], 1, "isolated particle's normalized density");
+    const floor = await sample(50);
+    expectEq(Math.abs(floor[1]! - 0.1) < 1e-6, true);
+});
+
+gpuTest("SPHLiquid.marchingTetrahedraApproximatesIsolatedKernel", async ({ device }) => {
+    const { sample } = fixture(
+        device,
+        {
+            width: 1,
+            height: 1,
+            depth: 1,
+            origin: [0, 0.5, 0],
+            gateOpen: true,
+            low: [-1, 0.1, -0.5],
+            high: [1, 1.2, 0.5],
+            gateX: 0,
+        },
+        true,
+    );
+    const particle = await sample(0);
+    const surface = await sample(0, "Surface.vertices");
+    const analyticRadius = 0.29 * Math.sqrt(1 - Math.cbrt(0.2));
+    let active = 0;
+    for (let offset = 0; offset < surface.length; offset += 8) {
+        if (surface[offset + 3] === 0) continue;
+        active++;
+        const radius = Math.hypot(
+            surface[offset]! - particle[0]!,
+            surface[offset + 1]! - particle[1]!,
+            surface[offset + 2]! - particle[2]!,
+        );
+        expectEq(Math.abs(radius - analyticRadius) < 0.04, true, "vertex is within the lattice's interpolation error");
+        expectEq(surface[offset], surface[offset + 4], "initial previous point");
+    }
+    expectEq(active > 300 && active % 3 === 0, true);
+});
+
+gpuTest("SPHLiquid.gateActionReplaysThroughSurfaceStage", async ({ device }) => {
+    const result = await checkPhysicsGraph(
+        device,
+        {
+            passes: [
+                { id: "Water", type: "SPHLiquid", params: { width: 3, height: 4, depth: 3 } },
+                { id: "Surface", type: "LiquidSurface", params: { x: 7, y: 5, z: 5 } },
+            ],
+            edges: ["Water.particles -> Surface.particles"],
+            outputs: ["Water.particles", "Water.gate", "Surface.vertices"],
+        },
+        { finalStep: 18, fps: 60, actions: [{ pass: "Water", step: 7, value: { kind: "gate" } }] },
+    );
+    expectEq(result.replayExact, true);
+    expectEq(result.outputs["Water.particles"], 36 * 48);
+    expectEq(result.outputs["Surface.vertices"], 7 * 5 * 5 * 36 * 32);
+});

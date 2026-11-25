@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+export const kStepSeconds = 1 / 60;
+export const kCamera = { origin: [2.3, 3.25, 11.8], target: [0, 1.0, 3.9], fov: 51 };
+export const kOtherCamera = { origin: [-3.6, 2.82, 10.6], target: [0, 0.9, 4.3], fov: 52 };
+const kColor = "Tone.dst";
+const kMotion = "G.mvec";
+const kRay = "Ray.posW";
+const kOutputs = [kColor, kMotion, kRay];
+
+const graph = {
+    passes: [
+        { id: "G", type: "GBufferRaster" },
+        { id: "Ray", type: "GBufferRT" },
+        { id: "Shadow", type: "CascadedShadowMap", params: { mapSize: 512 } },
+        { id: "Light", type: "DeferredLighting", params: { shadowMode: "ShadowMap" } },
+        { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces" } },
+    ],
+    edges: [
+        "G.vbuffer -> Light.vbuffer",
+        "G.viewW -> Light.viewW",
+        "Shadow.shadowMap -> Light.shadowMap",
+        "Light.color -> Tone.src",
+    ],
+    outputs: [kColor],
+};
+
+export async function call(fn, ...args) {
+    const api = process.env.V2R_API ?? "http://127.0.0.1:8765";
+    const response = await fetch(new URL("/call", api), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fn, args }),
+    });
+    const result = await response.json();
+    if (!response.ok || result.error || result.out?.ok === false || result.out?.errors?.length) {
+        throw new Error(fn + ": " + JSON.stringify(result));
+    }
+    return result.out;
+}
+
+function pixels(result, name) {
+    return Buffer.from(result.images[name].b64, "base64");
+}
+
+export function stateBytes(result, name) {
+    return Buffer.from(result.physicsImages[name].b64, "base64");
+}
+
+function digest(bytes) {
+    return createHash("sha256").update(bytes).digest("hex");
+}
+
+function writePreview(destination, result) {
+    const { w, h, format } = result.images[kColor];
+    assert.match(format, /^rgba8unorm(-srgb)?$/);
+    const rgba = pixels(result, kColor);
+    const packed = Buffer.alloc(w * h * 3);
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            const offset = y * (rgba.length / h) + x * 4;
+            rgba.copy(packed, 3 * (y * w + x), offset, offset + 3);
+        }
+    }
+    return writeFile(destination, Buffer.concat([Buffer.from(`P6\n${w} ${h}\n255\n`), packed]));
+}
+
+/** Compares live intervention to an untouched control at the same moment, then seeks by two other paths. */
+export async function runPhysicsDemo({ output, sceneUrl, makePhysics, at, end, actions, evaluate, camera = kCamera }) {
+    await call("init");
+    const adapter = await call("adapterReport");
+    const { instances } = await call("loadScene", sceneUrl, [0.095, 0.11, 0.13]);
+    const physics = makePhysics(instances);
+    const raw = physics.graph.outputs;
+    const render = { ...graph, outputs: [...kOutputs] };
+    const start = () => call("beginSeq", render, { width: 512, height: 512, physics, fps: 60 });
+    const frame = (step, pose = camera, read = false, cut = false) =>
+        call("stepSeq", {
+            physicsStep: step,
+            time: step * kStepSeconds,
+            camera: pose,
+            cut,
+            readback: read ? kOutputs : [],
+            physicsReadback: read ? raw : [],
+        });
+    const intervene = async () => {
+        for (const [pass, action] of actions) await call("physicsAction", pass, at, action);
+    };
+    await start();
+    const before = await frame(end, camera, true, true);
+    await call("endSeq");
+    await start();
+    for (let step = 0; step < at; step++) await frame(step);
+    await intervene();
+    const timings = [];
+    for (let step = at; step < end; step++) timings.push((await frame(step)).physicsPrepareMs);
+    const after = await frame(end, camera, true);
+    const afterCut = await frame(end, camera, true, true);
+    await call("endSeq");
+
+    await start();
+    await intervene();
+    const skipped = await frame(end, kOtherCamera, true, true);
+    const cut = await frame(end, camera, true, true);
+    await frame(4);
+    const rewound = await frame(end, camera, true, true);
+    await call("endSeq");
+
+    for (const name of raw) {
+        for (const expected of [afterCut, skipped, cut, rewound]) {
+            assert.ok(stateBytes(after, name).equals(stateBytes(expected, name)), name + " replay mismatch");
+        }
+    }
+    for (const name of [kColor, kRay]) {
+        for (const expected of [afterCut, cut, rewound])
+            assert.ok(pixels(after, name).equals(pixels(expected, name)), name + " replay mismatch");
+        assert.ok(!pixels(before, name).equals(pixels(after, name)), name + " must reflect the intervention");
+    }
+    for (const expected of [cut, rewound])
+        assert.ok(pixels(afterCut, kMotion).equals(pixels(expected, kMotion)), "cut motion replay mismatch");
+    const motion = pixels(after, kMotion);
+    const settled = pixels(afterCut, kMotion);
+    if (physics.bindings.some((binding) => binding.previous !== undefined)) {
+        assert.ok(!motion.equals(settled), "geometry motion must disappear on a cut");
+    }
+    assert.ok(!pixels(after, kColor).equals(pixels(skipped, kColor)), "alternate camera must move the projection");
+    const metrics = evaluate(before, after);
+    const result = {
+        at,
+        end,
+        metrics,
+        adapter,
+        exactStateReplay: true,
+        exactSameCameraBeautyAndRayHits: true,
+        preparationMs: {
+            median: timings.sort((a, b) => a - b)[Math.floor(timings.length / 2)],
+            coldSeek: skipped.physicsPrepareMs,
+        },
+        sha256: Object.fromEntries([
+            ...raw.map((name) => [name, digest(stateBytes(after, name))]),
+            ...kOutputs.map((name) => [name, digest(pixels(afterCut, name))]),
+        ]),
+    };
+    await mkdir(output, { recursive: true });
+    await writePreview(join(output, "before.ppm"), before);
+    await writePreview(join(output, "after.ppm"), after);
+    await writeFile(join(output, "result.json"), JSON.stringify(result, null, 2) + "\n");
+    console.log(JSON.stringify(result, null, 2));
+}

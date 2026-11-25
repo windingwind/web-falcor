@@ -119,6 +119,7 @@ export * from "./Utils/Sampling/AliasTable.js";
 export * from "./Utils/BufferAllocator.js";
 export * from "./Utils/Logger.js";
 export * from "./Scene/Scene.js";
+export type { VertexPose } from "./Scene/Deformation/VertexPose.js";
 export type { AnimationNodePose } from "./Scene/Animation/AnimationNodePose.js";
 export * from "./Scene/Volume/Grid.js";
 export * from "./Scene/Volume/GridConverter.js";

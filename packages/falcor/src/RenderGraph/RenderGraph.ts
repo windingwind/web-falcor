@@ -69,6 +69,7 @@ export class RenderGraph {
     private allocated = new Map<string, Resource>(); // "pass.field" -> resource
     /** Persistent fields keep their resource across recompiles while the field is unchanged. */
     private persistent = new Map<string, { field: Field; resolved: string; resolve: boolean; resource: Resource }>();
+    private rawBufferBudget: number | undefined;
     private defaultDims: [number, number] = [1920, 1080];
     /** Format for Unknown-format outputs (native: swapchain format; web keeps float for oracle parity). */
     private defaultFormat = ResourceFormat.RGBA32Float;
@@ -316,6 +317,13 @@ export class RenderGraph {
     }
 
     /** Mirrors RenderGraphCompiler::compile + ResourceCache::allocateResources. */
+    /** Restricts this graph to bounded raw buffers. Checked before allocating reflected resources. */
+    setRawBufferBudget(bytes: number): void {
+        if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new RuntimeError("Invalid graph buffer budget.");
+        this.rawBufferBudget = bytes;
+        this.compiled = null;
+    }
+
     compile(ctx: RenderContext): void {
         const order = this.sortPasses();
         this.allocated.clear();
@@ -345,6 +353,36 @@ export class RenderGraph {
             const compileData: CompileData = { defaultTexDims: this.defaultDims, defaultTexFormat: this.defaultFormat, connectedResources: connected };
             compileDatas.set(name, compileData);
             reflections.set(name, this.passes.get(name)!.reflect(compileData));
+        }
+
+        if (this.rawBufferBudget !== undefined) {
+            for (const edge of this.edges) {
+                const source = reflections.get(edge.srcPass)?.getField(edge.srcField);
+                const target = reflections.get(edge.dstPass)?.getField(edge.dstField);
+                if (!source?.isOutput() || !target?.isInput() || target.type_ !== FieldType.RawBuffer
+                    || source.type_ !== FieldType.RawBuffer || target.width !== source.width) {
+                    throw new RuntimeError(`Incompatible physics edge '${edge.srcPass}.${edge.srcField}' to '${edge.dstPass}.${edge.dstField}'.`);
+                }
+            }
+            for (const output of this.outputs) {
+                if (!reflections.get(output.pass)?.getField(output.field)?.isOutput()) {
+                    throw new RuntimeError(`Unknown physics output '${output.pass}.${output.field}'.`);
+                }
+            }
+            let bytes = 0;
+            const limits = this.device.gpuDevice.limits;
+            const maxBuffer = Math.min(limits.maxStorageBufferBindingSize, limits.maxBufferSize);
+            for (const [name, reflection] of reflections) {
+                for (const field of reflection.fields) {
+                    if (!field.isInternal() && !field.isOutput()) continue;
+                    if (field.type_ !== FieldType.RawBuffer || !Number.isSafeInteger(field.width)
+                        || field.width < 4 || field.width % 4 !== 0 || field.width > maxBuffer) {
+                        throw new RuntimeError(`Invalid raw physics resource '${name}.${field.name_}'.`);
+                    }
+                    bytes += field.width;
+                    if (bytes > this.rawBufferBudget) throw new RuntimeError("Physics graph exceeds its reflected buffer budget.");
+                }
+            }
         }
 
         const compiled: CompiledPass[] = [];

@@ -1,0 +1,239 @@
+import {
+    ComputePass,
+    Properties,
+    RenderPass,
+    RenderPassReflection,
+    ResourceBindFlags,
+    registerRenderPass,
+    type Buffer,
+    type Device,
+    type PropertyValue,
+    type RenderContext,
+    type RenderData,
+} from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
+import { FixedStepTimeline, physicsStepAtTime, type PhysicsStepPass } from "./FixedStepTimeline.js";
+import { boundedPhysicsStep, PhysicsActions, readAction } from "./PhysicsActions.js";
+
+const kName = "SPHLiquid";
+const kShader = "RenderPasses/Physics/SPHLiquid.cs.slang";
+const kMaxParticles = 1024;
+const kStorage = ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource;
+/** Three float4s per particle: current position/density, previous position/density, and velocity. */
+export const kLiquidParticleBytes = 48;
+
+function readSettings(properties: Properties) {
+    const reader = new PropertyReader(kName, properties);
+    const settings = {
+        width: reader.integer("width", 6, 1, 16),
+        height: reader.integer("height", 8, 1, 16),
+        depth: reader.integer("depth", 6, 1, 16),
+        spacing: reader.number("spacing", 0.09, 0.01, 1),
+        smoothing: reader.number("smoothing", 0.19, 0.02, 2),
+        restDensity: reader.number("restDensity", 3.5, 1, 32),
+        pressure: reader.number("pressure", 340, 0, 2000),
+        viscosity: reader.number("viscosity", 5, 0, 30),
+        gravity: reader.vector3("gravity", [0, -9.81, 0], -100, 100),
+        low: reader.vector3("low", [-1.4, 0.1, -0.6], -1000, 1000),
+        high: reader.vector3("high", [1.4, 1.1, 0.6], -1000, 1000),
+        origin: reader.vector3("origin", [-1.15, 0.16, -0.28], -1000, 1000),
+        gateX: reader.number("gateX", -0.48, -1000, 1000),
+        gateOpen: reader.boolean("gateOpen", false),
+        stepSeconds: reader.number("stepSeconds", 1 / 60, 0.001, 0.04),
+        substeps: reader.integer("substeps", 4, 1, 8),
+        seed: reader.integer("seed", 1879, 0, 0xffffffff),
+    };
+    reader.rejectUnknown();
+    const dimensions = [settings.width, settings.height, settings.depth];
+    if (settings.width * settings.height * settings.depth > kMaxParticles || settings.smoothing < settings.spacing) {
+        throw new Error(
+            "The SPH block supports 1,024 particles and needs a smoothing radius at least one spacing wide.",
+        );
+    }
+    if (settings.gateX <= settings.low[0] || settings.gateX >= settings.high[0])
+        throw new Error("Gate must be inside the domain.");
+    for (const [axis, count] of dimensions.entries()) {
+        const max = axis === 0 && !settings.gateOpen ? settings.gateX : settings.high[axis]!;
+        if (
+            settings.origin[axis]! - 0.015 * settings.spacing < settings.low[axis]! ||
+            settings.origin[axis]! + (count - 1 + 0.015) * settings.spacing > max
+        ) {
+            throw new Error("Initial liquid particles must fit inside the domain.");
+        }
+    }
+    return settings;
+}
+
+type LiquidAction = { kind: "gate" } | { kind: "viscosity"; value: number };
+type Kernel = "initialize" | "density" | "predict" | "publish";
+
+/** Fixed-step SPH using a stable particle index order, with a once-opened dam gate. */
+export class SPHLiquid extends RenderPass implements PhysicsStepPass {
+    private readonly mSettings: ReturnType<typeof readSettings>;
+    private readonly mTimeline = new FixedStepTimeline();
+    private readonly mActions = new PhysicsActions<LiquidAction>(this.mTimeline);
+    private readonly mKernels = new Map<Kernel, ComputePass>();
+    private readonly mCount: number;
+    private mStep = 0;
+    private mGateOpen: boolean;
+    private mPreviousGateOpen: boolean;
+    private mViscosity: number;
+    private mState: Buffer | undefined;
+
+    constructor(device: Device, properties: Properties) {
+        super(device);
+        this.mSettings = readSettings(properties);
+        const s = this.mSettings;
+        this.mCount = s.width * s.height * s.depth;
+        this.mGateOpen = s.gateOpen;
+        this.mPreviousGateOpen = s.gateOpen;
+        this.mViscosity = s.viscosity;
+    }
+
+    override getProperties(): Properties {
+        return new Properties(structuredClone(this.mSettings));
+    }
+
+    schedulePhysicsAction(step: number, value: unknown): void {
+        const { kind, ...fields } = readAction(value);
+        const reader = new PropertyReader(kName, new Properties(fields as Record<string, PropertyValue>));
+        if (kind === "gate") {
+            reader.rejectUnknown();
+            this.mActions.add(step, { kind });
+        } else if (kind === "viscosity" && fields.value !== undefined) {
+            const next = reader.number("value", 0, 0, 30);
+            reader.rejectUnknown();
+            this.mActions.add(step, { kind, value: next });
+        } else throw new Error("SPHLiquid: use 'gate' or 'viscosity' with a value.");
+    }
+
+    setTime(time: number): void {
+        this.setPhysicsStep(physicsStepAtTime(time, this.mSettings.stepSeconds));
+    }
+
+    setPhysicsStep(step: number): void {
+        this.mStep = boundedPhysicsStep(step);
+    }
+
+    temporalState() {
+        return { step: this.mTimeline.completedStep, gateOpen: this.mGateOpen, viscosity: this.mViscosity };
+    }
+
+    override reflect(): RenderPassReflection {
+        const r = new RenderPassReflection();
+        const bytes = this.mCount * kLiquidParticleBytes;
+        r.addOutput("particles", "SPH particle positions, preceding positions and velocities")
+            .rawBuffer(bytes)
+            .bindFlags(kStorage);
+        r.addOutput("gate", "Gate center and preceding center").rawBuffer(32).bindFlags(kStorage);
+        r.addInternal("next", "Next particle state").rawBuffer(bytes).bindFlags(kStorage);
+        r.addInternal("density", "Per-particle SPH density")
+            .rawBuffer(4 * this.mCount)
+            .bindFlags(kStorage);
+        return r;
+    }
+
+    override execute(ctx: RenderContext, data: RenderData): void {
+        const state = data.getBuffer("particles"),
+            next = data.getBuffer("next"),
+            density = data.getBuffer("density");
+        if (!state || !next || !density) return;
+        if (state !== this.mState) {
+            this.mState = state;
+            this.mTimeline.invalidate();
+        }
+        const s = this.mSettings;
+        this.mTimeline.advanceTo(
+            this.mStep,
+            () => {
+                this.mGateOpen = s.gateOpen;
+                this.mPreviousGateOpen = s.gateOpen;
+                this.mViscosity = s.viscosity;
+                const pass = this.kernel("initialize");
+                const root = pass.getRootVar();
+                root["gState"] = state;
+                const cb = root["CB"]!;
+                cb["gCount"] = this.mCount;
+                cb["gWidth"] = s.width;
+                cb["gHeight"] = s.height;
+                cb["gSeed"] = s.seed;
+                cb["gSpacing"] = s.spacing;
+                cb["gOrigin"] = s.origin;
+                cb["gRestDensity"] = s.restDensity;
+                pass.execute(ctx, this.mCount);
+            },
+            (step) => {
+                this.mPreviousGateOpen = this.mGateOpen;
+                for (const action of this.mActions.at(step)) {
+                    if (action.kind === "gate") this.mGateOpen = true;
+                    else this.mViscosity = action.value;
+                }
+                const densityPass = this.kernel("density"),
+                    prediction = this.kernel("predict"),
+                    publish = this.kernel("publish");
+                const densityRoot = densityPass.getRootVar();
+                densityRoot["gState"] = state;
+                densityRoot["gDensity"] = density;
+                densityRoot["CB"]!["gCount"] = this.mCount;
+                densityRoot["CB"]!["gSmoothing"] = s.smoothing;
+                const root = prediction.getRootVar();
+                root["gState"] = state;
+                root["gNext"] = next;
+                root["gDensity"] = density;
+                const cb = root["CB"]!;
+                cb["gCount"] = this.mCount;
+                cb["gGateOpen"] = Number(this.mGateOpen);
+                cb["gStepSeconds"] = s.stepSeconds / s.substeps;
+                cb["gSmoothing"] = s.smoothing;
+                cb["gRestDensity"] = s.restDensity;
+                cb["gPressure"] = s.pressure;
+                cb["gViscosity"] = this.mViscosity;
+                cb["gGateX"] = s.gateX;
+                cb["gGravity"] = s.gravity;
+                cb["gLow"] = s.low;
+                cb["gHigh"] = s.high;
+                const publishRoot = publish.getRootVar();
+                publishRoot["gState"] = state;
+                publishRoot["gNext"] = next;
+                publishRoot["CB"]!["gCount"] = this.mCount;
+                for (let substep = 0; substep < s.substeps; substep++) {
+                    densityPass.execute(ctx, this.mCount);
+                    cb["gBeginStep"] = Number(substep === 0);
+                    prediction.execute(ctx, this.mCount);
+                    publish.execute(ctx, this.mCount);
+                }
+            },
+        );
+        const gate = data.getBuffer("gate");
+        if (gate) {
+            const y = (s.low[1] + s.high[1]) / 2,
+                z = (s.low[2] + s.high[2]) / 2;
+            const lift = s.high[1] - s.low[1] + 0.1;
+            gate.setBlob(
+                new Float32Array([
+                    s.gateX,
+                    y + (this.mGateOpen ? lift : 0),
+                    z,
+                    1,
+                    s.gateX,
+                    y + (this.mPreviousGateOpen ? lift : 0),
+                    z,
+                    1,
+                ]),
+            );
+        }
+    }
+
+    private kernel(entry: Kernel): ComputePass {
+        let pass = this.mKernels.get(entry);
+        if (!pass) {
+            pass = ComputePass.create(this.device, { path: kShader, csEntry: entry });
+            this.mKernels.set(entry, pass);
+        }
+        return pass;
+    }
+}
+
+registerRenderPass(kName, (device, properties) => new SPHLiquid(device, properties), {
+    desc: "Fixed-step three-dimensional SPH with timed gate and viscosity changes",
+});

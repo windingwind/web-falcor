@@ -1,0 +1,70 @@
+import { Buffer, RenderGraph, createPass, type Device, type PropertyValue } from "@web-falcor/falcor";
+import { RigidBodies } from "@web-falcor/render-passes";
+import { expectEq, gpuTest } from "../harness/registry.js";
+
+type Body = { shape: string; center: number[]; extent: number[]; velocity?: number[]; mass?: number };
+
+function fixture(device: Device, bodies: Body[], props: Record<string, PropertyValue> = {}) {
+    const graph = new RenderGraph(device, "RigidBodies fixture");
+    const pass = createPass(device, "RigidBodies", { bodies, ...props }) as RigidBodies;
+    graph.addPass(pass, "Rigid");
+    graph.markOutput("Rigid.bodies");
+    const sample = async (step: number) => {
+        pass.setPhysicsStep(step);
+        graph.execute(device.renderContext);
+        const buffer = graph.getOutputResource("Rigid.bodies");
+        if (!(buffer instanceof Buffer)) throw new Error("Missing rigid-body buffer.");
+        const bytes = await device.renderContext.readBuffer(buffer);
+        return new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+    };
+    return { pass, sample };
+}
+
+gpuTest("RigidBodies.elasticSpheresExchangeVelocity", async ({ device }) => {
+    const sphere = { shape: "sphere", extent: [0.25, 0.25, 0.25] };
+    const { sample } = fixture(
+        device,
+        [
+            { ...sphere, center: [-0.255, 1, 0], velocity: [1, 0, 0] },
+            { ...sphere, center: [0.255, 1, 0], velocity: [-1, 0, 0] },
+        ],
+        { gravity: [0, 0, 0], restitution: 1, friction: 0 },
+    );
+    const state = await sample(2);
+    expectEq(Math.abs(state[8]! + 1) < 1e-6, true);
+    expectEq(Math.abs(state[20]! - 1) < 1e-6, true);
+});
+
+gpuTest("RigidBodies.floorAndStackSupport", async ({ device }) => {
+    const box = { shape: "box", extent: [0.25, 0.25, 0.25] };
+    const { sample } = fixture(device, [
+        { ...box, center: [0, 0.3, 0] },
+        { ...box, center: [0, 0.9, 0] },
+        { ...box, center: [0, 1.5, 0] },
+    ]);
+    const state = await sample(120);
+    for (let i = 0; i < 3; i++) expectEq(Math.abs(state[12 * i + 1]! - (0.25 + i * 0.5)) < 0.01, true);
+});
+
+gpuTest("RigidBodies.mixedContactAndPastImpulseReplay", async ({ device }) => {
+    const { pass, sample } = fixture(
+        device,
+        [
+            { shape: "sphere", extent: [0.25, 0.25, 0.25], center: [-1, 1, 0], mass: 1 },
+            { shape: "box", extent: [0.25, 0.25, 0.25], center: [0, 1, 0], mass: 2 },
+        ],
+        { gravity: [0, 0, 0], restitution: 0, friction: 0 },
+    );
+    const before = await sample(35);
+    pass.schedulePhysicsAction(8, { kind: "impulse", body: 0, momentum: [3, 0, 0] });
+    const after = await sample(35);
+    expectEq(before[12], 0);
+    expectEq(after[12]! > 0.1, true);
+    expectEq(Math.abs(after[8]! + 2 * after[20]! - 3) < 1e-6, true, "linear momentum is conserved");
+    await sample(6);
+    const rewind = new Uint32Array((await sample(35)).buffer);
+    expectEq(
+        new Uint32Array(after.buffer).every((word, i) => word === rewind[i]),
+        true,
+    );
+});

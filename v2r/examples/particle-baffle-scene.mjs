@@ -26,7 +26,7 @@ const kGlbMagic = 0x46546c67;
 const kJsonChunk = 0x4e4f534a;
 const kBinChunk = 0x004e4942;
 
-function readBackground(bytes) {
+export function readBackground(bytes) {
     if (
         bytes.length < 28 ||
         bytes.readUInt32LE(0) !== kGlbMagic ||

@@ -29,6 +29,8 @@ import { applyItemCamera, applyShakenItemCamera, createCameraShake, type ItemCam
 import { renderShutterSubSamples, type ItemShutterRequest } from "./shutter-frames.js";
 import { clearItemDeformation, installItemDeformation, type ItemDeformation } from "./deformation-hook.js";
 
+import { buildGraph, checkPhysicsGraph, PhysicsGeometry, scheduleAction, type GraphSpec, type PhysicsCheck, type PhysicsGeometrySpec } from "./physics-geometry.js";
+
 type Cam = ItemCamera;
 /** One stepSeq frame. frameIndex, presentationTime, shake and shutter are the stack/3.1 hooks. */
 type SeqFrame = {
@@ -37,6 +39,7 @@ type SeqFrame = {
     frameIndex?: number;
     /** Absolute solver step; absent samples physics at the scene time. */
     physicsStep?: number;
+    physicsReadback?: string[];
     /** Presentation time of the shake events; defaults to the frame's scene time. */
     presentationTime?: number;
     /** Event camera shake layered on this frame's camera (needs `camera`). */
@@ -46,16 +49,16 @@ type SeqFrame = {
     /** Stack/4: the scene deformation of this frame (explicit time and previous time); absent renders without a stage. */
     deformation?: ItemDeformation;
 };
-type IRPass = { id: string; type: string; params?: Record<string, unknown> };
 type SceneLoadOptions = { lightAnimation?: string };
-type IR = { passes: IRPass[]; edges: (string | { src: string; dst: string })[]; outputs: string[] };
+type IR = GraphSpec;
 
 let device: Device;
 let profiler: Profiler;
 let scene: Scene | null = null;
 /** The graph a beginSeq call built and the frame counter of its stepSeq calls. */
-type Sequence = { g: RenderGraph; ir: IR; o: { width: number; height: number; withScene?: boolean }; marked: Set<string>; t: number };
+type Sequence = { g: RenderGraph; physics?: PhysicsGeometry; o: { width: number; height: number; withScene?: boolean }; marked: Set<string>; t: number };
 let seq: Sequence | null = null;
+let physicsBusy = false;
 const inputs = new Map<string, { w: number; h: number; data: Float32Array; ver: number }>();
 const alias = new Map<string, string>();   // V2RInput key -> stored input key (per-frame binding)
 let inputVer = 0;
@@ -108,6 +111,7 @@ async function renderShutterFrame(
         renderContext: device.renderContext, graph: sequence.g, scene, withScene: sequence.o.withScene !== false,
         request, frameIndex, aspect, cut: f.cut === true, readbacks: f.readback ?? [],
         shake: f.shake ? createCameraShake(f.shake) : undefined,
+        prepareGeometry: sequence.physics ? (time, cut) => sequence.physics!.sample(time, undefined, cut) : undefined,
     });
     await new Promise((r) => setTimeout(r, 30));
     const images: Record<string, unknown> = {};
@@ -151,6 +155,8 @@ async function readGraphOutputs(graph: RenderGraph, names: readonly string[]): P
 
 const V2R = {
     async init() {
+        if (physicsBusy) throw new Error("Physics is executing.");
+        if (seq?.physics) V2R.endSeq();
         const t0 = performance.now();
         device = await Device.create();
         profiler = new Profiler(device);
@@ -159,6 +165,7 @@ const V2R = {
         return { ms: performance.now() - t0, timestamp: profiler.available, adapter: (device as unknown as { adapterInfo?: unknown }).adapterInfo ?? null };
     },
     async loadScene(url: string, sky: number[] | null, options: SceneLoadOptions = {}) {
+        if (seq?.physics) V2R.endSeq();
         const lightAnimation = parseLightAnimationMode(options.lightAnimation);
         const t0 = performance.now();
         scene = await GltfImporter.importFromUrl(device, url);
@@ -208,6 +215,7 @@ const V2R = {
      *  parse, other extensions go through the importers via sceneBuilder.importScene); glb/gltf keep the pinned path.
      *  keepCamera: the file's camera stays (aspect set); env/sky from the file unless `sky` is given. */
     async loadSceneAny(url: string, sky: number[] | null, aspect = 1, route: string | null = null, options: SceneLoadOptions = {}) {
+        if (seq?.physics) V2R.endSeq();
         const lightAnimation = parseLightAnimationMode(options.lightAnimation);
         const t0 = performance.now();
         const lower = url.toLowerCase(); const base = url.slice(0, url.lastIndexOf("/"));
@@ -259,20 +267,23 @@ const V2R = {
     setFps(fps: number) { tclock().fps = fps; return tclock().fps; },
     cameraCut() { return tclock().cut(); },
     /** Builds the graph once; later stepSeq calls execute it frame by frame. */
-    beginSeq(ir: IR, o: { width: number; height: number; withScene?: boolean; fps?: number }) {
+    beginSeq(ir: IR, o: { width: number; height: number; withScene?: boolean; fps?: number; physics?: PhysicsGeometrySpec }) {
+        if (physicsBusy) throw new Error("Physics is executing.");
         logs.length = 0;
         if (o.fps) tclock().fps = o.fps;
-        seq?.g && (seq = null);
+        if (seq?.physics) V2R.endSeq();
+        else seq = null;
         const t0 = performance.now();
-        const g = new RenderGraph(device, "V2R-seq");
+        const g = buildGraph(device, ir, "V2R-seq", o.width, o.height);
+        if (o.physics && (!scene || o.withScene === false)) throw new Error("Physics geometry needs a loaded scene.");
+        const physics = o.physics ? new PhysicsGeometry(device, o.physics, scene!) : undefined;
         clearItemDeformation(scene);
-        if (scene) restoreLighting(scene);
-        g.onResize(o.width, o.height);
-        for (const p of ir.passes) g.addPass(createPass(device, p.type, p.params ?? {}), p.id);
-        for (const e of ir.edges) { const [a, b] = parseEdge(e); g.addEdge(a, b); }
-        for (const n of ir.outputs) g.markOutput(n);
-        if (scene && o.withScene !== false) g.setScene(scene);
-        seq = { g, ir, o, marked: new Set(ir.outputs), t: 0 };
+        if (scene) {
+            scene.setVertexPoses([]);
+            restoreLighting(scene);
+            if (o.withScene !== false) g.setScene(scene);
+        }
+        seq = { g, physics, o, marked: new Set(ir.outputs), t: 0 };
         return { ok: true, buildMs: performance.now() - t0, epoch: tclock().epoch };
     },
     /** One frame: optional camera, input aliases ({V2RInput key: stored key}), camera cut; returns readbacks + per-pass GPU ms.
@@ -280,6 +291,8 @@ const V2R = {
     async stepSeq(f: SeqFrame) {
         const res: Record<string, unknown> = { ok: false, t: seq?.t };
         if (!seq) { res.errors = ["no sequence (call beginSeq)"]; return res; }
+        if (physicsBusy) throw new Error("Physics is executing.");
+        physicsBusy = seq.physics !== undefined;
         logs.length = 0;
         const ctx = device.renderContext, errs: string[] = [];
         device.gpuDevice.pushErrorScope("validation");
@@ -289,6 +302,7 @@ const V2R = {
             const aspect = f.aspect ?? seq.o.width / seq.o.height;
             if (f.bind) for (const [k, v] of Object.entries(f.bind)) alias.set(k, v);
             if (f.cut) res.epoch = tclock().cut();
+            if (f.physicsReadback?.length && (!seq.physics || f.shutter)) throw new Error("Physics readback requires a single physics geometry sample.");
             if (f.shutter && f.physicsStep !== undefined) throw new Error("A shutter frame samples physics at each shutter time.");
             if (f.shutter && f.deformation) throw new Error("A shutter frame takes no deformation: its sub-samples have their own times.");
             if (f.shutter) {
@@ -300,6 +314,12 @@ const V2R = {
                 if (f.camera && f.shake) applyShakenItemCamera(scene!.camera, f.camera, aspect, createCameraShake(f.shake), f.presentationTime ?? frameTime);
                 else if (f.camera) V2R.setCamera(f.camera, aspect);
                 applyFrameDeformation(res, f.deformation, frameTime, seq.o.withScene !== false);
+                if (seq.physics) {
+                    if (f.cut) scene?.camera.resetHistory();
+                    const start = performance.now();
+                    await seq.physics.sample(frameTime, f.physicsStep, f.cut === true);
+                    res.physicsPrepareMs = performance.now() - start;
+                }
                 if (scene && seq.o.withScene !== false) res.posed = poseScene(scene, frameTime, f.cut === true);
                 sampleFrame(seq.g, frameTime, frameIndex, f.physicsStep);
                 const t1 = performance.now();
@@ -308,10 +328,13 @@ const V2R = {
                 await new Promise((r) => setTimeout(r, 30));
                 res.images = await readGraphOutputs(seq.g, f.readback ?? []);
             }
+            if (seq.physics && f.physicsReadback?.length) {
+                res.physicsImages = await readGraphOutputs(seq.physics.graph, f.physicsReadback);
+            }
             res.gpuPassMs = Object.fromEntries(profiler.getStats());
             const st: Record<string, unknown> = {};
             for (const id of f.state ?? []) {
-                const p = (seq.g as unknown as { getPass(n: string): unknown }).getPass?.(id) as { temporalState?: () => unknown } | undefined;
+                const p = (seq.physics?.graph.getPass(id) ?? seq.g.getPass(id)) as { temporalState?: () => unknown } | undefined;
                 st[id] = p?.temporalState?.() ?? null;
             }
             res.state = st;
@@ -320,7 +343,7 @@ const V2R = {
         } catch (e) {
             errs.push(String((e as Error)?.stack ?? e).slice(0, 60000));
         }
-        const ve = await device.gpuDevice.popErrorScope();
+        const ve = await device.gpuDevice.popErrorScope().finally(() => { physicsBusy = false; });
         if (ve) errs.push(`WebGPU validation: ${ve.message.slice(0, 2000)}`);
         res.errors = errs; res.logs = [...logs];
         return res;
@@ -333,7 +356,34 @@ const V2R = {
         pass.scheduleBaffleMove(step, center);
         return { step, center };
     },
-    endSeq() { const n = seq?.t ?? 0; seq = null; alias.clear(); clearItemDeformation(scene); return { frames: n }; },
+    async checkPhysics(graph: GraphSpec, check: PhysicsCheck) {
+        if (physicsBusy) throw new Error("Physics is executing.");
+        physicsBusy = true;
+        try {
+            return await checkPhysicsGraph(device, graph, check);
+        } finally {
+            physicsBusy = false;
+        }
+    },
+    physicsAction(passId: string, step: number, action: unknown) {
+        if (physicsBusy) throw new Error("Physics is executing.");
+        if (!seq) throw new Error("Start a sequence before scheduling a physics action.");
+        scheduleAction(seq.physics?.graph.getPass(passId) ?? seq.g.getPass(passId), step, action);
+        return { step };
+    },
+    endSeq() {
+        if (physicsBusy) throw new Error("Physics is executing.");
+        const n = seq?.t ?? 0;
+        if (seq?.physics) {
+            seq.physics.graph.releaseResources(device.renderContext);
+            seq.g.releaseResources(device.renderContext);
+        }
+        seq = null;
+        alias.clear();
+        clearItemDeformation(scene);
+        scene?.setVertexPoses([]);
+        return { frames: n };
+    },
     /** Program cache control/stats (web-falcor branch program-cache; absent on upstream e969701). */
     programCache(enabled?: boolean, clear?: boolean) {
         const pm = device.programManager as unknown as { programCacheEnabled?: boolean; clearProgramCache?: () => void; programCacheSize?: number; getCompilationStats(): unknown };
@@ -343,6 +393,7 @@ const V2R = {
     },
     /** Independent still: the scene is posed at `time` (default 0, the load-time pose), so a preceding sequence never leaks its last pose. */
     async run(ir: IR, o: { width: number; height: number; frames?: number; warmup?: number; readback?: string[]; withScene?: boolean; time?: number; deformation?: ItemDeformation; physicsStep?: number }) {
+        if (physicsBusy) throw new Error("Physics is executing.");
         logs.length = 0;
         const res: Record<string, unknown> = { ok: false };
         const ctx = device.renderContext;
@@ -351,7 +402,7 @@ const V2R = {
         try {
             const t0 = performance.now();
             const g = new RenderGraph(device, "V2R");
-            if (scene) restoreLighting(scene);
+            if (scene) { scene.setVertexPoses([]); restoreLighting(scene); }
             applyFrameDeformation(res, o.deformation, o.time ?? 0, o.withScene !== false);
             if (scene && o.withScene !== false) res.posed = poseScene(scene, o.time ?? 0, true);
             g.onResize(o.width, o.height);

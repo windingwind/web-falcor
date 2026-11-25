@@ -32,6 +32,7 @@ import type { AnimationNodePose } from "./Animation/AnimationNodePose.js";
 import { decodeNormal2x16Host, type Vec3 } from "../Rendering/Lights/LightBVHTypes.js";
 import type { EmissiveTriangleInput } from "../Rendering/Lights/LightBVHBuilder.js";
 import { transformPoint, transformVector } from "../Utils/Math/Matrix.js";
+import { poseVertices, unpackPositions, type VertexPose } from "./Deformation/VertexPose.js";
 import { deformVertex, deformedPosition, deformationMovesAny, type DeformationStage } from "./Deformation/VertexDeformation.js";
 import { float2, float3, float4, normalize3 } from "../Utils/Math/Vector.js";
 import { quatf, rotateVector } from "../Utils/Math/Quaternion.js";
@@ -959,6 +960,7 @@ export class Scene {
     private deformationStage: DeformationStage | null = null;
     /** True once a stage was installed: animate() then poses every mesh on each call (see enableDeformation). */
     private deformationEnabled = false;
+    private vertexPoses = new Map<number, { current: StaticVertex[]; previous: { position: float3 }[] }>();
     /** Per mesh: whether the last animate() wrote it deformed (world-space vertices, identity matrices, dynamic flag). */
     private deformedMeshes: boolean[] = [];
     /** Per mesh: whether it animates by itself (skin, morph, caches, animated node); fixed when the stage is enabled. */
@@ -2243,6 +2245,29 @@ export class Scene {
         this.bumpUpdates();
     }
 
+    /**
+     * Overrides the selected fixed-topology meshes with explicit world-space poses.
+     * The next animate() publishes them to raster vertices, previous vertices, lights and the ray-tracing BVH.
+     * Poses replace any procedural deformation on the same mesh for that sample.
+     */
+    setVertexPoses(poses: readonly VertexPose[]): void {
+        if (poses.length === 0 && this.vertexPoses.size === 0) return;
+        const next = new Map<number, { current: StaticVertex[]; previous: { position: float3 }[] }>();
+        for (const pose of poses) {
+            const source = this.mTriangleMeshSources[pose.mesh];
+            if (!source || next.has(pose.mesh) || source.skin || source.morph || source.vertexCache || source.polytubeCache) {
+                throw new Error(`Invalid or repeated physics pose mesh ${pose.mesh}.`);
+            }
+            const current = unpackPositions(pose.current, source.vertices.length);
+            const previous = unpackPositions(pose.previous, source.vertices.length);
+            next.set(pose.mesh, { current: poseVertices(source.vertices, source.indices, current), previous });
+        }
+        if (next.size > 0 && !this.deformationEnabled) this.enableDeformation();
+        this.vertexPoses = next;
+        this.invalidateAnimation();
+        this.bumpUpdates();
+    }
+
     /** The installed deformation stage, or null. */
     getDeformationStage(): DeformationStage | null {
         return this.deformationStage;
@@ -2603,7 +2628,14 @@ export class Scene {
      * (the engine path poses the mesh) after restoring the object-space vertices of a static mesh that was deformed.
      */
     private deformMesh(meshID: number, mesh: SceneMeshDesc, vbOffset: number, base: StaticVertex[], skinned: StaticVertex[] | null, baseMatrix: float4x4): StaticVertex[] | null {
+        const pose = this.vertexPoses.get(meshID);
+        if (pose) {
+            this.buffers["prevVertices"]!.setBlob(packPrevVertices(pose.previous), vbOffset * 16);
+            this.buffers["vertices"]!.setBlob(packStaticVertices(pose.current), vbOffset * 48);
+            return pose.current;
+        }
         const stage = this.deformationStage;
+        if (!stage && !this.deformedMeshes[meshID] && !this.selfAnimatedMeshes[meshID]) return null;
         const baseWorld = skinned ?? worldVerticesOf(base, baseMatrix);
         // Previous base pose: static meshes have none of their own, so their motion comes from the two deformations alone.
         const selfAnimated = this.selfAnimatedMeshes[meshID] === true;

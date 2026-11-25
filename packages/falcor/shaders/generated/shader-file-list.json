@@ -816,6 +816,22 @@
       "url": "/packages/render-passes/src/Physics/WorldParticlePhysics.cs.slang"
     },
     {
+      "path": "RenderPasses/Physics/XPBDCloth.cs.slang",
+      "url": "/packages/render-passes/src/Physics/XPBDCloth.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Physics/RigidBodies.cs.slang",
+      "url": "/packages/render-passes/src/Physics/RigidBodies.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Physics/SPHLiquid.cs.slang",
+      "url": "/packages/render-passes/src/Physics/SPHLiquid.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Physics/LiquidSurface.cs.slang",
+      "url": "/packages/render-passes/src/Physics/LiquidSurface.cs.slang"
+    },
+    {
       "path": "RenderPasses/PlaceableVolume/PlaceableVolume.cs.slang",
       "url": "/packages/render-passes/src/PlaceableVolume/PlaceableVolume.cs.slang"
     },
