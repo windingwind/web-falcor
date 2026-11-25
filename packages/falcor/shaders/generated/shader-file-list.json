@@ -837,6 +837,14 @@
       "url": "/packages/render-passes/src/Physics/RotatingRigidBodies.cs.slang"
     },
     {
+      "path": "RenderPasses/Physics/LiquidGrid.slangh",
+      "url": "/packages/render-passes/src/Physics/LiquidGrid.slangh"
+    },
+    {
+      "path": "RenderPasses/Physics/SPHProjection.slangh",
+      "url": "/packages/render-passes/src/Physics/SPHProjection.slangh"
+    },
+    {
       "path": "RenderPasses/Physics/SPHLiquid.cs.slang",
       "url": "/packages/render-passes/src/Physics/SPHLiquid.cs.slang"
     },

@@ -1,0 +1,148 @@
+// Density and divergence projections adapted from SPlisHSPlasH's TimeStepDFSPH (MIT).
+// See THIRD-PARTY-NOTICES.md and licenses/splishsplash-MIT.txt.
+#include "LiquidGrid.slangh"
+
+struct ProjectionData
+{
+    uint count;
+    uint density;
+    uint diagonal;
+};
+RWStructuredBuffer<Atomic<uint>> gGrid;
+RWStructuredBuffer<uint2> gNeighbours; // index / viscosity weight, signed gradient
+RWStructuredBuffer<ProjectionData> gProjection;
+StructuredBuffer<int4> gVelocityIn;
+RWStructuredBuffer<int4> gVelocityOut;
+RWStructuredBuffer<int> gCorrection;
+
+uint gridWords() { return (gCount + 31u) / 32u; }
+
+[numthreads(64, 1, 1)]
+void binParticles(uint3 thread : SV_DispatchThreadID)
+{
+    const uint i = thread.x;
+    if (i >= gCount) return;
+    const uint bucket = liquidBucket(liquidCell(gridPosition(gState[i].position.xyz), 2 * gSmoothing));
+    gGrid[bucket * gridWords() + i / 32u].or(1u << (i % 32u));
+}
+
+uint bits10(int value) { return asuint(value) & 1023u; }
+uint packGradient(int3 gradient)
+{
+    return bits10(gradient.x) | (bits10(gradient.y) << 10u) | (bits10(gradient.z) << 20u);
+}
+
+int3 unpackGradient(uint value)
+{
+    return int3(asint(value << 22u), asint(value << 12u), asint(value << 2u)) >> 22;
+}
+
+[numthreads(64, 1, 1)]
+void buildProjection(uint3 thread : SV_DispatchThreadID)
+{
+    const uint i = thread.x;
+    if (i >= gCount) return;
+    const int3 position = gridPosition(gState[i].position.xyz);
+    const uint radiusSquared = uint(gSmoothing * gSmoothing);
+    const uint shift = radiusSquared >= (1u << 22u) ? 5u : 0u;
+    uint buckets[8];
+    liquidBuckets(position, gSmoothing, buckets);
+    uint count = 0u, density = kFraction, diagonal = 0u;
+    int3 gradientSum = 0;
+    for (uint word = 0u; word < gridWords(); ++word)
+    {
+        uint mask = 0u;
+        for (uint cell = 0u; cell < 8u; ++cell)
+            mask |= gGrid[buckets[cell] * gridWords() + word].load();
+        while (mask != 0u)
+        {
+            const uint j = 32u * word + uint(firstbitlow(mask));
+            mask &= mask - 1u;
+            if (j == i) continue;
+            const int3 d = position - gridPosition(gState[j].position.xyz);
+            if (any(abs(d) >= gSmoothing)) continue;
+            const uint squared = squaredLength(d);
+            if (squared >= radiusSquared) continue;
+            const uint q = kFraction - ((squared >> shift) * kFraction) / (radiusSquared >> shift);
+            const uint q2 = q * q / kFraction;
+            density += q * q * q / (kFraction * kFraction);
+            // Negative kernel gradient, in units of 256 * h/6.
+            const int3 gradient = d * int(q2) / (4 * gSmoothing);
+            gradientSum += gradient;
+            diagonal += squaredLength(gradient);
+            gNeighbours[i * gCount + count++] = uint2(j | (q << 10u), packGradient(gradient));
+        }
+    }
+    // Diagonal of the local density operator, including this particle and its neighbours.
+    gProjection[i] = {count, density, max(1u, diagonal / 256u + squaredLength(gradientSum / 8) / 4u)};
+}
+
+[numthreads(64, 1, 1)]
+void predictVelocity(uint3 thread : SV_DispatchThreadID)
+{
+    const uint i = thread.x;
+    if (i >= gCount) return;
+    const int3 velocity = gridPosition(gState[i].velocity.xyz);
+    int3 acceleration = gGravity / 8;
+    for (uint edge = 0u; edge < gProjection[i].count; ++edge)
+    {
+        const uint packed = gNeighbours[i * gCount + edge].x;
+        const uint j = packed & 1023u;
+        const int weight = gViscosity * int(packed >> 10u) / int(kFraction);
+        acceleration += weight * (gridPosition(gState[j].velocity.xyz) - velocity) / int(2u * gProjection[j].density);
+    }
+    const int3 force = clamp(acceleration, -2000000, 2000000);
+    gVelocityOut[i] = int4(clamp(velocity + divideNearest((force / 2) * gStepTicks, 2048), -kMaxSpeed, kMaxSpeed), 0);
+}
+
+[numthreads(64, 1, 1)]
+void measureCompression(uint3 thread : SV_DispatchThreadID)
+{
+    const uint i = thread.x;
+    if (i >= gCount) return;
+    const ProjectionData own = gProjection[i];
+    const int3 velocity = gVelocityIn[i].xyz;
+    int rate = 0;
+    for (uint edge = 0u; edge < own.count; ++edge)
+    {
+        const uint2 neighbour = gNeighbours[i * gCount + edge];
+        const int3 dv = gVelocityIn[neighbour.x & 1023u].xyz - velocity;
+        const int3 product = dv * unpackGradient(neighbour.y);
+        rate += (product.x + product.y + product.z) / 256;
+    }
+    // Positive rate means increasing density. The second projection also corrects
+    // positive predicted density error, letting free surfaces separate.
+    const int densityError = clamp(int(own.density) - int(gRestDensity), -4096, 4096);
+    const int bias = gDensityProjection != 0u ? (densityError * 32 * gSmoothing) / (6 * gStepTicks) : 0;
+    const int error = clamp(rate + bias, 0, 1048576);
+    const bool sparse = gDensityProjection == 0u && own.count < 8u;
+    // Relaxed Jacobi. Cap the correction of a single particle at one speed limit.
+    const int correction = min((error * 256) / int(own.diagonal), kMaxSpeed);
+    gCorrection[i] = sparse ? 0 : (correction * gPressure) / 256;
+}
+
+[numthreads(64, 1, 1)]
+void projectVelocity(uint3 thread : SV_DispatchThreadID)
+{
+    const uint i = thread.x;
+    if (i >= gCount) return;
+    int3 change = 0;
+    for (uint edge = 0u; edge < gProjection[i].count; ++edge)
+    {
+        const uint2 neighbour = gNeighbours[i * gCount + edge];
+        const int coefficient = gCorrection[i] + gCorrection[neighbour.x & 1023u];
+        change += coefficient * unpackGradient(neighbour.y) / 256;
+    }
+    gVelocityOut[i] = int4(clamp(gVelocityIn[i].xyz + change, -kMaxSpeed, kMaxSpeed), 0);
+}
+
+[numthreads(64, 1, 1)]
+void advanceProjected(uint3 thread : SV_DispatchThreadID)
+{
+    const uint i = thread.x;
+    if (i >= gCount) return;
+    LiquidParticle particle = gState[i];
+    if (gBeginStep != 0u) particle.previous = particle.position;
+    const int3 position = gridPosition(particle.position.xyz);
+    gState[i] = integrateParticle(particle, position, gVelocityIn[i].xyz, gProjection[i].density);
+}

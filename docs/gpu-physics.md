@@ -151,6 +151,31 @@ per cell, and bind `normalOct: 7` for the encoded world-space normals. Tune `iso
 particle radius and density scale. `positionIterations` and `normalIterations` control the two
 smoothing stages. Use `featureNeighbours` to adjust where smoothing protects isolated drops.
 
+### Neighbour grid and pressure projection
+
+The liquid example selects `SPHLiquid.dfsph: true`. This version groups particles in a sparse,
+integer grid and gathers neighbours in ascending particle order. Bucket collisions can add
+candidates, which are rejected by the exact radius test. It caches kernel gradients within
+each substep and uses the density operator's diagonal to correct compressive velocities,
+first to reduce divergence and then to constrain predicted density. The pressure iterations
+are fixed (`pressureIterations`, defaults to two density corrections after one divergence
+correction). The gate demo uses one substep at 60 Hz. A second velocity buffer prevents an iteration from reading a partially updated
+state. Use `V2R_LIQUID_SOLVER=explicit` to use the previous pressure force in the demo. Existing
+graph specifications keep that explicit method unless they opt in to `dfsph`.
+
+The projection uses project-specific kernel density units and box walls, a fixed time step,
+and no warm start or solid boundary density term. For this mode, `pressure` controls projection
+strength and `restDensity` is the target kernel density. Leave enough neighbour support for
+the fluid volume. The current ceiling is still 1,024 particles. Per-particle neighbour
+lists are bounded by the particle count, including when the entire domain crowds into a cell.
+The worst-case storage for these lists is 8 MiB at 1,024 particles.
+
+Mesh reconstruction caches particle candidates along the x-axis and triangle neighbour lists.
+It retains ascending particle sums and the original mesh-neighbour order. Use
+`featureMinWeight` on `LiquidSurface` to smooth sparsely supported droplets more strongly.
+It defaults to zero in existing graphs. The gate demo uses 0.42. Tiny drops may shrink, so
+use `V2R_LIQUID_SMOOTH_DROPS=0` to see the same trajectory with the prior smoothing weight.
+
 ### Imported batch sets
 
 Set `V2R_IMPORTED_SET=1` to opt into each sample's authored placement, camera and baked-actor exclusions.

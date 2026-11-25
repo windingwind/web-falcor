@@ -14,6 +14,7 @@ cbuffer CB
     float gIso;
     float gFeatureNeighbours;
     float gMeshRelaxation;
+    float gFeatureMinWeight;
 };
 
 struct LiquidParticle
@@ -66,6 +67,47 @@ float3 worldPoint(uint3 v)
     return gOrigin + gCellSize * float3(v);
 }
 
+RWStructuredBuffer<uint> gSlabs;
+
+uint slabWords() { return (gParticleCount + 31u) / 32u; }
+
+[numthreads(64, 1, 1)]
+void binSlabs(uint3 thread : SV_DispatchThreadID)
+{
+    const uint words = slabWords();
+    if (thread.x >= (gCells.x + 1u) * words) return;
+    const uint base = 32u * (thread.x % words);
+    const float x = worldPoint(uint3(thread.x / words, 0, 0)).x;
+    // A query rounds to the nearest plane. Pad by a half cell and small float margin
+    // because the exact spherical support test is still applied by the caller.
+    const float support = gRadius + 0.5f * gCellSize.x + 1e-6f * max(abs(x), 1.f);
+    uint mask = 0u;
+    for (uint bit = 0u; bit < 32u && base + bit < gParticleCount; ++bit)
+    {
+        const LiquidParticle particle = gParticles[base + bit];
+        if (min(abs(x - particle.position.x), abs(x - particle.previous.x)) <= support) mask |= 1u << bit;
+    }
+    gSlabs[thread.x] = mask;
+}
+
+struct SlabCursor { uint base; uint word; uint mask; };
+
+SlabCursor slabAt(float x)
+{
+    const uint plane = uint(clamp(round((x - gOrigin.x) / gCellSize.x), 0.f, float(gCells.x)));
+    return { plane * slabWords(), 0u, 0u };
+}
+
+bool nextSlabParticle(inout SlabCursor cursor, out uint particle)
+{
+    while (cursor.mask == 0u && cursor.word < slabWords())
+        cursor.mask = gSlabs[cursor.base + cursor.word++];
+    if (cursor.mask == 0u) { particle = 0u; return false; }
+    particle = 32u * (cursor.word - 1u) + uint(firstbitlow(cursor.mask));
+    cursor.mask &= cursor.mask - 1u;
+    return true;
+}
+
 [numthreads(64, 1, 1)]
 void sampleDensity(uint3 thread : SV_DispatchThreadID)
 {
@@ -79,7 +121,9 @@ void sampleDensity(uint3 thread : SV_DispatchThreadID)
 #if SPLASHSURF && !RECONSTRUCT_MESH
     float3 outward = 0.f;
 #endif
-    for (uint j = 0u; j < gParticleCount; ++j)
+    SlabCursor cursor = slabAt(p.x);
+    uint j;
+    while (nextSlabParticle(cursor, j))
     {
         const LiquidParticle particle = gParticles[j];
         const float3 a = p - particle.position.xyz;

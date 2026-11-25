@@ -67,3 +67,17 @@ before the seek, and when replaying both sequences one frame at a time. The old 
 therefore diverged independently of the seek and camera-control paths. The first observed
 departure was in particle state. The exact driver-level rounding mechanism was not isolated.
 See `old-production-conditions/` in the same archive.
+
+### SPlisHSPlasH pressure projection and drop smoothing
+
+The gate demo uses deterministic neighbour buckets and a fixed-point divergence and density
+pressure projection at 60 Hz. Surface reconstruction reuses particle candidates and mesh
+adjacency. The open gate passed 109 of 392 particles. At 512 × 512 on vp11 (A6000, 615.71.10),
+old complete-frame medians were 128.0 and 134.3 ms, compared with 124.9 and 126.4 ms for the
+new solver demo. More smoothing around small drops measured 127.5 and 128.6 ms. It keeps the
+same particle and gate data. It slightly shrinks some small drops. Four solver substeps were
+slower and are retained only as a comparison in the run evidence.
+
+Six targeted GPU tests passed. Each configuration matched across two independent Chromium
+runs, including the geometry, image, ray hits and zero motion on a cut. Evidence:
+`/data/nas/ac146902/v2r/runs/2026-11-25_a6000_physics-dfsph/`.

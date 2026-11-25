@@ -7,6 +7,8 @@ const [output, backgroundPath] = process.argv.slice(2);
 const reconstruction = process.env.V2R_LIQUID_RECONSTRUCTION ?? "mesh";
 const splashsurf = reconstruction !== "legacy";
 const meshReconstruction = reconstruction === "mesh";
+const dfsph = (process.env.V2R_LIQUID_SOLVER ?? "dfsph") === "dfsph";
+const smoothDrops = (process.env.V2R_LIQUID_SMOOTH_DROPS ?? "1") === "1";
 const imported = process.env.V2R_IMPORTED_SET === "1";
 const scale = imported ? 1.72 : 1;
 const scaled = (vector) => vector.map((v) => v * scale);
@@ -17,7 +19,8 @@ const settings = {
     depth: 7,
     spacing: 0.087 * scale,
     smoothing: 0.192 * scale,
-    restDensity: 3.5,
+    restDensity: dfsph ? 5.5 : 3.5,
+    dfsph,
     pressure: 530 * scale,
     gravity: scaled([0, -9.81, 0]),
     viscosity: 7,
@@ -26,7 +29,7 @@ const settings = {
     origin: point([-1.34, 0.185, 5.6]),
     gateX: -0.58 * scale,
     stepSeconds: kStepSeconds,
-    substeps: 4,
+    substeps: dfsph ? 1 : 4,
 };
 const coarseSurface = {
     x: 18,
@@ -130,7 +133,13 @@ await runPhysicsDemo({
                 {
                     id: "Surface",
                     type: "LiquidSurface",
-                    params: { ...surface, splashsurf, meshReconstruction, ...(splashsurf && { iso: 0.31 }) },
+                    params: {
+                        ...surface,
+                        splashsurf,
+                        meshReconstruction,
+                        featureMinWeight: smoothDrops ? 0.42 : 0,
+                        ...(splashsurf && { iso: 0.31 }),
+                    },
                 },
             ],
             edges: [`${name} -> Surface.particles`],

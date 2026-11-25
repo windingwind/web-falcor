@@ -9,6 +9,7 @@ cbuffer CB
     uint gSeed;
     uint gBeginStep;
     uint gGateOpen;
+    uint gDensityProjection;
     int gSpacing;
     int gSmoothing;
     uint gRestDensity;
@@ -110,6 +111,26 @@ void wall(inout int p, inout int v, int minimum, int maximum)
     if (p > maximum) { p = maximum; v = min(0, -8 * v / 100); }
 }
 
+LiquidParticle integrateParticle(LiquidParticle result, int3 start, int3 velocity, uint densityValue)
+{
+    velocity = clamp(velocity, -kMaxSpeed, kMaxSpeed);
+    const uint speedSquared = squaredLength(velocity);
+    if (speedSquared > uint(kMaxSpeed * kMaxSpeed))
+    {
+        const uint root = floorRoot(speedSquared);
+        const uint speed = root * root == speedSquared ? root : root + 1u;
+        velocity = velocity * kMaxSpeed / int(speed);
+    }
+    int3 position = start + divideNearest(velocity * gStepTicks, 32768);
+    const int roomEnd = gGateOpen != 0u ? gHigh.x : gGateX;
+    wall(position.x, velocity.x, gLow.x, roomEnd);
+    wall(position.y, velocity.y, gLow.y, gHigh.y);
+    wall(position.z, velocity.z, gLow.z, gHigh.z);
+    result.position = float4(float3(position) / float(kWorld), float(densityValue) / float(kFraction));
+    result.velocity = float4(float3(velocity) / float(kWorld), 0.f);
+    return result;
+}
+
 [numthreads(64, 1, 1)]
 void predict(uint3 thread : SV_DispatchThreadID)
 {
@@ -151,22 +172,7 @@ void predict(uint3 thread : SV_DispatchThreadID)
     // Clamp before multiplying by the 1/32768-second integration ticks.
     const int3 force = clamp(acceleration, -2000000, 2000000);
     velocity += divideNearest((force / 2) * gStepTicks, 2048);
-    velocity = clamp(velocity, -kMaxSpeed, kMaxSpeed);
-    const uint speedSquared = squaredLength(velocity);
-    if (speedSquared > uint(kMaxSpeed * kMaxSpeed))
-    {
-        const uint root = floorRoot(speedSquared);
-        const uint speed = root * root == speedSquared ? root : root + 1u;
-        velocity = velocity * kMaxSpeed / int(speed);
-    }
-    int3 position = a + divideNearest(velocity * gStepTicks, 32768);
-    const int roomEnd = gGateOpen != 0u ? gHigh.x : gGateX;
-    wall(position.x, velocity.x, gLow.x, roomEnd);
-    wall(position.y, velocity.y, gLow.y, gHigh.y);
-    wall(position.z, velocity.z, gLow.z, gHigh.z);
-    result.position = float4(float3(position) / float(kWorld), float(densityA) / float(kFraction));
-    result.velocity = float4(float3(velocity) / float(kWorld), 0.f);
-    gNext[i] = result;
+    gNext[i] = integrateParticle(result, a, velocity, densityA);
 }
 
 [numthreads(64, 1, 1)]
@@ -174,3 +180,7 @@ void publish(uint3 thread : SV_DispatchThreadID)
 {
     if (thread.x < gCount) gState[thread.x] = gNext[thread.x];
 }
+
+#if DFSPH
+#include "SPHProjection.slangh"
+#endif

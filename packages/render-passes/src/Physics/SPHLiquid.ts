@@ -18,6 +18,7 @@ import { boundedPhysicsStep, PhysicsActions, readAction } from "./PhysicsActions
 const kName = "SPHLiquid";
 const kShader = "RenderPasses/Physics/SPHLiquid.cs.slang";
 const kMaxParticles = 1024;
+const kGridBuckets = 256;
 const kWorldUnits = 4096;
 const kDensityUnits = 1024;
 const kForceCoefficientUnits = 256;
@@ -45,6 +46,8 @@ function readSettings(properties: Properties) {
         gateOpen: reader.boolean("gateOpen", false),
         stepSeconds: reader.number("stepSeconds", 1 / 60, 0.001, 0.04),
         substeps: reader.integer("substeps", 4, 1, 8),
+        dfsph: reader.boolean("dfsph", false),
+        pressureIterations: reader.integer("pressureIterations", 2, 1, 6),
         seed: reader.integer("seed", 1879, 0, 0xffffffff),
     };
     reader.rejectUnknown();
@@ -69,7 +72,18 @@ function readSettings(properties: Properties) {
 }
 
 type LiquidAction = { kind: "gate" } | { kind: "viscosity"; value: number };
-type Kernel = "initialize" | "density" | "predict" | "publish";
+type ProjectionKernel =
+    | "binParticles"
+    | "buildProjection"
+    | "predictVelocity"
+    | "measureCompression"
+    | "projectVelocity"
+    | "advanceProjected";
+type Kernel = "initialize" | "density" | "predict" | "publish" | ProjectionKernel;
+
+function world(value: number): number {
+    return Math.round(value * kWorldUnits);
+}
 
 /** Fixed-step SPH using a stable particle index order, with a once-opened dam gate. */
 export class SPHLiquid extends RenderPass implements PhysicsStepPass {
@@ -130,24 +144,40 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
             .rawBuffer(bytes)
             .bindFlags(kStorage);
         r.addOutput("gate", "Gate center and preceding center").rawBuffer(32).bindFlags(kStorage);
-        r.addInternal("next", "Next particle state").rawBuffer(bytes).bindFlags(kStorage);
-        r.addInternal("density", "Per-particle SPH density")
-            .rawBuffer(4 * this.mCount)
-            .bindFlags(kStorage);
+        if (this.mSettings.dfsph) {
+            r.addInternal("grid", "Sparse neighbour buckets").rawBuffer(this.gridBytes).bindFlags(kStorage);
+            r.addInternal("neighbours", "Stable particle indices and kernel gradients")
+                .rawBuffer(8 * this.mCount * this.mCount)
+                .bindFlags(kStorage);
+            r.addInternal("projection", "Per-particle density and pressure diagonal")
+                .rawBuffer(12 * this.mCount)
+                .bindFlags(kStorage);
+            r.addInternal("velocityA", "First pressure velocity buffer")
+                .rawBuffer(16 * this.mCount)
+                .bindFlags(kStorage);
+            r.addInternal("velocityB", "Second pressure velocity buffer")
+                .rawBuffer(16 * this.mCount)
+                .bindFlags(kStorage);
+            r.addInternal("correction", "Per-particle pressure correction")
+                .rawBuffer(4 * this.mCount)
+                .bindFlags(kStorage);
+        } else {
+            r.addInternal("next", "Next particle state").rawBuffer(bytes).bindFlags(kStorage);
+            r.addInternal("density", "Per-particle SPH density")
+                .rawBuffer(4 * this.mCount)
+                .bindFlags(kStorage);
+        }
         return r;
     }
 
     override execute(ctx: RenderContext, data: RenderData): void {
-        const state = data.getBuffer("particles"),
-            next = data.getBuffer("next"),
-            density = data.getBuffer("density");
-        if (!state || !next || !density) return;
+        const state = data.getBuffer("particles");
+        if (!state) return;
         if (state !== this.mState) {
             this.mState = state;
             this.mTimeline.invalidate();
         }
         const s = this.mSettings;
-        const world = (value: number) => Math.round(value * kWorldUnits);
         this.mTimeline.advanceTo(
             this.mStep,
             () => {
@@ -173,40 +203,8 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
                     if (action.kind === "gate") this.mGateOpen = true;
                     else this.mViscosity = action.value;
                 }
-                const densityPass = this.kernel("density"),
-                    prediction = this.kernel("predict"),
-                    publish = this.kernel("publish");
-                const densityRoot = densityPass.getRootVar();
-                densityRoot["gState"] = state;
-                densityRoot["gDensity"] = density;
-                densityRoot["CB"]!["gCount"] = this.mCount;
-                densityRoot["CB"]!["gSmoothing"] = world(s.smoothing);
-                const root = prediction.getRootVar();
-                root["gState"] = state;
-                root["gNext"] = next;
-                root["gDensity"] = density;
-                const cb = root["CB"]!;
-                cb["gCount"] = this.mCount;
-                cb["gGateOpen"] = Number(this.mGateOpen);
-                cb["gStepTicks"] = Math.round(s.stepSeconds * kTicksPerSecond / s.substeps);
-                cb["gSmoothing"] = world(s.smoothing);
-                cb["gRestDensity"] = Math.round(s.restDensity * kDensityUnits);
-                cb["gPressure"] = Math.round(s.pressure * kForceCoefficientUnits);
-                cb["gViscosity"] = Math.round(this.mViscosity * kForceCoefficientUnits);
-                cb["gGateX"] = world(s.gateX);
-                cb["gGravity"] = s.gravity.map(world);
-                cb["gLow"] = s.low.map(world);
-                cb["gHigh"] = s.high.map(world);
-                const publishRoot = publish.getRootVar();
-                publishRoot["gState"] = state;
-                publishRoot["gNext"] = next;
-                publishRoot["CB"]!["gCount"] = this.mCount;
-                for (let substep = 0; substep < s.substeps; substep++) {
-                    densityPass.execute(ctx, this.mCount);
-                    cb["gBeginStep"] = Number(substep === 0);
-                    prediction.execute(ctx, this.mCount);
-                    publish.execute(ctx, this.mCount);
-                }
+                if (s.dfsph) this.advanceProjection(ctx, data, state);
+                else this.advanceExplicit(ctx, state, data.getBuffer("next")!, data.getBuffer("density")!);
             },
         );
         const gate = data.getBuffer("gate");
@@ -229,10 +227,134 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
         }
     }
 
+    private get gridBytes(): number {
+        return 4 * kGridBuckets * Math.ceil(this.mCount / 32);
+    }
+
+    private advanceExplicit(ctx: RenderContext, state: Buffer, next: Buffer, density: Buffer): void {
+        const s = this.mSettings;
+        const densityPass = this.kernel("density"),
+            prediction = this.kernel("predict"),
+            publish = this.kernel("publish");
+        const densityRoot = densityPass.getRootVar();
+        densityRoot["gState"] = state;
+        densityRoot["gDensity"] = density;
+        densityRoot["CB"]!["gCount"] = this.mCount;
+        densityRoot["CB"]!["gSmoothing"] = world(s.smoothing);
+        const root = prediction.getRootVar();
+        root["gState"] = state;
+        root["gNext"] = next;
+        root["gDensity"] = density;
+        const cb = root["CB"]!;
+        cb["gCount"] = this.mCount;
+        cb["gGateOpen"] = Number(this.mGateOpen);
+        cb["gStepTicks"] = Math.round((s.stepSeconds * kTicksPerSecond) / s.substeps);
+        cb["gSmoothing"] = world(s.smoothing);
+        cb["gRestDensity"] = Math.round(s.restDensity * kDensityUnits);
+        cb["gPressure"] = Math.round(s.pressure * kForceCoefficientUnits);
+        cb["gViscosity"] = Math.round(this.mViscosity * kForceCoefficientUnits);
+        cb["gGateX"] = world(s.gateX);
+        cb["gGravity"] = s.gravity.map(world);
+        cb["gLow"] = s.low.map(world);
+        cb["gHigh"] = s.high.map(world);
+        const publishRoot = publish.getRootVar();
+        publishRoot["gState"] = state;
+        publishRoot["gNext"] = next;
+        publishRoot["CB"]!["gCount"] = this.mCount;
+        for (let substep = 0; substep < s.substeps; substep++) {
+            densityPass.execute(ctx, this.mCount);
+            cb["gBeginStep"] = Number(substep === 0);
+            prediction.execute(ctx, this.mCount);
+            publish.execute(ctx, this.mCount);
+        }
+    }
+
+    private advanceProjection(ctx: RenderContext, data: RenderData, state: Buffer): void {
+        const s = this.mSettings;
+        const grid = data.getBuffer("grid")!;
+        const neighbours = data.getBuffer("neighbours")!;
+        const projection = data.getBuffer("projection")!;
+        const correction = data.getBuffer("correction")!;
+        const velocityA = data.getBuffer("velocityA")!;
+        const velocityB = data.getBuffer("velocityB")!;
+        const stepTicks = Math.round((s.stepSeconds * kTicksPerSecond) / s.substeps);
+        const smoothing = world(s.smoothing);
+        const dispatch = (
+            entry: ProjectionKernel,
+            buffers: Record<string, Buffer>,
+            params: Record<string, number | number[]> = {},
+        ) => {
+            const pass = this.kernel(entry);
+            const root = pass.getRootVar();
+            for (const [name, buffer] of Object.entries(buffers)) root[name] = buffer;
+            const cb = root["CB"]!;
+            cb["gCount"] = this.mCount;
+            for (const [name, value] of Object.entries(params)) cb[name] = value;
+            pass.execute(ctx, this.mCount);
+        };
+        for (let substep = 0; substep < s.substeps; substep++) {
+            ctx.clearBuffer(grid);
+            dispatch("binParticles", { gGrid: grid, gState: state }, { gSmoothing: smoothing });
+            dispatch(
+                "buildProjection",
+                { gGrid: grid, gState: state, gNeighbours: neighbours, gProjection: projection },
+                { gSmoothing: smoothing },
+            );
+            dispatch(
+                "predictVelocity",
+                { gState: state, gNeighbours: neighbours, gProjection: projection, gVelocityOut: velocityA },
+                {
+                    gStepTicks: stepTicks,
+                    gGravity: s.gravity.map(world),
+                    gViscosity: Math.round(this.mViscosity * kForceCoefficientUnits),
+                },
+            );
+            let src = velocityA,
+                dst = velocityB;
+            for (let iteration = 0; iteration <= s.pressureIterations; iteration++) {
+                dispatch(
+                    "measureCompression",
+                    { gNeighbours: neighbours, gProjection: projection, gVelocityIn: src, gCorrection: correction },
+                    {
+                        gDensityProjection: Number(iteration > 0),
+                        gSmoothing: smoothing,
+                        gStepTicks: stepTicks,
+                        gRestDensity: Math.round(s.restDensity * kDensityUnits),
+                        gPressure: Math.round(Math.min(s.pressure / 1000, 0.75) * 256),
+                    },
+                );
+                dispatch("projectVelocity", {
+                    gNeighbours: neighbours,
+                    gProjection: projection,
+                    gVelocityIn: src,
+                    gVelocityOut: dst,
+                    gCorrection: correction,
+                });
+                [src, dst] = [dst, src];
+            }
+            dispatch(
+                "advanceProjected",
+                { gState: state, gVelocityIn: src, gProjection: projection },
+                {
+                    gBeginStep: Number(substep === 0),
+                    gGateOpen: Number(this.mGateOpen),
+                    gStepTicks: stepTicks,
+                    gGateX: world(s.gateX),
+                    gLow: s.low.map(world),
+                    gHigh: s.high.map(world),
+                },
+            );
+        }
+    }
+
     private kernel(entry: Kernel): ComputePass {
         let pass = this.mKernels.get(entry);
         if (!pass) {
-            pass = ComputePass.create(this.device, { path: kShader, csEntry: entry });
+            pass = ComputePass.create(this.device, {
+                path: kShader,
+                csEntry: entry,
+                defines: { DFSPH: Number(this.mSettings.dfsph) },
+            });
             this.mKernels.set(entry, pass);
         }
         return pass;

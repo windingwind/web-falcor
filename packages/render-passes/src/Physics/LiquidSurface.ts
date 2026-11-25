@@ -23,6 +23,7 @@ const kVerticesPerTetrahedron = 6;
 const kSurfaceVertexBytes = 32;
 const kMeshEdgeBytes = 48;
 const kVerticesPerCube = 15;
+const kEdgeNeighbours = 24;
 
 function readSettings(properties: Properties) {
     const reader = new PropertyReader(kName, properties);
@@ -39,6 +40,7 @@ function readSettings(properties: Properties) {
         normalIterations: reader.integer("normalIterations", 4, 0, 15),
         meshRelaxation: reader.number("meshRelaxation", 0.62, 0, 1),
         featureNeighbours: reader.number("featureNeighbours", 5, 0.1, 64),
+        featureMinWeight: reader.number("featureMinWeight", 0, 0, 1),
         iso: reader.number("iso", 0.6, 0.05, 32),
     };
     reader.rejectUnknown();
@@ -55,6 +57,7 @@ function readSettings(properties: Properties) {
 /** Fixed-slot liquid meshes with matching current and previous poses wherever the topology persists. */
 export class LiquidSurface extends RenderPass {
     private readonly mSettings: ReturnType<typeof readSettings>;
+    private mBinSlabs: ComputePass | undefined;
     private mSample: ComputePass | undefined;
     private mExtract: ComputePass | undefined;
     private readonly mMeshPasses = new Map<string, ComputePass>();
@@ -80,6 +83,10 @@ export class LiquidSurface extends RenderPass {
         r.addInternal("field", "Current and previous scalar fields")
             .rawBuffer((s.x + 1) * (s.y + 1) * (s.z + 1) * (s.splashsurf && !s.meshReconstruction ? 20 : 8))
             .bindFlags(kStorage);
+        const words = Math.ceil(bytes / (kLiquidParticleBytes * 32));
+        r.addInternal("slabs", "Particle candidates in each X slice")
+            .rawBuffer(4 * (s.x + 1) * words)
+            .bindFlags(kStorage);
         const cells = s.x * s.y * s.z;
         const slots = s.meshReconstruction ? kVerticesPerCube : kTetrahedraPerCell * kVerticesPerTetrahedron;
         r.addOutput("vertices", "Fixed triangle slots, with current and previous xyz and optional encoded normals")
@@ -95,6 +102,9 @@ export class LiquidSurface extends RenderPass {
                 .bindFlags(kStorage);
             r.addInternal("neighbourCounts", "Weighted SPH neighbour counts")
                 .rawBuffer((bytes / kLiquidParticleBytes) * 8)
+                .bindFlags(kStorage);
+            r.addInternal("adjacency", "Current and prior mesh neighbour indices")
+                .rawBuffer(8 * edges * (1 + kEdgeNeighbours))
                 .bindFlags(kStorage);
             r.addInternal("edgesA", "Shared mesh edges")
                 .rawBuffer(edges * kMeshEdgeBytes)
@@ -113,19 +123,26 @@ export class LiquidSurface extends RenderPass {
         if (!particles || !field || !surface) return;
         const s = this.mSettings;
         const defines = { SPLASHSURF: Number(s.splashsurf), RECONSTRUCT_MESH: Number(s.meshReconstruction) };
+        const slabs = data.getBuffer("slabs")!;
+        const particleCount = particles.size / kLiquidParticleBytes;
+        const binSlabs = (this.mBinSlabs ??= ComputePass.create(this.device, {
+            path: kShader,
+            csEntry: "binSlabs",
+            defines,
+        }));
+        this.bindSlabs(binSlabs, particles, slabs);
+        binSlabs.execute(ctx, (s.x + 1) * Math.ceil(particleCount / 32));
         const sample = (this.mSample ??= ComputePass.create(this.device, {
             path: kShader,
             csEntry: "sampleDensity",
             defines,
         }));
-        const sampleRoot = this.bindField(sample, field);
-        sampleRoot["gParticles"] = particles;
-        sampleRoot["CB"]!["gParticleCount"] = particles.size / kLiquidParticleBytes;
-        sampleRoot["CB"]!["gRadius"] = s.radius;
+        const sampleRoot = this.bindSlabs(sample, particles, slabs);
+        sampleRoot["gField"] = field;
         sampleRoot["CB"]!["gIso"] = s.iso;
         sample.execute(ctx, (s.x + 1) * (s.y + 1) * (s.z + 1));
         if (s.meshReconstruction) {
-            this.mesh(ctx, data, particles, field, surface);
+            this.mesh(ctx, data, particles, field, surface, slabs);
             return;
         }
         const extract = (this.mExtract ??= ComputePass.create(this.device, {
@@ -137,10 +154,18 @@ export class LiquidSurface extends RenderPass {
         extract.execute(ctx, s.x * s.y * s.z * kTetrahedraPerCell);
     }
 
-    private mesh(ctx: RenderContext, data: RenderData, particles: Buffer, field: Buffer, surface: Buffer): void {
+    private mesh(
+        ctx: RenderContext,
+        data: RenderData,
+        particles: Buffer,
+        field: Buffer,
+        surface: Buffer,
+        slabs: Buffer,
+    ): void {
         const table = data.getBuffer("caseTable")!;
         const cases = data.getBuffer("cubeCases")!;
         const counts = data.getBuffer("neighbourCounts")!;
+        const adjacency = data.getBuffer("adjacency")!;
         let front = data.getBuffer("edgesA")!;
         let back = data.getBuffer("edgesB")!;
         if (this.mUploadedCases !== table) {
@@ -166,14 +191,22 @@ export class LiquidSurface extends RenderPass {
         classify.execute(ctx, cells);
 
         const edgePass = this.meshPass("makeMeshEdges");
-        const edgeRoot = this.bindField(edgePass, field);
-        edgeRoot["gParticles"] = particles;
+        const edgeRoot = this.bindSlabs(edgePass, particles, slabs);
+        edgeRoot["gField"] = field;
         edgeRoot["gNeighbourCounts"] = counts;
         edgeRoot["gEdgeTarget"] = front;
-        edgeRoot["CB"]!["gParticleCount"] = particleCount;
-        edgeRoot["CB"]!["gRadius"] = s.radius;
+        edgeRoot["CB"]!["gFeatureMinWeight"] = s.featureMinWeight;
         edgeRoot["CB"]!["gFeatureNeighbours"] = s.featureNeighbours;
         edgePass.execute(ctx, edgeCount);
+
+        const cache = this.meshPass("cacheAdjacency");
+        const cacheRoot = cache.getRootVar();
+        cacheRoot["gEdgeSource"] = front;
+        cacheRoot["gCubeCases"] = cases;
+        cacheRoot["gCaseTable"] = table;
+        cacheRoot["gAdjacency"] = adjacency;
+        cacheRoot["CB"]!["gCells"] = [s.x, s.y, s.z];
+        cache.execute(ctx, edgeCount);
 
         const smooth = (entry: "smoothMeshPositions" | "sampleMeshNormals" | "smoothMeshNormals") => {
             const pass = this.meshPass(entry);
@@ -183,12 +216,9 @@ export class LiquidSurface extends RenderPass {
             root["gEdgeSource"] = front;
             root["gEdgeTarget"] = back;
             if (entry === "sampleMeshNormals") {
-                root["gParticles"] = particles;
-                cb["gParticleCount"] = particleCount;
-                cb["gRadius"] = s.radius;
+                this.bindSlabs(pass, particles, slabs);
             } else {
-                root["gCubeCases"] = cases;
-                root["gCaseTable"] = table;
+                root["gAdjacency"] = adjacency;
                 if (entry === "smoothMeshPositions") cb["gMeshRelaxation"] = s.meshRelaxation;
             }
             pass.execute(ctx, edgeCount);
@@ -222,6 +252,20 @@ export class LiquidSurface extends RenderPass {
             this.mMeshPasses.set(csEntry, pass);
         }
         return pass;
+    }
+
+    private bindSlabs(pass: ComputePass, particles: Buffer, slabs: Buffer) {
+        const s = this.mSettings;
+        const root = pass.getRootVar();
+        const cb = root["CB"]!;
+        root["gParticles"] = particles;
+        root["gSlabs"] = slabs;
+        cb["gParticleCount"] = particles.size / kLiquidParticleBytes;
+        cb["gRadius"] = s.radius;
+        cb["gCells"] = [s.x, s.y, s.z];
+        cb["gOrigin"] = s.origin;
+        cb["gCellSize"] = s.cellSize;
+        return root;
     }
 
     private bindField(pass: ComputePass, field: Buffer) {

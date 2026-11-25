@@ -137,7 +137,11 @@ gpuTest("SPHLiquid.splashsurfSplineReconstructsOutwardSphere", async ({ device }
             dy = b[offset + 1]! - p[1]!,
             dz = b[offset + 2]! - p[2]!;
         const radius = Math.hypot(dx, dy, dz);
-        expectEq(Math.abs(radius - analyticRadius) < 0.03, true, `cubic spline contour at radius ${radius}, target ${analyticRadius}`);
+        expectEq(
+            Math.abs(radius - analyticRadius) < 0.03,
+            true,
+            `cubic spline contour at radius ${radius}, target ${analyticRadius}`,
+        );
         const alignment = (x * dx + y * dy + z * dz) / radius;
         expectEq(alignment > 0.9, true, "gradient points outward along the sphere");
     }
@@ -165,4 +169,46 @@ gpuTest("SPHLiquid.sharedCubeEdgesSmoothAndReplay", async ({ device }) => {
     const faceted = await checkPhysicsGraph(device, spec, check);
     expectEq(smooth.sha256["Water.particles"], faceted.sha256["Water.particles"]);
     expectEq(smooth.sha256["Surface.vertices"] !== faceted.sha256["Surface.vertices"], true);
+});
+
+gpuTest("SPHLiquid.dfsphRelievesCompressionAndReplays", async ({ device }) => {
+    const params = {
+        width: 5,
+        height: 4,
+        depth: 4,
+        origin: [-0.25, 0.32, -0.17],
+        low: [-1, 0.1, -0.5],
+        high: [1, 1.2, 0.5],
+        gateX: 0.5,
+        dfsph: true,
+        restDensity: 3.5,
+        pressure: 530,
+        gravity: [0, 0, 0],
+    };
+    const compressed = await fixture(device, { ...params, pressure: 0 }).sample(7);
+    const expanded = await fixture(device, params).sample(7);
+    const meanDensity = (p: Float32Array) => {
+        let sum = 0;
+        for (let i = 3; i < p.length; i += 12) sum += p[i]!;
+        return (12 * sum) / p.length;
+    };
+    expectEq(meanDensity(expanded) < meanDensity(compressed) - 0.2, true, "projection reduces excess density");
+
+    const checked = await checkPhysicsGraph(
+        device,
+        {
+            passes: [{ id: "Water", type: "SPHLiquid", params }],
+            edges: [],
+            outputs: ["Water.particles", "Water.gate"],
+        },
+        {
+            finalStep: 19,
+            fps: 60,
+            actions: [
+                { pass: "Water", step: 7, value: { kind: "gate" } },
+                { pass: "Water", step: 8, value: { kind: "viscosity", value: 11 } },
+            ],
+        },
+    );
+    expectEq(checked.replayExact, true);
 });

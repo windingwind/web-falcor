@@ -1,0 +1,23 @@
+// Sparse integer grid. Each bucket is a bitset, so insertion order cannot affect a query.
+static const uint kLiquidGridBuckets = 256u;
+
+int3 liquidCell(int3 position, int diameter)
+{
+    // Integer division truncates toward zero. Grid cells use floor in both half spaces.
+    return (position - int3(position < 0) * (diameter - 1)) / diameter;
+}
+
+uint liquidBucket(int3 cell)
+{
+    const uint3 hash = asuint(cell) * uint3(73856093u, 19349663u, 83492791u);
+    return (hash.x ^ hash.y ^ hash.z) & (kLiquidGridBuckets - 1u);
+}
+
+void liquidBuckets(int3 position, int radius, out uint buckets[8])
+{
+    const int3 lo = liquidCell(position - radius, 2 * radius);
+    const int3 hi = liquidCell(position + radius, 2 * radius);
+    for (uint i = 0u; i < 8u; ++i)
+        buckets[i] = liquidBucket(int3((i & 1u) != 0u ? hi.x : lo.x,
+            (i & 2u) != 0u ? hi.y : lo.y, (i & 4u) != 0u ? hi.z : lo.z));
+}

@@ -152,3 +152,13 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
 - License: [Apache-2.0](licenses/Warp-Apache-2.0.txt)
 - `clothClosestEdgeWeights` adapts the forward segment closest-point
   calculation in `warp/native/intersect.h`, also used by Newton cloth.
+
+## SPlisHSPlasH
+
+- Project: https://github.com/InteractiveComputerGraphics/SPlisHSPlasH
+- Reference revision: `dba6b26b9387ab6bdd187d6df0a7c9d490d03500`
+- Copyright (c) 2016 Jan Bender
+- License: [MIT](licenses/splishsplash-MIT.txt)
+- `SPHProjection.slangh` adapts the pressure factor, density rate and density projection
+  from `SPlisHSPlasH/DFSPH/TimeStepDFSPH.cpp`. The bounded integer implementation uses
+  fixed Jacobi iterations and retains this project's existing kernel and wall contacts.

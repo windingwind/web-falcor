@@ -19,6 +19,8 @@ RWStructuredBuffer<uint2> gCubeCases;
 RWStructuredBuffer<float2> gNeighbourCounts;
 StructuredBuffer<MeshEdge> gEdgeSource;
 RWStructuredBuffer<MeshEdge> gEdgeTarget;
+RWStructuredBuffer<uint> gAdjacency;
+static const uint kEdgeNeighbours = 24u;
 
 uint3 gridSize() { return gCells + 1u; }
 
@@ -77,7 +79,9 @@ uint tableEdge(uint code, uint slot)
 float featureWeight(float3 p, uint pose)
 {
     float num = 0.f, den = 0.f;
-    for (uint j = 0u; j < gParticleCount; ++j)
+    SlabCursor cursor = slabAt(p.x);
+    uint j;
+    while (nextSlabParticle(cursor, j))
     {
         const LiquidParticle q = gParticles[j];
         const float4 record = pose == 0u ? q.position : q.previous;
@@ -88,7 +92,8 @@ float featureWeight(float3 p, uint pose)
         den += w;
     }
     const float x = saturate(num / max(den * gFeatureNeighbours, 1e-6f));
-    return x * x * x * (x * (6.f * x - 15.f) + 10.f);
+    const float weight = x * x * x * (x * (6.f * x - 15.f) + 10.f);
+    return lerp(gFeatureMinWeight, 1.f, weight);
 }
 
 [numthreads(64, 1, 1)]
@@ -155,16 +160,39 @@ uint adjacentEdges(uint id, uint pose, out uint neighbours[24])
     return count;
 }
 
+uint adjacencyOffset(uint id, uint pose)
+{
+    return (id * 2u + pose) * (1u + kEdgeNeighbours);
+}
+
+[numthreads(64, 1, 1)]
+void cacheAdjacency(uint3 thread : SV_DispatchThreadID)
+{
+    const uint id = thread.x;
+    const uint3 dims = gridSize();
+    if (id >= 3u * dims.x * dims.y * dims.z) return;
+    const MeshEdge edge = gEdgeSource[id];
+    for (uint pose = 0u; pose < 2u; ++pose)
+    {
+        const uint base = adjacencyOffset(id, pose);
+        const bool active = (pose == 0u ? edge.position.w : edge.previous.w) >= 0.f;
+        uint neighbours[24];
+        const uint count = active ? adjacentEdges(id, pose, neighbours) : 0u;
+        gAdjacency[base] = count;
+        for (uint k = 0u; k < count; ++k) gAdjacency[base + 1u + k] = neighbours[k];
+    }
+}
+
 float4 smoothPosition(uint id, float4 point, uint pose)
 {
     if (point.w < 0.f) return point;
-    uint edges[24];
-    const uint count = adjacentEdges(id, pose, edges);
+    const uint base = adjacencyOffset(id, pose);
+    const uint count = gAdjacency[base];
     if (count == 0u) return point;
     float3 sum = 0.f;
     for (uint k = 0u; k < count; ++k)
     {
-        const MeshEdge q = gEdgeSource[edges[k]];
+        const MeshEdge q = gEdgeSource[gAdjacency[base + 1u + k]];
         sum += pose == 0u ? q.position.xyz : q.previous.xyz;
     }
     return float4(lerp(point.xyz, sum / float(count), gMeshRelaxation * point.w), point.w);
@@ -192,7 +220,9 @@ void sampleMeshNormals(uint3 thread : SV_DispatchThreadID)
     float3 outward = 0.f;
     if (edge.position.w >= 0.f)
     {
-        for (uint j = 0u; j < gParticleCount; ++j)
+        SlabCursor cursor = slabAt(edge.position.x);
+        uint j;
+        while (nextSlabParticle(cursor, j))
         {
             const float4 q = gParticles[j].position;
             const float3 delta = edge.position.xyz - q.xyz;
@@ -215,10 +245,10 @@ void smoothMeshNormals(uint3 thread : SV_DispatchThreadID)
     MeshEdge edge = gEdgeSource[id];
     if (edge.position.w >= 0.f)
     {
-        uint edges[24];
-        const uint count = adjacentEdges(id, 0u, edges);
+        const uint base = adjacencyOffset(id, 0u);
+        const uint count = gAdjacency[base];
         float3 sum = 0.f;
-        for (uint k = 0u; k < count; ++k) sum += gEdgeSource[edges[k]].normal.xyz;
+        for (uint k = 0u; k < count; ++k) sum += gEdgeSource[gAdjacency[base + 1u + k]].normal.xyz;
         if (dot(sum, sum) > 1e-12f) edge.normal.xyz = normalize(sum);
     }
     gEdgeTarget[id] = edge;
