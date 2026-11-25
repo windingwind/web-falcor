@@ -57,6 +57,8 @@ export type MeshPoseBinding = {
     body?: number;
     /** Current and previous xyzw quaternions in the same body record. */
     orientation?: [number, number];
+    /** Offset of a packed octahedral shading normal, measured in 32-bit words. */
+    normalOct?: number;
 };
 
 export type PhysicsGeometrySpec = { graph: GraphSpec; bindings: MeshPoseBinding[]; bvh?: "gpu" | "cpu" };
@@ -69,7 +71,7 @@ function resolveBindings(spec: PhysicsGeometrySpec, scene: Scene): ResolvedBindi
     const seen = new Set<number>();
     let total = 0;
     return spec.bindings.map((binding) => {
-        const { mesh, output, stride, previous, body, orientation } = binding;
+        const { mesh, output, stride, previous, body, orientation, normalOct } = binding;
         const vertices = scene.getTriangleMeshSources()[mesh]?.vertices;
         const count = vertices?.length;
         if (
@@ -86,6 +88,8 @@ function resolveBindings(spec: PhysicsGeometrySpec, scene: Scene): ResolvedBindi
                     !Array.isArray(orientation) ||
                     orientation.length !== 2 ||
                     !orientation.every((offset) => Number.isInteger(offset) && offset >= 3 && offset + 4 <= stride))) ||
+            (normalOct !== undefined &&
+                (body !== undefined || !Number.isInteger(normalOct) || normalOct < 3 || normalOct >= stride)) ||
             (previous !== undefined && (!Number.isInteger(previous) || previous < 3 || previous + 3 > stride))
         ) {
             throw new Error(`Invalid physics mesh binding for mesh ${mesh}.`);
@@ -131,7 +135,14 @@ function unpackPose(bytes: Uint8Array, binding: ResolvedBinding, cut: boolean): 
             previous[offset + j] = records[record + previousOffset + j]! + (prior?.[j] ?? local?.[offset + j] ?? 0);
         }
     }
-    return { mesh, current, previous };
+    const bits =
+        binding.normalOct === undefined
+            ? undefined
+            : new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+    const normalOct = bits
+        ? Uint32Array.from({ length: count }, (_, i) => bits[i * stride + binding.normalOct!]!)
+        : undefined;
+    return { mesh, current, previous, normalOct };
 }
 
 /** Executes the solver graph before Scene.animate, whose shared geometry path updates the CPU BVH and GPU vertices. */

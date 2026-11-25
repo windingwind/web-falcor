@@ -102,3 +102,16 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
 | Asset | Licence | Source |
 |---|---|---|
 | `RobotExpressive.glb`: model by Tomás Laulhé (Quaternius), modifications by Don McCurdy | CC0 1.0 | https://github.com/mrdoob/three.js/tree/r185/examples/models/gltf/RobotExpressive |
+
+## splashsurf
+
+- Project: https://github.com/InteractiveComputerGraphics/splashsurf
+- Revision: `56d3e6ac444cf8540c238a4391483955a9484210`
+- License: [MIT](licenses/splashsurf-MIT.txt)
+- `packages/render-passes/src/Physics/Splashsurf.slang` adapts the cubic
+  spline and its derivative from `splashsurf_lib/src/kernel.rs`. The volume
+  weighting and outward gradient follow `sph_interpolation.rs`.
+- The Slang variant evaluates both the surface field and its gradient in the
+  existing bounded grid using ascending particle indices. It interpolates the
+  sampled gradient at each mesh vertex and uses the solver's recorded density
+  for relative particle volume.

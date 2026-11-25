@@ -1,9 +1,16 @@
-import { Buffer, RenderGraph, createPass, type Device, type PropertyValue } from "@web-falcor/falcor";
+import {
+    Buffer,
+    RenderGraph,
+    createPass,
+    decodeNormal2x16Host,
+    type Device,
+    type PropertyValue,
+} from "@web-falcor/falcor";
 import type { SPHLiquid } from "@web-falcor/render-passes";
 import { checkPhysicsGraph } from "../../../v2r/physics-geometry.js";
 import { expectEq, gpuTest } from "../harness/registry.js";
 
-function fixture(device: Device, options: Record<string, PropertyValue>, extract = false) {
+function fixture(device: Device, options: Record<string, PropertyValue>, extract = false, splashsurf = false) {
     const graph = new RenderGraph(device, "SPHLiquid fixture");
     const water = createPass(device, "SPHLiquid", options) as SPHLiquid;
     graph.addPass(water, "Water");
@@ -11,13 +18,12 @@ function fixture(device: Device, options: Record<string, PropertyValue>, extract
     if (extract) {
         graph.addPass(
             createPass(device, "LiquidSurface", {
-                x: 8,
-                y: 8,
-                z: 8,
-                origin: [-0.4, 0.1, -0.4],
-                cellSize: [0.1, 0.1, 0.1],
+                ...(splashsurf
+                    ? { x: 12, y: 12, z: 12, origin: [-0.36, 0.14, -0.36], cellSize: [0.06, 0.06, 0.06] }
+                    : { x: 8, y: 8, z: 8, origin: [-0.4, 0.1, -0.4], cellSize: [0.1, 0.1, 0.1] }),
                 radius: 0.29,
-                iso: 0.2,
+                iso: splashsurf ? 0.2 / 3.5 : 0.2,
+                splashsurf,
             }),
             "Surface",
         );
@@ -103,4 +109,37 @@ gpuTest("SPHLiquid.gateActionReplaysThroughSurfaceStage", async ({ device }) => 
     expectEq(result.replayExact, true);
     expectEq(result.outputs["Water.particles"], 36 * 48);
     expectEq(result.outputs["Surface.vertices"], 7 * 5 * 5 * 36 * 32);
+});
+
+gpuTest("SPHLiquid.splashsurfSplineReconstructsOutwardSphere", async ({ device }) => {
+    const options = {
+        width: 1,
+        height: 1,
+        depth: 1,
+        origin: [0, 0.5, 0],
+        gateOpen: true,
+        low: [-1, 0.1, -0.5],
+        high: [1, 1.2, 0.5],
+        gateX: 0,
+    };
+    const { sample } = fixture(device, options, true, true);
+    const p = await sample(0);
+    const b = await sample(0, "Surface.vertices");
+    const encoded = new Uint32Array(b.buffer, b.byteOffset, b.length);
+    // At the selected contour, 0.25 * (2 - q)^3 = 0.2 and q = 2r / support.
+    const analyticRadius = 0.29 * (2 - Math.cbrt(0.8)) * 0.5;
+    let count = 0;
+    for (let offset = 0; offset < b.length; offset += 8) {
+        if (b[offset + 3] === 0) continue;
+        count++;
+        const [x, y, z] = decodeNormal2x16Host(encoded[offset + 7]!);
+        const dx = b[offset]! - p[0]!,
+            dy = b[offset + 1]! - p[1]!,
+            dz = b[offset + 2]! - p[2]!;
+        const radius = Math.hypot(dx, dy, dz);
+        expectEq(Math.abs(radius - analyticRadius) < 0.03, true, `cubic spline contour at radius ${radius}, target ${analyticRadius}`);
+        const alignment = (x * dx + y * dy + z * dz) / radius;
+        expectEq(alignment > 0.9, true, "gradient points outward along the sphere");
+    }
+    expectEq(count > 100 && count % 3 === 0, true);
 });

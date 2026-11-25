@@ -833,6 +833,10 @@
       "url": "/packages/render-passes/src/Physics/SPHLiquid.cs.slang"
     },
     {
+      "path": "RenderPasses/Physics/Splashsurf.slang",
+      "url": "/packages/render-passes/src/Physics/Splashsurf.slang"
+    },
+    {
       "path": "RenderPasses/Physics/LiquidSurface.cs.slang",
       "url": "/packages/render-passes/src/Physics/LiquidSurface.cs.slang"
     },

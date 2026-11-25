@@ -30,6 +30,7 @@ function readSettings(properties: Properties) {
         origin: reader.vector3("origin", [-1.55, 0.02, -0.75], -1000, 1000),
         cellSize: reader.vector3("cellSize", [0.19, 0.15, 0.19], 0.01, 4),
         radius: reader.number("radius", 0.19, 0.02, 2),
+        splashsurf: reader.boolean("splashsurf", false),
         iso: reader.number("iso", 0.6, 0.05, 32),
     };
     reader.rejectUnknown();
@@ -61,9 +62,9 @@ export class LiquidSurface extends RenderPass {
         }
         r.addInput("particles", "SPH particle state").rawBuffer(bytes).bindFlags(kStorage);
         r.addInternal("field", "Current and previous scalar fields")
-            .rawBuffer((s.x + 1) * (s.y + 1) * (s.z + 1) * 8)
+            .rawBuffer((s.x + 1) * (s.y + 1) * (s.z + 1) * (s.splashsurf ? 20 : 8))
             .bindFlags(kStorage);
-        r.addOutput("vertices", "Fixed triangle slots with current and previous xyz/w")
+        r.addOutput("vertices", "Fixed triangle slots, with current and previous xyz and optional encoded normals")
             .rawBuffer(s.x * s.y * s.z * kTetrahedraPerCell * kVerticesPerTetrahedron * kSurfaceVertexBytes)
             .bindFlags(kStorage);
         return r;
@@ -75,8 +76,13 @@ export class LiquidSurface extends RenderPass {
             surface = data.getBuffer("vertices");
         if (!particles || !field || !surface) return;
         const s = this.mSettings;
-        const sample = (this.mSample ??= ComputePass.create(this.device, { path: kShader, csEntry: "sampleDensity" }));
-        const extract = (this.mExtract ??= ComputePass.create(this.device, { path: kShader, csEntry: "extract" }));
+        const defines = { SPLASHSURF: Number(s.splashsurf) };
+        const sample = (this.mSample ??= ComputePass.create(this.device, { path: kShader, csEntry: "sampleDensity", defines }));
+        const extract = (this.mExtract ??= ComputePass.create(this.device, {
+            path: kShader,
+            csEntry: "extract",
+            defines,
+        }));
         const sampleRoot = this.bindField(sample, field);
         sampleRoot["gParticles"] = particles;
         sampleRoot["CB"]!["gParticleCount"] = particles.size / kLiquidParticleBytes;

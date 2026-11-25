@@ -118,6 +118,13 @@ The default courtyard example uses an 18×8×9 lattice. Set `V2R_LIQUID_FINE=1` 
 world-space extent, particle count and time step. This changes only the surface stage. Benchmark the full clip,
 since the fixed triangle slots increase both scene geometry processing and ray traversal work.
 
+Set `V2R_LIQUID_RECONSTRUCTION=splashsurf` for the volume-weighted cubic-spline surface. It samples
+the density and its outward gradient on the same fixed grid in particle index order. Surface triangles
+use the interpolated gradient for lighting. This changes the surface and its ray hits, without changing
+the SPH trajectories or the gate. In a custom graph, pass `splashsurf: true` to `LiquidSurface`, tune
+`iso` for the volume-weighted field, and bind `normalOct: 7` to read the encoded world-space normals.
+The default uses the original density field and per-triangle normals.
+
 ### Imported batch sets
 
 Set `V2R_IMPORTED_SET=1` to opt into each sample's authored placement, camera and baked-actor exclusions.

@@ -2263,7 +2263,7 @@ export class Scene {
             }
             const current = unpackPositions(pose.current, source.vertices.length);
             const previous = unpackPositions(pose.previous, source.vertices.length);
-            next.set(pose.mesh, { current: poseVertices(source.vertices, source.indices, current), previous });
+            next.set(pose.mesh, { current: poseVertices(source.vertices, source.indices, current, pose.normalOct), previous });
         }
         if (next.size > 0 && !this.deformationEnabled) this.enableDeformation();
         const supportsGpu =

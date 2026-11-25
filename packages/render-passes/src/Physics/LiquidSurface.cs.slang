@@ -1,4 +1,9 @@
 /** Isodensity surface on a bounded regular grid. Fixed tetrahedron slots make output order independent of scheduling. */
+#if SPLASHSURF
+import Utils.Math.PackedFormats;
+import RenderPasses.Physics.Splashsurf;
+#endif
+
 cbuffer CB
 {
     uint3 gCells;
@@ -18,10 +23,21 @@ struct LiquidParticle
 struct SurfaceVertex
 {
     float4 position; // w is 1 for an active triangle and 0 for an empty slot
-    float4 previous;
+    float3 previous;
+    uint shading; // legacy float activity marker, or octahedral normal in smooth mode
 };
 StructuredBuffer<LiquidParticle> gParticles;
-RWStructuredBuffer<float2> gField;
+struct FieldSample
+{
+    float densityNow;
+    float densityBefore;
+#if SPLASHSURF
+    float outwardX;
+    float outwardY;
+    float outwardZ;
+#endif
+};
+RWStructuredBuffer<FieldSample> gField;
 RWStructuredBuffer<SurfaceVertex> gSurface;
 
 static const uint3 kCorners[8] = {
@@ -56,24 +72,50 @@ void sampleDensity(uint3 thread : SV_DispatchThreadID)
     if (i >= dims.x * dims.y * dims.z) return;
     const float3 p = worldPoint(coordinate(i, dims));
     const float radiusSquared = gRadius * gRadius;
-    float2 sum = 0.f;
+    FieldSample field;
+    float2 density = 0.f;
+#if SPLASHSURF
+    float3 outward = 0.f;
+#endif
     for (uint j = 0u; j < gParticleCount; ++j)
     {
         const LiquidParticle particle = gParticles[j];
         const float3 a = p - particle.position.xyz;
         const float3 b = p - particle.previous.xyz;
-        const float2 q = max(1.f - float2(dot(a, a), dot(b, b)) / radiusSquared, 0.f);
-        sum += q * q * q;
+        const float2 distanceSquared = float2(dot(a, a), dot(b, b));
+#if SPLASHSURF
+        if (distanceSquared.x < radiusSquared)
+        {
+            const float distance = sqrt(distanceSquared.x);
+            const float weight = 1.f / particle.position.w;
+            const float q = (2.f * distance) / gRadius;
+            density.x += weight * splashsurfCubic(q);
+            if (distance > 0.f)
+                outward += ((-splashsurfCubicDerivative(q) * weight) / distance) * a;
+        }
+        if (distanceSquared.y < radiusSquared)
+            density.y += splashsurfCubic((2.f * sqrt(distanceSquared.y)) / gRadius) / particle.previous.w;
+#else
+        const float2 q = max(1.f - distanceSquared / radiusSquared, 0.f);
+        density += q * q * q;
+#endif
     }
-    gField[i] = sum - gIso;
+#if SPLASHSURF
+    field.outwardX = outward.x;
+    field.outwardY = outward.y;
+    field.outwardZ = outward.z;
+#endif
+    field.densityNow = density.x - gIso;
+    field.densityBefore = density.y - gIso;
+    gField[i] = field;
 }
 
-float3 crossing(float3 a, float3 b, float densityA, float densityB)
+float edgeWeight(float densityA, float densityB)
 {
-    return lerp(a, b, saturate(densityA / (densityA - densityB)));
+    return saturate(densityA / (densityA - densityB));
 }
 
-void writeTriangle(uint base, uint3 order, float3 points[4], float3 previous[4], float3 outward)
+void writeTriangle(uint base, uint3 order, float3 points[4], float3 previous[4], uint shading[4], float3 outward)
 {
     if (dot(cross(points[order.y] - points[order.x], points[order.z] - points[order.x]), outward) < 0.f)
         order = order.xzy;
@@ -81,7 +123,8 @@ void writeTriangle(uint base, uint3 order, float3 points[4], float3 previous[4],
     {
         SurfaceVertex v;
         v.position = float4(points[order[i]], 1.f);
-        v.previous = float4(previous[order[i]], 1.f);
+        v.previous = previous[order[i]];
+        v.shading = shading[order[i]];
         gSurface[base + i] = v;
     }
 }
@@ -89,7 +132,9 @@ void writeTriangle(uint base, uint3 order, float3 points[4], float3 previous[4],
 void clearTriangle(uint base, float3 point)
 {
     SurfaceVertex vertex;
-    vertex.position = vertex.previous = float4(point, 0.f);
+    vertex.position = float4(point, 0.f);
+    vertex.previous = point;
+    vertex.shading = 0u;
     for (uint i = 0u; i < 3u; ++i) gSurface[base + i] = vertex;
 }
 
@@ -105,7 +150,7 @@ void extract(uint3 thread : SV_DispatchThreadID)
     uint innerCount = 0u;
     uint outerCount = 0u;
     float3 p[4];
-    float2 d[4];
+    FieldSample samples[4];
     float3 insideSum = 0.f;
     float3 outsideSum = 0.f;
     bool matchingTopology = true;
@@ -113,9 +158,9 @@ void extract(uint3 thread : SV_DispatchThreadID)
     {
         const uint3 node = cell + kCorners[corners[k]];
         p[k] = worldPoint(node);
-        d[k] = gField[linearIndex(node, gCells + 1u)];
-        const bool occupied = d[k].x >= 0.f;
-        matchingTopology = matchingTopology && occupied == (d[k].y >= 0.f);
+        samples[k] = gField[linearIndex(node, gCells + 1u)];
+        const bool occupied = samples[k].densityNow >= 0.f;
+        matchingTopology = matchingTopology && occupied == (samples[k].densityBefore >= 0.f);
         if (occupied)
         {
             inside[innerCount++] = k;
@@ -139,19 +184,31 @@ void extract(uint3 thread : SV_DispatchThreadID)
     const float3 outward = outsideSum / float(outerCount) - insideSum / float(innerCount);
     float3 points[4];
     float3 previous[4];
+    uint shading[4];
     uint next = 0u;
     for (uint i = 0u; i < innerCount; ++i)
     {
         for (uint j = 0u; j < outerCount; ++j)
         {
             const uint a = inside[i], b = outside[j];
-            points[next] = crossing(p[a], p[b], d[a].x, d[b].x);
-            previous[next] = matchingTopology ? crossing(p[a], p[b], d[a].y, d[b].y) : points[next];
+            const float blend = edgeWeight(samples[a].densityNow, samples[b].densityNow);
+            points[next] = lerp(p[a], p[b], blend);
+            previous[next] = matchingTopology
+                ? lerp(p[a], p[b], edgeWeight(samples[a].densityBefore, samples[b].densityBefore))
+                : points[next];
+#if SPLASHSURF
+            const float3 gradientA = float3(samples[a].outwardX, samples[a].outwardY, samples[a].outwardZ);
+            const float3 gradientB = float3(samples[b].outwardX, samples[b].outwardY, samples[b].outwardZ);
+            const float3 normal = lerp(gradientA, gradientB, blend);
+            shading[next] = encodeNormal2x16(normalize(dot(normal, normal) > 1e-12f ? normal : outward));
+#else
+            shading[next] = asuint(1.f);
+#endif
             ++next;
         }
     }
 
-    writeTriangle(base, uint3(0u, 1u, 2u), points, previous, outward);
-    if (next == 4u) writeTriangle(base + 3u, uint3(2u, 1u, 3u), points, previous, outward);
+    writeTriangle(base, uint3(0u, 1u, 2u), points, previous, shading, outward);
+    if (next == 4u) writeTriangle(base + 3u, uint3(2u, 1u, 3u), points, previous, shading, outward);
     else clearTriangle(base + 3u, p[0]);
 }

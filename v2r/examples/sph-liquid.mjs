@@ -4,6 +4,7 @@ import { boxProp, physicsSceneUrl } from "./physics-scene.mjs";
 import { runPhysicsDemo, stateBytes, kStepSeconds } from "./physics-replay.mjs";
 
 const [output, backgroundPath] = process.argv.slice(2);
+const splashsurf = process.env.V2R_LIQUID_RECONSTRUCTION === "splashsurf";
 const imported = process.env.V2R_IMPORTED_SET === "1";
 const scale = imported ? 1.72 : 1;
 const scaled = (vector) => vector.map((v) => v * scale);
@@ -123,14 +124,14 @@ await runPhysicsDemo({
         graph: {
             passes: [
                 { id: "Water", type: "SPHLiquid", params: settings },
-                { id: "Surface", type: "LiquidSurface", params: surface },
+                { id: "Surface", type: "LiquidSurface", params: { ...surface, splashsurf, ...(splashsurf && { iso: 0.31 }) } },
             ],
             edges: [`${name} -> Surface.particles`],
             outputs: [name, gate, mesh],
         },
         bindings: [
             { mesh: instances - 2, output: gate, stride: 8, previous: 4, body: 0 },
-            { mesh: instances - 1, output: mesh, stride: 8, previous: 4 },
+            { mesh: instances - 1, output: mesh, stride: 8, previous: 4, ...(splashsurf && { normalOct: 7 }) },
         ],
     }),
     at: 9,
