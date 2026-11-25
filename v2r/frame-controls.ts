@@ -12,9 +12,10 @@
  * property (datamosh, impact frames, speed lines) then advance their frame clock.
  */
 import { Properties, float3, type RenderGraph, type RenderPass, type Scene } from "@web-falcor/falcor";
+import { validatePhysicsStep, type PhysicsStepPass } from "@web-falcor/render-passes";
 
 interface LightingSnapshot { intensities: number[][]; environment: number; }
-interface TimeSampledPass extends RenderPass { setTime?(time: number): void; }
+interface TimeSampledPass extends RenderPass, Partial<PhysicsStepPass> { setTime?(time: number): void; }
 const kLightingSnapshots = new WeakMap<Scene, LightingSnapshot>();
 // Passes keep their frame clocks as uint32 (BlockMotionDatamosh, ImpactFrames, MotionSpeedLines read it into a hash).
 const kMaxFrameIndex = 0xffffffff;
@@ -105,10 +106,12 @@ export function parseFrameIndex(value: unknown): number | undefined {
  * `time` goes to every pass with a time parameter. `frameIndex` is opt-in: without
  * it, frame-addressed passes keep the index their graph was built with (stack/3
  * behaviour, so stack/3 clips replay unchanged); with it, every pass that has a
- * `frameIndex` property is set to it before the frame executes.
+ * `frameIndex` property is set to it before the frame executes. An explicit
+ * physics step selects solver state independently of both clocks.
  */
-export function sampleFrame(graph: RenderGraph, time: number, frameIndex?: number): void {
+export function sampleFrame(graph: RenderGraph, time: number, frameIndex?: number, physicsStep?: number): void {
     if (!Number.isFinite(time)) throw new Error("Frame time must be finite.");
+    if (physicsStep !== undefined) validatePhysicsStep(physicsStep);
     for (const { pass } of graph.getPasses()) {
         const sampled = pass as TimeSampledPass;
         if (sampled.setTime) sampled.setTime(time);
@@ -118,6 +121,7 @@ export function sampleFrame(graph: RenderGraph, time: number, frameIndex?: numbe
                 throw new Error(`${pass.name}: explicit time update was not applied.`);
             }
         }
+        if (physicsStep !== undefined) sampled.setPhysicsStep?.(physicsStep);
         if (frameIndex !== undefined && pass.getProperties().has(kFrameIndexProperty)) {
             pass.setProperties(new Properties({ [kFrameIndexProperty]: frameIndex }));
             if (Number(pass.getProperties().get(kFrameIndexProperty, Number.NaN)) !== frameIndex) {
@@ -143,4 +147,15 @@ export function poseScene(scene: Scene, time: number, settle = false): boolean {
     // frame's matrices and vertices catch up (AnimationController semantics).
     if (settle) scene.animate(time);
     return posed;
+}
+
+/** Samples only physics in still renders, preserving the existing clock of other passes. */
+export function sampleStillPhysics(graph: RenderGraph, time?: number, step?: number): void {
+    if (step !== undefined) validatePhysicsStep(step);
+    for (const { pass } of graph.getPasses()) {
+        const physics = pass as TimeSampledPass;
+        if (!physics.setPhysicsStep) continue;
+        if (step !== undefined) physics.setPhysicsStep(step);
+        else if (time !== undefined) physics.setTime?.(time);
+    }
 }

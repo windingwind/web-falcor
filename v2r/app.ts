@@ -23,7 +23,7 @@ import {
 import "@web-falcor/render-passes";
 import {
     applyAnimationPolicy, countAnimatedLights, getLightAnimationMode, parseFrameIndex, parseLightAnimationMode, poseScene, restoreLighting,
-    sampleFrame, snapshotLighting,
+    sampleFrame, sampleStillPhysics, snapshotLighting,
 } from "./frame-controls.js";
 import { applyItemCamera, applyShakenItemCamera, createCameraShake, type ItemCamera, type ItemCameraShake } from "./item-camera.js";
 import { renderShutterSubSamples, type ItemShutterRequest } from "./shutter-frames.js";
@@ -35,6 +35,8 @@ type SeqFrame = {
     camera?: Cam; aspect?: number; bind?: Record<string, string>; cut?: boolean; time?: number; readback?: string[]; state?: string[];
     /** Presentation frame index for passes with a frameIndex property; absent keeps their graph value (stack/3). */
     frameIndex?: number;
+    /** Absolute solver step; absent samples physics at the scene time. */
+    physicsStep?: number;
     /** Presentation time of the shake events; defaults to the frame's scene time. */
     presentationTime?: number;
     /** Event camera shake layered on this frame's camera (needs `camera`). */
@@ -266,6 +268,7 @@ const V2R = {
             const aspect = f.aspect ?? seq.o.width / seq.o.height;
             if (f.bind) for (const [k, v] of Object.entries(f.bind)) alias.set(k, v);
             if (f.cut) res.epoch = tclock().cut();
+            if (f.shutter && f.physicsStep !== undefined) throw new Error("A shutter frame samples physics at each shutter time.");
             if (f.shutter && f.deformation) throw new Error("A shutter frame takes no deformation: its sub-samples have their own times.");
             if (f.shutter) {
                 clearItemDeformation(scene);
@@ -277,7 +280,7 @@ const V2R = {
                 else if (f.camera) V2R.setCamera(f.camera, aspect);
                 applyFrameDeformation(res, f.deformation, frameTime, seq.o.withScene !== false);
                 if (scene && seq.o.withScene !== false) res.posed = poseScene(scene, frameTime, f.cut === true);
-                sampleFrame(seq.g, frameTime, frameIndex);
+                sampleFrame(seq.g, frameTime, frameIndex, f.physicsStep);
                 const t1 = performance.now();
                 seq.g.execute(ctx); await ctx.submitAndWait();
                 res.frameMs = performance.now() - t1;
@@ -317,7 +320,7 @@ const V2R = {
         return { supported: "programCacheEnabled" in pm, enabled: pm.programCacheEnabled ?? false, size: pm.programCacheSize ?? 0, stats: pm.getCompilationStats() };
     },
     /** Independent still: the scene is posed at `time` (default 0, the load-time pose), so a preceding sequence never leaks its last pose. */
-    async run(ir: IR, o: { width: number; height: number; frames?: number; warmup?: number; readback?: string[]; withScene?: boolean; time?: number; deformation?: ItemDeformation }) {
+    async run(ir: IR, o: { width: number; height: number; frames?: number; warmup?: number; readback?: string[]; withScene?: boolean; time?: number; deformation?: ItemDeformation; physicsStep?: number }) {
         logs.length = 0;
         const res: Record<string, unknown> = { ok: false };
         const ctx = device.renderContext;
@@ -335,6 +338,7 @@ const V2R = {
             const outs = [...new Set([...ir.outputs, ...(o.readback ?? [])])];
             for (const n of outs) g.markOutput(n);
             if (scene && o.withScene !== false) g.setScene(scene);
+            sampleStillPhysics(g, o.time, o.physicsStep);
             res.buildMs = performance.now() - t0;
             const t1 = performance.now();
             g.execute(ctx); await ctx.submitAndWait();
