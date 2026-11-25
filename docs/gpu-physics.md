@@ -23,3 +23,13 @@ node v2r/examples/particle-baffle.mjs /tmp/particle-baffle
 The example loads its self-contained lab set, renders a no-move control, and sends the baffle action at step 20 through the live driver. It checks that the two paths differ, that switching perspective leaves all particle bytes unchanged, and that a skipped, cut or rewound sequence renders the same bytes at the original camera. Its optional output directory receives the two 512-square PPM previews and a JSON summary. These fixtures are for development validation, and formal scoring targets use the project's approved 615/620 devices and replay checks.
 
 Targeted GPU test command (Linux) is `npm run test:gpu -- --filter WorldParticlePhysics`.
+
+### Courtyard example
+
+Pass the static fountain courtyard GLB as the second argument. It is an original scene from the V2 physics training-side expansion. The example uses the courtyard's geometry, materials and lights and places the baffle and particle stream on the paving in front of the fountain. The fountain uses the baked geometry at frame 16. The orange baffle is the collider.
+
+```sh
+node v2r/examples/particle-baffle.mjs /tmp/particle-baffle-courtyard /path/to/physics_plaza_fountain/frames/0016.glb
+```
+
+The source is `/data/nas/ac146902/v2r/scenes/2026-11-25_physics-world/batch-02/physics_plaza_fountain/frames/0016.glb`. Its SHA-256 is `15e5184461dc4dbb61cf43c4fe5386a4c6212cd1aad03731b002fff3e920b105`. Both sample variants record the WebGPU adapter and SHA-256 hashes of the raw simulation and rendered image in their JSON reports.

@@ -1,15 +1,24 @@
 /** Runs a baffle intervention against the real V2R driver and checks raw replay equality. */
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { particleLabUrl } from "./particle-baffle-scene.mjs";
+import { particleSceneUrl } from "./particle-baffle-scene.mjs";
 
+const [output, backgroundPath] = process.argv.slice(2);
+const background = backgroundPath ? await readFile(backgroundPath) : undefined;
 const kStepSeconds = 1 / 60;
-const kBaffle = { center: [0, 0.39, 0], halfExtent: [0.09, 0.66, 0.69] };
-const kMove = { step: 20, center: [0, 0.39, 1.73] };
+const kCourtyardZ = 5.8;
+const zOffset = background ? kCourtyardZ : 0;
+const kBaffle = { center: [0, 0.39, zOffset], halfExtent: [0.09, 0.66, 0.69] };
+const kMove = { step: 20, center: [0, 0.39, zOffset + 1.73] };
 const kEndStep = 36;
-const kCamera = { origin: [1.6, 2.5, 6.8], target: [0, 0.1, 0], fov: 43 };
-const kOtherCamera = { origin: [-2.9, 2.3, 6.3], target: [0, 0.1, 0], fov: 46 };
+const kCamera = background
+    ? { origin: [2.3, 3.65, 11.8], target: [0, 0.65, 3.4], fov: 52 }
+    : { origin: [1.6, 2.5, 6.8], target: [0, 0.1, 0], fov: 43 };
+const kOtherCamera = background
+    ? { origin: [-3.6, 2.82, 10.6], target: [0, 0.57, 4.1], fov: 54 }
+    : { origin: [-2.9, 2.3, 6.3], target: [0, 0.1, 0], fov: 46 };
 const kSize = 512;
 const kRecordOutput = "Physics.records";
 const kColorOutput = "Tone.dst";
@@ -26,7 +35,7 @@ const kGraph = {
                 count: 4096,
                 seed: 7429,
                 stepSeconds: kStepSeconds,
-                origin: [-1.85, 0.39, 0],
+                origin: [-1.85, 0.39, zOffset],
                 velocity: [4.6, 1.0, 0],
                 gravity: [0, -4.0, 0],
                 baffleCenter: kBaffle.center,
@@ -64,7 +73,6 @@ const kGraph = {
 };
 
 const api = process.env.V2R_API ?? "http://127.0.0.1:8765";
-const output = process.argv[2];
 
 async function call(fn, ...args) {
     const response = await fetch(new URL("/call", api), {
@@ -80,7 +88,7 @@ async function call(fn, ...args) {
 }
 
 async function start(move) {
-    await call("loadScene", particleLabUrl(kBaffle, move, kStepSeconds, kEndStep), [0.075, 0.09, 0.11]);
+    await call("loadScene", particleSceneUrl(kBaffle, move, kStepSeconds, kEndStep, background), [0.075, 0.09, 0.11]);
     await call("beginSeq", kGraph, { width: kSize, height: kSize, fps: 60 });
 }
 
@@ -118,6 +126,7 @@ async function savePreview(filename, result) {
 }
 
 await call("init");
+const adapter = await call("adapterReport");
 await start(null);
 const control = await frame(kEndStep, kCamera, false, kReadbacks);
 await call("endSeq");
@@ -154,6 +163,11 @@ const result = {
     bounced: { stationaryBaffle: blocked, movedBaffle: moved },
     exactStateReplay: true,
     exactImageAtSameCamera: true,
+    adapter,
+    sha256: {
+        state: createHash("sha256").update(bytes(changed, kRecordOutput)).digest("hex"),
+        image: createHash("sha256").update(bytes(changed, kColorOutput)).digest("hex"),
+    },
 };
 if (output) {
     await mkdir(output, { recursive: true });
