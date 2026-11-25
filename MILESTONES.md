@@ -23,3 +23,17 @@ At the milestone 2 follow-up, both the standalone lab and the original fountain 
 | splashsurf liquid surface | Two fresh Chromium processes on RTX A6000 / 615.71.10 reproduced raw particle, gate, reconstructed mesh, image, ray-hit and cut-motion hashes. The 512 × 512 full-frame median was 104–111 ms, versus 97–102 ms in the previously verified faceted run with the same rendered particle and gate state. A same-window rerun of the old variant failed its raw particle skip check. The archived comparison uses the previously verified reference and retains the failed rerun log. Evidence: `/data/nas/ac146902/v2r/runs/2026-11-25_a6000_physics-reference-water/`. |
 | Jolt box contacts | Two fresh processes reproduced pose, image, ray-hit and cut-motion hashes. The resting four-crate stack drifted 3.2 mm versus 4.5 cm with the old single contact and fell after the timed hit. Frame medians were 98–104 ms versus 104 ms. Seven GPU tests passed. Evidence: `/data/nas/ac146902/v2r/runs/2026-11-25_a6000_physics-reference-rigid/`. |
 | Newton cloth | Two fresh processes reproduced cloth, image, ray-hit and cut-motion hashes. After release the same two corners were 1.35 m apart versus 0.88 m previously. Frame medians were 72–74 ms versus 61 ms. Five GPU tests passed, including opening a pre-fold and separating overlapping layers. Evidence: `/data/nas/ac146902/v2r/runs/2026-11-25_a6000_physics-reference-cloth/`. |
+
+Both DEV Bistro clips use the verified G02 Lumberyard Bistro Interior from D37 batch-02, with source
+attribution and reproduction instructions in the archived README. On the RTX A6000 / 615.71.10:
+
+- Releasing the curtain's right corner lowered it by 0.529 m. The other corner stayed fixed.
+  The final two processes measured 69–79 ms per frame. Evidence:
+  `/data/nas/ac146902/v2r/runs/2026-11-25_a6000_bistro-cloth-review/cut-recheck/`.
+- The timed push turned the green bottle 89.98 degrees. The two processes measured 89–93 ms per frame.
+  Evidence: `/data/nas/ac146902/v2r/runs/2026-11-25_a6000_bistro-rigid-review/`.
+
+Both final pairs reproduced raw solver state, same-camera color, ray hits and cut motion. The raster
+motion target is explicitly cleared on a physics cut so its words are all zero, independent of
+small projection rounding differences. Moving frames still produce motion. A cold-run bottle
+comparison before this change exposed the cut-motion discrepancy.
