@@ -206,3 +206,16 @@ gpuTest("DeferredLighting.envSpecOcclusionWithoutEnvMapIsNoOp", async ({ device 
         }
     }
 });
+
+gpuTest("DeferredLighting.roughSurfaceDoesNotUseASingleMirrorRay", async ({ device }) => {
+    const scene = makeScene(device, [0.4, 0.5, 0.6]);
+    const common = { brdf: "LambertGGX", analyticLights: false, shadowMode: "None" };
+    const requested = ["specular"];
+    const on = await renderLighting(device, scene, { ...common, envSpecularOcclusion: "On" }, requested);
+    const off = await renderLighting(device, scene, { ...common, envSpecularOcclusion: "Off" }, requested);
+    const limited = await renderLighting(device, scene, {
+        ...common, envSpecularOcclusion: "On", envSpecularOcclusionMaxRoughness: 0,
+    }, requested);
+    expectEq(bitwiseDiff(on["specular"]!, off["specular"]!) > 0, true);
+    expectEq(bitwiseDiff(limited["specular"]!, off["specular"]!), 0);
+});

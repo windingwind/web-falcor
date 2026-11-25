@@ -184,5 +184,6 @@ await runPhysicsDemo({
     sceneUrl,
     sky: [2.8, 2.3, 1.9],
     exposureCompensation: -2.7,
+    ...(kind === "cloth" && { lightOptions: { envSpecularOcclusionMaxRoughness: 0.75 } }),
     onSceneLoaded: ({ instances, ms }) => console.error(`Loaded ${instances} instances in ${Math.round(ms / 1000)} s`),
 });

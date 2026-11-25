@@ -85,6 +85,7 @@ export class DeferredLighting extends RenderPass {
     private emissive = true;
     private envBackground = true;
     private envSpecularOcclusion: EnvOcclusionMode = "Auto";
+    private envSpecularOcclusionMaxRoughness: number;
     /** Constant shadow depth bias in world units. */
     private depthBias = 0.002;
     /** Normal offset in shadow texels. */
@@ -112,6 +113,10 @@ export class DeferredLighting extends RenderPass {
         const eo = props.get<string>("envSpecularOcclusion", "Auto");
         if (!(kEnvOcclusionModes as readonly string[]).includes(eo)) throw new Error(`DeferredLighting: unknown envSpecularOcclusion '${eo}' (${kEnvOcclusionModes.join(", ")})`);
         this.envSpecularOcclusion = eo as EnvOcclusionMode;
+        const maxRoughness = props.get("envSpecularOcclusionMaxRoughness", 1);
+        if (!(maxRoughness >= 0 && maxRoughness <= 1))
+            throw new Error("DeferredLighting: envSpecularOcclusionMaxRoughness must be in [0, 1].");
+        this.envSpecularOcclusionMaxRoughness = maxRoughness;
         this.depthBias = props.get("depthBias", 0.002);
         this.normalBias = props.get("normalBias", 1.5);
         this.pcfRadius = props.get("pcfRadius", 1);
@@ -131,6 +136,9 @@ export class DeferredLighting extends RenderPass {
             emissive: this.emissive,
             envBackground: this.envBackground,
             envSpecularOcclusion: this.envSpecularOcclusion,
+            ...(this.envSpecularOcclusionMaxRoughness < 1 && {
+                envSpecularOcclusionMaxRoughness: this.envSpecularOcclusionMaxRoughness,
+            }),
             depthBias: this.depthBias,
             normalBias: this.normalBias,
             pcfRadius: this.pcfRadius,
@@ -275,6 +283,7 @@ export class DeferredLighting extends RenderPass {
         cb["gCamForward"] = fwd.map((x) => x / len);
         const env = scene.getEnvMap();
         cb["gEnvSpecLodScale"] = env ? Math.max(0, env.texture.mipCount - 1) : 0;
+        if (envOcclusion) cb["gEnvSpecOcclusionMaxRoughness"] = this.envSpecularOcclusionMaxRoughness;
         if (useShadowMap) {
             const mats: float4x4[] = [];
             for (let c = 0; c < kMaxCascades; c++) mats.push(csm!.viewProj[Math.min(c, csm!.cascadeCount - 1)]!);

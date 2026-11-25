@@ -37,3 +37,11 @@ Both final pairs reproduced raw solver state, same-camera color, ray hits and cu
 motion target is explicitly cleared on a physics cut so its words are all zero, independent of
 small projection rounding differences. Moving frames still produce motion. A cold-run bottle
 comparison before this change exposed the cut-motion discrepancy.
+
+### Bistro curtain lighting correction
+
+The G02 curtain restricts single-ray reflection occlusion to smoother materials. This removes
+the sharp reflected window grid on rough cloth. The targeted lighting regression passed on
+vp11, and two cold Chromium runs matched the cloth state, same-camera image, ray hits and
+zero cut motion byte for byte. Frame medians were 46 and 72 ms. The archive includes the
+matched-state comparison and the curtain release: `/data/nas/ac146902/v2r/runs/2026-11-25_a6000_bistro-cloth-clean/`.

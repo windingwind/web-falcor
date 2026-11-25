@@ -90,6 +90,7 @@ cbuffer CB
     int gPcfRadius;           ///< PCF kernel radius in texels (bilinear taps, (2r+1)^2 of them).
     float3 gCamForward;       ///< Camera forward (normalized) for cascade selection.
     float gEnvSpecLodScale;   ///< Env map lod = roughness * scale.
+    float gEnvSpecOcclusionMaxRoughness; ///< Single mirror ray omits broad reflection lobes above this roughness.
 #ifdef USE_LIGHT_COOKIE
     int gCookieLightIndex;    ///< Light whose radiance the cookie modulates.
     float gCookieWorldSize;   ///< Directional lights: world size of one cookie tile.
@@ -370,7 +371,8 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         const float3 R = reflect(-sd.V, N);
         float3 Lspec = gScene.envMap.eval(R, props.roughness * gEnvSpecLodScale);
 #if ENV_SPEC_OCCLUSION
-        // Mirror-direction specular occlusion: the env map only reaches the surface if the reflection ray escapes.
+        // One mirror ray cannot describe window-sized occlusion for a broad, matte reflection.
+        if (props.roughness <= gEnvSpecOcclusionMaxRoughness)
         {
             const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, R) >= 0.f ? sd.faceN : -sd.faceN);
             SceneRayQuery<1> query;

@@ -82,6 +82,7 @@ export async function runPhysicsDemo({
     sky = [0.095, 0.11, 0.13],
     exposureCompensation = 0,
     onSceneLoaded,
+    lightOptions,
 }) {
     await call("init");
     const adapter = await call("adapterReport");
@@ -90,8 +91,11 @@ export async function runPhysicsDemo({
     const physics = makePhysics(instances);
     if (process.env.V2R_PHYSICS_BVH) physics.bvh = process.env.V2R_PHYSICS_BVH;
     const raw = physics.graph.outputs;
-    const passes = graph.passes.map((pass) => pass.id === "Tone"
-        ? { ...pass, params: { ...pass.params, exposureCompensation } } : pass);
+    const passes = graph.passes.map((pass) => {
+        if (pass.id === "Tone") return { ...pass, params: { ...pass.params, exposureCompensation } };
+        if (pass.id === "Light" && lightOptions) return { ...pass, params: { ...pass.params, ...lightOptions } };
+        return pass;
+    });
     const render = { ...graph, passes, outputs: [...kOutputs] };
     const start = () => call("beginSeq", render, { width: 512, height: 512, physics, fps: 60 });
     const frame = (step, pose = camera, read = false, cut = false) =>
