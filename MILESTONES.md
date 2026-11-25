@@ -61,3 +61,9 @@ mesh modes both passed 39 exact intermediate particle comparisons with the revis
 Five targeted GPU tests and two independent full-mesh runs also passed, comparing particle and
 mesh data, image, ray hits and zero cut motion. The archive contains both three-panel rows,
 per-step evidence and replay logs: `/data/nas/ac146902/v2r/runs/2026-11-25_a6000_physics-full-water/`.
+
+The original solver also diverged when seeking in the same camera, when rendering step zero
+before the seek, and when replaying both sequences one frame at a time. The old arithmetic
+therefore diverged independently of the seek and camera-control paths. The first observed
+departure was in particle state. The exact driver-level rounding mechanism was not isolated.
+See `old-production-conditions/` in the same archive.
