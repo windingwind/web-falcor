@@ -817,6 +817,10 @@
       "url": "/packages/render-passes/src/Physics/WorldParticlePhysics.cs.slang"
     },
     {
+      "path": "RenderPasses/Physics/NewtonCloth.slang",
+      "url": "/packages/render-passes/src/Physics/NewtonCloth.slang"
+    },
+    {
       "path": "RenderPasses/Physics/XPBDCloth.cs.slang",
       "url": "/packages/render-passes/src/Physics/XPBDCloth.cs.slang"
     },

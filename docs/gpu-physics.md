@@ -116,6 +116,16 @@ Formal scoring releases still follow the project's driver and cross-node reprodu
 - Replay example `v2r/examples/rigid-rotation.mjs` takes the same arguments as the courtyard demos.
   Set `V2R_PHYSICS_BVH=cpu` or `gpu` to compare the ray-tracing paths in a demo.
 
+### Cloth bending and self-contact
+
+Set `bending: true` on `XPBDCloth` to preserve the resting angle between neighbouring triangles.
+`bendCompliance` controls how readily the sheet folds. A positive `selfThickness` adds ordered
+vertex-to-triangle contact checks and must be smaller than the vertex spacing. Set
+`edgeContacts: true` to add interior edge-to-edge contacts. It uses more GPU work and retains the
+closest candidate per edge. Contacts are discrete and skip immediate mesh neighbours. Strong or
+very fast folds may need shorter substeps. `foldAngle` sets an optional initial fold in radians,
+with zero starting flat. It is useful for authoring controlled release tests.
+
 ### Liquid resolution preset
 
 The default courtyard example uses an 18×8×9 lattice. Set `V2R_LIQUID_FINE=1` for a 24×10×11 lattice at the same

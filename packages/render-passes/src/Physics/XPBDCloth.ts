@@ -13,12 +13,15 @@ import {
 } from "@web-falcor/falcor";
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 import { FixedStepTimeline, physicsStepAtTime, type PhysicsStepPass } from "./FixedStepTimeline.js";
+import { clothHinges } from "./ClothHinges.js";
 import { boundedPhysicsStep, PhysicsActions, readAction } from "./PhysicsActions.js";
 
 const kName = "XPBDCloth";
 const kShader = "RenderPasses/Physics/XPBDCloth.cs.slang";
 const kStateBytes = 48; // xyz/w position, previous position and velocity
 const kThreads = 128;
+const kSelfContactBytes = 48;
+const kStorage = ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource;
 
 function readSettings(properties: Properties) {
     const reader = new PropertyReader(kName, properties);
@@ -30,6 +33,11 @@ function readSettings(properties: Properties) {
         substeps: reader.integer("substeps", 1, 1, 8),
         iterations: reader.integer("iterations", 8, 1, 32),
         compliance: reader.number("compliance", 1e-7, 0, 0.1),
+        bending: reader.boolean("bending", false),
+        bendCompliance: reader.number("bendCompliance", 0.02, 0, 10),
+        selfThickness: reader.number("selfThickness", 0, 0, 1),
+        edgeContacts: reader.boolean("edgeContacts", false),
+        foldAngle: reader.number("foldAngle", 0, -Math.PI, Math.PI),
         damping: reader.number("damping", 0.985, 0, 1),
         origin: reader.vector3("origin", [-0.85, 2.2, 0], -1000, 1000),
         gravity: reader.vector3("gravity", [0, -9.81, 0], -100, 100),
@@ -45,6 +53,10 @@ function readSettings(properties: Properties) {
     if (settings.sphereRadius > 0 && settings.sphereCenter[1] < settings.floor) {
         throw new Error("XPBDCloth: the sphere center must be at or above the floor.");
     }
+    if (settings.selfThickness >= settings.spacing)
+        throw new Error("XPBDCloth: self-collision thickness must be less than the vertex spacing.");
+    if (settings.edgeContacts && settings.selfThickness <= 0)
+        throw new Error("XPBDCloth: edge contacts need positive self-collision thickness.");
     return settings;
 }
 
@@ -55,6 +67,7 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
     private readonly mSettings: ReturnType<typeof readSettings>;
     private readonly mTimeline = new FixedStepTimeline();
     private readonly mActions = new PhysicsActions<ClothAction>(this.mTimeline);
+    private readonly mHinges?: Uint32Array;
     private mStep = 0;
     private mWind: Vector3;
     private mPinMask: number;
@@ -65,7 +78,9 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
     constructor(device: Device, properties: Properties) {
         super(device);
         this.mSettings = readSettings(properties);
-        this.mWind = this.mSettings.wind;
+        const s = this.mSettings;
+        if (s.bending) this.mHinges = clothHinges(s.columns, s.rows);
+        this.mWind = s.wind;
         this.mPinMask = this.mSettings.pinMask;
     }
 
@@ -113,18 +128,33 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
         const r = new RenderPassReflection();
         r.addOutput("vertices", "Cloth position, preceding position and velocity")
             .rawBuffer(this.mSettings.columns * this.mSettings.rows * kStateBytes)
-            .bindFlags(ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource);
+            .bindFlags(kStorage);
+        if (this.mHinges) {
+            r.addInternal("hinges", "Regular grid hinge schedule").rawBuffer(this.mHinges.byteLength).bindFlags(kStorage);
+            r.addInternal("hingeLambda", "Bending multipliers").rawBuffer(4 * this.mHinges[1]!).bindFlags(kStorage);
+        }
+        const { columns, rows, selfThickness, edgeContacts } = this.mSettings;
+        if (selfThickness > 0)
+            r.addInternal("selfContacts", "One ordered contact per vertex and optional edge")
+                .rawBuffer(columns * rows * kSelfContactBytes * (edgeContacts ? 4 : 1))
+                .bindFlags(kStorage);
         return r;
     }
 
     override execute(context: RenderContext, data: RenderData): void {
         const state = data.getBuffer("vertices");
         if (!state) return;
+        const s = this.mSettings;
+        const hinges = this.mHinges ? data.getBuffer("hinges") : undefined;
+        const multipliers = this.mHinges ? data.getBuffer("hingeLambda") : undefined;
+        const contacts = s.selfThickness > 0 ? data.getBuffer("selfContacts") : undefined;
+        if ((this.mHinges && (!hinges || !multipliers)) || (s.selfThickness > 0 && !contacts))
+            throw new Error("Missing cloth constraint resources.");
         if (state !== this.mState) {
             this.mState = state;
             this.mTimeline.invalidate();
+            if (hinges) hinges.setBlob(this.mHinges!);
         }
-        const s = this.mSettings;
         this.mTimeline.advanceTo(
             this.mStep,
             () => {
@@ -138,6 +168,7 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
                 cb["gRows"] = s.rows;
                 cb["gSpacing"] = s.spacing;
                 cb["gOrigin"] = s.origin;
+                cb["gFoldAngle"] = s.foldAngle;
                 pass.execute(context, s.columns * s.rows);
             },
             (step) => {
@@ -148,6 +179,11 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
                 const pass = (this.mIntegrate ??= ComputePass.create(this.device, {
                     path: kShader,
                     csEntry: "integrate",
+                    defines: {
+                        BEND: Number(s.bending),
+                        SELF_COLLISION: Number(s.selfThickness > 0),
+                        EDGE_CONTACTS: Number(s.edgeContacts),
+                    },
                 }));
                 const root = pass.getRootVar();
                 root["gState"] = state;
@@ -166,6 +202,15 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
                 cb["gFloor"] = s.floor;
                 cb["gSphereCenter"] = s.sphereCenter;
                 cb["gSphereRadius"] = s.sphereRadius;
+                if (hinges && multipliers) {
+                    root["gHinges"] = hinges;
+                    root["gHingeLambda"] = multipliers;
+                    cb["gBendCompliance"] = s.bendCompliance;
+                }
+                if (contacts) {
+                    root["gSelfContacts"] = contacts;
+                    cb["gSelfThickness"] = s.selfThickness;
+                }
                 for (let substep = 0; substep < s.substeps; substep++) {
                     cb["gRememberPrevious"] = Number(substep === 0);
                     pass.execute(context, kThreads);

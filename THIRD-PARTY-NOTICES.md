@@ -127,3 +127,21 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
   normal impulse and warm start follow the contact constraint implementation.
 - This variant specializes Jolt's approach for box faces, spheres and a
   stationary floor, with a fixed iteration and contact order on the GPU.
+
+## Newton
+
+- Project: https://github.com/newton-physics/newton
+- Revision: `f8419b295f128d2835a5d9e7bafb9f181ae74924`
+- License: [Apache-2.0](licenses/Newton-Apache-2.0.txt)
+- `NewtonCloth.slang` adapts the dihedral angle and its derivative from
+  `newton/_src/solvers/vbd/particle_vbd_kernels.py` and triangle closest-point
+  weights from `newton/_src/geometry/kernels.py`. The Slang port applies them
+  as position constraints with stable geometry order in the existing cloth pass.
+
+## NVIDIA Warp
+
+- Project: https://github.com/NVIDIA/warp
+- Revision: `0c00d8293d48c6340fe5cdce4b3351571eda6f20`
+- License: [Apache-2.0](licenses/Warp-Apache-2.0.txt)
+- `clothClosestEdgeWeights` adapts the forward segment closest-point
+  calculation in `warp/native/intersect.h`, also used by Newton cloth.

@@ -2,7 +2,7 @@ import { Buffer, RenderGraph, createPass, type Device } from "@web-falcor/falcor
 import type { XPBDCloth } from "@web-falcor/render-passes";
 import { expectEq, gpuTest } from "../harness/registry.js";
 
-function fixture(device: Device, options: Record<string, number | number[]> = {}) {
+function fixture(device: Device, options: Record<string, boolean | number | number[]> = {}) {
     const graph = new RenderGraph(device, "XPBDCloth fixture");
     const cloth = createPass(device, "XPBDCloth", {
         columns: 2,
@@ -63,4 +63,40 @@ gpuTest("XPBDCloth.projectsUnilateralContacts", async ({ device }) => {
         expectEq(y! >= 0.89999, true);
         expectEq(Math.hypot(x!, y! - 1.05, z!) >= 0.29999, true);
     }
+});
+
+gpuTest("XPBDCloth.newtonHingesUnfoldTheRestAngle", async ({ device }) => {
+    const { sample } = fixture(device, {
+        columns: 7, rows: 5, spacing: 0.1, floor: -2, pinMask: 0, gravity: [0, 0, 0],
+        foldAngle: 1.7, bending: true, bendCompliance: 0.014, iterations: 16, substeps: 3,
+    });
+    const started = await sample(0);
+    const end = await sample(12);
+    function tipSpan(points: Float32Array) {
+        return Math.hypot(...[0, 1, 2].map((axis) => points[72 + axis]! - points[axis]!));
+    }
+    expectEq(tipSpan(end) > tipSpan(started) + 0.14, true, "hinges pull the sheet open");
+    await sample(2);
+    const rewound = new Uint32Array((await sample(12)).buffer);
+    expectEq(new Uint32Array(end.buffer).every((word, i) => word === rewound[i]), true);
+});
+
+gpuTest("XPBDCloth.newtonSelfContactSeparatesTwoNearlyOverlappingFolds", async ({ device }) => {
+    const params = {
+        columns: 9, rows: 7, spacing: 0.1, floor: -2, pinMask: 0, gravity: [0, 0, 0],
+        foldAngle: 3.1, iterations: 10, substeps: 3,
+    };
+    const flat = fixture(device, params);
+    const resolved = fixture(device, { ...params, selfThickness: 0.044, edgeContacts: true });
+    const overlap = await flat.sample(2);
+    const separated = await resolved.sample(2);
+    function distance(points: Float32Array) {
+        const a = 3 * 9 * 12, b = a + 8 * 12;
+        return Math.hypot(...[0, 1, 2].map((axis) => points[b + axis]! - points[a + axis]!));
+    }
+    expectEq(distance(overlap) < 0.02, true);
+    expectEq(distance(separated) >= 0.036, true, "the two folds separate");
+    await resolved.sample(1);
+    const replay = new Uint32Array((await resolved.sample(2)).buffer);
+    expectEq(new Uint32Array(separated.buffer).every((word, i) => word === replay[i]), true);
 });
