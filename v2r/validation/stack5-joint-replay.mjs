@@ -44,7 +44,7 @@ const physics = {
 const shape = { width: 128, height: 128, fps: 60, physics };
 const action = ["Smoke", 6, { kind: "wind", velocity: [0.7, 0, 0] }];
 const end = 16;
-await call("init");
+if (!process.env.V2R_READY_DEVICE) await call("init");
 const adapter = await call("adapterReport");
 const catalog = await call("catalog");
 await call("loadScene", `data:model/gltf-binary;base64,${asset.toString("base64")}`, null);
