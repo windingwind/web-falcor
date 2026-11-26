@@ -31,7 +31,7 @@ export const kLiquidParticleBytes = 48;
 function readSettings(properties: Properties) {
     const reader = new PropertyReader(kName, properties);
     const settings = {
-        width: reader.integer("width", 6, 1, 64),
+        width: reader.integer("width", 6, 1, 128),
         height: reader.integer("height", 8, 1, 32),
         depth: reader.integer("depth", 6, 1, 32),
         spacing: reader.number("spacing", 0.09, 0.01, 1),

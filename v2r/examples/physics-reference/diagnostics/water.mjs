@@ -16,14 +16,17 @@ const options = {
     "fine-iterations": { spacing: 0.04, neighbourBudget: 160, wallPressure: true, wallRestitution: 0, pressureIterations: 8 },
     "fine-timestep": { spacing: 0.04, neighbourBudget: 160, wallPressure: true, wallRestitution: 0, pressureIterations: 8, substeps: 8 },
     shallow: { spacing: 0.02, neighbourBudget: 160, wallPressure: true, wallRestitution: 0 },
+    "shallow-narrow": { spacing: 0.02, neighbourBudget: 160, wallPressure: true, wallRestitution: 0 },
+    "shallow-finer": { spacing: 0.01, neighbourBudget: 160, wallPressure: true, wallRestitution: 0 },
 };
 if (!output || !Object.hasOwn(options, variant))
     throw new Error("Usage: node water.mjs OUTPUT " + Object.keys(options).join("|"));
 
 const { fps, gravity, water: original } = JSON.parse(await readFile(new URL("../matched/settings.json", import.meta.url)));
-const water = variant === "shallow" ? {
-    ...original, low: [-1.2, 0, -0.08], high: [2, 0.64, 0.08],
-    initialLow: [-1.2, 0, -0.08], initialHigh: [-0.08, 0.16, 0.08],
+const halfWidth = variant === "shallow" ? 0.08 : 0.02;
+const water = variant.startsWith("shallow") ? {
+    ...original, low: [-1.2, 0, -halfWidth], high: [2, 0.64, halfWidth],
+    initialLow: [-1.2, 0, -halfWidth], initialHigh: [-0.08, 0.16, halfWidth],
 } : original;
 const selected = options[variant];
 const spacing = selected.spacing ?? water.spacing;
