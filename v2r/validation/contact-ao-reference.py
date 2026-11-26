@@ -54,8 +54,9 @@ def floor_reference(world, bvh, floor):
     for row, column in zip(*np.nonzero(floor)):
         x, _, z, _ = world[row, column]
         origin = Vector((float(x), -float(z), 1e-4))
-        hits = sum(bvh.ray_cast(origin, ray, RADIUS)[0] is not None for ray in directions)
-        reference[row, column] = 1 - hits / len(directions)
+        distances = (bvh.ray_cast(origin, ray, RADIUS)[3] for ray in directions)
+        occlusion = sum((1 - distance / RADIUS) ** 2 for distance in distances if distance is not None)
+        reference[row, column] = 1 - occlusion / len(directions)
     return reference
 
 
@@ -86,7 +87,7 @@ def compare(directory):
         legacy = read(directory, scene, "Legacy.ao")[..., 0]
         contact = read(directory, scene, "Contact.ao")[..., 0]
         open_floor = floor & (ref == 1)
-        near = floor & (ref < 0.85)
+        near = floor & (ref < 0.9)
         if min(int(open_floor.sum()), int(near.sum())) < 50:
             raise ValueError(f"{scene}: fixture does not cover both open and contact regions")
         false_dark = float((contact[open_floor] < 0.95).mean())

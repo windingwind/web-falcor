@@ -26,7 +26,7 @@ float contactVisibility(float3 position, float3 normal)
     const float3 bitangent = cross(normal, tangent);
     const float3 origin = computeRayOrigin(position, normal);
 
-    uint visible = 0;
+    float occlusion = 0.f;
     for (uint sampleIndex = 0; sampleIndex < gSamples; ++sampleIndex)
     {
         const float area = (float(sampleIndex) + 0.5f) / float(gSamples);
@@ -36,10 +36,15 @@ float contactVisibility(float3 position, float3 normal)
             sqrt(1.f - area) * normal;
         const Ray ray = Ray(origin, direction, 0.f, gRadius);
         SceneRayQuery<1> query;
-        if (query.traceVisibilityRay(ray, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xff))
-            ++visible;
+        float hitDistance;
+        if (query.traceRay(ray, hitDistance).isValid())
+        {
+            // Emphasize true contact and fade smoothly to zero at the radius.
+            const float weight = saturate(1.f - hitDistance / gRadius);
+            occlusion += weight * weight;
+        }
     }
-    return float(visible) / float(gSamples);
+    return 1.f - occlusion / float(gSamples);
 }
 
 [numthreads(8, 8, 1)]

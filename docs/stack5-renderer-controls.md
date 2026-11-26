@@ -4,7 +4,7 @@ Use these controls after loading a scene. Item-specific overrides belong in the 
 
 ## Contact shadows
 
-Connect `GBufferRaster.vbuffer` to `ContactAO.vbuffer`. The pass traces a fixed cosine-weighted ray set around the surface normal and returns an ambient visibility factor in `ao` (1 for unoccluded). Set `radius` in scene units to the contact distance the item should show. Its default is 0.6. Use the factor for indirect lighting and keep direct shadows on the lighting pass.
+Connect `GBufferRaster.vbuffer` to `ContactAO.vbuffer`. The pass traces a fixed cosine-weighted ray set around the surface normal and weights the nearest blocker by distance and returns an ambient visibility factor in `ao` (1 for unoccluded). Set `radius` in scene units to the contact distance the item should show. Its default is 0.6. Use the factor for indirect lighting and keep direct shadows on the lighting pass.
 
 ## Rectangular area lights
 
