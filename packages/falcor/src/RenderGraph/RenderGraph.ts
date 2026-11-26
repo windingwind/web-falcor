@@ -248,6 +248,7 @@ export class RenderGraph {
 
     /** Mirrors RenderGraph::setInput: binds an external resource to an unconnected input. */
     setInput(ref: string, resource: Resource): void {
+        if (this.externalInputs.get(ref) === resource) return;
         this.externalInputs.set(ref, resource);
         this.compiled = null;
     }
@@ -391,6 +392,15 @@ export class RenderGraph {
             const pass = this.passes.get(name)!;
             const reflection = reflections.get(name)!;
             const resources = new Map<string, Resource>();
+            for (const [ref, resource] of this.externalInputs) {
+                if (!(resource instanceof Buffer) || !ref.startsWith(`${name}.`)) continue;
+                const field = reflection.getField(ref.slice(name.length + 1));
+                const fromEdge = this.edges.some((edge) => `${edge.dstPass}.${edge.dstField}` === ref);
+                if (!field?.isInput() || field.isOutput() || field.type_ !== FieldType.RawBuffer ||
+                    field.width !== resource.size || fromEdge) {
+                    throw new RuntimeError(`Invalid external raw buffer binding '${ref}'.`);
+                }
+            }
 
             for (const field of reflection.fields) {
                 const key = `${name}.${field.name_}`;

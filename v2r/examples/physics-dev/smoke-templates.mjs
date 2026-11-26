@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import { revolve } from "../bistro-physics.mjs";
+import { stateBytes } from "../physics-replay.mjs";
+
+const kCells = "Smoke.cells";
+const kDomain = "Smoke.domain";
+const kCellBytes = 32;
+
+function physics(params) {
+    return () => ({
+        graph: {
+            passes: [{ id: "Smoke", type: "SmokeFireGrid", params }],
+            edges: [],
+            outputs: [kCells, kDomain],
+        },
+        bindings: [],
+        renderBindings: [
+            { output: kCells, input: "Volume.cells" },
+            { output: kDomain, input: "Volume.domain" },
+        ],
+    });
+}
+
+/** Meters for the centroid, Kelvin for temperature rise, and solver concentration units for fuel and smoke. */
+export function smokeObservations(frame) {
+    const cells = stateBytes(frame, kCells);
+    const domain = stateBytes(frame, kDomain);
+    const width = domain.readUInt32LE(0);
+    const height = domain.readUInt32LE(4);
+    const depth = domain.readUInt32LE(8);
+    const x0 = domain.readFloatLE(16);
+    const y0 = domain.readFloatLE(20);
+    const spacing = domain.readFloatLE(28);
+    assert.equal(cells.length, width * height * depth * kCellBytes);
+    let density = 0;
+    let xMoment = 0;
+    let yMoment = 0;
+    let releaseRate = 0;
+    let peakTemperatureRise = 0;
+    for (let offset = 0; offset < cells.length; offset += kCellBytes) {
+        const cell = offset / kCellBytes;
+        const x = x0 + (cell % width + 0.5) * spacing;
+        const y = y0 + (Math.floor(cell / width) % height + 0.5) * spacing;
+        const weight = cells.readFloatLE(offset + 16);
+        density += weight;
+        xMoment += weight * x;
+        yMoment += weight * y;
+        peakTemperatureRise = Math.max(peakTemperatureRise, cells.readFloatLE(offset + 20));
+        releaseRate += cells.readFloatLE(offset + 28);
+    }
+    assert.ok(density > 0 && Number.isFinite(density + xMoment + yMoment + releaseRate + peakTemperatureRise));
+    return {
+        smokeCenterX: xMoment / density,
+        smokeCenterY: yMoment / density,
+        smokeAmount: density * spacing ** 3,
+        fuelConsumptionRate: releaseRate * spacing ** 3,
+        peakTemperatureRise,
+    };
+}
+
+function sourceHolder(name, center, color) {
+    const holder = revolve(name, [[0, 0], [0, 0.068], [0.022, 0.066], [0.031, 0.05], [0.023, 0]], color, 0.6);
+    for (let i = 0; i < holder.positions.length; i++) holder.positions[i] += center[i % 3];
+    return holder;
+}
+
+export function smokeTemplates(sources) {
+    const sharedGrid = {
+        width: 22, height: 26, depth: 16, cellSize: 0.045, radius: 0.086,
+        pressureIterations: 18, sourceVelocity: [0, 0.52, 0], smokeRate: 4.2, heatRate: 490,
+    };
+    const sharedVolume = {
+        lightType: "Scene", steps: 52, shadowSteps: 4, densityScale: 25, ambient: [0.32, 0.34, 0.39],
+    };
+    const wind = (speed, step) => ["Smoke", { kind: "wind", velocity: [speed, 0, 0] }, step];
+    const off = (step) => ["Smoke", { kind: "emitter", enabled: false }, step];
+    return {
+        "bistro-plume-wind": {
+            source: sources.G02,
+            title: "把香座上升的烟吹向右侧",
+            instruction: "第 18 步打开侧风，让桌上烟柱向世界坐标 +X 偏移，同时保留持续出烟。",
+            edit: "timed-actions",
+            checks: "按每格烟密度加权算烟柱中心，核对水平偏移并确认有残留烟。",
+            observations: [
+                { channel: "Smoke.cells", domain: "Smoke.domain", extractor: "smokeCenterX", units: "m" },
+                { channel: "Smoke.cells", domain: "Smoke.domain", extractor: "smokeAmount", units: "model concentration × m³" },
+            ],
+            build() {
+                return {
+                    lightScale: 0.065, sky: [2.8, 2.3, 1.9], exposureCompensation: -2.1,
+                    volume: { ...sharedVolume, densityScale: 32, ambient: [1.6, 1.45, 1.3] },
+                    props: [sourceHolder("Brass incense dish", [3.49, 1.246, -1.69], [0.48, 0.27, 0.06])],
+                    camera: { origin: [2.04, 1.95, -2.61], target: [3.48, 1.57, -1.68], fov: 40 },
+                    otherCamera: { origin: [4.55, 1.99, -2.46], target: [3.49, 1.54, -1.69], fov: 40 },
+                    makePhysics: physics({ ...sharedGrid, low: [3.03, 1.285, -2.05], source: [3.49, 1.38, -1.69] }),
+                    at: 18, end: 68,
+                    actions: [wind(1.7, 18)],
+                    partialActions: [wind(0.75, 18)],
+                    evaluate(before, after, _followups, partial) {
+                        const summary = [before, partial, after].map(smokeObservations);
+                        assert.ok(summary[2].smokeCenterX - summary[0].smokeCenterX > 0.06, "wind must visibly displace the plume");
+                        assert.ok(summary[2].smokeCenterX > summary[1].smokeCenterX &&
+                            summary[1].smokeCenterX > summary[0].smokeCenterX, "partial wind should deflect less");
+                        return { control: summary[0], partial: summary[1], target: summary[2] };
+                    },
+                };
+            },
+        },
+        "replica-burner-cutoff": {
+            source: sources.I10,
+            title: "关掉台面测试灯的燃料",
+            instruction: "第 30 步关掉测试灯的供给，让火焰逐渐变弱，同时留下上升的余烟。",
+            edit: "timed-actions",
+            checks: "核对燃料消耗速率下降和余烟存在，再看火光是否随放热变弱。",
+            observations: [
+                { channel: "Smoke.cells", domain: "Smoke.domain", extractor: "fuelConsumptionRate", units: "model fuel amount per s" },
+                { channel: "Smoke.cells", domain: "Smoke.domain", extractor: "smokeAmount", units: "model concentration × m³" },
+            ],
+            build() {
+                return {
+                    lightScale: 0.006, sky: [1.2, 1.15, 1.05], exposureCompensation: -1.2,
+                    volume: { ...sharedVolume, medium: "Fire", emissionStrength: 36 },
+                    props: [sourceHolder("Ceramic burner", [-2.035, 0.862, 0.64], [0.17, 0.27, 0.34])],
+                    camera: { origin: [-1.18, 1.36, 0.28], target: [-2.035, 1.07, 0.64], fov: 42 },
+                    otherCamera: { origin: [-1.22, 1.42, 1.25], target: [-2.035, 1.07, 0.64], fov: 47 },
+                    makePhysics: physics({
+                        ...sharedGrid, low: [-2.53, 0.90, 0.28], source: [-2.035, 0.99, 0.64],
+                        fuelRate: 2.4, smokeRate: 2.2, heatRate: 630, ignition: 20, burnRate: 6,
+                    }),
+                    at: 30, end: 67,
+                    actions: [off(30)],
+                    partialActions: [off(59)],
+                    evaluate(before, after, _followups, partial) {
+                        const summary = [before, partial, after].map(smokeObservations);
+                        const [continuous, late, stopped] = summary;
+                        assert.ok(stopped.fuelConsumptionRate < 0.35 * continuous.fuelConsumptionRate &&
+                            stopped.smokeAmount > 0.00008, "fire must fade with residual smoke");
+                        assert.ok(stopped.fuelConsumptionRate < late.fuelConsumptionRate &&
+                            late.fuelConsumptionRate < continuous.fuelConsumptionRate, "delayed cutoff should have an intermediate burn rate");
+                        return { control: continuous, partial: late, target: stopped };
+                    },
+                };
+            },
+        },
+    };
+}

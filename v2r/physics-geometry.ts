@@ -61,13 +61,45 @@ export type MeshPoseBinding = {
     normalOct?: number;
 };
 
-export type PhysicsGeometrySpec = { graph: GraphSpec; bindings: MeshPoseBinding[]; bvh?: "gpu" | "cpu" };
+export type PhysicsRenderBinding = {
+    /** Marked solver output and unconnected display input, both raw buffers. */
+    output: string;
+    input: string;
+};
+export type PhysicsGeometrySpec = {
+    graph: GraphSpec;
+    bindings: MeshPoseBinding[];
+    renderBindings?: PhysicsRenderBinding[];
+    bvh?: "gpu" | "cpu";
+};
+const kPassField = /^[a-zA-Z_][a-zA-Z0-9_-]*\.[a-zA-Z_][a-zA-Z0-9_]*$/;
+
+function resolveRenderBindings(spec: PhysicsGeometrySpec, renderGraph?: RenderGraph): PhysicsRenderBinding[] {
+    const bindings = spec.renderBindings ?? [];
+    if (!Array.isArray(bindings) || bindings.length > 8)
+        throw new Error("Provide up to eight physics display buffer bindings.");
+    const inputs = new Set<string>();
+    return bindings.map(({ output, input }) => {
+        if (
+            typeof input !== "string" ||
+            !kPassField.test(input) ||
+            !renderGraph?.getPass(input.split(".")[0]!) ||
+            inputs.has(input) ||
+            !spec.graph.outputs.includes(output)
+        ) {
+            throw new Error("Invalid physics display buffer binding.");
+        }
+        inputs.add(input);
+        return { output, input };
+    });
+}
 type ResolvedBinding = MeshPoseBinding & { count: number; local?: Float32Array };
 
 const kMaxPoseVertices = 100000;
 
 function resolveBindings(spec: PhysicsGeometrySpec, scene: Scene): ResolvedBinding[] {
-    if (spec.bindings.length < 1 || spec.bindings.length > 32) throw new Error("Provide 1–32 physics mesh bindings.");
+    if (!Array.isArray(spec.bindings) || spec.bindings.length > 32)
+        throw new Error("Provide up to 32 physics mesh bindings.");
     const seen = new Set<number>();
     let total = 0;
     return spec.bindings.map((binding) => {
@@ -145,18 +177,23 @@ function unpackPose(bytes: Uint8Array, binding: ResolvedBinding, cut: boolean): 
     return { mesh, current, previous, normalOct };
 }
 
-/** Executes the solver graph before Scene.animate, whose shared geometry path updates the CPU BVH and GPU vertices. */
+/** Executes the solver before scene posing and binds its buffers to mesh poses or display inputs. */
 export class PhysicsGeometry {
     readonly graph: RenderGraph;
     private readonly bindings: ResolvedBinding[];
     private readonly refitMode: "auto" | "gpu" | "cpu";
+    private readonly renderBindings: PhysicsRenderBinding[];
 
     constructor(
         device: Device,
         spec: PhysicsGeometrySpec,
         private readonly scene: Scene,
+        private readonly renderGraph?: RenderGraph,
     ) {
         this.bindings = resolveBindings(spec, scene);
+        this.renderBindings = resolveRenderBindings(spec, renderGraph);
+        if (this.bindings.length === 0 && this.renderBindings.length === 0)
+            throw new Error("Physics needs at least one mesh or display buffer binding.");
         if (spec.bvh !== undefined && spec.bvh !== "gpu" && spec.bvh !== "cpu")
             throw new Error("Invalid BVH refit mode.");
         this.refitMode = spec.bvh ?? "auto";
@@ -167,6 +204,12 @@ export class PhysicsGeometry {
         sampleFrame(this.graph, time, undefined, step);
         const context = this.graph.device.renderContext;
         this.graph.execute(context);
+        for (const { output, input } of this.renderBindings) {
+            const buffer = this.graph.getOutputResource(output);
+            if (!(buffer instanceof Buffer)) throw new Error(`Physics display output '${output}' is not a buffer.`);
+            this.renderGraph!.setInput(input, buffer);
+        }
+        if (this.bindings.length === 0) return;
         const resources = new Map<string, Buffer>();
         for (const binding of this.bindings) {
             const resource = this.graph.getOutputResource(binding.output);

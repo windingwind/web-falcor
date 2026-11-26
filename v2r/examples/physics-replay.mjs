@@ -29,13 +29,19 @@ const graph = {
 };
 
 /** Builds the exact display graph used by the interactive physics demos. */
-export function physicsRenderGraph({ exposureCompensation = 0, lightOptions } = {}) {
+export function physicsRenderGraph({ exposureCompensation = 0, lightOptions, volume } = {}) {
     const passes = graph.passes.map((pass) => {
         if (pass.id === "Tone") return { ...pass, params: { ...pass.params, exposureCompensation } };
         if (pass.id === "Light" && lightOptions) return { ...pass, params: { ...pass.params, ...lightOptions } };
         return pass;
     });
-    return { ...graph, passes, outputs: [...kOutputs] };
+    const edges = [...graph.edges];
+    if (volume) {
+        passes.push({ id: "Volume", type: "PlaceableVolume", params: { ...volume, source: "Physics" } });
+        const toneInput = edges.indexOf("Light.color -> Tone.src");
+        edges.splice(toneInput, 1, "Light.color -> Volume.color", "G.posW -> Volume.posW", "Volume.dst -> Tone.src");
+    }
+    return { passes, edges, outputs: [...kOutputs] };
 }
 
 export async function call(fn, ...args) {
@@ -87,6 +93,7 @@ export async function runPhysicsDemo({
     at,
     end,
     actions = [],
+    partialActions,
     followupSteps = [],
     evaluate,
     camera = kCamera,
@@ -95,6 +102,7 @@ export async function runPhysicsDemo({
     exposureCompensation = 0,
     onSceneLoaded,
     lightOptions,
+    volume,
 }) {
     await call("init");
     const adapter = await call("adapterReport");
@@ -108,7 +116,7 @@ export async function runPhysicsDemo({
     }
     const raw = physics.graph.outputs;
     assert.deepEqual(control.graph.outputs, raw, "controls must expose the same raw outputs");
-    const render = physicsRenderGraph({ exposureCompensation, lightOptions });
+    const render = physicsRenderGraph({ exposureCompensation, lightOptions, volume });
     const start = (spec = physics) => call("beginSeq", render, { width: 512, height: 512, physics: spec, fps: 60 });
     const frame = (step, pose = camera, read = false, cut = false) =>
         call("stepSeq", {
@@ -119,12 +127,19 @@ export async function runPhysicsDemo({
             readback: read ? kOutputs : [],
             physicsReadback: read ? raw : [],
         });
-    const intervene = async () => {
-        for (const [pass, action, step = at] of actions) await call("physicsAction", pass, step, action);
+    const intervene = async (events = actions) => {
+        for (const [pass, action, step = at] of events) await call("physicsAction", pass, step, action);
     };
     await start(control);
     const before = await frame(end, camera, true, true);
     await call("endSeq");
+    let partial;
+    if (partialActions) {
+        await start();
+        await intervene(partialActions);
+        partial = await frame(end, camera, true, true);
+        await call("endSeq");
+    }
     await start();
     for (let step = 0; step < at; step++) await frame(step);
     await intervene();
@@ -159,6 +174,12 @@ export async function runPhysicsDemo({
             assert.ok(pixels(observed, name).equals(pixels(replayed, name)), name + " follow-up replay mismatch");
     }
     await call("endSeq");
+    const solverCheck = volume
+        ? await call("checkPhysics", physics.graph, {
+            finalStep: end, fps: 1 / kStepSeconds,
+            actions: actions.map(([pass, value, step = at]) => ({ pass, step, value })),
+        })
+        : undefined;
 
     for (const name of raw) {
         const sequential = stateBytes(after, name);
@@ -173,7 +194,11 @@ export async function runPhysicsDemo({
     for (const name of [kColor, kRay]) {
         for (const expected of [afterCut, cut, rewound])
             assert.ok(pixels(after, name).equals(pixels(expected, name)), name + " replay mismatch");
-        assert.ok(!pixels(before, name).equals(pixels(after, name)), name + " must reflect the intervention");
+        if (volume && name === kRay) {
+            assert.ok(pixels(before, name).equals(pixels(after, name)), "volume should preserve opaque ray hits");
+        } else {
+            assert.ok(!pixels(before, name).equals(pixels(after, name)), name + " must reflect the intervention");
+        }
     }
     for (const expected of [cut, rewound])
         assert.ok(pixels(afterCut, kMotion).equals(pixels(expected, kMotion)), "cut motion replay mismatch");
@@ -187,7 +212,7 @@ export async function runPhysicsDemo({
         assert.ok(!motion.equals(settled), "geometry motion must disappear on a cut");
     }
     assert.ok(!pixels(after, kColor).equals(pixels(skipped, kColor)), "alternate camera must move the projection");
-    const metrics = evaluate(before, after, followups);
+    const metrics = evaluate(before, after, followups, partial);
     const median = (name) =>
         timings.map((record) => record[name]).sort((a, b) => a - b)[Math.floor(timings.length / 2)];
     const total = timings.map(({ prepare, pose, render }) => prepare + pose + render).sort((a, b) => a - b);
@@ -217,8 +242,10 @@ export async function runPhysicsDemo({
         ]),
     };
     await mkdir(output, { recursive: true });
+    if (solverCheck) await writeFile(join(output, "solver-check.json"), JSON.stringify(solverCheck, null, 2) + "\n");
     await writePreview(join(output, "before.ppm"), before);
     await writePreview(join(output, "after.ppm"), after);
+    if (partial) await writePreview(join(output, "partial.ppm"), partial);
     for (const [step, sample] of followups) await writePreview(join(output, `step-${step}.ppm`), sample);
     await writeFile(join(output, "result.json"), JSON.stringify(result, null, 2) + "\n");
     console.log(JSON.stringify(result, null, 2));
