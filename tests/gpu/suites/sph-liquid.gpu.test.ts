@@ -269,3 +269,18 @@ gpuTest("SPHLiquid.compactRefinedBlockReplaysWithReconstructedSurface", async ({
     expectEq(result.outputs["Water.particles"], 1100 * 48);
     expectEq(result.outputs["Surface.vertices"], 12 * 9 * 9 * 15 * 32);
 });
+
+gpuTest("SPHLiquid.cubicReferenceKernelMatchesTwoParticleDensityAndReplays", async ({ device }) => {
+    const { sample } = fixture(device, {
+        width: 2, height: 1, depth: 1, origin: [-0.3, 0.5, 0],
+        spacing: 0.01, smoothing: 0.02, dfsph: true, cubicKernel: true, gateX: 0.4,
+        gravity: [0, 0, 0], restDensity: 3, substeps: 1,
+    });
+    const first = await sample(1);
+    expectEq(first[3], 1.25, "cubic kernel is 1 at the origin and one quarter at half the support radius");
+    expectEq(first[15], 1.25, "the neighbour's density is symmetric");
+    const last = await sample(8);
+    await sample(0);
+    const replay = new Uint32Array((await sample(8)).buffer);
+    expectEq(new Uint32Array(last.buffer).every((word, i) => word === replay[i]), true, "exact cubic rewind");
+});

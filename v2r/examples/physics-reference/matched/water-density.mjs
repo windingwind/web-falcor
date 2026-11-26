@@ -1,5 +1,5 @@
 // Same kernel sum as the GPU, for one interior particle in the quantized initial lattice.
-export function referenceDensity(spacing, support) {
+export function referenceDensity(spacing, support, cubic = false) {
     const h = Math.round(support * 4096), s = Math.round(spacing * 4096);
     const squaredRadius = h ** 2;
     const shift = squaredRadius >= 2 ** 22 ? 5 : 0;
@@ -10,8 +10,16 @@ export function referenceDensity(spacing, support) {
             for (let x = -reach; x <= reach; x++) {
                 const r2 = (x * x + y * y + z * z) * s * s;
                 if (r2 >= squaredRadius) continue;
-                const q = 1024 - Math.floor(((r2 >> shift) * 1024) / (squaredRadius >> shift));
-                total += Math.floor(q ** 3 / 1024 ** 2);
+                if (cubic) {
+                    const q = Math.floor(Math.floor(Math.sqrt(r2)) * 1024 / h);
+                    const radius = q <= 512 ? q : 1024 - q;
+                    const square = Math.floor(radius ** 2 / 1024);
+                    const cube = Math.floor(square * radius / 1024);
+                    total += q <= 512 ? 1024 - 6 * square + 6 * cube : 2 * cube;
+                } else {
+                    const q = 1024 - Math.floor(((r2 >> shift) * 1024) / (squaredRadius >> shift));
+                    total += Math.floor(q ** 3 / 1024 ** 2);
+                }
             }
     return total / 1024;
 }

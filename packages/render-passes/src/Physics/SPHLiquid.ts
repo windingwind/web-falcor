@@ -49,6 +49,7 @@ function readSettings(properties: Properties) {
         substeps: reader.integer("substeps", 4, 1, 8),
         dfsph: reader.boolean("dfsph", false),
         pressureIterations: reader.integer("pressureIterations", 2, 1, 24),
+        cubicKernel: reader.boolean("cubicKernel", false),
         neighbourBudget: reader.integer("neighbourBudget", 0, 0, 512),
         wallPressure: reader.boolean("wallPressure", false),
         wallRestitution: reader.number("wallRestitution", 0.08, 0, 1),
@@ -61,8 +62,8 @@ function readSettings(properties: Properties) {
     if (count > (compact ? kMaxProjectedLiquidParticles : kMaxParticles) || settings.smoothing < settings.spacing) {
         throw new Error("SPH needs a smoothing radius at least one spacing wide and a block within the particle budget.");
     }
-    if ((compact || settings.wallPressure) && !settings.dfsph) {
-        throw new Error("Compact neighbours and wall pressure require density projection.");
+    if ((compact || settings.wallPressure || settings.cubicKernel) && !settings.dfsph) {
+        throw new Error("Compact neighbours, wall pressure and the cubic kernel require density projection.");
     }
     if (settings.wallPressure && settings.smoothing > 4 * settings.spacing) {
         throw new Error("Wall pressure supports a kernel radius up to four particle spacings.");
@@ -119,7 +120,8 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
     }
 
     override getProperties(): Properties {
-        return new Properties(structuredClone(this.mSettings));
+        const { cubicKernel, ...legacy } = this.mSettings;
+        return new Properties(structuredClone(cubicKernel ? { ...legacy, cubicKernel } : legacy));
     }
 
     schedulePhysicsAction(step: number, value: unknown): void {
@@ -381,7 +383,10 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
             pass = ComputePass.create(this.device, {
                 path: kShader,
                 csEntry: entry,
-                defines: { DFSPH: Number(this.mSettings.dfsph) },
+                defines: {
+                    DFSPH: Number(this.mSettings.dfsph),
+                    ...(entry === "buildProjection" && this.mSettings.cubicKernel && { CUBIC_DFSPH: 1 }),
+                },
             });
             this.mKernels.set(entry, pass);
         }

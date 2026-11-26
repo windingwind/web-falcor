@@ -141,14 +141,15 @@ function fixtures() {
 
 function water() {
     const { low, high, initialLow, initialHigh, substeps } = spec;
-    const fine = process.env.V2R_WATER_FINE_WALL === "1";
+    const cubicKernel = process.env.V2R_WATER_CUBIC === "1";
+    const fine = cubicKernel || process.env.V2R_WATER_FINE_WALL === "1";
     const spacing = fine ? spec.spacing / 2 : spec.spacing;
     const support = 2.2 * spacing;
     const [width, height, depth] = initialHigh.map((v, i) => Math.round((v - initialLow[i]) / spacing));
     const origin = initialLow.map((v) => v + spacing / 2);
     const dims = fine ? [41, 15, 10] : [40, 14, 11];
     const padding = fine ? 0.055 : 0.15;
-    const restDensity = fine ? referenceDensity(spacing, support) : 6.89;
+    const restDensity = fine ? referenceDensity(spacing, support, cubicKernel) : 6.89;
     const surface = {
         x: dims[0], y: dims[1], z: dims[2],
         origin: low.map((v) => v - padding),
@@ -176,6 +177,7 @@ function water() {
             pressure: 530, viscosity: 0, low, high, origin, gateX: initialHigh[0],
             stepSeconds, substeps, dfsph: true, gravity: settings.gravity,
             ...(fine && { wallPressure: true, wallRestitution: 0, neighbourBudget: 160 }),
+            ...(cubicKernel && { cubicKernel }),
         } }, { id: "Surface", type: "LiquidSurface", params: surface }],
         edges: [name + " -> Surface.particles"],
         actions: [["Water", 1, { kind: "gate" }]],

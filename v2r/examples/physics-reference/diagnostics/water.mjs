@@ -13,11 +13,14 @@ const options = {
     wall: { wallPressure: true, wallRestitution: 0 },
     fine: { spacing: 0.04, neighbourBudget: 160 },
     "fine-wall": { spacing: 0.04, neighbourBudget: 160, wallPressure: true, wallRestitution: 0 },
+    "fine-cubic": { spacing: 0.04, neighbourBudget: 160, wallPressure: true, wallRestitution: 0, cubicKernel: true },
     "fine-iterations": { spacing: 0.04, neighbourBudget: 160, wallPressure: true, wallRestitution: 0, pressureIterations: 8 },
     "fine-timestep": { spacing: 0.04, neighbourBudget: 160, wallPressure: true, wallRestitution: 0, pressureIterations: 8, substeps: 8 },
     shallow: { spacing: 0.02, neighbourBudget: 160, wallPressure: true, wallRestitution: 0 },
     "shallow-narrow": { spacing: 0.02, neighbourBudget: 160, wallPressure: true, wallRestitution: 0 },
     "shallow-finer": { spacing: 0.01, neighbourBudget: 160, wallPressure: true, wallRestitution: 0 },
+    "shallow-cubic": { spacing: 0.01, neighbourBudget: 160, wallPressure: true, wallRestitution: 0, cubicKernel: true },
+    "shallow-cubic-tight": { spacing: 0.01, neighbourBudget: 160, wallPressure: true, wallRestitution: 0, cubicKernel: true, supportRatio: 2 },
 };
 if (!output || !Object.hasOwn(options, variant))
     throw new Error("Usage: node water.mjs OUTPUT " + Object.keys(options).join("|"));
@@ -29,8 +32,9 @@ const water = variant.startsWith("shallow") ? {
     initialLow: [-1.2, 0, -halfWidth], initialHigh: [-0.08, 0.16, halfWidth],
 } : original;
 const selected = options[variant];
+const { supportRatio = 2.2, ...variantSettings } = selected;
 const spacing = selected.spacing ?? water.spacing;
-const smoothing = 2.2 * spacing;
+const smoothing = supportRatio * spacing;
 const count = water.initialHigh.map((v, i) => Math.round((v - water.initialLow[i]) / spacing));
 const [width, height, depth] = count;
 const total = width * height * depth;
@@ -39,10 +43,10 @@ const origin = water.initialLow.map((v) => v + spacing / 2);
 const stepSeconds = 1 / fps;
 
 const params = {
-    width, height, depth, spacing, smoothing, restDensity: referenceDensity(spacing, smoothing), gravity,
+    width, height, depth, spacing, smoothing, restDensity: referenceDensity(spacing, smoothing, selected.cubicKernel), gravity,
     pressure: 530, viscosity: 0, low: water.low, high: water.high, origin,
     gateX: water.initialHigh[0], stepSeconds, substeps: water.substeps, dfsph: true,
-    ...selected,
+    ...variantSettings,
 };
 const name = "Water.particles";
 const graph = { passes: [{ id: "Water", type: "SPHLiquid", params }], edges: [], outputs: [name] };
@@ -59,12 +63,14 @@ function measure(result) {
     let maxHeight = 0;
     let maxSpeed = 0;
     let wetParticleCount = 0;
+    let energy = 0;
     for (let offset = 0; offset < bytes.length; offset += 48) {
         const x = bytes.readFloatLE(offset), y = bytes.readFloatLE(offset + 4), rho = bytes.readFloatLE(offset + 12);
         assert.ok(rho >= 0 && Number.isFinite(x) && Number.isFinite(y), "liquid reached neighbour capacity or became nonfinite");
         const speed = Math.hypot(bytes.readFloatLE(offset + 32), bytes.readFloatLE(offset + 36), bytes.readFloatLE(offset + 40));
         maxHeight = Math.max(maxHeight, y);
         maxSpeed = Math.max(maxSpeed, speed);
+        energy += 0.5 * speed ** 2 - gravity[1] * (y - water.low[1]);
         if (y <= 0.10) {
             front = Math.max(front, x + spacing / 2);
             wetParticleCount++;
@@ -74,6 +80,7 @@ function measure(result) {
         estimatedWetFrontM: front,
         maxHeightM: maxHeight,
         maxSpeedMps: maxSpeed,
+        specificEnergyJPerKg: energy / total,
         wetParticleCount,
         frameMs: result.frameMs,
     };

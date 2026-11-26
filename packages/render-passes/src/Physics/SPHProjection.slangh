@@ -46,6 +46,24 @@ uint kernelWeight(uint squared, uint radiusSquared, uint shift)
     return kFraction - ((squared >> shift) * kFraction) / (radiusSquared >> shift);
 }
 
+#if CUBIC_DFSPH
+// The SPlisHSPlasH reference kernel with W(0) = 1 and the same gradient units as Poly6.
+uint cubicSample(int3 offset, uint squared, out int3 gradient)
+{
+    const int distance = int(floorRoot(squared));
+    const int unit = int(kFraction);
+    const int q = distance * unit / gSmoothing;
+    const int edge = unit - q;
+    const int radius = q <= unit / 2 ? q : edge;
+    const int square = radius * radius / unit;
+    const int cube = square * radius / unit;
+    const int weight = q <= unit / 2 ? unit - 6 * square + 6 * cube : 2 * cube;
+    const int slope = q <= unit / 2 ? 12 * q - 18 * square : 6 * square;
+    gradient = offset * slope / (24 * max(distance, 1));
+    return uint(weight);
+}
+#endif
+
 // A stationary wall supplies the same volume per sample as a fluid particle. The regular
 // solid lattice includes corner cells once. It contributes density, its derivative and the
 // pressure reaction without adding movable particles to the simulation.
@@ -65,10 +83,16 @@ int3 sampleSolidVolume(int3 position, uint radiusSquared, uint shift, inout uint
                 const int3 d = position - fixedPoint;
                 const uint squared = squaredLength(d);
                 if (squared >= radiusSquared) continue;
+#if CUBIC_DFSPH
+                int3 sampleGradient;
+                density += cubicSample(d, squared, sampleGradient);
+                gradient += sampleGradient;
+#else
                 const uint q = kernelWeight(squared, radiusSquared, shift);
                 const uint q2 = q * q / kFraction;
                 density += q * q * q / (kFraction * kFraction);
                 gradient += d * int(q2) / (4 * gSmoothing);
+#endif
             }
     return gradient;
 }
@@ -99,11 +123,17 @@ void buildProjection(uint3 thread : SV_DispatchThreadID)
             if (any(abs(d) >= gSmoothing)) continue;
             const uint squared = squaredLength(d);
             if (squared >= radiusSquared) continue;
+#if CUBIC_DFSPH
+            int3 gradient;
+            const uint q = cubicSample(d, squared, gradient);
+            density += q;
+#else
             const uint q = kernelWeight(squared, radiusSquared, shift);
             const uint q2 = q * q / kFraction;
             density += q * q * q / (kFraction * kFraction);
             // Negative kernel gradient, in units of 256 * h/6.
             const int3 gradient = d * int(q2) / (4 * gSmoothing);
+#endif
             gradientSum += gradient;
             diagonal += squaredLength(gradient);
             if (count < gNeighbourCapacity)
