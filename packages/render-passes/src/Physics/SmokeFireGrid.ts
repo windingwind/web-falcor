@@ -44,6 +44,10 @@ function readSettings(properties: Properties) {
         fuelRate: reader.number("fuelRate", 0, 0, 50),
         sourceVelocity: reader.vector3("sourceVelocity", [0, 0.2, 0], -5, 5),
         wind: reader.vector3("wind", [0, 0, 0], -5, 5),
+        prescribedSource: reader.boolean("prescribedSource", false),
+        sourceDensity: reader.number("sourceDensity", 1, 0, 20),
+        windInletCenter: reader.vector3("windInletCenter", [0, 0, 0], -1000, 1000),
+        windInletHalfSize: reader.vector3("windInletHalfSize", [0, 0, 0], 0, 1000),
         buoyancy: reader.number("buoyancy", 0.018, 0, 0.1),
         cooling: reader.number("cooling", 1.2, 0, 20),
         dissipation: reader.number("dissipation", 0.35, 0, 20),
@@ -58,6 +62,13 @@ function readSettings(properties: Properties) {
     const high = settings.low.map((value, axis) => value + dims[axis]! * settings.cellSize);
     if (settings.source.some((value, axis) => value < settings.low[axis]! || value > high[axis]!))
         throw new Error("SmokeFireGrid source must be inside the domain.");
+    if (settings.windInletHalfSize.some((value) => value > 0)) {
+        if (settings.windInletHalfSize.some((size, axis) => size === 0 ||
+            settings.windInletCenter[axis]! - size < settings.low[axis]! ||
+            settings.windInletCenter[axis]! + size > high[axis]!)) {
+            throw new Error("SmokeFireGrid wind inlet must have positive extents and fit inside the domain.");
+        }
+    }
     return settings;
 }
 
@@ -179,6 +190,8 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
         this.dispatch(context, "injectForces", { gInCells: cells, gOutCells: forced }, {
             gSource: settings.source, gRadius: settings.radius, gEnabled: Number(this.enabled),
             gSourceVelocity: settings.sourceVelocity, gWind: this.wind,
+            gPrescribedSource: Number(settings.prescribedSource), gSourceDensity: settings.sourceDensity,
+            gWindInletCenter: settings.windInletCenter, gWindInletHalfSize: settings.windInletHalfSize,
             gSmokeRate: settings.smokeRate, gHeatRate: settings.heatRate, gFuelRate: settings.fuelRate,
             gBuoyancy: settings.buoyancy, gCooling: settings.cooling, gDissipation: settings.dissipation,
             gIgnition: settings.ignition, gBurnRate: settings.burnRate,

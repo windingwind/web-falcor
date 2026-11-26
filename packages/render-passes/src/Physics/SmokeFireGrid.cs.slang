@@ -23,6 +23,10 @@ cbuffer CB
     float gDissipation;
     float gIgnition;
     float gBurnRate;
+    uint gPrescribedSource;
+    float gSourceDensity;
+    float3 gWindInletCenter;
+    float3 gWindInletHalfSize;
 };
 
 StructuredBuffer<SmokeCell> gInCells;
@@ -52,13 +56,16 @@ float sourceWeight(float3 p)
     if (gEnabled == 0) return 0.f;
     const float3 world = gLow + (p + 0.5f) * gCellSize;
     const float radiusFraction = length(world - gSource) / gRadius;
-    return 1.f - smoothstep(0.2f, 1.f, radiusFraction);
+    return gPrescribedSource != 0 ? float(radiusFraction < 1.f) : 1.f - smoothstep(0.2f, 1.f, radiusFraction);
 }
 
 float4 updateMedium(float4 old, float source)
 {
     float4 medium;
-    medium.x = old.x * exp(-gDissipation * gStep) + source * gSmokeRate * gStep;
+    const float decayedDensity = old.x * exp(-gDissipation * gStep);
+    medium.x = gPrescribedSource != 0
+        ? max(decayedDensity, source * gSourceDensity)
+        : decayedDensity + source * gSmokeRate * gStep;
     medium.y = old.y * exp(-gCooling * gStep) + source * gHeatRate * gStep;
     medium.z = old.z + source * gFuelRate * gStep;
     // A one-step reaction model: finite fuel, a temperature threshold and
@@ -90,6 +97,8 @@ void injectForces(uint3 tid : SV_DispatchThreadID)
     if (!inside(p)) return;
     SmokeCell cell = gInCells[index(p)];
     cell.medium = updateMedium(cell.medium, sourceWeight(float3(p)));
+    const bool hasInlet = all(gWindInletHalfSize > 0.f);
+    const bool blowing = hasInlet && any(gWind != 0.f);
     for (uint axis = 0; axis < 3; ++axis)
     {
         const int3 next = p + axisOffset(axis);
@@ -98,14 +107,19 @@ void injectForces(uint3 tid : SV_DispatchThreadID)
             cell.velocity[axis] = 0.f;
             continue;
         }
-        const float source = sourceWeight((float3(p) + float3(next)) * 0.5f);
+        const float3 face = (float3(p) + float3(next)) * 0.5f;
+        const float source = sourceWeight(face);
         const float4 other = gInCells[index(next)].medium;
         const float temperature = 0.5f * (cell.medium.y + other.y);
         const float density = 0.5f * (cell.medium.x + other.x);
         const float acceleration = axis == 1 ? gBuoyancy * temperature : 0.f;
         const float windMix = saturate((temperature * 0.015f + density) * 2.f * gStep);
-        float velocity = lerp(cell.velocity[axis], gWind[axis], windMix);
-        velocity = lerp(velocity, gSourceVelocity[axis], saturate(8.f * source * gStep));
+        float velocity = hasInlet ? cell.velocity[axis] : lerp(cell.velocity[axis], gWind[axis], windMix);
+        const float sourceMix = gPrescribedSource != 0 ? source : saturate(8.f * source * gStep);
+        velocity = lerp(velocity, gSourceVelocity[axis], sourceMix);
+        const float3 world = gLow + (face + 0.5f) * gCellSize;
+        if (blowing && all(abs(world - gWindInletCenter) < gWindInletHalfSize))
+            velocity = gWind[axis];
         cell.velocity[axis] = clamp(velocity + acceleration * gStep, -8.f, 8.f);
     }
     gOutCells[index(p)] = cell;

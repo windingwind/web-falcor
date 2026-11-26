@@ -121,6 +121,30 @@ gpuTest("SmokeFireGrid.stationarySourceFollowsAnalyticDecay", async ({ device })
     expectEq(divergenceNorm(driven), 0, "stationary velocity");
 });
 
+gpuTest("SmokeFireGrid.timedFanChangesOnlyAfterItsStep", async ({ device }) => {
+    const props = new Properties({
+        ...kGrid, pressureIterations: 24, heatRate: 0, buoyancy: 0, sourceVelocity: [0, 0.65, 0],
+        prescribedSource: true, windInletCenter: [-0.31, 0.32, 2.65], windInletHalfSize: [0.09, 0.21, 0.29],
+    });
+    const changing = createTestGraph(device, props);
+    const control = createTestGraph(device, props);
+    changing.solver.schedulePhysicsAction(9, { kind: "wind", velocity: [2.5, 0, 0] });
+    const before = await sample(device, changing.graph, 8);
+    const untouched = await sample(device, control.graph, 8);
+    expectEq(bitwiseEqual(stateFloats(before.state), stateFloats(untouched.state)), true, "no change before the action");
+    const active = await sample(device, changing.graph, 24);
+    const original = await sample(device, control.graph, 24);
+    const fanFace = 2 + kDims[0] * (3 + kDims[1] * 4);
+    const velocity = stateFloats(active.state)[fanFace * kStride]!;
+    expectEq(velocity > stateFloats(original.state)[fanFace * kStride]! + 0.2, true,
+        `positive air speed at the fan: ${velocity} m/s`);
+    expectEq(bitwiseEqual(stateFloats(active.state), stateFloats(original.state)), false, "fan changes the state");
+    const rewound = await sample(device, changing.graph, 8);
+    const replay = await sample(device, changing.graph, 24);
+    expectEq(bitwiseEqual(stateFloats(rewound.state), stateFloats(untouched.state)), true, "rewind restores the initial inlet");
+    expectEq(bitwiseEqual(stateFloats(replay.state), stateFloats(active.state)), true, "skip through the inlet action replays exactly");
+});
+
 gpuTest("SmokeFireGrid.morePressureIterationsReduceDivergence", async ({ device }) => {
     const withIterations = (pressureIterations: number) => createTestGraph(device, new Properties({
         ...kGrid, enabled: true, sourceVelocity: [0.4, 2, -0.15], pressureIterations,
