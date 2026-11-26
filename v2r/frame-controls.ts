@@ -110,7 +110,7 @@ export function parseFrameIndex(value: unknown): number | undefined {
  * it, frame-addressed passes keep the index their graph was built with (stack/3
  * behaviour, so stack/3 clips replay unchanged); with it, every pass that has a
  * `frameIndex` property is set to it before the frame executes. An explicit
- * physics step selects solver state independently of both clocks. On a physics cut, raster motion is zero.
+ * physics step selects solver state independently of both clocks. On a cut, raster motion is zero.
  */
 export function sampleFrame(
     graph: RenderGraph, time: number, frameIndex?: number, physicsStep?: number, resetMotion = false,

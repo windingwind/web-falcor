@@ -335,8 +335,8 @@ const V2R = {
                 if (f.camera && f.shake) applyShakenItemCamera(scene!.camera, f.camera, aspect, createCameraShake(f.shake), f.presentationTime ?? frameTime);
                 else if (f.camera) V2R.setCamera(f.camera, aspect);
                 applyFrameDeformation(res, f.deformation, frameTime, seq.o.withScene !== false);
+                if (f.cut && seq.o.withScene !== false) scene?.camera.resetHistory();
                 if (seq.physics) {
-                    if (f.cut) scene?.camera.resetHistory();
                     const start = performance.now();
                     await seq.physics.sample(frameTime, f.physicsStep, f.cut === true);
                     res.physicsPrepareMs = performance.now() - start;
@@ -346,7 +346,7 @@ const V2R = {
                     res.posed = poseScene(scene, frameTime, f.cut === true);
                     if (seq.physics) res.scenePoseMs = performance.now() - start;
                 }
-                sampleFrame(seq.g, frameTime, frameIndex, f.physicsStep, seq.physics !== undefined && f.cut === true);
+                sampleFrame(seq.g, frameTime, frameIndex, f.physicsStep, f.cut === true);
                 const t1 = performance.now();
                 seq.g.execute(ctx); await ctx.submitAndWait();
                 res.frameMs = performance.now() - t1;

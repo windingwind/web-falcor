@@ -4,8 +4,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { call } from "../examples/physics-replay.mjs";
 
-const [directory] = process.argv.slice(2);
-if (!directory) throw new Error("Usage: node v2r/validation/renderer-controls.mjs DIRECTORY");
+const [directory, grid = "16"] = process.argv.slice(2);
+if (!directory) throw new Error("Usage: node v2r/validation/renderer-controls.mjs DIRECTORY [AREA_LIGHT_GRID]");
 
 const kSize = 128;
 const kPerspective = { origin: [2.25, 3.25, 3.7], target: [0, 0, 0], fov: 57 };
@@ -17,7 +17,7 @@ const graph = {
     passes: [
         { id: "G", type: "GBufferRaster" },
         { id: "Sensor", type: "SensorAOV" },
-        { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced", brdf: "LambertGGX", areaLightGrid: 8 } },
+        { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced", brdf: "LambertGGX", areaLightGrid: Number(grid) } },
     ],
     edges: [
         "G.vbuffer -> Sensor.vbuffer", "G.posW -> Sensor.posW",

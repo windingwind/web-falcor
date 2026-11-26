@@ -53,9 +53,9 @@ const kClipStride = 16;
 const kShaderFile = "RenderPasses/RasterLighting/DeferredLighting.cs.slang";
 const kSHShaderFile = "RenderPasses/RasterLighting/EnvSH.cs.slang";
 
-// Per-axis sample count for finite emitters. A fixed grid makes replay independent of frame order.
-const kDefaultAreaGrid = 4;
-const kMaxAreaGrid = 8;
+// Per-axis sample count for finite emitters. Per-pixel jitter stays fixed across replays.
+const kDefaultAreaGrid = 16;
+const kMaxAreaGrid = 16;
 
 const kBrdfModels = ["Material", "LambertGGX"] as const;
 const kShadowModes = ["None", "ShadowMap", "RayTraced"] as const;

@@ -265,6 +265,26 @@ void evalLambertGGX(const BSDFProperties p, const float3 N, const float3 V, cons
     spec = F * (D * vis * NoL);
 }
 
+#if HAS_RECT_LIGHTS
+uint areaSampleHash(uint v)
+{
+    const uint state = v * 747796405u + 2891336453u;
+    const uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+/** Jitter each stratum independently. Seeds use pixel, light and stratum, without a frame clock. */
+float2 areaSamplePosition(uint2 pixel, uint lightIndex, uint sampleIndex)
+{
+    const uint seed = areaSampleHash(pixel.x ^ areaSampleHash(pixel.y ^ areaSampleHash(lightIndex)));
+    const uint u = areaSampleHash(seed ^ (2u * sampleIndex));
+    const uint v = areaSampleHash(seed ^ (2u * sampleIndex + 1u));
+    const float2 offset = float2(u >> 8u, v >> 8u) * (1.f / 16777216.f);
+    const uint2 cell = uint2(sampleIndex % AREA_LIGHT_GRID, sampleIndex / AREA_LIGHT_GRID);
+    return (float2(cell) + offset) / float(AREA_LIGHT_GRID);
+}
+#endif
+
 /// Karis' analytic fit of the split-sum environment BRDF (mobile).
 float3 envBRDFApprox(float3 F0, float roughness, float NoV)
 {
@@ -354,9 +374,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 #if HAS_RECT_LIGHTS
                 if (isRect)
                 {
-                    const uint2 cell = uint2(sampleIndex % AREA_LIGHT_GRID, sampleIndex / AREA_LIGHT_GRID);
-                    const float2 uv = (float2(cell) + 0.5f) / float(AREA_LIGHT_GRID);
-                    if (!sampleRectAreaLight(sd.posW, light, uv, ls)) continue;
+                    if (!sampleRectAreaLight(sd.posW, light, areaSamplePosition(pixel, i, sampleIndex), ls)) continue;
                 }
                 else
 #endif
