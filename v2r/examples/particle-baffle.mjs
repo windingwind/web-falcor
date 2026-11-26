@@ -5,7 +5,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { particleSceneUrl } from "./particle-baffle-scene.mjs";
 
-const [output, backgroundPath] = process.argv.slice(2);
+const [output, backgroundPath, solver] = process.argv.slice(2);
+if (solver !== undefined && solver !== "xpbd") throw new Error("Unknown particle solver.");
 const background = backgroundPath ? await readFile(backgroundPath) : undefined;
 const kStepSeconds = 1 / 60;
 const kCourtyardZ = 5.8;
@@ -39,6 +40,7 @@ const kGraph = {
                 velocity: [4.6, 1.0, 0],
                 gravity: [0, -4.0, 0],
                 baffleCenter: kBaffle.center,
+                ...(solver === "xpbd" && { xpbdContact: true, friction: 0.2 }),
                 baffleHalfExtent: kBaffle.halfExtent,
             },
         },

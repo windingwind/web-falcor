@@ -52,7 +52,7 @@ function firstParticle(bytes: Uint8Array) {
     return decodeParticleRecords(new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4), 1)[0]!;
 }
 
-function oneParticle(input: Record<string, number | number[]> = {}): Properties {
+function oneParticle(input: Record<string, number | number[] | boolean> = {}): Properties {
     return new Properties({
         count: 1,
         origin: [-1, 0, 0],
@@ -76,6 +76,16 @@ gpuTest("WorldParticlePhysics.sweptCollisionDoesNotTunnel", async ({ device }) =
     expectEq(Math.abs(result.position[0] - -0.68001) < 2e-6, true, "swept contact position");
     expectEq(result.velocity[0], -10, "reflection and restitution");
     expectEq(result.position[1], 0, "tangential position");
+});
+
+gpuTest("WorldParticlePhysics.xpbdContactLimitsTangentialSlip", async ({ device }) => {
+    const { graph } = makeGraph(device, oneParticle({
+        velocity: [20, 5, 0], xpbdContact: true, friction: 0.2,
+    }));
+    const result = firstParticle((await sample(device, graph, 1)).records);
+    expectEq(Math.abs(result.velocity[0]! + 10) < 1e-5, true, "normal restitution follows the impact");
+    expectEq(Math.abs(result.velocity[1]! - 1) < 1e-5, true, "friction removes four metres per second");
+    expectEq(Math.abs(result.position[1]! - 0.276) < 1e-5, true, "projection acts after the swept contact");
 });
 
 gpuTest("WorldParticlePhysics.sweepsAlongAllThreeWorldAxes", async ({ device }) => {
@@ -120,9 +130,9 @@ gpuTest("WorldParticlePhysics.initialOverlapUsesAStableFace", async ({ device })
     expectEq(result.position[2], 0);
 });
 
-gpuTest("WorldParticlePhysics.skipCutRewindAndFreshReplayMatchBits", async ({ device }) => {
+async function checkParticleReplay(device: Device, xpbdContact: boolean) {
     const scene = makeScene(device);
-    const properties = new Properties({ count: 256, seed: 719, velocity: [4.5, 1.2, 0] });
+    const properties = new Properties({ count: 256, seed: 719, velocity: [4.5, 1.2, 0], xpbdContact, friction: xpbdContact ? 0.2 : 0 });
     const consecutive = makeGraph(device, properties, scene);
     setPose(scene, kPoseA);
     for (let step = 0; step < kMoveStep; step++) await sample(device, consecutive.graph, step);
@@ -163,7 +173,12 @@ gpuTest("WorldParticlePhysics.skipCutRewindAndFreshReplayMatchBits", async ({ de
     const unmoved = makeGraph(device, properties, scene);
     const control = await sample(device, unmoved.graph, kEndStep);
     expectEq(equalBytes(reference.records, control.records), false, "moving the baffle changed the trajectories");
-});
+}
+
+gpuTest("WorldParticlePhysics.skipCutRewindAndFreshReplayMatchBits", ({ device }) =>
+    checkParticleReplay(device, false));
+gpuTest("WorldParticlePhysics.xpbdSkipCutRewindAndFreshReplayMatchBits", ({ device }) =>
+    checkParticleReplay(device, true));
 
 gpuTest("WorldParticlePhysics.sharedClockChecksPhysicalSeconds", async ({ device }) => {
     const graph = {
