@@ -344,7 +344,6 @@
     "RenderPasses/WhittedRayTracer/WhittedRayTracerTypes.slang"
   ],
   "localFiles": [
-    "WebFalcor/Scene/GpuBvhRefit.cs.slang",
     "DefineTest.cs.slang",
     "FullScreenTest.ps.slang",
     "LightCollectionSmoke.cs.slang",
@@ -468,6 +467,7 @@
     "WebFalcor/PixelStatsSum.cs.slang",
     "WebFalcor/ReloadTest.cs.slang",
     "WebFalcor/SHTest.cs.slang",
+    "WebFalcor/Scene/GpuBvhRefit.cs.slang",
     "WebFalcor/SeededNoise.slang",
     "WebFalcor/SeededNoiseTest.cs.slang"
   ],
@@ -645,6 +645,10 @@
       "url": "/packages/render-passes/src/Caustics/CausticsOptics.slang"
     },
     {
+      "path": "RenderPasses/ContactAO/ContactAO.cs.slang",
+      "url": "/packages/render-passes/src/ContactAO/ContactAO.cs.slang"
+    },
+    {
       "path": "RenderPasses/Depth/DepthSensorMap.cs.slang",
       "url": "/packages/render-passes/src/Depth/DepthSensorMap.cs.slang"
     },
@@ -813,44 +817,12 @@
       "url": "/packages/render-passes/src/PhysicalSky/PhysicalSky.cs.slang"
     },
     {
-      "path": "RenderPasses/Physics/WorldParticlePhysics.cs.slang",
-      "url": "/packages/render-passes/src/Physics/WorldParticlePhysics.cs.slang"
-    },
-    {
-      "path": "RenderPasses/Physics/NewtonCloth.slang",
-      "url": "/packages/render-passes/src/Physics/NewtonCloth.slang"
-    },
-    {
-      "path": "RenderPasses/Physics/XPBDCloth.cs.slang",
-      "url": "/packages/render-passes/src/Physics/XPBDCloth.cs.slang"
-    },
-    {
-      "path": "RenderPasses/Physics/RigidBodies.cs.slang",
-      "url": "/packages/render-passes/src/Physics/RigidBodies.cs.slang"
-    },
-    {
       "path": "RenderPasses/Physics/JoltManifold.slang",
       "url": "/packages/render-passes/src/Physics/JoltManifold.slang"
     },
     {
-      "path": "RenderPasses/Physics/RotatingRigidBodies.cs.slang",
-      "url": "/packages/render-passes/src/Physics/RotatingRigidBodies.cs.slang"
-    },
-    {
       "path": "RenderPasses/Physics/LiquidGrid.slangh",
       "url": "/packages/render-passes/src/Physics/LiquidGrid.slangh"
-    },
-    {
-      "path": "RenderPasses/Physics/SPHProjection.slangh",
-      "url": "/packages/render-passes/src/Physics/SPHProjection.slangh"
-    },
-    {
-      "path": "RenderPasses/Physics/SPHLiquid.cs.slang",
-      "url": "/packages/render-passes/src/Physics/SPHLiquid.cs.slang"
-    },
-    {
-      "path": "RenderPasses/Physics/Splashsurf.slang",
-      "url": "/packages/render-passes/src/Physics/Splashsurf.slang"
     },
     {
       "path": "RenderPasses/Physics/LiquidMesh.slangh",
@@ -859,6 +831,38 @@
     {
       "path": "RenderPasses/Physics/LiquidSurface.cs.slang",
       "url": "/packages/render-passes/src/Physics/LiquidSurface.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Physics/NewtonCloth.slang",
+      "url": "/packages/render-passes/src/Physics/NewtonCloth.slang"
+    },
+    {
+      "path": "RenderPasses/Physics/RigidBodies.cs.slang",
+      "url": "/packages/render-passes/src/Physics/RigidBodies.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Physics/RotatingRigidBodies.cs.slang",
+      "url": "/packages/render-passes/src/Physics/RotatingRigidBodies.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Physics/SPHLiquid.cs.slang",
+      "url": "/packages/render-passes/src/Physics/SPHLiquid.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Physics/SPHProjection.slangh",
+      "url": "/packages/render-passes/src/Physics/SPHProjection.slangh"
+    },
+    {
+      "path": "RenderPasses/Physics/Splashsurf.slang",
+      "url": "/packages/render-passes/src/Physics/Splashsurf.slang"
+    },
+    {
+      "path": "RenderPasses/Physics/WorldParticlePhysics.cs.slang",
+      "url": "/packages/render-passes/src/Physics/WorldParticlePhysics.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Physics/XPBDCloth.cs.slang",
+      "url": "/packages/render-passes/src/Physics/XPBDCloth.cs.slang"
     },
     {
       "path": "RenderPasses/PlaceableVolume/PlaceableVolume.cs.slang",
@@ -911,6 +915,10 @@
     {
       "path": "RenderPasses/Segmentation/SegmentationMap.cs.slang",
       "url": "/packages/render-passes/src/Segmentation/SegmentationMap.cs.slang"
+    },
+    {
+      "path": "RenderPasses/SensorAOV/SensorAOV.cs.slang",
+      "url": "/packages/render-passes/src/SensorAOV/SensorAOV.cs.slang"
     },
     {
       "path": "RenderPasses/SensorNoise/SensorNoise.cs.slang",

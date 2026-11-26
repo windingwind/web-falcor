@@ -341,25 +341,44 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         const uint lightCount = gScene.getLightCount();
         for (uint i = 0; i < lightCount; i++)
         {
-            AnalyticLightSample ls;
-            if (!evalLightApproximate(sd.posW, gScene.getLight(i), ls)) continue;
-#ifdef USE_LIGHT_COOKIE
-            if (int(i) == gCookieLightIndex) ls.Li *= evalCookie(gScene.getLight(i), sd.posW);
-#endif
-            const float NdotL = dot(orientedFaceN, ls.dir);
-            if ((NdotL <= kMinCosTheta && !hasTransmission) || (NdotL >= -kMinCosTheta && !hasReflection)) continue;
-            const float vis = evalVisibility(sd, ls, i);
-            if (int(i) == gShadowLightIndex) visOut = vis;
-            if (vis <= 0.f) continue;
-#if BRDF_MODEL == 0
-            // Scene material: total BSDF (diffuse/specular split not exposed by eval(); reported as diffuse).
-            diffuse += mi.eval(sd, ls.dir, sg) * ls.Li * vis;
+            const LightData light = gScene.getLight(i);
+#if HAS_RECT_LIGHTS
+            const bool isRect = light.type == uint(LightType::Rect);
+            const uint sampleCount = isRect ? AREA_LIGHT_GRID * AREA_LIGHT_GRID : 1;
 #else
-            float3 fd, fs;
-            evalLambertGGX(props, sd.frame.N, sd.V, ls.dir, fd, fs);
-            diffuse += fd * ls.Li * vis;
-            specular += fs * ls.Li * vis;
+            const uint sampleCount = 1;
 #endif
+            for (uint sampleIndex = 0; sampleIndex < sampleCount; ++sampleIndex)
+            {
+                AnalyticLightSample ls;
+#if HAS_RECT_LIGHTS
+                if (isRect)
+                {
+                    const uint2 cell = uint2(sampleIndex % AREA_LIGHT_GRID, sampleIndex / AREA_LIGHT_GRID);
+                    const float2 uv = (float2(cell) + 0.5f) / float(AREA_LIGHT_GRID);
+                    if (!sampleRectAreaLight(sd.posW, light, uv, ls)) continue;
+                }
+                else
+#endif
+                if (!evalLightApproximate(sd.posW, light, ls)) continue;
+#ifdef USE_LIGHT_COOKIE
+                if (int(i) == gCookieLightIndex) ls.Li *= evalCookie(light, sd.posW);
+#endif
+                const float NdotL = dot(orientedFaceN, ls.dir);
+                if ((NdotL <= kMinCosTheta && !hasTransmission) || (NdotL >= -kMinCosTheta && !hasReflection)) continue;
+                const float vis = evalVisibility(sd, ls, i);
+                if (int(i) == gShadowLightIndex) visOut = vis;
+                if (vis <= 0.f) continue;
+#if BRDF_MODEL == 0
+                // Scene material: total BSDF (diffuse/specular split not exposed by eval(); reported as diffuse).
+                diffuse += mi.eval(sd, ls.dir, sg) * ls.Li * (vis / float(sampleCount));
+#else
+                float3 fd, fs;
+                evalLambertGGX(props, sd.frame.N, sd.V, ls.dir, fd, fs);
+                diffuse += fd * ls.Li * (vis / float(sampleCount));
+                specular += fs * ls.Li * (vis / float(sampleCount));
+#endif
+            }
         }
 #endif
 

@@ -22,7 +22,7 @@ import { float4x4, transpose, inverse } from "../Utils/Math/Matrix.js";
 import { buildBvh, buildBvhParallel, buildAabbBvh, bvhTriangleCount, PackedBvhTriangleWriter, type PackedBvhTriangles, refitBvh, refitBvhIndexed, refreshStitchedBvh, stitchBvhs, bvhStackDepth, kBvhTraversalStackSize, type BvhBuildResult, type BvhTriangle } from "./SoftwareRT/Bvh.js";
 import { GpuBvhRefit } from "./SoftwareRT/GpuBvhRefit.js";
 import { WorkerPool } from "../Utils/Threading/WorkerPool.js";
-import { packLights, LightType, PackedVertex, SceneLight, type AnalyticLight } from "./SceneData.js";
+import { packLights, kLightDataSize, LightType, PackedVertex, SceneLight, type AnalyticLight } from "./SceneData.js";
 import { TextureManager, kMaxTextureBuckets } from "./Material/TextureManager.js";
 import type { EnvMap } from "./Lights/EnvMap.js";
 import { buildLightCollection } from "./Lights/LightCollection.js";
@@ -1430,7 +1430,7 @@ export class Scene {
         // Analytic lights.
         this.analyticLights = lights.map((l) => (l instanceof SceneLight ? l : new SceneLight(l, () => (this.lightsDirty = true))));
         this.lightCount = this.activeLights.length;
-        make("lights", packLights(this.activeLights), 224);
+        make("lights", packLights(this.activeLights), kLightDataSize);
         // Camera/light Animatable: recompute their pose from node globals each frame.
         this.hasAnimatedCameraOrLights = cameraNodeID !== undefined || lights.some((l) => l.nodeID !== undefined || l.propertyAnimation !== undefined);
         this.addViewpoint(); // the default viewpoint (setCameraList redoes it for the scene's cameras)
@@ -1858,7 +1858,16 @@ export class Scene {
         this.bumpUpdates();
         const active = this.activeLights;
         this.lightCount = active.length;
-        this.buffers["lights"]!.setBlob(packLights(active));
+        const packed = packLights(active);
+        if (packed.byteLength > this.buffers["lights"]!.size) {
+            this.buffers["lights"] = new Buffer(this.device, {
+                size: packed.byteLength,
+                structSize: kLightDataSize,
+                bindFlags: ResourceBindFlags.ShaderResource,
+                name: "Scene:lights",
+            });
+        }
+        this.buffers["lights"]!.setBlob(packed);
     }
 
     /** Mirrors Scene::getActiveLights: the lights in the light buffer, in its order. */

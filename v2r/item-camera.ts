@@ -18,6 +18,12 @@ export interface ItemCamera {
     readonly target: readonly number[];
     readonly up?: readonly number[];
     readonly fov: number;
+    /** Positive near/far clip distances in scene units. */
+    readonly depthRange?: readonly [number, number];
+    /** Principal-point offset in normalized device coordinates, positive right/up. */
+    readonly projectionShift?: readonly [number, number];
+    readonly focalDistance?: number;
+    readonly apertureRadius?: number;
 }
 
 /** An item camera at a presentation time; shutter sub-samples interpolate between these. */
@@ -36,19 +42,74 @@ function toFloat3(values: readonly number[], name: string): float3 {
     return new float3(values[0]!, values[1]!, values[2]!);
 }
 
+const kImportedOptics = new WeakMap<Camera, {
+    depth: readonly [number, number];
+    shift: readonly [number, number];
+    focalDistance: number;
+    apertureRadius: number;
+}>();
+
+function validateOptics(item: ItemCamera, aspect: number): void {
+    if (!Number.isFinite(item.fov) || item.fov <= 0 || item.fov >= 180 || !Number.isFinite(aspect) || aspect <= 0) {
+        throw new Error("The item camera needs a field of view in (0, 180) and a positive aspect ratio.");
+    }
+    if (item.depthRange !== undefined) {
+        const depth = item.depthRange;
+        if (!Array.isArray(depth) || depth.length !== 2 || !depth.every(Number.isFinite) ||
+            depth[0] <= 0 || depth[1] <= depth[0]) {
+            throw new Error("Item camera depthRange must be [near, far] with 0 < near < far.");
+        }
+    }
+    if (item.projectionShift !== undefined) {
+        const shift = item.projectionShift;
+        if (!Array.isArray(shift) || shift.length !== 2 || !shift.every(Number.isFinite)) {
+            throw new Error("Item camera projectionShift must contain two finite components.");
+        }
+    }
+    for (const [label, value, minimum] of [
+        ["focalDistance", item.focalDistance, 1e-6], ["apertureRadius", item.apertureRadius, 0],
+    ] as const) {
+        if (value !== undefined && (!Number.isFinite(value) || value < minimum)) {
+            throw new Error(`Item camera ${label} must be finite and at least ${minimum}.`);
+        }
+    }
+}
+
 /**
- * Set `camera` to an item camera. The fov is horizontal (Mitsuba fov_axis x); Falcor's focal length is defined
- * against the vertical frame height, so the fov is converted with the aspect ratio first.
+ * Apply one explicit camera. Omitted optics use the loaded camera's original settings.
+ * Convert horizontal field of view to the vertical angle used by Falcor.
  */
 export function applyItemCamera(camera: Camera, itemCamera: ItemCamera, aspect: number): void {
-    camera.setPosition(toFloat3(itemCamera.origin, "origin"));
-    camera.setTarget(toFloat3(itemCamera.target, "target"));
-    camera.setUpVector(toFloat3(itemCamera.up ?? kDefaultUp, "up"));
+    validateOptics(itemCamera, aspect);
+    const position = toFloat3(itemCamera.origin, "origin");
+    const target = toFloat3(itemCamera.target, "target");
+    const up = toFloat3(itemCamera.up ?? kDefaultUp, "up");
+    const [dx, dy, dz] = [target.x - position.x, target.y - position.y, target.z - position.z];
+    if (Math.hypot(dy * up.z - dz * up.y, dz * up.x - dx * up.z, dx * up.y - dy * up.x) < 1e-9) {
+        throw new Error("The item camera target and up must define a nondegenerate viewing frame.");
+    }
+    let original = kImportedOptics.get(camera);
+    if (!original) {
+        const shift = camera.getProjectionShift();
+        original = {
+            depth: [camera.getNearPlane(), camera.getFarPlane()],
+            shift: [shift.x, shift.y],
+            focalDistance: camera.getFocalDistance(),
+            apertureRadius: camera.getApertureRadius(),
+        };
+        kImportedOptics.set(camera, original);
+    }
+    camera.setPosition(position);
+    camera.setTarget(target);
+    camera.setUpVector(up);
     camera.setAspectRatio(aspect);
-    // Same operation order as the stack/3 driver's setCamera, so existing items replay bit-identically.
     const fovX = (itemCamera.fov * Math.PI) / kDegreesPerHalfTurn;
     const fovY = 2 * Math.atan(Math.tan(fovX / 2) / aspect);
     camera.setFocalLength(fovYToFocalLength(fovY, camera.getFrameHeight()));
+    camera.setDepthRange(...(itemCamera.depthRange ?? original.depth));
+    camera.setProjectionShift(...(itemCamera.projectionShift ?? original.shift));
+    camera.setFocalDistance(itemCamera.focalDistance ?? original.focalDistance);
+    camera.setApertureRadius(itemCamera.apertureRadius ?? original.apertureRadius);
 }
 
 function lerp(from: number, to: number, weight: number): number {
@@ -78,11 +139,25 @@ export function interpolateItemCamera(keys: readonly ItemCameraKey[], time: numb
     const lower = keys[upperIndex - 1]!;
     const upper = keys[upperIndex]!;
     const weight = (time - lower.time) / (upper.time - lower.time);
+    // An omitted endpoint inherits the loaded camera. Keep it implicit until the
+    // next key when interpolation would require that external value.
+    const pair = (from: readonly [number, number] | undefined, to: readonly [number, number] | undefined) =>
+        from && to ? [lerp(from[0], to[0], weight), lerp(from[1], to[1], weight)] as const : from;
+    const scalar = (from: number | undefined, to: number | undefined) =>
+        from !== undefined && to !== undefined ? lerp(from, to, weight) : from;
+    const depthRange = pair(lower.camera.depthRange, upper.camera.depthRange);
+    const projectionShift = pair(lower.camera.projectionShift, upper.camera.projectionShift);
+    const focalDistance = scalar(lower.camera.focalDistance, upper.camera.focalDistance);
+    const apertureRadius = scalar(lower.camera.apertureRadius, upper.camera.apertureRadius);
     return {
         origin: lerpVector(lower.camera.origin, upper.camera.origin, weight),
         target: lerpVector(lower.camera.target, upper.camera.target, weight),
         up: lerpVector(lower.camera.up ?? kDefaultUp, upper.camera.up ?? kDefaultUp, weight),
         fov: lerp(lower.camera.fov, upper.camera.fov, weight),
+        ...(depthRange !== undefined && { depthRange }),
+        ...(projectionShift !== undefined && { projectionShift }),
+        ...(focalDistance !== undefined && { focalDistance }),
+        ...(apertureRadius !== undefined && { apertureRadius }),
     };
 }
 

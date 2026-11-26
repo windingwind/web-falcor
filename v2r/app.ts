@@ -31,6 +31,10 @@ import { clearItemDeformation, installItemDeformation, type ItemDeformation } fr
 
 import { buildGraph, checkPhysicsGraph, PhysicsGeometry, scheduleAction, type GraphSpec, type PhysicsCheck, type PhysicsGeometrySpec } from "./physics-geometry.js";
 
+import { setItemAreaLights, type ItemAreaLight } from "./area-light-controls.js";
+
+import { listItemMaterials, setItemMaterials, type ItemMaterialEdit } from "./material-controls.js";
+
 type Cam = ItemCamera;
 /** One stepSeq frame. frameIndex, presentationTime, shake and shutter are the stack/3.1 hooks. */
 type SeqFrame = {
@@ -173,6 +177,23 @@ const V2R = {
         applyAnimationPolicy(scene, lightAnimation);
         snapshotLighting(scene);
         return { ms: performance.now() - t0, instances: scene.getGeometryInstanceCount() };
+    },
+    /** Set a fixed item-authored rectangle rig between sequences. */
+    setAreaLights(specs: readonly ItemAreaLight[]) {
+        if (!scene || seq) throw new Error("Load a scene and end any active sequence before editing area lights.");
+        const names = setItemAreaLights(scene, specs);
+        snapshotLighting(scene);
+        return names;
+    },
+    /** Report session-local material indices and their current factors. */
+    listMaterials() {
+        if (!scene) throw new Error("Load a scene before listing materials.");
+        return listItemMaterials(scene);
+    },
+    /** Replace the item material edits between sequences. */
+    setMaterials(edits: readonly ItemMaterialEdit[]) {
+        if (!scene || seq) throw new Error("Load a scene and end any active sequence before editing materials.");
+        return setItemMaterials(scene, edits);
     },
     setCamera(c: Cam, aspect: number) {
         // Mitsuba fov is horizontal (fov_axis x); Falcor focal length is w.r.t. the vertical frame height.

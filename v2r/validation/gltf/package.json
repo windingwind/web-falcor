@@ -1,0 +1,8 @@
+{
+  "name": "v2r-gltf-preflight",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "gltf-validator": "2.0.0-dev.3.10"
+  }
+}

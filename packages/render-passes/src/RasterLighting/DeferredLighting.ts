@@ -53,6 +53,10 @@ const kClipStride = 16;
 const kShaderFile = "RenderPasses/RasterLighting/DeferredLighting.cs.slang";
 const kSHShaderFile = "RenderPasses/RasterLighting/EnvSH.cs.slang";
 
+// Per-axis sample count for finite emitters. A fixed grid makes replay independent of frame order.
+const kDefaultAreaGrid = 4;
+const kMaxAreaGrid = 8;
+
 const kBrdfModels = ["Material", "LambertGGX"] as const;
 const kShadowModes = ["None", "ShadowMap", "RayTraced"] as const;
 type BrdfModel = (typeof kBrdfModels)[number];
@@ -79,6 +83,7 @@ export class DeferredLighting extends RenderPass {
     private sampleGenerator: SampleGenerator;
 
     private brdf: BrdfModel = "Material";
+    private readonly mAreaGrid: number;
     private shadowMode: ShadowMode = "ShadowMap";
     private envLighting = true;
     private analyticLights = true;
@@ -106,6 +111,11 @@ export class DeferredLighting extends RenderPass {
         const sm = props.get<string>("shadowMode", "ShadowMap");
         if (!(kShadowModes as readonly string[]).includes(sm)) throw new Error(`DeferredLighting: unknown shadowMode '${sm}' (${kShadowModes.join(", ")})`);
         this.shadowMode = sm as ShadowMode;
+        const areaGrid: unknown = props.get("areaLightGrid", kDefaultAreaGrid);
+        if (typeof areaGrid !== "number" || !Number.isInteger(areaGrid) || areaGrid < 1 || areaGrid > kMaxAreaGrid) {
+            throw new Error(`DeferredLighting: areaLightGrid must be an integer from 1 to ${kMaxAreaGrid}.`);
+        }
+        this.mAreaGrid = areaGrid;
         this.envLighting = props.get("envLighting", true);
         this.analyticLights = props.get("analyticLights", true);
         this.emissive = props.get("emissive", true);
@@ -131,6 +141,7 @@ export class DeferredLighting extends RenderPass {
         return new Properties({
             brdf: this.brdf,
             shadowMode: this.shadowMode,
+            areaLightGrid: this.mAreaGrid,
             envLighting: this.envLighting,
             analyticLights: this.analyticLights,
             emissive: this.emissive,
@@ -246,6 +257,8 @@ export class DeferredLighting extends RenderPass {
         const defines = scene.getSceneDefines().addAll({
             BRDF_MODEL: this.brdf === "Material" ? 0 : 1,
             SHADOW_MODE: shadowMode,
+            HAS_RECT_LIGHTS: scene.activeLights.some((light) => light.type === LightType.Rect) ? 1 : 0,
+            AREA_LIGHT_GRID: this.mAreaGrid,
             USE_ANALYTIC_LIGHTS: this.analyticLights && scene.useAnalyticLights ? 1 : 0,
             USE_ENV_LIGHT: useEnv ? 1 : 0,
             USE_ENV_BACKGROUND: this.envBackground && scene.useEnvBackground ? 1 : 0,
