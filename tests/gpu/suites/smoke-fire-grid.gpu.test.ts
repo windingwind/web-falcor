@@ -149,6 +149,26 @@ gpuTest("SmokeFireGrid.timedFanChangesOnlyAfterItsStep", async ({ device }) => {
     expectEq(bitwiseEqual(stateFloats(replay.state), stateFloats(active.state)), true, "skip through the inlet action replays exactly");
 });
 
+gpuTest("SmokeFireGrid.secondOrderWindAlsoWorksWithoutAnInlet", async ({ device }) => {
+    const props = new Properties({
+        ...kGrid, pressureIterations: 18, buoyancy: 0, sourceVelocity: [0, 0.4, 0],
+        heatRate: 0, prescribedSource: true, mantaflowStep: true, secondOrderAdvection: true,
+    });
+    const driven = createTestGraph(device, props);
+    const control = createTestGraph(device, props);
+    driven.solver.schedulePhysicsAction(9, { kind: "wind", velocity: [2.5, 0, 0] });
+    const before = await sample(device, driven.graph, 8);
+    const independent = await sample(device, control.graph, 8);
+    expectEq(bitwiseEqual(stateFloats(before.state), stateFloats(independent.state)), true, "no wind before the action");
+    const after = await sample(device, driven.graph, 32);
+    const quiet = await sample(device, control.graph, 32);
+    const drift = statistics(stateFloats(after.state)).x - statistics(stateFloats(quiet.state)).x;
+    expectEq(drift > 0.004, true, `wind without a fan displaces the plume: ${drift} m`);
+    await sample(device, driven.graph, 8);
+    const replay = await sample(device, driven.graph, 32);
+    expectEq(bitwiseEqual(stateFloats(after.state), stateFloats(replay.state)), true, "moving air replays exactly");
+});
+
 gpuTest("SmokeFireGrid.thermalForceChangesRiseAndReplays", async ({ device }) => {
     const properties = {
         ...kGrid, pressureIterations: 36, prescribedSource: true, sourceTemperatureOffset: 25,

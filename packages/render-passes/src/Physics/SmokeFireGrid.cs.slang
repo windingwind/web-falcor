@@ -261,6 +261,7 @@ void referenceForces(uint3 tid : SV_DispatchThreadID)
     const int3 p = int3(tid);
     if (!inside(p)) return;
     SmokeCell cell = gInCells[index(p)];
+    const bool hasInlet = all(gWindInletHalfSize > 0.f);
 #if SMOKE_VORTICITY
     const float3 confinement = confinementForce(p);
 #endif
@@ -280,8 +281,22 @@ void referenceForces(uint3 tid : SV_DispatchThreadID)
         if (axis == 1)
             velocity += gStep * (gBuoyancy * faceMedium.y + gDensityBuoyancy * faceMedium.x);
         const float source = 0.5f * (sourceVelocityMask(float3(p)) + sourceVelocityMask(float3(next)));
-        const float wind = 0.5f * (windVelocityMask(float3(p)) + windVelocityMask(float3(next)));
-        velocity = addInletVelocity(velocity, gSourceVelocity[axis] * source + gWind[axis] * wind);
+        if (hasInlet)
+        {
+            const float wind = 0.5f * (windVelocityMask(float3(p)) + windVelocityMask(float3(next)));
+            velocity = addInletVelocity(velocity, gSourceVelocity[axis] * source + gWind[axis] * wind);
+        }
+        else
+        {
+            if (gWind[axis] != 0.f)
+            {
+                // Without a fan shape, wind entrains the local smoke along the
+                // driven component, leaving transverse buoyancy and motion intact.
+                const float windMix = saturate((faceMedium.y * 0.015f + faceMedium.x) * 2.f * gStep);
+                velocity = lerp(velocity, gWind[axis], windMix);
+            }
+            velocity = addInletVelocity(velocity, gSourceVelocity[axis] * source);
+        }
         cell.velocity[axis] = clamp(velocity, -8.f, 8.f);
     }
     gOutCells[index(p)] = cell;
