@@ -32,7 +32,7 @@ float3 angularVelocityBetween(float4 previous, float4 current, float dt)
 uint xpbdContactPoints(Body a, Shape sa, Body b, Shape sb, bool ground,
     out float3 normal, out float3 onA[4], out float3 onB[4])
 {
-    if (ground || sa.extent.w == sb.extent.w)
+    if (ground || sa.extent.w == sb.extent.w || sa.extent.w == 2.f || sb.extent.w == 2.f)
         return buildContactPoints(a, sa, b, sb, ground, normal, onA, onB);
 
     // Sphere/box clipping returns the box witness point directly.

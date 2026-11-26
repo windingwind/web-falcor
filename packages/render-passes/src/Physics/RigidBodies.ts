@@ -14,6 +14,7 @@ import {
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 import { FixedStepTimeline, physicsStepAtTime, type PhysicsStepPass } from "./FixedStepTimeline.js";
 import { boundedPhysicsStep, PhysicsActions, readAction } from "./PhysicsActions.js";
+import { prepareConvexHull, readConvexHull, type ConvexHullInput } from "./ConvexHull.js";
 import {
     kJointObservationBytes,
     packRigidJoints,
@@ -34,9 +35,13 @@ const kDefaultBody = { shape: "sphere", extent: [0.25, 0.25, 0.25], center: [0, 
 
 function readBody(value: unknown) {
     const { shape, ...fields } = readAction(value);
-    if (shape !== "sphere" && shape !== "box") throw new Error("Each body needs a sphere or box shape.");
+    if (shape !== "sphere" && shape !== "box" && shape !== "hull")
+        throw new Error("Each body needs a sphere, box or hull shape.");
     const reader = new PropertyReader(kName, new Properties(fields as Record<string, PropertyValue>));
     const extent = reader.vector3("extent", [0.25, 0.25, 0.25], 0.005, 10);
+    const hull = reader.structured<ConvexHullInput | undefined>("hull", undefined, readConvexHull);
+    if ((shape === "hull") !== (hull !== undefined))
+        throw new Error("A hull-shaped body needs a convex hull mesh.");
     const center = reader.vector3("center", [0, 1, 0], -1000, 1000);
     const velocity = reader.vector3("velocity", [0, 0, 0], -100, 100);
     const angularVelocity = reader.vector3("angularVelocity", [0, 0, 0], -100, 100);
@@ -56,6 +61,7 @@ function readBody(value: unknown) {
         mass,
         angularVelocity,
         orientation: orientation.map((axis) => axis / length),
+        ...(hull && { hull }),
     };
 }
 
@@ -112,6 +118,8 @@ function readSettings(properties: Properties) {
         throw new Error("Contact manifolds require rotation.");
     if (settings.solver === "xpbd" && (!settings.rotation || !settings.contactManifold))
         throw new Error("XPBD requires rotating bodies and contact manifolds.");
+    if (bodies.some((body) => body.hull) && settings.solver !== "xpbd")
+        throw new Error("RigidBodies: a convex hull needs the XPBD solver.");
     if (settings.staticTriangles.length > 0 && settings.solver !== "xpbd")
         throw new Error("RigidBodies: static triangle meshes require XPBD.");
     if (settings.staticTriangles.length > 0 && bodies.some((body) => body.mass > 0 && body.shape !== "sphere"))
@@ -123,6 +131,7 @@ function readSettings(properties: Properties) {
 
 type RigidAction = { kind: "impulse"; body: number; momentum: Vector3; arm: Vector3 } | RigidJointAction;
 type JointBuffers = { parameters: Buffer; masks: Buffer; impulses: Buffer; observations: Buffer };
+type HullBuffers = { vertices: Buffer; faces: Buffer; edges: Buffer };
 
 /** Ordered contacts in one GPU invocation, with an optional oriented-body solver. */
 export class RigidBodies extends RenderPass implements PhysicsStepPass {
@@ -131,6 +140,7 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
     private readonly mActions = new PhysicsActions<RigidAction>(this.mTimeline);
     private readonly mShapes: Float32Array;
     private readonly mStaticTriangles: Float32Array;
+    private readonly mHullGeometry?: { vertices: Float32Array; faces: Uint32Array; edges: Uint32Array };
     private readonly mInitial: Float32Array;
     private readonly mInitialJoints: ArrayBuffer;
     private readonly mJointMasks: Uint32Array;
@@ -156,16 +166,39 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
                 return [...linear, ...orientation, ...orientation, ...(mass > 0 ? angularVelocity : [0, 0, 0]), 0];
             }),
         );
-        this.mShapes = new Float32Array(
-            bodies.flatMap(({ shape, extent: [x, y, z], mass }) => {
-                const invMass = mass === 0 ? 0 : 1 / mass;
-                const sphere = shape === "sphere";
-                const rotational = sphere
-                    ? Array<number>(3).fill((2.5 * invMass) / (x * x))
-                    : [y * y + z * z, x * x + z * z, x * x + y * y].map((sum) => (3 * invMass) / sum);
-                return [x, y, z, Number(sphere), invMass, ...rotational];
-            }),
-        );
+        const vertices: number[] = [];
+        const faces: number[] = [];
+        const edges: number[] = [];
+        const hullsEnabled = bodies.some((body) => body.hull);
+        this.mShapes = new Float32Array(bodies.flatMap((body) => {
+            const invMass = body.mass === 0 ? 0 : 1 / body.mass;
+            const [x, y, z] = body.extent;
+            const sphere = body.shape === "sphere";
+            const rotational = sphere
+                ? Array<number>(3).fill((2.5 * invMass) / (x * x))
+                : [y * y + z * z, x * x + z * z, x * x + y * y].map((sum) => (3 * invMass) / sum);
+            if (!body.hull)
+                return [x, y, z, Number(sphere), invMass, ...rotational,
+                    ...(hullsEnabled ? Array<number>(32).fill(0) : [])];
+
+            const hull = prepareConvexHull(body.hull, body.mass);
+            const firstVertex = vertices.length / 4;
+            const firstFace = faces.length / 4;
+            const firstEdge = edges.length / 2;
+            for (const vertex of hull.vertices) vertices.push(...vertex, 0);
+            for (const face of hull.faces) faces.push(...face.map((v) => v + firstVertex), 0);
+            for (const edge of hull.edges) edges.push(...edge.map((v) => v + firstVertex));
+            return [
+                ...hull.extent, 2, invMass, 0, 0, 0,
+                firstVertex, hull.vertices.length, firstFace, hull.faces.length,
+                firstEdge, hull.edges.length, 0, 0,
+                ...hull.inverseInertia.flatMap((row) => [...row, 0]),
+                ...hull.inertia.flatMap((row) => [...row, 0]),
+            ];
+        }));
+        if (hullsEnabled) this.mHullGeometry = {
+            vertices: new Float32Array(vertices), faces: new Uint32Array(faces), edges: new Uint32Array(edges),
+        };
     }
 
     override getProperties(): Properties {
@@ -227,6 +260,11 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
                 .addInternal("contacts", "Contact points and previously accumulated impulses")
                 .rawBuffer(kContactBytesPerPair * this.mSettings.bodies.length ** 2)
                 .bindFlags(kStorage);
+        if (this.mHullGeometry) {
+            for (const [name, array] of Object.entries(this.mHullGeometry))
+                reflection.addInternal("hull" + name, "Convex hull " + name)
+                    .rawBuffer(array.byteLength).bindFlags(ResourceBindFlags.ShaderResource);
+        }
         if (this.mStaticTriangles.length > 0)
             reflection.addInternal("staticTriangles", "World-space static collision mesh")
                 .rawBuffer(this.mStaticTriangles.byteLength).bindFlags(ResourceBindFlags.ShaderResource);
@@ -249,6 +287,11 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
         const state = data.getBuffer("bodies");
         const shapes = data.getBuffer("shapes");
         if (!state || !shapes) return;
+        const hulls = this.mHullGeometry ? {
+            vertices: data.getBuffer("hullvertices")!,
+            faces: data.getBuffer("hullfaces")!,
+            edges: data.getBuffer("hulledges")!,
+        } : undefined;
         const staticTriangles = this.mStaticTriangles.length ? data.getBuffer("staticTriangles") : undefined;
         if (this.mStaticTriangles.length && !staticTriangles) throw new Error("Missing static collision mesh.");
         const joints: JointBuffers | undefined = this.mSettings.joints.length > 0
@@ -264,6 +307,12 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
             this.mTimeline.invalidate();
             shapes.setBlob(this.mShapes);
             staticTriangles?.setBlob(this.mStaticTriangles);
+            if (hulls) {
+                const geometry = this.mHullGeometry!;
+                hulls.vertices.setBlob(geometry.vertices);
+                hulls.faces.setBlob(geometry.faces);
+                hulls.edges.setBlob(geometry.edges);
+            }
             joints?.masks.setBlob(this.mJointMasks);
         }
         const contacts = this.mSettings.contactManifold ? data.getBuffer("contacts") : undefined;
@@ -281,7 +330,7 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
                 }
             },
             (step) => {
-                this.integrate(context, state, shapes, contacts, staticTriangles, joints, step);
+                this.integrate(context, state, shapes, contacts, staticTriangles, hulls, joints, step);
                 if (joints) this.publishJoints(context, state, joints);
             },
         );
@@ -308,6 +357,7 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
         shapes: Buffer,
         contacts: Buffer | undefined,
         staticTriangles: Buffer | undefined,
+        hulls: HullBuffers | undefined,
         joints: JointBuffers | undefined,
         step: number,
     ): void {
@@ -322,6 +372,7 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
                 JOLT_CONTACTS: Number(s.contactManifold),
                 ...(s.solver === "xpbd" && { XPBD_CONTACTS: 1 }),
                 ...(staticTriangles && { STATIC_MESH_CONTACTS: 1 }),
+                ...(hulls && { HULL_CONTACTS: 1 }),
                 ...(joints && { RIGID_JOINTS: 1 }),
             },
         }));
@@ -330,6 +381,11 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
         root["gBodies"] = state;
         if (contacts) root["gContacts"] = contacts;
         const cb = root["CB"]!;
+        if (hulls) {
+            root["gHullVertices"] = hulls.vertices;
+            root["gHullFaces"] = hulls.faces;
+            root["gHullEdges"] = hulls.edges;
+        }
         if (staticTriangles) {
             root["gStaticTriangles"] = staticTriangles;
             cb["gTriangleCount"] = s.staticTriangles.length;

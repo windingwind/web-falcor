@@ -2,7 +2,7 @@
 #if JOLT_CONTACTS
 import RenderPasses.Physics.JoltManifold;
 #endif
-#if STATIC_MESH_CONTACTS
+#if STATIC_MESH_CONTACTS || HULL_CONTACTS
 import RenderPasses.Physics.NewtonCloth;
 #endif
 cbuffer CB
@@ -40,6 +40,16 @@ struct Shape
 {
     float4 extent;
     float4 mass; // inverse mass followed by local inverse inertia
+#if HULL_CONTACTS
+    float4 hullVerticesFaces; // vertex offset/count, face offset/count
+    float4 hullEdges; // edge offset/count
+    float4 inverseInertia0;
+    float4 inverseInertia1;
+    float4 inverseInertia2;
+    float4 inertia0;
+    float4 inertia1;
+    float4 inertia2;
+#endif
 };
 
 StructuredBuffer<Shape> gShapes;
@@ -58,7 +68,15 @@ float3 unrotate(float4 q, float3 p)
 
 float3 inertia(Body body, Shape shape, float3 v)
 {
-    return rotate(body.orientation, shape.mass.yzw * unrotate(body.orientation, v));
+    const float3 local = unrotate(body.orientation, v);
+#if HULL_CONTACTS
+    if (shape.extent.w == 2.f)
+    {
+        const float3x3 inverseInertia = float3x3(shape.inverseInertia0.xyz, shape.inverseInertia1.xyz, shape.inverseInertia2.xyz);
+        return rotate(body.orientation, mul(inverseInertia, local));
+    }
+#endif
+    return rotate(body.orientation, shape.mass.yzw * local);
 }
 
 void applyImpulse(inout Body body, Shape shape, float3 arm, float3 impulse)
@@ -214,7 +232,12 @@ void integratePose(inout Body b, Shape s, float dt)
     // Integrate world angular momentum with the current world-space inertia.
     const float3 bodyW = unrotate(q, w);
     float3 bodyL = 0.f;
-    for (uint i = 0u; i < 3u; ++i) bodyL[i] = bodyW[i] / s.mass[i + 1u];
+#if HULL_CONTACTS
+    if (s.extent.w == 2.f)
+        bodyL = mul(float3x3(s.inertia0.xyz, s.inertia1.xyz, s.inertia2.xyz), bodyW);
+    else
+#endif
+        for (uint i = 0u; i < 3u; ++i) bodyL[i] = bodyW[i] / s.mass[i + 1u];
     const float3 momentum = rotate(q, bodyL);
     const float4 derivative = float4(q.w * w + cross(w, q.xyz), -dot(w, q.xyz));
     b.orientation = normalize(q + (0.5f * dt) * derivative);
@@ -297,9 +320,17 @@ uint faceContacts(Body reference, Shape refShape, Body other, Shape otherShape, 
     return contacts;
 }
 
+#if HULL_CONTACTS
+#include "RenderPasses/Physics/RigidConvexContacts.slangh"
+#endif
+
 uint buildContactPoints(Body a, Shape sa, Body b, Shape sb, bool ground,
     out float3 normal, out float3 onA[4], out float3 onB[4])
 {
+#if HULL_CONTACTS
+    if (sa.extent.w == 2.f || sb.extent.w == 2.f)
+        return hullContactPoints(a, sa, b, sb, ground, normal, onA, onB);
+#endif
     if (ground)
     {
         normal = float3(0.f, -1.f, 0.f);

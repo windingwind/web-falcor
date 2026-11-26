@@ -3,6 +3,7 @@ import { RigidBodies } from "@web-falcor/render-passes";
 import { expectEq, gpuTest } from "../harness/registry.js";
 
 type Body = {
+    hull?: { vertices: number[][]; faces: number[][] };
     shape: string;
     center: number[];
     extent: number[];
@@ -211,4 +212,40 @@ gpuTest("RigidBodies.xpbdTriangleSweepRejectsAnEmptyBoundingBoxCorner", async ({
     const result = await sample(1);
     expectEq(Math.abs(result[0]! - 3) < 1e-6, true, "the sphere passes outside the triangle");
     expectEq(result[8], 100);
+});
+
+const kTetraHull = {
+    vertices: [[0, 0, 0], [0.4, 0, 0], [0, 0.4, 0], [0, 0, 0.4]],
+    faces: [[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]],
+};
+
+gpuTest("RigidBodies.xpbdConvexHullFindsTheActualSupportFace", async ({ device }) => {
+    const hull = { shape: "hull", hull: kTetraHull, center: [0, 0.13, 0] };
+    const { sample } = fixture(device, [hull], { ...xpbd, restitution: 0 });
+    const settled = await sample(60);
+    expectEq(Math.abs(settled[1]! - 0.10) < 0.004, true, `tetrahedron centroid height: ${settled[1]}`);
+    expectEq(Math.abs(settled[15]!) > 0.995, true, "face support keeps the resting tetrahedron upright");
+    await sample(0);
+    const replay = new Uint32Array((await sample(60)).buffer);
+    expectEq(new Uint32Array(settled.buffer).every((word, i) => word === replay[i]), true);
+});
+
+gpuTest("RigidBodies.xpbdSphereMissesTheEmptyCornerOfAConvexHull", async ({ device }) => {
+    const fixed = { shape: "hull", hull: kTetraHull, center: [0, 1.5, 0], mass: 0 };
+    const sphere = { shape: "sphere", extent: [0.03, 0.03, 0.03], center: [-0.5, 1.7, 0.2], velocity: [5, 0, 0] };
+    const { sample } = fixture(device, [fixed, sphere], { ...xpbd, gravity: [0, 0, 0], friction: 0 });
+    const through = await sample(12);
+    expectEq(Math.abs(through[24]! - 0.5) < 1e-4, true, "does not collide with the hull's empty bounding box");
+    expectEq(Math.abs(through[32]! - 5) < 1e-4, true, "velocity stays unchanged");
+});
+
+gpuTest("RigidBodies.xpbdConvexFaceClipsAgainstARotatedBox", async ({ device }) => {
+    const angle = Math.PI / 10;
+    const fixed = { shape: "box", extent: [0.4, 0.1, 0.4], center: [0, 0.4, 0], mass: 0,
+        orientation: [0, Math.sin(angle), 0, Math.cos(angle)] };
+    const tetra = { shape: "hull", hull: kTetraHull, center: [0, 0.63, 0] };
+    const { sample } = fixture(device, [fixed, tetra], { ...xpbd, friction: 0.5, restitution: 0 });
+    const resting = await sample(70);
+    expectEq(Math.abs(resting[25]! - 0.6) < 0.004, true, `box supports the hull at ${resting[25]}`);
+    expectEq(Math.abs(resting[39]!) > 0.995, true, "multiple contact points balance the hull");
 });

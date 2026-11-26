@@ -64,7 +64,7 @@ public float3 clothTriangleWeights(float3 a, float3 b, float3 c, float3 p)
     return float3(1.f - v - w, v, w);
 }
 
-#if EDGE_CONTACTS
+#if EDGE_CONTACTS || HULL_CONTACTS
 // Adapted from Warp's intersect.h, copyright (c) 2022 NVIDIA CORPORATION & AFFILIATES.
 public float2 clothClosestEdgeWeights(float3 p, float3 q, float3 r, float3 s)
 {

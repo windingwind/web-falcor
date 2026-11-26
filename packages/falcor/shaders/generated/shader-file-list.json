@@ -829,6 +829,10 @@
       "url": "/packages/render-passes/src/Physics/XPBDSoftBody.cs.slang"
     },
     {
+      "path": "RenderPasses/Physics/RigidConvexContacts.slangh",
+      "url": "/packages/render-passes/src/Physics/RigidConvexContacts.slangh"
+    },
+    {
       "path": "RenderPasses/Physics/RigidContactXPBD.slangh",
       "url": "/packages/render-passes/src/Physics/RigidContactXPBD.slangh"
     },

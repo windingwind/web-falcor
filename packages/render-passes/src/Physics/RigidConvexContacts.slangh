@@ -1,0 +1,316 @@
+// Polytope SAT (separating faces and edge pairs) with fixed-order support polygons.
+// Newton's barycentric closest-point routine is used for the sphere/hull case.
+
+StructuredBuffer<float4> gHullVertices;
+StructuredBuffer<uint4> gHullFaces;
+StructuredBuffer<uint2> gHullEdges;
+
+static const uint kHullVertices = 24u;
+static const uint kOverlapVertices = 48u;
+static const float kFaceEpsilon = 1e-5f;
+
+uint convexVertexCount(Shape s)
+{
+    return s.extent.w == 2.f ? uint(s.hullVerticesFaces.y) : 8u;
+}
+
+float3 convexVertex(Body body, Shape s, uint index)
+{
+    float3 local;
+    if (s.extent.w == 2.f)
+        local = gHullVertices[uint(s.hullVerticesFaces.x) + index].xyz;
+    else
+        local = s.extent.xyz * (2.f * float3(index & 1u, (index >> 1u) & 1u, (index >> 2u) & 1u) - 1.f);
+    return body.position.xyz + rotate(body.orientation, local);
+}
+
+float3 localHullNormal(uint4 face)
+{
+    const float3 a = gHullVertices[face.x].xyz;
+    return normalize(cross(gHullVertices[face.y].xyz - a, gHullVertices[face.z].xyz - a));
+}
+
+float3 convexAxis(Body body, Shape shape, uint index, bool face)
+{
+    float3 local;
+    if (shape.extent.w != 2.f)
+    {
+        local = 0.f;
+        local[index] = 1.f;
+    }
+    else if (face)
+        local = localHullNormal(gHullFaces[uint(shape.hullVerticesFaces.z) + index]);
+    else
+    {
+        const uint2 edge = gHullEdges[uint(shape.hullEdges.x) + index];
+        local = normalize(gHullVertices[edge.y].xyz - gHullVertices[edge.x].xyz);
+    }
+    return rotate(body.orientation, local);
+}
+
+float2 projectConvex(Body body, Shape shape, float3 axis)
+{
+    const float center = dot(body.position.xyz, axis);
+    if (shape.extent.w != 2.f)
+    {
+        const float radius = radiusOnAxis(body.orientation, shape.extent.xyz, axis);
+        return float2(center - radius, center + radius);
+    }
+    const float3 localAxis = unrotate(body.orientation, axis);
+    const uint begin = uint(shape.hullVerticesFaces.x);
+    const uint count = uint(shape.hullVerticesFaces.y);
+    float low = 1e10f, high = -1e10f;
+    for (uint i = 0u; i < count; ++i)
+    {
+        const float value = dot(gHullVertices[begin + i].xyz, localAxis);
+        low = min(low, value);
+        high = max(high, value);
+    }
+    return float2(center + low, center + high);
+}
+
+bool testConvexAxis(Body a, Shape sa, Body b, Shape sb, float3 ax, inout float depth, inout float3 normal)
+{
+    if (dot(ax, ax) < 1e-8f) return true;
+    const float3 axis = normalize(ax);
+    const float2 ia = projectConvex(a, sa, axis);
+    const float2 ib = projectConvex(b, sb, axis);
+    const float ab = ia.y - ib.x, ba = ib.y - ia.x;
+    const float overlap = min(ab, ba);
+    if (overlap < -kContactSlop) return false;
+    if (overlap < depth)
+    {
+        depth = overlap;
+        normal = ab <= ba ? axis : -axis;
+    }
+    return true;
+}
+
+bool intersectConvex(Body a, Shape sa, Body b, Shape sb, out float3 normal)
+{
+    normal = 0.f;
+    float depth = 1e9f;
+    const uint facesA = sa.extent.w == 2.f ? uint(sa.hullVerticesFaces.w) : 3u;
+    const uint facesB = sb.extent.w == 2.f ? uint(sb.hullVerticesFaces.w) : 3u;
+    for (uint i = 0u; i < facesA; ++i)
+        if (!testConvexAxis(a, sa, b, sb, convexAxis(a, sa, i, true), depth, normal)) return false;
+    for (uint i = 0u; i < facesB; ++i)
+        if (!testConvexAxis(a, sa, b, sb, convexAxis(b, sb, i, true), depth, normal)) return false;
+    const uint edgesA = sa.extent.w == 2.f ? uint(sa.hullEdges.y) : 3u;
+    const uint edgesB = sb.extent.w == 2.f ? uint(sb.hullEdges.y) : 3u;
+    for (uint i = 0u; i < edgesA; ++i)
+    {
+        const float3 first = convexAxis(a, sa, i, false);
+        for (uint j = 0u; j < edgesB; ++j)
+            if (!testConvexAxis(a, sa, b, sb, cross(first, convexAxis(b, sb, j, false)), depth, normal)) return false;
+    }
+    return true;
+}
+
+float sphereHull(Body sphere, float radius, Body hull, Shape shape, out float3 normal, out float3 witness)
+{
+    const float3 local = unrotate(hull.orientation, sphere.position.xyz - hull.position.xyz);
+    float maxPlane = -1e10f, nearestDistanceSquared = 1e10f;
+    float3 closest = 0.f, closestNormal = 0.f;
+    const uint start = uint(shape.hullVerticesFaces.z);
+    const uint count = uint(shape.hullVerticesFaces.w);
+    for (uint i = 0u; i < count; ++i)
+    {
+        const uint4 face = gHullFaces[start + i];
+        const float3 a = gHullVertices[face.x].xyz;
+        const float3 b = gHullVertices[face.y].xyz;
+        const float3 c = gHullVertices[face.z].xyz;
+        const float3 n = localHullNormal(face);
+        const float plane = dot(n, local - a);
+        if (plane > maxPlane)
+        {
+            maxPlane = plane;
+            closestNormal = n;
+        }
+        const float3 weights = clothTriangleWeights(a, b, c, local);
+        const float3 point = a * weights.x + b * weights.y + c * weights.z;
+        const float3 delta = point - local;
+        const float squared = dot(delta, delta);
+        if (squared < nearestDistanceSquared)
+        {
+            nearestDistanceSquared = squared;
+            closest = point;
+        }
+    }
+    const float distance = sqrt(nearestDistanceSquared);
+    if (maxPlane <= 0.f)
+    {
+        witness = hull.position.xyz + rotate(hull.orientation, local - maxPlane * closestNormal);
+        normal = rotate(hull.orientation, -closestNormal);
+        return radius - maxPlane;
+    }
+    witness = hull.position.xyz + rotate(hull.orientation, closest);
+    normal = rotate(hull.orientation, distance > 1e-7f ? (closest - local) / distance : -closestNormal);
+    return radius - distance;
+}
+
+float cross2(float2 a, float2 b) { return a.x * b.y - a.y * b.x; }
+
+uint convexSupport(Body body, Shape shape, float3 direction, float3 axisU, float3 axisV,
+    float level, out float2 points[kHullVertices])
+{
+    uint count = 0u;
+    float2 mean = 0.f;
+    for (uint i = 0u; i < convexVertexCount(shape); ++i)
+    {
+        const float3 p = convexVertex(body, shape, i);
+        if (dot(p, direction) < level - kFaceEpsilon) continue;
+        const float2 projected = float2(dot(p, axisU), dot(p, axisV));
+        points[count++] = projected;
+        mean += projected;
+    }
+    mean /= float(max(count, 1u));
+    for (uint i = 1u; i < count; ++i)
+    {
+        const float2 point = points[i];
+        const float2 shifted = point - mean;
+        const float angle = atan2(shifted.y, shifted.x);
+        uint j = i;
+        while (j > 0u)
+        {
+            const float2 previous = points[j - 1u] - mean;
+            if (atan2(previous.y, previous.x) <= angle) break;
+            points[j] = points[j - 1u];
+            --j;
+        }
+        points[j] = point;
+    }
+    return count;
+}
+
+bool insideSupport(float2 point, float2 polygon[kHullVertices], uint count)
+{
+    if (count == 1u) return length(point - polygon[0]) <= kFaceEpsilon;
+    if (count == 2u)
+    {
+        const float2 side = polygon[1] - polygon[0], delta = point - polygon[0];
+        const float t = dot(delta, side) / max(dot(side, side), 1e-12f);
+        return length(delta - saturate(t) * side) <= kFaceEpsilon;
+    }
+    for (uint i = 0u; i < count; ++i)
+    {
+        const float2 edge = polygon[(i + 1u) % count] - polygon[i];
+        if (cross2(edge, point - polygon[i]) < -kFaceEpsilon * length(edge)) return false;
+    }
+    return true;
+}
+
+void addConvexWitness(float2 position, inout float2 candidates[kOverlapVertices], inout uint count)
+{
+    for (uint i = 0u; i < count; ++i)
+        if (length(position - candidates[i]) <= kFaceEpsilon) return;
+    if (count < kOverlapVertices) candidates[count++] = position;
+}
+
+uint spreadWitnesses(float2 candidates[kOverlapVertices], uint count, out uint ids[4])
+{
+    if (count <= 4u)
+    {
+        for (uint i = 0u; i < count; ++i) ids[i] = i;
+        return count;
+    }
+    uint written = 0u;
+    for (uint corner = 0u; corner < 4u; ++corner)
+    {
+        const float2 dir = 2.f * float2(corner & 1u, corner >> 1u) - 1.f;
+        uint best = 0u;
+        for (uint i = 1u; i < count; ++i)
+            if (dot(candidates[i], dir) > dot(candidates[best], dir)) best = i;
+        bool seen = false;
+        for (uint i = 0u; i < written; ++i) seen = seen || ids[i] == best;
+        if (!seen) ids[written++] = best;
+    }
+    return written;
+}
+
+uint hullContactPoints(Body a, Shape sa, Body b, Shape sb, bool ground,
+    out float3 normal, out float3 onA[4], out float3 onB[4])
+{
+    if (!ground && sa.extent.w == 1.f)
+    {
+        const float depth = sphereHull(a, sa.extent.x, b, sb, normal, onB[0]);
+        onA[0] = a.position.xyz + sa.extent.x * normal;
+        return depth >= -kContactSlop ? 1u : 0u;
+    }
+    if (!ground && sb.extent.w == 1.f)
+    {
+        const float depth = sphereHull(b, sb.extent.x, a, sa, normal, onA[0]);
+        onB[0] = b.position.xyz + sb.extent.x * normal;
+        normal = -normal;
+        return depth >= -kContactSlop ? 1u : 0u;
+    }
+
+    if (ground) normal = float3(0.f, -1.f, 0.f);
+    else if (!intersectConvex(a, sa, b, sb, normal)) return 0u;
+    const float3 axis = abs(normal.x) < 0.8f ? float3(1, 0, 0) : float3(0, 1, 0);
+    const float3 u = normalize(cross(axis, normal)), v = cross(normal, u);
+    const float levelA = projectConvex(a, sa, normal).y;
+    const float levelB = ground ? -gFloor : projectConvex(b, sb, normal).x;
+    if (levelB - levelA > kContactSlop) return 0u;
+    float2 pa[kHullVertices], pb[kHullVertices], candidates[kOverlapVertices];
+    const uint countA = convexSupport(a, sa, normal, u, v, levelA, pa);
+    if (countA == 0u) return 0u;
+    uint count = 0u;
+    if (ground)
+    {
+        for (uint i = 0u; i < countA; ++i) candidates[count++] = pa[i];
+    }
+    else
+    {
+        const uint countB = convexSupport(b, sb, -normal, u, v, -levelB, pb);
+        if (countB == 0u) return 0u;
+        for (uint i = 0u; i < countA; ++i)
+            if (insideSupport(pa[i], pb, countB)) addConvexWitness(pa[i], candidates, count);
+        for (uint j = 0u; j < countB; ++j)
+            if (insideSupport(pb[j], pa, countA)) addConvexWitness(pb[j], candidates, count);
+        for (uint i = 0u; i < countA; ++i)
+        {
+            const float2 r = pa[(i + 1u) % countA] - pa[i];
+            for (uint j = 0u; j < countB; ++j)
+            {
+                const float2 s = pb[(j + 1u) % countB] - pb[j], offset = pb[j] - pa[i];
+                const float denominator = cross2(r, s);
+                if (abs(denominator) <= 1e-10f) continue;
+                const float ta = cross2(offset, s) / denominator;
+                const float tb = cross2(offset, r) / denominator;
+                if (ta >= 0.f && ta <= 1.f && tb >= 0.f && tb <= 1.f)
+                    addConvexWitness(pa[i] + ta * r, candidates, count);
+            }
+        }
+        if (count == 0u)
+        {
+            // Point or edge witnesses may be separated in the tangent plane.
+            // Place the contact between their closest features, not at either body's centre.
+            float best = 1e20f;
+            float2 midpoint = 0.f;
+            for (uint i = 0u; i < countA; ++i)
+            {
+                const float3 p = float3(pa[i], 0.f), r = float3(pa[(i + 1u) % countA], 0.f);
+                for (uint j = 0u; j < countB; ++j)
+                {
+                    const float3 q = float3(pb[j], 0.f), s = float3(pb[(j + 1u) % countB], 0.f);
+                    const float2 t = clothClosestEdgeWeights(p, r, q, s);
+                    const float2 x = lerp(p.xy, r.xy, t.x), y = lerp(q.xy, s.xy, t.y);
+                    const float distance = dot(x - y, x - y);
+                    if (distance < best) { best = distance; midpoint = (x + y) * 0.5f; }
+                }
+            }
+            candidates[count++] = midpoint;
+        }
+    }
+    uint selected[4];
+    const uint outputCount = spreadWitnesses(candidates, count, selected);
+    for (uint i = 0u; i < outputCount; ++i)
+    {
+        const float2 point = candidates[selected[i]];
+        const float3 tangent = point.x * u + point.y * v;
+        onA[i] = tangent + levelA * normal;
+        onB[i] = tangent + levelB * normal;
+    }
+    return outputCount;
+}
