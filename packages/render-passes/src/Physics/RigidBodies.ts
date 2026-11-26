@@ -65,7 +65,12 @@ function readSettings(properties: Properties) {
             throw new Error("Provide 1 to 32 bodies.");
         return values.map(readBody);
     });
+    const solver = reader.structured<"legacy" | "xpbd">("solver", "legacy", (value) => {
+        if (value === "legacy" || value === "xpbd") return value;
+        throw new Error("RigidBodies: solver must be legacy or xpbd.");
+    });
     const settings = {
+        solver,
         bodies,
         joints: readRigidJoints(reader, bodies),
         rotation: reader.boolean("rotation", false),
@@ -81,6 +86,10 @@ function readSettings(properties: Properties) {
     reader.rejectUnknown();
     if (settings.contactManifold && !settings.rotation)
         throw new Error("Contact manifolds require rotation.");
+    if (settings.solver === "xpbd" && (!settings.rotation || !settings.contactManifold))
+        throw new Error("XPBD requires rotating bodies and contact manifolds.");
+    if (settings.solver === "xpbd" && settings.joints.length > 0)
+        throw new Error("XPBD joint constraints are not supported.");
     if (settings.joints.length > 0 && !settings.contactManifold)
         throw new Error("Rigid joints require rotation and contact manifolds.");
     return settings;
@@ -131,7 +140,8 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
     }
 
     override getProperties(): Properties {
-        const { joints, ...settings } = this.mSettings;
+        const { joints, solver, ...legacy } = this.mSettings;
+        const settings = solver === "legacy" ? legacy : { ...legacy, solver };
         return new Properties(structuredClone(joints.length > 0 ? { ...settings, joints } : settings));
     }
 
@@ -270,7 +280,11 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
                 ? kRotatingShader
                 : "RenderPasses/Physics/RigidBodies.cs.slang",
             csEntry: "integrate",
-            defines: { JOLT_CONTACTS: Number(s.contactManifold), ...(joints && { RIGID_JOINTS: 1 }) },
+            defines: {
+                JOLT_CONTACTS: Number(s.contactManifold),
+                ...(s.solver === "xpbd" && { XPBD_CONTACTS: 1 }),
+                ...(joints && { RIGID_JOINTS: 1 }),
+            },
         }));
         const root = pass.getRootVar();
         root["gShapes"] = shapes;

@@ -825,6 +825,10 @@
       "url": "/packages/render-passes/src/Physics/XPBDCloth.cs.slang"
     },
     {
+      "path": "RenderPasses/Physics/RigidContactXPBD.slangh",
+      "url": "/packages/render-passes/src/Physics/RigidContactXPBD.slangh"
+    },
+    {
       "path": "RenderPasses/Physics/RigidJointSolve.slangh",
       "url": "/packages/render-passes/src/Physics/RigidJointSolve.slangh"
     },

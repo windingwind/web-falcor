@@ -149,6 +149,10 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
   `newton/_src/solvers/vbd/particle_vbd_kernels.py` and triangle closest-point
   weights from `newton/_src/geometry/kernels.py`. The Slang port applies them
   as position constraints with stable geometry order in the existing cloth pass.
+- `RigidContactXPBD.slangh` follows the rigid-contact projection of
+  `newton/_src/solvers/xpbd/kernels.py` at `f844b64a9487241d1717126d0d06328ebd720bbb`.
+  It accumulates contacts in fixed pair order, weights the pose corrections by
+  contact count, and applies restitution after recovering velocities.
 
 ## NVIDIA Warp
 

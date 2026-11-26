@@ -333,6 +333,9 @@ void applyContactImpulse(inout Body a, Shape sa, float3 armA, inout Body b, Shap
     applyImpulse(b, sb, armB, impulse);
 }
 
+#if XPBD_CONTACTS
+#include "RenderPasses/Physics/RigidContactXPBD.slangh"
+#else
 void refreshPair(inout Body a, Shape sa, inout Body b, Shape sb, uint base, bool ground, float dt)
 {
     float3 normal, onA[4], onB[4];
@@ -450,6 +453,7 @@ void solveContacts(float dt)
     }
 }
 #endif
+#endif
 
 [numthreads(1, 1, 1)]
 void integrate()
@@ -471,6 +475,9 @@ void integrate()
     const float dt = gDt / float(gSubsteps);
     for (uint sub = 0u; sub < gSubsteps; ++sub)
     {
+#if XPBD_CONTACTS
+        stepContactXPBD(dt);
+#else
         for (uint i = 0u; i < gCount; ++i)
         {
             const Shape shape = gShapes[i];
@@ -517,6 +524,7 @@ void integrate()
                 gBodies[i] = a;
             }
         }
+#endif
 #endif
     }
 }
