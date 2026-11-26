@@ -159,6 +159,9 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
 - The optional particle contact and cloth material paths follow the same
   revision's particle-shape projection, spring and bend damping equations.
   Shader ownership and contact ordering use the existing Web-Falcor layouts.
+- `XPBDSoftBody.cs.slang` adapts the two tetrahedral strain constraints
+  in Newton's SolverXPBD. Vertex-disjoint sets replace atomic accumulation
+  so the exact ordering can be captured in replay.
 
 ## NVIDIA Warp
 
