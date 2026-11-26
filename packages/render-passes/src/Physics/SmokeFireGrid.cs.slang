@@ -454,8 +454,14 @@ void publishDetail(uint3 tid : SV_DispatchThreadID)
     const float broad = detailNoise(material * 0.47f, 13u);
     const float fine = detailNoise(material * 1.18f + broad * 1.6f, 29u);
     const float billow = smoothstep(0.28f, 0.69f, 0.64f * broad + 0.36f * fine);
-    const float structure = lerp(0.30f, 1.65f, billow);
-    medium.x *= lerp(1.f, structure, min(1.f, gDetailStrength));
+    const float structure = lerp(0.18f, 1.85f, billow);
+    const float3 warp = float3(
+        detailNoise(material * 0.57f, 41u),
+        detailNoise(material * 0.57f, 53u),
+        detailNoise(material * 0.57f, 67u)
+    ) - 0.5f;
+    const float density = sampleMedium(gInCells, point + 1.9f * gDetailStrength * warp).x;
+    medium.x = lerp(medium.x, density * structure, min(1.f, gDetailStrength));
     const float tongues = smoothstep(0.34f, 0.72f, detailNoise(material * float3(0.95f, 0.47f, 0.95f), 71u));
     const float reaction = lerp(0.12f, 1.95f, tongues);
     medium.w *= lerp(1.f, reaction, min(1.f, gDetailStrength));
