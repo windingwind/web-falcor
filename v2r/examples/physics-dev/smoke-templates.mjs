@@ -123,7 +123,8 @@ export function smokeTemplates(sources, { fidelity = false } = {}) {
                 return {
                     lightScale: 0.065, sky: [2.8, 2.3, 1.9], exposureCompensation: -2.1,
                     volume: {
-                        ...sharedVolume, densityScale: 13, albedo: [0.34, 0.37, 0.42],
+                        ...sharedVolume, densityScale: fidelity ? 20 : 13,
+                        albedo: fidelity ? [0.17, 0.20, 0.24] : [0.34, 0.37, 0.42],
                         ambient: fidelity ? [0.21, 0.24, 0.29] : [0.67, 0.68, 0.7], shadowSteps: fidelity ? 14 : 6,
                     },
                     props: [sourceHolder("Brass incense dish", [3.49, 1.246, -1.69], [0.48, 0.27, 0.06])],
@@ -166,7 +167,7 @@ export function smokeTemplates(sources, { fidelity = false } = {}) {
                     volume: {
                         ...sharedVolume, medium: "Fire", densityScale: 54, emissionStrength: 76,
                         albedo: [0.35, 0.37, 0.41], ambient: [0.2, 0.23, 0.28],
-                        ...(fidelity && { thermalEmission: true, emissionStrength: 20, densityScale: 33 }),
+                        ...(fidelity && { thermalEmission: true, emissionStrength: 10, densityScale: 33 }),
 
                     },
                     props: [sourceHolder("Ceramic burner", [-2.035, 0.862, 0.64], [0.17, 0.27, 0.34])],
@@ -176,8 +177,10 @@ export function smokeTemplates(sources, { fidelity = false } = {}) {
                         ...sharedGrid, low: [-2.53, 0.90, 0.28], source: [-2.035, 0.99, 0.64],
                         fuelRate: 2.4, smokeRate: 2.2, heatRate: 630, ignition: 20, burnRate: 6,
                         ...(fidelity && {
-                            radius: 0.06, vorticity: 7.2, detailSeed: 631,
-                            buoyancy: 0.0012, heatRate: 6500, cooling: 2.1,
+                            low: [-2.53, 0.85, 0.28], source: [-2.035, 0.925, 0.64],
+                            radius: 0.065, sourceVelocity: [0, 0.95, 0], burnRate: 4.8,
+                            vorticity: 7.2, detailSeed: 631,
+                            buoyancy: 0.0012, heatRate: 5200, cooling: 0.9,
                         }),
 
                     }),
