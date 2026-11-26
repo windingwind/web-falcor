@@ -20,8 +20,13 @@ if [[ -z ${SLURM_JOB_ID:-} ]]; then
     exec 9>"/var/tmp/wangxu-gpu-$(hostname -s)-0.lock"
     flock -n 9 || exit 75
 fi
-gpu_id=${SLURM_JOB_GPUS:-0}
-[[ "$gpu_id" != *,* ]] || { echo "Allocate exactly one GPU" >&2; exit 2; }
+gpu_id=0
+if [[ -n ${SLURM_JOB_ID:-} ]]; then
+    # Slurm reports physical indices in SLURM_JOB_GPUS, while its device cgroup
+    # renumbers the allocated GPU to zero for nvidia-smi inside the batch job.
+    visible_gpus=$(nvidia-smi --query-gpu=uuid --format=csv,noheader | wc -l)
+    (( visible_gpus == 1 )) || { echo "Allocate exactly one visible GPU" >&2; exit 2; }
+fi
 IFS=, read -r gpu version < <(nvidia-smi -i "$gpu_id" --query-gpu=name,driver_version --format=csv,noheader)
 version=${version# }
 case "$gate:$gpu:$version" in
