@@ -5,6 +5,7 @@ import { stateBytes } from "../physics-replay.mjs";
 const kCells = "Smoke.cells";
 const kDomain = "Smoke.domain";
 const kSource = "Smoke.source";
+const kFine = "Smoke.fine";
 const kBistroSource = [3.49, 1.38, -1.69];
 const kCellBytes = 32;
 
@@ -13,12 +14,13 @@ function physics(params) {
         graph: {
             passes: [{ id: "Smoke", type: "SmokeFireGrid", params }],
             edges: [],
-            outputs: [kCells, kDomain, kSource],
+            outputs: [kCells, kDomain, kSource, ...(params.detailStrength > 0 ? [kFine] : [])],
         },
         bindings: [],
         renderBindings: [
             { output: kCells, input: "Volume.cells" },
             { output: kDomain, input: "Volume.domain" },
+            ...(params.detailStrength > 0 ? [{ output: kFine, input: "Volume.fine" }] : []),
         ],
     });
 }
@@ -82,13 +84,19 @@ function sourceHolder(name, center, color) {
     return holder;
 }
 
-export function smokeTemplates(sources) {
+export function smokeTemplates(sources, { fidelity = false } = {}) {
     const sharedGrid = {
         width: 22, height: 26, depth: 16, cellSize: 0.045, radius: 0.086,
         pressureIterations: 18, sourceVelocity: [0, 0.52, 0], smokeRate: 4.2, heatRate: 490,
+        ...(fidelity && {
+            width: 33, height: 39, depth: 24, cellSize: 0.03,
+            pressureCg: true, pressureIterations: 14, vorticity: 5.5, detailStrength: 1,
+        }),
     };
     const sharedVolume = {
         lightType: "Scene", steps: 52, shadowSteps: 4, densityScale: 25, ambient: [0.32, 0.34, 0.39],
+        ...(fidelity && { steps: 88, shadowSteps: 14 }),
+
     };
     const wind = (speed, step) => ["Smoke", { kind: "wind", velocity: [speed, 0, 0] }, step];
     const off = (step) => ["Smoke", { kind: "emitter", enabled: false }, step];
@@ -116,7 +124,7 @@ export function smokeTemplates(sources) {
                     lightScale: 0.065, sky: [2.8, 2.3, 1.9], exposureCompensation: -2.1,
                     volume: {
                         ...sharedVolume, densityScale: 13, albedo: [0.34, 0.37, 0.42],
-                        ambient: [0.67, 0.68, 0.7], shadowSteps: 6,
+                        ambient: [0.67, 0.68, 0.7], shadowSteps: fidelity ? 14 : 6,
                     },
                     props: [sourceHolder("Brass incense dish", [3.49, 1.246, -1.69], [0.48, 0.27, 0.06])],
                     camera: { origin: [2.04, 1.95, -2.61], target: [3.48, 1.57, -1.68], fov: 40 },
@@ -158,6 +166,8 @@ export function smokeTemplates(sources) {
                     volume: {
                         ...sharedVolume, medium: "Fire", densityScale: 54, emissionStrength: 76,
                         albedo: [0.35, 0.37, 0.41], ambient: [0.2, 0.23, 0.28],
+                        ...(fidelity && { thermalEmission: true, emissionStrength: 13, densityScale: 37 }),
+
                     },
                     props: [sourceHolder("Ceramic burner", [-2.035, 0.862, 0.64], [0.17, 0.27, 0.34])],
                     camera: { origin: [-1.18, 1.36, 0.28], target: [-2.035, 1.07, 0.64], fov: 42 },
@@ -165,6 +175,11 @@ export function smokeTemplates(sources) {
                     makePhysics: physics({
                         ...sharedGrid, low: [-2.53, 0.90, 0.28], source: [-2.035, 0.99, 0.64],
                         fuelRate: 2.4, smokeRate: 2.2, heatRate: 630, ignition: 20, burnRate: 6,
+                        ...(fidelity && {
+                            radius: 0.06, vorticity: 7.2, detailSeed: 631,
+                            buoyancy: 0.003, heatRate: 1720, cooling: 2.1,
+                        }),
+
                     }),
                     at: 30, end: 67,
                     actions: [off(30)],

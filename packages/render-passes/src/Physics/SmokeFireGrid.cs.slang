@@ -3,6 +3,9 @@
 // 3D adaptation of NVIDIA Warp's Example Fluid (warp/examples/core/example_fluid.py).
 // Face velocities make the discrete divergence and pressure gradient use the same stencil.
 #include "RenderPasses/Physics/SmokeFireGrid.slangh"
+#if SMOKE_DETAIL
+import WebFalcor.SeededNoise;
+#endif
 
 cbuffer CB
 {
@@ -33,6 +36,13 @@ cbuffer CB
     uint gCgCount;
     uint gCgGroups;
     uint gCgSlot;
+#if SMOKE_VORTICITY
+    float gVorticity;
+#endif
+#if SMOKE_DETAIL
+    float gDetailStrength;
+    uint gDetailSeed;
+#endif
 };
 
 StructuredBuffer<SmokeCell> gInCells;
@@ -42,6 +52,15 @@ StructuredBuffer<float> gDivergence;
 RWStructuredBuffer<float> gWriteDivergence;
 StructuredBuffer<float> gInPressure;
 RWStructuredBuffer<float> gOutPressure;
+#if SMOKE_VORTICITY
+StructuredBuffer<float4> gCurl;
+RWStructuredBuffer<float4> gWriteCurl;
+#endif
+#if SMOKE_DETAIL
+StructuredBuffer<float4> gInFlow;
+RWStructuredBuffer<float4> gOutFlow;
+RWStructuredBuffer<float4> gFineMedium;
+#endif
 
 uint index(int3 p)
 {
@@ -62,6 +81,57 @@ float3 worldCell(float3 p)
 {
     return gLow + (p + 0.5f) * gCellSize;
 }
+
+#if SMOKE_VORTICITY
+float3 centeredVelocity(int3 coordinate)
+{
+    const int3 p = clamp(coordinate, int3(0), gDims - 1);
+    const float3 positive = gInCells[index(p)].velocity.xyz;
+    float3 negative = 0.f;
+    for (uint axis = 0; axis < 3; ++axis)
+    {
+        const int3 prev = p - axisOffset(axis);
+        if (inside(prev)) negative[axis] = gInCells[index(prev)].velocity[axis];
+    }
+    return 0.5f * (positive + negative);
+}
+
+[numthreads(4, 4, 4)]
+void measureCurl(uint3 tid : SV_DispatchThreadID)
+{
+    const int3 p = int3(tid);
+    if (!inside(p)) return;
+    const int3 x = int3(1, 0, 0);
+    const int3 y = int3(0, 1, 0);
+    const int3 z = int3(0, 0, 1);
+    const float3 dx = centeredVelocity(p + x) - centeredVelocity(p - x);
+    const float3 dy = centeredVelocity(p + y) - centeredVelocity(p - y);
+    const float3 dz = centeredVelocity(p + z) - centeredVelocity(p - z);
+    const float3 curl = float3(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x) * (0.5f / gCellSize);
+    gWriteCurl[index(p)] = float4(curl, length(curl));
+}
+
+float curlMagnitude(int3 p)
+{
+    return gCurl[index(clamp(p, int3(0), gDims - 1))].w;
+}
+
+/** Fedkiw/Stam/Jensen confinement force: bring back rolls lost to numerical diffusion. */
+float3 confinementForce(int3 p)
+{
+    const int3 x = int3(1, 0, 0);
+    const int3 y = int3(0, 1, 0);
+    const int3 z = int3(0, 0, 1);
+    const float3 grad = float3(
+        curlMagnitude(p + x) - curlMagnitude(p - x),
+        curlMagnitude(p + y) - curlMagnitude(p - y),
+        curlMagnitude(p + z) - curlMagnitude(p - z)
+    );
+    const float norm = length(grad);
+    if (norm < 1e-6f) return 0.f;
+    return gVorticity * gCellSize * cross(grad / norm, gCurl[index(p)].xyz);
+}
+#endif
 
 float sourceWeight(float3 p)
 {
@@ -119,6 +189,9 @@ void injectForces(uint3 tid : SV_DispatchThreadID)
     cell.medium = updateMedium(cell.medium, sourceWeight(float3(p)));
     const bool hasInlet = all(gWindInletHalfSize > 0.f);
     const bool blowing = hasInlet && any(gWind != 0.f);
+#if SMOKE_VORTICITY
+    const float3 confinement = confinementForce(p);
+#endif
     for (uint axis = 0; axis < 3; ++axis)
     {
         const int3 next = p + axisOffset(axis);
@@ -132,7 +205,10 @@ void injectForces(uint3 tid : SV_DispatchThreadID)
         const float4 other = gInCells[index(next)].medium;
         const float temperature = 0.5f * (cell.medium.y + other.y);
         const float density = 0.5f * (cell.medium.x + other.x);
-        const float acceleration = axis == 1 ? gBuoyancy * temperature : 0.f;
+        float acceleration = axis == 1 ? gBuoyancy * temperature : 0.f;
+#if SMOKE_VORTICITY
+        acceleration += 0.5f * (confinement[axis] + confinementForce(next)[axis]);
+#endif
         const float windMix = saturate((temperature * 0.015f + density) * 2.f * gStep);
         float velocity = hasInlet ? cell.velocity[axis] : lerp(cell.velocity[axis], gWind[axis], windMix);
         const float sourceMix = gPrescribedSource != 0 ? source : saturate(8.f * source * gStep);
@@ -185,6 +261,9 @@ void referenceForces(uint3 tid : SV_DispatchThreadID)
     const int3 p = int3(tid);
     if (!inside(p)) return;
     SmokeCell cell = gInCells[index(p)];
+#if SMOKE_VORTICITY
+    const float3 confinement = confinementForce(p);
+#endif
     for (uint axis = 0; axis < 3; ++axis)
     {
         const int3 next = p + axisOffset(axis);
@@ -195,6 +274,9 @@ void referenceForces(uint3 tid : SV_DispatchThreadID)
         }
         const float4 faceMedium = 0.5f * (cell.medium + gInCells[index(next)].medium);
         float velocity = cell.velocity[axis];
+#if SMOKE_VORTICITY
+        velocity += 0.5f * gStep * (confinement[axis] + confinementForce(next)[axis]);
+#endif
         if (axis == 1)
             velocity += gStep * (gBuoyancy * faceMedium.y + gDensityBuoyancy * faceMedium.x);
         const float source = 0.5f * (sourceVelocityMask(float3(p)) + sourceVelocityMask(float3(next)));
@@ -311,6 +393,77 @@ float4 sampleMedium(StructuredBuffer<SmokeCell> cells, float3 point)
     return result;
 }
 
+#if SMOKE_DETAIL
+/** Coarse material-coordinate displacement, in grid cells, transported by the same backtrace as the smoke. */
+float3 sampleFlow(float3 point)
+{
+    const float3 bounded = clamp(point, float3(0.f), float3(gDims - 1));
+    const int3 base = int3(floor(bounded));
+    const float3 blend = frac(bounded);
+    float3 result = 0.f;
+    for (int z = 0; z <= 1; ++z)
+        for (int y = 0; y <= 1; ++y)
+            for (int x = 0; x <= 1; ++x)
+            {
+                const int3 offset = int3(x, y, z);
+                const float3 weight = lerp(1.f - blend, blend, float3(offset));
+                result += weight.x * weight.y * weight.z * gInFlow[index(min(base + offset, gDims - 1))].xyz;
+            }
+    return result;
+}
+
+float detailNoise(float3 position, uint band)
+{
+    const int3 base = int3(floor(position));
+    const float3 fraction = frac(position);
+    const float3 fade = fraction * fraction * (3.f - 2.f * fraction);
+    float result = 0.f;
+    for (int z = 0; z <= 1; ++z)
+        for (int y = 0; y <= 1; ++y)
+            for (int x = 0; x <= 1; ++x)
+            {
+                const int3 offset = int3(x, y, z);
+                const int3 cell = base + offset;
+                const float3 w = lerp(1.f - fade, fade, float3(offset));
+                const uint stream = seededHash(uint(cell.y), uint(cell.z), band);
+                result += w.x * w.y * w.z * seededUniform(gDetailSeed, uint(cell.x), stream);
+            }
+    return result;
+}
+
+/**
+ * A two-by-two-by-two refinement for rendering. Small density and reaction
+ * structures ride the material-coordinate field. The coarser conserved state
+ * stays authoritative for replay observations and subsequent simulation.
+ */
+[numthreads(4, 4, 4)]
+void publishDetail(uint3 tid : SV_DispatchThreadID)
+{
+    const int3 p = int3(tid);
+    const int3 fineDims = 2 * gDims;
+    if (any(p >= fineDims)) return;
+    const uint output = smokeIndex(p, fineDims);
+    const float3 point = (float3(p) + 0.5f) * 0.5f - 0.5f;
+    float4 medium = sampleMedium(gInCells, point);
+    if (medium.x < 0.001f && medium.w < 0.001f)
+    {
+        gFineMedium[output] = 0.f;
+        return;
+    }
+    const float3 material = point + sampleFlow(point);
+    const float broad = detailNoise(material * 0.47f, 13u);
+    const float fine = detailNoise(material * 1.18f + broad * 1.6f, 29u);
+    const float billow = smoothstep(0.28f, 0.69f, 0.64f * broad + 0.36f * fine);
+    const float structure = lerp(0.30f, 1.65f, billow);
+    medium.x *= lerp(1.f, structure, min(1.f, gDetailStrength));
+    const float tongues = smoothstep(0.34f, 0.72f, detailNoise(material * float3(0.95f, 0.47f, 0.95f), 71u));
+    const float reaction = lerp(0.12f, 1.95f, tongues);
+    medium.w *= lerp(1.f, reaction, min(1.f, gDetailStrength));
+    medium.y += 120.f * gDetailStrength * (tongues - 0.5f) * saturate(3.f * medium.w);
+    gFineMedium[output] = medium;
+}
+#endif
+
 [numthreads(4, 4, 4)]
 void advect(uint3 tid : SV_DispatchThreadID)
 {
@@ -327,8 +480,14 @@ void advect(uint3 tid : SV_DispatchThreadID)
         cell.velocity[axis] = sampleFace(gInCells, face - dtOverCell * sampleVelocity(face), axis);
     }
     const float3 center = float3(p);
-    cell.medium = sampleMedium(gInCells, center - dtOverCell * sampleVelocity(center));
-    gOutCells[index(p)] = cell;
+    const float3 back = center - dtOverCell * sampleVelocity(center);
+    cell.medium = sampleMedium(gInCells, back);
+    const uint id = index(p);
+    gOutCells[id] = cell;
+#if SMOKE_DETAIL
+    const float3 bounded = clamp(back, float3(0.f), float3(gDims - 1));
+    gOutFlow[id] = float4(sampleFlow(bounded) + bounded - center, 0.f);
+#endif
 }
 
 

@@ -185,3 +185,14 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
   from `SPlisHSPlasH/DFSPH/TimeStepDFSPH.cpp`. The bounded integer implementation uses
   fixed Jacobi iterations and retains this project's existing kernel. The opt-in
   wall pressure also evaluates equal-volume stationary samples in the solid.
+
+
+## Smoke detail references
+
+- The vorticity confinement force is based on the equation in [Visual
+  Simulation of Smoke](https://graphics.stanford.edu/courses/cs448-01-spring/papers/fedkiw.pdf)
+  by Fedkiw, Stam and Jensen. The visual refinement follows the separation
+  of simulated motion and advected detail in [Wavelet Turbulence for Fluid
+  Simulation](https://cgl.ethz.ch/Downloads/Publications/Papers/2008/Kim08/Kim08.pdf)
+  by Kim, Thürey, James and Gross. The implemented detail is seeded value
+  noise. No source from either paper was copied.

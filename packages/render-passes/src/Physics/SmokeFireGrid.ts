@@ -18,6 +18,9 @@ import { boundedPhysicsStep, PhysicsActions, readAction } from "./PhysicsActions
 const kName = "SmokeFireGrid";
 const kShader = "RenderPasses/Physics/SmokeFireGrid.cs.slang";
 const kStorage = ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource;
+const kFineFactor = 2;
+const kFloat4Bytes = 16;
+const kMaximumDetailedCells = 56 * 1024;
 /** Two float4s: face velocities and padding, then density, excess temperature, fuel and burn rate. */
 export const kSmokeCellBytes = 32;
 /** Unsigned grid dimensions, then world-space domain minimum and cubic cell size. */
@@ -59,10 +62,14 @@ function readSettings(properties: Properties) {
         dissipation: reader.number("dissipation", 0.35, 0, 20),
         ignition: reader.number("ignition", 40, 0, 1000),
         burnRate: reader.number("burnRate", 4, 0, 30),
+        vorticity: reader.number("vorticity", 0, 0, 12),
+        detailStrength: reader.number("detailStrength", 0, 0, 2),
+        detailSeed: reader.integer("detailSeed", 839, 0, 0xffffffff),
     };
     reader.rejectUnknown();
-    if (dims[0] * dims[1] * dims[2] > 64 * 1024)
-        throw new Error("SmokeFireGrid supports up to 65,536 cells.");
+    const maximumCells = settings.detailStrength > 0 ? kMaximumDetailedCells : 64 * 1024;
+    if (dims[0] * dims[1] * dims[2] > maximumCells)
+        throw new Error(`SmokeFireGrid supports up to ${maximumCells} base cells in this mode.`);
     if (settings.radius < settings.cellSize)
         throw new Error("SmokeFireGrid source radius needs to be at least one cell wide.");
     const high = settings.low.map((value, axis) => value + dims[axis]! * settings.cellSize);
@@ -85,7 +92,7 @@ type SmokeAction =
     | { kind: "wind"; velocity: Vector3 }
     | { kind: "emitter"; enabled: boolean };
 type Kernel =
-    | "clearCells" | "injectForces" | "emitMedium" | "referenceForces"
+    | "clearCells" | "measureCurl" | "publishDetail" | "injectForces" | "emitMedium" | "referenceForces"
     | "measureDivergence" | "relaxPressure" | "applyPressure" | "advect" | "correctAdvection"
     | "initCg" | "cgMatrixProduct" | "cgResidualDot" | "cgReduceDot" | "cgUpdate" | "cgDirection";
 const kCgThreads = 128;
@@ -101,6 +108,8 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
     private cells?: Buffer;
     private domain?: Buffer;
     private source?: Buffer;
+    private fine?: Buffer;
+    private publishedDetailStep: number | undefined;
     private enabled: boolean;
     private wind: Vector3;
 
@@ -114,8 +123,13 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
     }
 
     override getProperties(): Properties {
-        const { dims: [width, height, depth], ...settings } = this.settings;
-        return new Properties(structuredClone({ width, height, depth, ...settings }));
+        const { dims: [width, height, depth], vorticity, detailStrength, detailSeed, ...settings } = this.settings;
+        return new Properties(structuredClone({
+            width, height, depth, ...settings,
+            ...(vorticity > 0 && { vorticity }),
+            ...(detailStrength > 0 && { detailStrength }),
+            ...((detailStrength > 0 || detailSeed !== 839) && { detailSeed }),
+        }));
     }
 
     setTime(time: number): void {
@@ -174,6 +188,18 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
         } else {
             reflection.addInternal("pressureB", "Second pressure iterate").rawBuffer(4 * this.count).bindFlags(kStorage);
         }
+        if (this.settings.vorticity > 0)
+            reflection.addInternal("curl", "Vorticity vector and magnitude").rawBuffer(kFloat4Bytes * this.count)
+                .bindFlags(kStorage);
+        if (this.settings.detailStrength > 0) {
+            const baseBytes = kFloat4Bytes * this.count;
+            reflection.addInternal("flowA", "Advected noise coordinates on even steps").rawBuffer(baseBytes)
+                .bindFlags(kStorage);
+            reflection.addInternal("flowB", "Advected noise coordinates on odd steps").rawBuffer(baseBytes)
+                .bindFlags(kStorage);
+            reflection.addOutput("fine", "Double-density display medium: smoke, K above ambient, fuel and burn rate")
+                .rawBuffer(baseBytes * kFineFactor ** 3).bindFlags(kStorage);
+        }
         return reflection;
     }
 
@@ -182,6 +208,7 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
         const domain = data.getBuffer("domain")!;
         const source = data.getBuffer("source")!;
         const settings = this.settings;
+        const flow = settings.detailStrength > 0 ? [data.getBuffer("flowA")!, data.getBuffer("flowB")!] : undefined;
         if (domain !== this.domain) {
             this.domain = domain;
             const bytes = new ArrayBuffer(kSmokeDomainBytes);
@@ -200,22 +227,50 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
         this.timeline.advanceTo(this.requestedStep, () => {
             this.enabled = settings.enabled;
             this.wind = settings.wind;
+            this.publishedDetailStep = undefined;
+            if (flow) {
+                context.clearBuffer(flow[0]!);
+                context.clearBuffer(flow[1]!);
+            }
             this.dispatch(context, "clearCells", { gOutCells: cells });
         }, (step) => {
             for (const action of this.actions.at(step)) {
                 if (action.kind === "wind") this.wind = action.velocity;
                 else this.enabled = action.enabled;
             }
-            this.advance(context, data, cells);
+            this.advance(context, data, cells, flow, step);
         });
+        if (flow) {
+            const fine = data.getBuffer("fine")!;
+            if (this.fine !== fine || this.publishedDetailStep !== this.requestedStep) {
+                this.dispatch(context, "publishDetail", {
+                    gInCells: cells, gInFlow: flow[this.requestedStep % 2]!, gFineMedium: fine,
+                }, { gDetailStrength: settings.detailStrength, gDetailSeed: settings.detailSeed },
+                   settings.dims.map((n) => n * kFineFactor) as Vector3);
+                this.fine = fine;
+                this.publishedDetailStep = this.requestedStep;
+            }
+        }
     }
 
-    private advance(context: RenderContext, data: RenderData, cells: Buffer): void {
+    private advance(
+        context: RenderContext, data: RenderData, cells: Buffer, flow: Buffer[] | undefined, step: number,
+    ): void {
         const settings = this.settings;
         const forced = data.getBuffer("forced")!;
         const projected = data.getBuffer("projected")!;
         const divergence = data.getBuffer("divergence")!;
         let pressure = data.getBuffer("pressureA")!;
+        const curl = settings.vorticity > 0 ? data.getBuffer("curl")! : undefined;
+        const applyForce = (entry: "injectForces" | "referenceForces", input: Buffer, constants: Record<string, number | Vector3>) => {
+            if (curl) this.dispatch(context, "measureCurl", { gInCells: input, gWriteCurl: curl });
+            this.dispatch(context, entry, { gInCells: input, gOutCells: forced, ...(curl && { gCurl: curl }) },
+                { ...constants, ...(curl && { gVorticity: settings.vorticity }) });
+        };
+        const advect = (input: Buffer, output: Buffer) => this.dispatch(context, "advect", {
+            gInCells: input, gOutCells: output,
+            ...(flow && { gInFlow: flow[(step - 1) % 2]!, gOutFlow: flow[step % 2]! }),
+        });
         const sourceConstants = {
             gSource: settings.source, gRadius: settings.radius, gEnabled: Number(this.enabled),
             gSourceVelocity: settings.sourceVelocity, gWind: this.wind,
@@ -229,7 +284,7 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
         };
         if (settings.mantaflowStep) {
             this.dispatch(context, "emitMedium", { gInCells: cells, gOutCells: forced }, sourceConstants);
-            this.dispatch(context, "advect", { gInCells: forced, gOutCells: projected });
+            advect(forced, projected);
             let transported = projected;
             if (settings.secondOrderAdvection) {
                 transported = data.getBuffer("corrected")!;
@@ -237,9 +292,9 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
                     gInCells: forced, gAdvectedCells: projected, gOutCells: transported,
                 });
             }
-            this.dispatch(context, "referenceForces", { gInCells: transported, gOutCells: forced }, sourceConstants);
+            applyForce("referenceForces", transported, sourceConstants);
         } else {
-            this.dispatch(context, "injectForces", { gInCells: cells, gOutCells: forced }, sourceConstants);
+            applyForce("injectForces", cells, sourceConstants);
         }
         this.dispatch(context, "measureDivergence", {
             gInCells: forced, gWriteDivergence: divergence, gOutPressure: pressure,
@@ -259,7 +314,7 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
             gInCells: forced, gInPressure: pressure, gOutCells: settings.mantaflowStep ? cells : projected,
         });
         if (!settings.mantaflowStep) {
-            this.dispatch(context, "advect", { gInCells: projected, gOutCells: cells });
+            advect(projected, cells);
         }
     }
 
@@ -301,7 +356,13 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
     ): void {
         let pass = this.passes.get(entry);
         if (!pass) {
-            pass = ComputePass.create(this.device, { path: kShader, csEntry: entry });
+            pass = ComputePass.create(this.device, {
+                path: kShader, csEntry: entry,
+                defines: {
+                    ...(this.settings.vorticity > 0 && { SMOKE_VORTICITY: 1 }),
+                    ...(this.settings.detailStrength > 0 && { SMOKE_DETAIL: 1 }),
+                },
+            });
             this.passes.set(entry, pass);
         }
         const root = pass.getRootVar();

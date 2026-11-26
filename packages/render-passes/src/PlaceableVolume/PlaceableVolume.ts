@@ -26,12 +26,16 @@
  */
 
 import {
+    BlackbodySpectrum,
     ComputePass,
+    FieldFlags,
     Properties,
     RenderPass,
     RenderPassReflection,
     ResourceBindFlags,
     ResourceFormat,
+    spectrumToRGB,
+    spectrumToXYZ,
     float3,
     type float4x4,
     getFormatBytesPerBlock,
@@ -65,6 +69,23 @@ const kFieldShader = "RenderPasses/PlaceableVolume/PlaceableVolumeField.cs.slang
 
 const kFieldFormat = ResourceFormat.RGBA32Float;
 const kMaximumVolumeLights = 4;
+const kBlackbodyStartKelvin = 700;
+const kBlackbodyStepKelvin = 100;
+const kBlackbodyEntries = 17;
+let blackbodyTable: number[][] | undefined;
+
+function temperatureRadianceTable(): number[][] {
+    if (!blackbodyTable) {
+        // Preserve Planck's temperature-dependent output, normalized once to a 1500 K radiator.
+        const reference = spectrumToXYZ(new BlackbodySpectrum(1500, false)).y;
+        blackbodyTable = Array.from({ length: kBlackbodyEntries }, (_, i) => {
+            const kelvin = kBlackbodyStartKelvin + i * kBlackbodyStepKelvin;
+            const rgb = spectrumToRGB(new BlackbodySpectrum(kelvin, false));
+            return [Math.max(0, rgb.x / reference), Math.max(0, rgb.y / reference), Math.max(0, rgb.z / reference), 0];
+        });
+    }
+    return blackbodyTable;
+}
 
 // Procedural fields: 8^3 voxels still show a puff; 128^3 (32 MiB of RGBA32Float) is plenty for a screen-sized volume.
 const kMinimumResolution = 8;
@@ -137,6 +158,7 @@ interface PlaceableVolumeSettings {
     readonly lightIntensity: Vector3;
     readonly ambient: Vector3;
     readonly emissionStrength: number;
+    readonly thermalEmission: boolean;
     readonly steps: number;
     readonly shadowSteps: number;
     readonly noiseFrequency: number;
@@ -165,6 +187,7 @@ export const kDefaultPlaceableVolumeSettings: Readonly<PlaceableVolumeSettings> 
     lightIntensity: [3, 3, 3],
     ambient: [0.05, 0.05, 0.05],
     emissionStrength: 8,
+    thermalEmission: false,
     steps: 64,
     shadowSteps: 16,
     noiseFrequency: 4,
@@ -185,6 +208,7 @@ interface PreparedField {
 interface PhysicsField {
     readonly cells: Buffer;
     readonly domain: Buffer;
+    readonly fine?: Buffer;
     readonly lights: Buffer;
 }
 
@@ -239,6 +263,7 @@ export class PlaceableVolume extends RenderPass {
             lightIntensity: reader.vector3("lightIntensity", current.lightIntensity, 0, kMaximumRadiance),
             ambient: reader.vector3("ambient", current.ambient, 0, kMaximumRadiance),
             emissionStrength: reader.number("emissionStrength", current.emissionStrength, 0, kMaximumEmissionStrength),
+            thermalEmission: reader.boolean("thermalEmission", current.thermalEmission),
             steps: reader.integer("steps", current.steps, kMinimumSteps, kMaximumSteps),
             shadowSteps: reader.integer("shadowSteps", current.shadowSteps, 0, kMaximumShadowSteps),
             noiseFrequency: reader.number("noiseFrequency", current.noiseFrequency, kMinimumNoiseFrequency, kMaximumNoiseFrequency),
@@ -250,6 +275,8 @@ export class PlaceableVolume extends RenderPass {
         if (Math.hypot(...settings.lightDirection) <= kZeroDirectionEpsilon) {
             throw new Error(`${kPassName}: property 'lightDirection' must not be the zero vector`);
         }
+        if (settings.thermalEmission && settings.source !== VolumeSource.Physics)
+            throw new Error("PlaceableVolume: temperature-driven emission requires a Physics source.");
         if (settings.lightType === VolumeLightType.Scene && settings.source !== VolumeSource.Physics)
             throw new Error("PlaceableVolume: scene lighting requires a Physics source.");
         if ((settings.source === VolumeSource.Physics) !== (current.source === VolumeSource.Physics))
@@ -277,6 +304,7 @@ export class PlaceableVolume extends RenderPass {
             lightIntensity: [...s.lightIntensity],
             ambient: [...s.ambient],
             emissionStrength: s.emissionStrength,
+            ...(s.thermalEmission && { thermalEmission: true }),
             steps: s.steps,
             shadowSteps: s.shadowSteps,
             noiseFrequency: s.noiseFrequency,
@@ -325,6 +353,9 @@ export class PlaceableVolume extends RenderPass {
             reflection.addInput("cells", "SmokeFireGrid cell state").rawBuffer(bytes).bindFlags(ResourceBindFlags.ShaderResource);
             reflection.addInput("domain", "SmokeFireGrid world domain").rawBuffer(kSmokeDomainBytes)
                 .bindFlags(ResourceBindFlags.ShaderResource);
+            reflection.addInput("fine", "Optional double-density medium from SmokeFireGrid.fine")
+                .rawBuffer(compileData.connectedResources?.getField("fine")?.width ?? 16)
+                .flags(FieldFlags.Optional).bindFlags(ResourceBindFlags.ShaderResource);
             reflection.addInternal("volumeLights", "Analytic lighting for the solved volume")
                 .rawBuffer(kMaximumVolumeLights * kLightDataSize).bindFlags(ResourceBindFlags.ShaderResource);
         }
@@ -440,11 +471,14 @@ export class PlaceableVolume extends RenderPass {
     private physicsField(data: RenderData): PhysicsField {
         const cells = data.getBuffer("cells");
         const domain = data.getBuffer("domain");
+        const fine = data.getBuffer("fine");
         if (!cells || cells.size < kSmokeCellBytes || cells.size % kSmokeCellBytes !== 0 ||
             !domain || domain.size !== kSmokeDomainBytes) {
             throw new Error("PlaceableVolume requires the SmokeFireGrid cells and domain buffers.");
         }
-        return { cells, domain, lights: data.getBuffer("volumeLights")! };
+        if (fine && fine.size !== 4 * cells.size)
+            throw new Error("SmokeFireGrid.fine must hold eight float4s per base SmokeCell.");
+        return { cells, domain, fine, lights: data.getBuffer("volumeLights")! };
     }
 
     /** PlaceableVolume.cs.slang: march and composite (a straight copy without a scene or a field). */
@@ -486,6 +520,10 @@ export class PlaceableVolume extends RenderPass {
                 root["gVolumeLights"] = physics.lights;
                 root["gPhysicsCells"] = physics.cells;
                 root["gPhysicsDomain"] = physics.domain;
+                root["gFineMedium"] = physics.fine ?? physics.cells;
+                constants["gUseFine"] = Number(!!physics.fine);
+                constants["gUseThermal"] = Number(s.thermalEmission);
+                if (s.thermalEmission) constants["gBlackbody"] = temperatureRadianceTable();
                 constants["gPhysicsCellCount"] = physics.cells.size / kSmokeCellBytes;
             } else if (field) {
                 constants["gWorldToField"] = matrixRows(field.worldToField, 3);

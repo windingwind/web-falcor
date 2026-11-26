@@ -8,6 +8,7 @@ import { bitwiseEqual, makeScene, read } from "./stylize-helpers.js";
 const kCells = "Smoke.cells";
 const kDomain = "Smoke.domain";
 const kSource = "Smoke.source";
+const kFine = "Smoke.fine";
 const kImage = "Volume.dst";
 const kDims = [12, 14, 9] as const;
 const kGrid = { width: kDims[0], height: kDims[1], depth: kDims[2], cellSize: 0.1, low: [-0.6, 0, 2.2], source: [0, 0.25, 2.65], radius: 0.19 };
@@ -15,9 +16,9 @@ const kStride = kSmokeCellBytes / 4;
 const kPoseA: Pose = { pos: [0.9, 0.9, 4.5], target: [0, 0.55, 2.65] };
 const kPoseB: Pose = { pos: [-0.9, 0.9, 4.5], target: [0, 0.55, 2.65] };
 
-function addVolume(device: Device, graph: RenderGraph) {
+function addVolume(device: Device, graph: RenderGraph, settings: Record<string, unknown> = {}) {
     graph.addPass(createPass(device, "PlaceableVolume", {
-        source: "Physics", lightType: "Scene", steps: 24, shadowSteps: 3,
+        source: "Physics", lightType: "Scene", steps: 24, shadowSteps: 3, ...settings,
     }), "Volume");
     // Exercise the march with uploaded inputs independently of the raster pipeline.
     const texture = (value: number) => device.createTexture2D(
@@ -28,7 +29,7 @@ function addVolume(device: Device, graph: RenderGraph) {
     graph.setInput("Volume.posW", texture(0));
 }
 
-function createTestGraph(device: Device, properties: Properties, scene?: Scene) {
+function createTestGraph(device: Device, properties: Properties, scene?: Scene, volume?: Record<string, unknown>) {
     const graph = new RenderGraph(device, "Smoke and fire check");
     const solver = new SmokeFireGrid(device, properties);
     graph.addPass(solver, "Smoke");
@@ -36,10 +37,13 @@ function createTestGraph(device: Device, properties: Properties, scene?: Scene) 
     graph.markOutput(kCells);
     graph.markOutput(kDomain);
     graph.markOutput(kSource);
+    const fine = properties.get("detailStrength", 0) > 0;
+    if (fine) graph.markOutput(kFine);
     if (scene) {
-        addVolume(device, graph);
+        addVolume(device, graph, volume);
         graph.addEdge(kCells, "Volume.cells");
         graph.addEdge(kDomain, "Volume.domain");
+        if (fine) graph.addEdge(kFine, "Volume.fine");
         graph.markOutput(kImage);
         graph.setScene(scene);
     }
@@ -309,4 +313,65 @@ gpuTest("SmokeFireGrid.publishesTheActualSourceForPlacementChecks", async ({ dev
         near(floats[0]!, source[0]!, 1e-6, "source X follows the actual position used by the solver");
         near(floats[3]!, kGrid.radius, 1e-6, "actual source radius");
     }
+});
+
+gpuTest("SmokeFireGrid.confinementAndAdvectedDetailStayReproducible", async ({ device }) => {
+    const scene = makeScene(device);
+    setPose(scene, kPoseA);
+    const settings = { ...kGrid, pressureIterations: 8, vorticity: 3.5, detailStrength: 1.0, heatRate: 310 };
+    const detailed = createTestGraph(device, new Properties(settings), scene);
+    const alternateSeed = createTestGraph(device, new Properties({ ...settings, detailSeed: 4407 }));
+    const coarseVorticity = createTestGraph(device, new Properties({ ...settings, detailStrength: 0 }));
+    const coarseNeutral = createTestGraph(device, new Properties({ ...settings, detailStrength: 0, vorticity: 0 }));
+    async function detail(graph: RenderGraph) {
+        const buffer = graph.getOutputResource(kFine);
+        if (!(buffer instanceof Buffer)) throw new Error("Missing high-resolution smoke.");
+        return stateFloats(await device.renderContext.readBuffer(buffer));
+    }
+    const action = { kind: "wind", velocity: [1.8, 0, 0] };
+    for (const rig of [detailed, alternateSeed, coarseVorticity, coarseNeutral]) rig.solver.schedulePhysicsAction(5, action);
+    const expected = await sample(device, detailed.graph, 24, true);
+    const expectedFine = await detail(detailed.graph);
+    expectEq(expectedFine.length, 4 * 8 * kDims[0] * kDims[1] * kDims[2], "2× resolution on every axis");
+    expectEq(expectedFine.every(Number.isFinite) && expectedFine.some((value) => value > 0), true, "active fine voxels");
+    const seeded = await sample(device, alternateSeed.graph, 24);
+    expectEq(bitwiseEqual(stateFloats(expected.state), stateFloats(seeded.state)), true, "upres seed leaves dynamics intact");
+    expectEq(bitwiseEqual(expectedFine, await detail(alternateSeed.graph)), false, "different detail seed changes fine field");
+    const vorticalState = await sample(device, coarseVorticity.graph, 24);
+    expectEq(bitwiseEqual(stateFloats(expected.state), stateFloats(vorticalState.state)), true, "upres leaves coarse dynamics intact");
+    const neutralState = await sample(device, coarseNeutral.graph, 24);
+    expectEq(bitwiseEqual(stateFloats(vorticalState.state), stateFloats(neutralState.state)), false, "confinement changes the motion");
+    setPose(scene, kPoseB);
+    await sample(device, detailed.graph, 4);
+    setPose(scene, kPoseA);
+    scene.camera.resetHistory();
+    const replay = await sample(device, detailed.graph, 24, true);
+    expectEq(bitwiseEqual(stateFloats(expected.state), stateFloats(replay.state)), true, "rewound coarse state");
+    expectEq(bitwiseEqual(expectedFine, await detail(detailed.graph)), true, "rewound advected detail");
+    expectEq(bitwiseEqual(expected.image!, replay.image!), true, "rewound lit appearance");
+    detailed.graph.getPass("Volume")!.setProperties(new Properties({ shadowSteps: 0 }));
+    const unshadowed = await sample(device, detailed.graph, 24, true);
+    const radiance = (pixels: Float32Array) => pixels.reduce((sum, value, index) => index % 4 === 3 ? sum : sum + value, 0);
+    expectEq(radiance(unshadowed.image!) > radiance(replay.image!), true, "thick smoke attenuates incident light");
+});
+
+gpuTest("SmokeFireGrid.thermalEmissionFollowsTemperatureWithWarmColor", async ({ device }) => {
+    const scene = makeScene(device);
+    setPose(scene, kPoseA);
+    const medium = { medium: "Fire", thermalEmission: true, densityScale: 0, emissionStrength: 4 };
+    const make = (heatRate: number) => createTestGraph(device, new Properties({
+        ...kGrid, ignition: 0, heatRate, fuelRate: 1.8, burnRate: 9, buoyancy: 0.001,
+        pressureIterations: 8, detailStrength: 1, sourceVelocity: [0, 0.2, 0],
+    }), scene, medium);
+    const cold = make(70);
+    const hot = make(7100);
+    const c = await sample(device, cold.graph, 32, true);
+    const h = await sample(device, hot.graph, 32, true);
+    expectEq(c.image!.every((value) => Math.abs(value - 0.12) < 1e-6), true, "cool material produces no visible emission");
+    const channels = [0, 0, 0];
+    for (let i = 0; i < h.image!.length; i += 4) {
+        for (let axis = 0; axis < 3; axis++) channels[axis]! += h.image![i + axis]! - c.image![i + axis]!;
+    }
+    expectEq(channels[0]! > 0.05 && channels[0]! > channels[1]! && channels[1]! >= channels[2]!,
+        true, "the hot burn emits warm blackbody radiance");
 });
