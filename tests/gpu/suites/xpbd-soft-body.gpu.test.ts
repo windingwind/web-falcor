@@ -59,3 +59,26 @@ gpuTest("XPBDSoftBody.compressionDeformsAndReplaysExactly", async ({ device }) =
     const replay = new Uint32Array((await rig.sample(55)).buffer);
     expectEq(new Uint32Array(recovered.buffer).every((word, i) => word === replay[i]), true, "bitwise rewind");
 });
+
+gpuTest("XPBDSoftBody.softBallFallsBeforeContactAndRebounds", async ({ device }) => {
+    const vertices = [
+        [0, 0.31, 0], [0.10, 0.31, 0], [-0.10, 0.31, 0],
+        [0, 0.41, 0], [0, 0.21, 0], [0, 0.31, 0.10], [0, 0.31, -0.10],
+    ];
+    const tetrahedra = [1, 2].flatMap((x) => [3, 4].flatMap((y) => [5, 6].map((z) => [0, x, y, z])));
+    const { sample } = fixture(device, {
+        vertices, tetrahedra, platen: 10, gravity: [0, -9.81, 0],
+        shearStiffness: 3500, volumeStiffness: 22000, damping: 4,
+    });
+    const before = await sample(12);
+    const dt = 1 / 240, substeps = 48;
+    const freeFallY = 0.31 - 0.5 * 9.81 * dt * dt * substeps * (substeps + 1);
+    expectEq(Math.abs(before[1]! - freeFallY) < 5e-4, true, "free-fall position before floor contact");
+    let minimumY = before[1]!, maximumRise = 0;
+    for (let step = 13; step <= 38; ++step) {
+        const current = await sample(step);
+        minimumY = Math.min(minimumY, current[1]!);
+        maximumRise = Math.max(maximumRise, current[1]! - minimumY);
+    }
+    expectEq(minimumY < 0.095 && maximumRise > 0.02, true, `compression and rebound: ${minimumY}, ${maximumRise}`);
+});
