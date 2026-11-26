@@ -15,9 +15,13 @@ On vp11 use an RTX A6000 on **615.71.10**. The worker takes the shared GPU lock 
 
 ```sh
 bash "$STAGE/unpack-stack5-driver-gate.sh" "$STAGE" "$RUNTIME" "$EVIDENCE" 615 joint
-# On the H200 worker:
-bash "$STAGE/unpack-stack5-driver-gate.sh" "$STAGE" "$RUNTIME" "$EVIDENCE" 620 joint
+# From the Mac, for the staged NEMO worker:
+printf '%s\n' /absolute/nemo/path/runtime.tar joint > /tmp/nemo-runtime.txt
+uni push /tmp/nemo-runtime.txt "nemo:$STAGE/"
+uni submit nemo v2r/validation/stack5-nemo.sbatch "$STAGE" --single
 ```
+
+Put `renderer` on the second line of `nemo-runtime.txt` for a dry run. The batch writes to `receipts-$SLURM_JOB_ID/620`.
 
 The collector starts two independent browser processes per worker with separate cache directories. Each captures a sequential replay and its exact repeat, nonzero history with ordinary camera motion, exact zero motion after a cut, a direct skip, and a rewind followed by a second skip. It stores the commands, frame times, observed history epochs, raw channel sizes and SHA-256 hashes. All readbacks are from the graph before previews or encoding. Bring the two worker directories (`615/` and `620/`) into one evidence directory on the NAS.
 
