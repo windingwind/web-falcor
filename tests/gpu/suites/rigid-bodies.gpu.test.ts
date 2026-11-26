@@ -187,3 +187,28 @@ gpuTest("RigidBodies.xpbdContactFrictionProducesRolling", async ({ device }) => 
     expectEq(Math.abs(end[8]! + 0.25 * end[22]!) < 0.04, true, "the sphere rolls without sliding");
     expectEq(Math.abs(end[8]! - 10 / 7) < 0.04, true, `analytic rolling speed: ${end[8]}`);
 });
+
+gpuTest("RigidBodies.xpbdSweepsSphereAcrossAThinStaticTriangle", async ({ device }) => {
+    const sphere = { shape: "sphere", center: [-2, 1, 0], extent: [0.1, 0.1, 0.1], velocity: [100, 0, 0] };
+    const { sample } = fixture(device, [sphere], {
+        ...xpbd, stepSeconds: 0.05, substeps: 1, gravity: [0, 0, 0], friction: 0, restitution: 0.4,
+        staticTriangles: [[[0, 0, -1], [0, 0, 1], [0, 3, 0]]],
+    });
+    const first = await sample(1);
+    expectEq(Math.abs(first[8]! + 40) < 0.001, true, `impact velocity: ${first[8]}`);
+    expectEq(Math.abs(first[0]! + 1.34) < 0.001, true, `continuous contact time: ${first[0]}`);
+    await sample(0);
+    const replay = new Uint32Array((await sample(1)).buffer);
+    expectEq(new Uint32Array(first.buffer).every((word, i) => word === replay[i]), true);
+});
+
+gpuTest("RigidBodies.xpbdTriangleSweepRejectsAnEmptyBoundingBoxCorner", async ({ device }) => {
+    const sphere = { shape: "sphere", center: [-2, 2.8, 0.85], extent: [0.08, 0.08, 0.08], velocity: [100, 0, 0] };
+    const { sample } = fixture(device, [sphere], {
+        ...xpbd, stepSeconds: 0.05, substeps: 1, gravity: [0, 0, 0], friction: 0, restitution: 0.4,
+        staticTriangles: [[[0, 0, -1], [0, 0, 1], [0, 3, 0]]],
+    });
+    const result = await sample(1);
+    expectEq(Math.abs(result[0]! - 3) < 1e-6, true, "the sphere passes outside the triangle");
+    expectEq(result[8], 100);
+});

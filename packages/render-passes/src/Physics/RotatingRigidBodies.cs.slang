@@ -2,6 +2,9 @@
 #if JOLT_CONTACTS
 import RenderPasses.Physics.JoltManifold;
 #endif
+#if STATIC_MESH_CONTACTS
+import RenderPasses.Physics.NewtonCloth;
+#endif
 cbuffer CB
 {
     uint gCount;
@@ -15,6 +18,9 @@ cbuffer CB
     float3 gGravity;
     float3 gImpulse;
     float3 gArm;
+#if STATIC_MESH_CONTACTS
+    uint gTriangleCount;
+#endif
 #if RIGID_JOINTS
     uint gJointCount;
 #endif

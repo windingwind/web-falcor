@@ -1,0 +1,95 @@
+// Sweep the spherical rigid body's centre against static triangle distance fields.
+// Newton provides the closest-point weights; one fixed-order scan selects the earliest contact.
+
+struct StaticTriangle
+{
+    float4 a;
+    float4 b;
+    float4 c;
+};
+
+StructuredBuffer<StaticTriangle> gStaticTriangles;
+
+struct MeshHit
+{
+    float3 normal;
+    float time;
+    float depth;
+};
+
+void traceSphereTriangle(StaticTriangle triangle, float3 start, float3 delta, float radius, inout MeshHit nearest)
+{
+    const float3 a = triangle.a.xyz, b = triangle.b.xyz, c = triangle.c.xyz;
+    const float3 finish = start + nearest.time * delta;
+    const float3 low = min(a, min(b, c)) - radius;
+    const float3 high = max(a, max(b, c)) + radius;
+    if (any(max(start, finish) < low) || any(min(start, finish) > high)) return;
+
+    float time = 0.f;
+    for (uint iteration = 0u; iteration < 20u; ++iteration)
+    {
+        const float3 center = start + time * delta;
+        const float3 weights = clothTriangleWeights(a, b, c, center);
+        const float3 offset = center - (weights.x * a + weights.y * b + weights.z * c);
+        const float distance = length(offset);
+        float3 normal;
+        if (distance > 1e-7f) normal = offset / distance;
+        else
+        {
+            normal = normalize(cross(b - a, c - a));
+            if (dot(normal, delta) > 0.f) normal = -normal;
+        }
+
+        const float gap = distance - radius;
+        const float closing = -dot(delta, normal);
+        if (gap <= 1e-5f)
+        {
+            if (closing <= 0.f && gap >= -1e-5f) return;
+            const float depth = max(0.f, -gap);
+            if (time < nearest.time || depth > nearest.depth || all(nearest.normal == 0.f))
+                nearest = {normal, time, depth};
+            return;
+        }
+        if (closing <= 1e-7f) return;
+        // A supporting plane of the convex triangle distance gives a lower bound on hit time.
+        time += gap / closing;
+        if (time > nearest.time) return;
+    }
+}
+
+void advanceSphereOnStaticMesh(float3 start, Shape shape, float dt, inout Body sphere)
+{
+    const float radius = shape.extent.x;
+    float3 position = start;
+    float remaining = dt;
+    // Revisit the static collision geometry if the sphere bounces off one facet toward another.
+    for (uint impact = 0u; impact < 4u && remaining > 1e-7f; ++impact)
+    {
+        const float3 movement = remaining * sphere.velocity.xyz;
+        MeshHit nearest = {float3(0), 1.f, 0.f};
+        for (uint i = 0u; i < gTriangleCount; ++i)
+            traceSphereTriangle(gStaticTriangles[i], position, movement, radius, nearest);
+
+        position += nearest.time * movement;
+        if (all(nearest.normal == 0.f)) break;
+        const float3 n = nearest.normal;
+        position += (nearest.depth + 2e-5f) * n;
+        remaining *= 1.f - nearest.time;
+        const float3 arm = -radius * n;
+        const float speed = dot(pointVelocity(sphere, arm), n);
+        const float restitution = speed < -0.5f ? gRestitution : 0.f;
+        const float impulse = -(1.f + restitution) * min(0.f, speed) / shape.mass.x;
+        applyImpulse(sphere, shape, arm, impulse * n);
+
+        const float3 velocity = pointVelocity(sphere, arm);
+        const float3 tangent = velocity - dot(velocity, n) * n;
+        const float slip = length(tangent);
+        if (slip > 1e-7f)
+        {
+            const float3 direction = tangent / slip;
+            const float friction = min(gFriction * impulse, slip / effectiveMass(sphere, shape, arm, direction));
+            applyImpulse(sphere, shape, arm, -friction * direction);
+        }
+    }
+    sphere.position.xyz = position;
+}

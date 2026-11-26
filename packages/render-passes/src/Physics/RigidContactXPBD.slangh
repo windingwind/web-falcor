@@ -145,6 +145,10 @@ bool ignoreXPBDPair(uint i, Shape sa, uint j, Shape sb)
     return sa.mass.x + sb.mass.x == 0.f;
 }
 
+#if STATIC_MESH_CONTACTS
+#include "RenderPasses/Physics/RigidStaticMesh.slangh"
+#endif
+
 void stepContactXPBD(float dt)
 {
     Body floor = {};
@@ -152,6 +156,9 @@ void stepContactXPBD(float dt)
     Shape fixedShape = {};
     Body old[kXPBDMaxBodies];
     PoseDelta deltas[kXPBDMaxBodies];
+#if STATIC_MESH_CONTACTS
+    Body swept[kXPBDMaxBodies];
+#endif
 
     for (uint i = 0u; i < gCount; ++i)
     {
@@ -161,6 +168,10 @@ void stepContactXPBD(float dt)
         if (shape.mass.x > 0.f)
         {
             integratePose(b, shape, dt);
+#if STATIC_MESH_CONTACTS
+            advanceSphereOnStaticMesh(old[i].position.xyz, shape, dt, b);
+            swept[i] = b;
+#endif
             gBodies[i] = b;
         }
     }
@@ -218,8 +229,14 @@ void stepContactXPBD(float dt)
     {
         if (gShapes[i].mass.x == 0.f) continue;
         Body b = gBodies[i];
+#if STATIC_MESH_CONTACTS
+        b.velocity.xyz = swept[i].velocity.xyz + (b.position.xyz - swept[i].position.xyz) / dt;
+        b.angularVelocity.xyz = swept[i].angularVelocity.xyz +
+            angularVelocityBetween(swept[i].orientation, b.orientation, dt);
+#else
         b.velocity.xyz = (b.position.xyz - old[i].position.xyz) / dt;
         b.angularVelocity.xyz = angularVelocityBetween(old[i].orientation, b.orientation, dt);
+#endif
         gBodies[i] = b;
     }
 #if RIGID_JOINTS

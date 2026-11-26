@@ -27,6 +27,7 @@ import {
 const kName = "RigidBodies";
 const kMaxBodies = 32;
 const kContactBytesPerPair = 4 * 64;
+const kMaxStaticTriangles = 512;
 const kRotatingShader = "RenderPasses/Physics/RotatingRigidBodies.cs.slang";
 const kStorage = ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource;
 const kDefaultBody = { shape: "sphere", extent: [0.25, 0.25, 0.25], center: [0, 1, 0], velocity: [0, 0, 0], mass: 1 };
@@ -58,6 +59,28 @@ function readBody(value: unknown) {
     };
 }
 
+function readStaticTriangles(value: unknown): Vector3[][] {
+    if (!Array.isArray(value) || value.length > kMaxStaticTriangles)
+        throw new Error("RigidBodies: provide at most 512 static triangles.");
+    return value.map((triangle) => {
+        if (!Array.isArray(triangle) || triangle.length !== 3)
+            throw new Error("RigidBodies: each static triangle needs three world-space vertices.");
+        const vertices = triangle.map((vertex) => {
+            if (!Array.isArray(vertex) || vertex.length !== 3 ||
+                !vertex.every((axis) => typeof axis === "number" && Number.isFinite(axis) && Math.abs(axis) <= 1000))
+                throw new Error("RigidBodies: static triangle vertices must be finite metre coordinates in ±1000 m.");
+            return vertex.map(Math.fround) as Vector3;
+        });
+        const [a, b, c] = vertices as [Vector3, Vector3, Vector3];
+        const u = b.map((v, axis) => v - a[axis]!);
+        const v = c.map((v, axis) => v - a[axis]!);
+        const area = Math.hypot(u[1]! * v[2]! - u[2]! * v[1]!,
+            u[2]! * v[0]! - u[0]! * v[2]!, u[0]! * v[1]! - u[1]! * v[0]!);
+        if (area < 1e-8) throw new Error("RigidBodies: a static triangle is degenerate.");
+        return vertices;
+    });
+}
+
 function readSettings(properties: Properties) {
     const reader = new PropertyReader(kName, properties);
     const bodies = reader.structured("bodies", [readBody(kDefaultBody)], (values: unknown) => {
@@ -73,6 +96,7 @@ function readSettings(properties: Properties) {
         solver,
         bodies,
         joints: readRigidJoints(reader, bodies),
+        staticTriangles: reader.structured<Vector3[][]>("staticTriangles", [], readStaticTriangles),
         rotation: reader.boolean("rotation", false),
         contactManifold: reader.boolean("contactManifold", false),
         stepSeconds: reader.number("stepSeconds", 1 / 60, 0.001, 0.05),
@@ -88,6 +112,10 @@ function readSettings(properties: Properties) {
         throw new Error("Contact manifolds require rotation.");
     if (settings.solver === "xpbd" && (!settings.rotation || !settings.contactManifold))
         throw new Error("XPBD requires rotating bodies and contact manifolds.");
+    if (settings.staticTriangles.length > 0 && settings.solver !== "xpbd")
+        throw new Error("RigidBodies: static triangle meshes require XPBD.");
+    if (settings.staticTriangles.length > 0 && bodies.some((body) => body.mass > 0 && body.shape !== "sphere"))
+        throw new Error("RigidBodies: only moving spheres can currently collide with static triangles.");
     if (settings.joints.length > 0 && !settings.contactManifold)
         throw new Error("Rigid joints require rotation and contact manifolds.");
     return settings;
@@ -102,6 +130,7 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
     private readonly mTimeline = new FixedStepTimeline();
     private readonly mActions = new PhysicsActions<RigidAction>(this.mTimeline);
     private readonly mShapes: Float32Array;
+    private readonly mStaticTriangles: Float32Array;
     private readonly mInitial: Float32Array;
     private readonly mInitialJoints: ArrayBuffer;
     private readonly mJointMasks: Uint32Array;
@@ -114,7 +143,9 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
     constructor(device: Device, properties: Properties) {
         super(device);
         this.mSettings = readSettings(properties);
-        const { bodies, joints } = this.mSettings;
+        const { bodies, joints, staticTriangles } = this.mSettings;
+        this.mStaticTriangles = new Float32Array(staticTriangles.flatMap((triangle) =>
+            triangle.flatMap((vertex) => [...vertex, 0])));
         this.mInitialJoints = packRigidJoints(joints, bodies);
         this.mActiveJoints = this.mInitialJoints.slice(0);
         this.mJointMasks = rigidJointCollisionMasks(joints, bodies.length);
@@ -138,9 +169,11 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
     }
 
     override getProperties(): Properties {
-        const { joints, solver, ...legacy } = this.mSettings;
+        const { joints, solver, staticTriangles, ...legacy } = this.mSettings;
         const settings = solver === "legacy" ? legacy : { ...legacy, solver };
-        return new Properties(structuredClone(joints.length > 0 ? { ...settings, joints } : settings));
+        return new Properties(structuredClone({
+            ...settings, ...(joints.length > 0 && { joints }), ...(staticTriangles.length > 0 && { staticTriangles }),
+        }));
     }
 
     schedulePhysicsAction(step: number, value: unknown): void {
@@ -194,6 +227,9 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
                 .addInternal("contacts", "Contact points and previously accumulated impulses")
                 .rawBuffer(kContactBytesPerPair * this.mSettings.bodies.length ** 2)
                 .bindFlags(kStorage);
+        if (this.mStaticTriangles.length > 0)
+            reflection.addInternal("staticTriangles", "World-space static collision mesh")
+                .rawBuffer(this.mStaticTriangles.byteLength).bindFlags(ResourceBindFlags.ShaderResource);
         const jointCount = this.mSettings.joints.length;
         if (jointCount > 0) {
             const summaryBytes = jointCount * kJointObservationBytes;
@@ -213,6 +249,8 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
         const state = data.getBuffer("bodies");
         const shapes = data.getBuffer("shapes");
         if (!state || !shapes) return;
+        const staticTriangles = this.mStaticTriangles.length ? data.getBuffer("staticTriangles") : undefined;
+        if (this.mStaticTriangles.length && !staticTriangles) throw new Error("Missing static collision mesh.");
         const joints: JointBuffers | undefined = this.mSettings.joints.length > 0
             ? {
                 parameters: data.getBuffer("jointParameters")!,
@@ -225,6 +263,7 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
             this.mState = state;
             this.mTimeline.invalidate();
             shapes.setBlob(this.mShapes);
+            staticTriangles?.setBlob(this.mStaticTriangles);
             joints?.masks.setBlob(this.mJointMasks);
         }
         const contacts = this.mSettings.contactManifold ? data.getBuffer("contacts") : undefined;
@@ -242,7 +281,7 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
                 }
             },
             (step) => {
-                this.integrate(context, state, shapes, contacts, joints, step);
+                this.integrate(context, state, shapes, contacts, staticTriangles, joints, step);
                 if (joints) this.publishJoints(context, state, joints);
             },
         );
@@ -268,6 +307,7 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
         state: Buffer,
         shapes: Buffer,
         contacts: Buffer | undefined,
+        staticTriangles: Buffer | undefined,
         joints: JointBuffers | undefined,
         step: number,
     ): void {
@@ -281,6 +321,7 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
             defines: {
                 JOLT_CONTACTS: Number(s.contactManifold),
                 ...(s.solver === "xpbd" && { XPBD_CONTACTS: 1 }),
+                ...(staticTriangles && { STATIC_MESH_CONTACTS: 1 }),
                 ...(joints && { RIGID_JOINTS: 1 }),
             },
         }));
@@ -289,6 +330,10 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
         root["gBodies"] = state;
         if (contacts) root["gContacts"] = contacts;
         const cb = root["CB"]!;
+        if (staticTriangles) {
+            root["gStaticTriangles"] = staticTriangles;
+            cb["gTriangleCount"] = s.staticTriangles.length;
+        }
         if (joints) {
             root["gJoints"] = joints.parameters;
             root["gJointCollisionMasks"] = joints.masks;

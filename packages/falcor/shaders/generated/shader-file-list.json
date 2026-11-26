@@ -845,6 +845,10 @@
       "url": "/packages/render-passes/src/Physics/JoltManifold.slang"
     },
     {
+      "path": "RenderPasses/Physics/RigidStaticMesh.slangh",
+      "url": "/packages/render-passes/src/Physics/RigidStaticMesh.slangh"
+    },
+    {
       "path": "RenderPasses/Physics/RotatingRigidBodies.cs.slang",
       "url": "/packages/render-passes/src/Physics/RotatingRigidBodies.cs.slang"
     },
