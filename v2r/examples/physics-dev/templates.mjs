@@ -5,6 +5,7 @@ import { boxProp } from "../physics-scene.mjs";
 import { kStepSeconds, stateBytes } from "../physics-replay.mjs";
 
 import { smokeTemplates } from "./smoke-templates.mjs";
+import { jointTemplates } from "./joint-templates.mjs";
 
 const sources = JSON.parse(readFileSync(new URL("./scenes.json", import.meta.url), "utf8"));
 const kitchenLight = { lightScale: 0.006, sky: [1.2, 1.15, 1.05], exposureCompensation: -1.5 };
@@ -342,6 +343,7 @@ function recipe(scene, title, edit, instruction, checks, build) {
 
 export const templates = {
     ...smokeTemplates(sources),
+    ...jointTemplates(sources),
     "bistro-curtain": recipe(
         "G02",
         "松开布帘右角",

@@ -253,3 +253,37 @@ each solver and should not be equated between engines. The automated GPU
 tests also check analytic smoke decay, pressure residual reduction, closed
 walls, fuel exhaustion, light response and byte-identical state and images
 at the same sample after a skip, camera cut and rewind.
+
+### Rigid joints
+
+Enable both `rotation` and `contactManifold` in `RigidBodies` to use
+`joints`. Joints reference existing body indices. `bodyA: -1` (the
+default) means a fixed point in the world. `anchorA` and `anchorB` are
+positions in metres at rest, using the initial world coordinates. For a hinge
+or slider, `axis` is its direction in the initial world orientation; limits
+are relative to the assembled rest pose. Bodies joined to each other do not
+collide unless `collideConnected` is true.
+
+- `Ball` holds the two anchors together and allows free rotation.
+- `Hinge` holds the anchors and allows rotation around its axis. Limits and
+  position targets are radians. Velocity targets are radians per second and
+  motor effort is in newton metres.
+- `Slider` keeps the endpoints aligned on the rail and locks relative
+  rotation. Its limits and targets are in metres or metres per second.
+  Motor effort is in newtons.
+- `Spring` uses a rest length in metres, stiffness in newtons per metre and
+  damping in newton seconds per metre.
+
+A configured hinge or slider motor accepts a timed `{kind: "motor", joint,
+mode, target}` action. Modes are `Off`, `Position` and `Velocity`.
+Commands execute before the requested step, in submission order, and replay
+from the initial motor settings when a sample rewinds. The optional `joints`
+output has one 16-byte little-endian float32 record per joint in authoring
+order. Each record contains the coordinate, its rate, anchor or rail error
+in metres, and the final motor impulse for the last substep. Ball and spring
+coordinates are anchor distance and their rates are in metres per second.
+
+The GPU acceptance tests compare a pendulum and an unforced spring with their
+analytic periods, and check the motor effort, rail limit and exact replay.
+The matched sphere-pendulum setup in `v2r/examples/physics-reference/` can
+also be run in Blender.

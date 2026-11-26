@@ -15,6 +15,9 @@ cbuffer CB
     float3 gGravity;
     float3 gImpulse;
     float3 gArm;
+#if RIGID_JOINTS
+    uint gJointCount;
+#endif
 };
 
 struct Body
@@ -57,6 +60,10 @@ void applyImpulse(inout Body body, Shape shape, float3 arm, float3 impulse)
     body.velocity.xyz += shape.mass.x * impulse;
     body.angularVelocity.xyz += inertia(body, shape, cross(arm, impulse));
 }
+
+#if RIGID_JOINTS
+#include "RenderPasses/Physics/RigidJointSolve.slangh"
+#endif
 
 float radiusOnAxis(float4 q, float3 extent, float3 axis)
 {
@@ -426,6 +433,9 @@ void solveContacts(float dt)
             {
                 const Shape sb = gShapes[j];
                 if (sa.mass.x + sb.mass.x == 0.f) continue;
+#if RIGID_JOINTS
+                if ((gJointCollisionMasks[i] & (1u << j)) != 0u) continue;
+#endif
                 Body b = gBodies[j];
                 const uint pair = base + kPointsPerPair * (j - i);
                 if (iteration == 0u) refreshPair(a, sa, b, sb, pair, false, dt);
@@ -434,6 +444,9 @@ void solveContacts(float dt)
             }
             gBodies[i] = a;
         }
+#if RIGID_JOINTS
+        if (iteration > 0u) solveJoints(dt);
+#endif
     }
 }
 #endif
@@ -467,6 +480,9 @@ void integrate()
             gBodies[i] = b;
         }
 #if JOLT_CONTACTS
+#if RIGID_JOINTS
+        for (uint joint = 0u; joint < gJointCount; ++joint) gJointImpulse[joint] = 0.f;
+#endif
         solveContacts(dt);
 #else
         for (uint iteration = 0u; iteration < gIterations; ++iteration)

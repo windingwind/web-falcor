@@ -1,0 +1,264 @@
+// Velocity constraint rows follow Jolt Physics's AxisConstraintPart,
+// AngleConstraintPart, and SpringPart (MIT). Adapted to the GPU body's layout
+// and the same stable pair order as the position/contact integrator.
+struct Joint
+{
+    uint4 bodies; // A (0xffffffff for world), B, kind, motor mode.
+    float4 anchorA;
+    float4 anchorB;
+    float4 axisA;
+    float4 axisB;
+    float4 referenceA;
+    float4 referenceB;
+    float4 limits; // minimum, maximum, enabled.
+    float4 spring; // rest length, stiffness, damping.
+    float4 drive;  // target and maximum force/torque.
+};
+
+StructuredBuffer<Joint> gJoints;
+StructuredBuffer<uint> gJointCollisionMasks;
+RWStructuredBuffer<float4> gJointImpulse;
+RWStructuredBuffer<float4> gJointObservations;
+
+static const uint kHingeJoint = 1;
+static const uint kSliderJoint = 2;
+static const uint kSpringJoint = 3;
+static const uint kMotorPosition = 1;
+static const uint kWorldJointBody = 0xffffffffu;
+static const float kJointCorrection = 0.22f;
+
+struct JointFrame
+{
+    float3 armA;
+    float3 armB;
+    float3 delta;
+    float3 axis;
+    float3 reference;
+    float3 tangent;
+    float3 axisB;
+    float3 referenceB;
+};
+
+Body jointBody(uint index)
+{
+    if (index != kWorldJointBody) return gBodies[index];
+    Body world = {};
+    world.orientation.w = 1.f;
+    return world;
+}
+
+Shape jointShape(uint index)
+{
+    if (index != kWorldJointBody) return gShapes[index];
+    Shape world = {};
+    return world;
+}
+
+JointFrame jointFrame(Joint joint, Body a, Body b)
+{
+    JointFrame frame;
+    frame.armA = rotate(a.orientation, joint.anchorA.xyz);
+    frame.armB = rotate(b.orientation, joint.anchorB.xyz);
+    frame.delta = (b.position.xyz + frame.armB) - (a.position.xyz + frame.armA);
+    frame.axis = rotate(a.orientation, joint.axisA.xyz);
+    frame.axisB = rotate(b.orientation, joint.axisB.xyz);
+    frame.reference = rotate(a.orientation, joint.referenceA.xyz);
+    frame.referenceB = rotate(b.orientation, joint.referenceB.xyz);
+    frame.tangent = cross(frame.axis, frame.reference);
+    return frame;
+}
+
+float3 anchorVelocity(Body body, float3 arm)
+{
+    return body.velocity.xyz + cross(body.angularVelocity.xyz, arm);
+}
+
+float linearSpeed(Body a, Body b, float3 armA, float3 armB, float3 axis)
+{
+    return dot(anchorVelocity(b, armB) - anchorVelocity(a, armA), axis);
+}
+
+float angularSpeed(Body a, Body b, float3 axis)
+{
+    return dot(b.angularVelocity.xyz - a.angularVelocity.xyz, axis);
+}
+
+float jointMass(Body a, Shape sa, Body b, Shape sb, float3 armA, float3 armB, float3 axis, bool angular)
+{
+    if (angular)
+        return dot(axis, inertia(a, sa, axis) + inertia(b, sb, axis));
+    const float3 jacobianA = cross(armA, axis);
+    const float3 jacobianB = cross(armB, axis);
+    return sa.mass.x + sb.mass.x + dot(jacobianA, inertia(a, sa, jacobianA)) + dot(jacobianB, inertia(b, sb, jacobianB));
+}
+
+void applyJointImpulse(inout Body a, Shape sa, inout Body b, Shape sb,
+    float3 armA, float3 armB, float3 axis, float impulse, bool angular)
+{
+    const float3 momentum = impulse * axis;
+    if (angular)
+    {
+        a.angularVelocity.xyz -= inertia(a, sa, momentum);
+        b.angularVelocity.xyz += inertia(b, sb, momentum);
+    }
+    else
+    {
+        applyImpulse(a, sa, armA, -momentum);
+        applyImpulse(b, sb, armB, momentum);
+    }
+}
+
+void lockJointRow(inout Body a, Shape sa, inout Body b, Shape sb,
+    float3 armA, float3 armB, float3 axis, float error, float dt, bool angular)
+{
+    const float mass = jointMass(a, sa, b, sb, armA, armB, axis, angular);
+    if (mass <= 1e-8f) return;
+    const float speed = angular ? angularSpeed(a, b, axis) : linearSpeed(a, b, armA, armB, axis);
+    const float correction = clamp(kJointCorrection * error / dt, -15.f, 15.f);
+    applyJointImpulse(a, sa, b, sb, armA, armB, axis, -(speed + correction) / mass, angular);
+}
+
+float jointAngle(JointFrame frame)
+{
+    const float sine = dot(frame.axis, cross(frame.reference, frame.referenceB));
+    const float cosine = dot(frame.reference, frame.referenceB);
+    return abs(sine) + abs(cosine) > 1e-6f ? atan2(sine, cosine) : 0.f;
+}
+
+float3 jointTilt(JointFrame frame)
+{
+    const float3 normal = cross(frame.axis, frame.axisB);
+    const float normalLength = length(normal);
+    const float cosine = dot(frame.axis, frame.axisB);
+    if (normalLength < 1e-6f)
+        return cosine < 0.f ? frame.reference * 3.141592653589793f : float3(0.f);
+    return normal * (atan2(normalLength, cosine) / normalLength);
+}
+
+void solveJointTravel(Joint joint, JointFrame frame, float coordinate, float dt, bool angular,
+    inout Body a, Shape sa, inout Body b, Shape sb, inout float4 accumulator)
+{
+    const float mass = jointMass(a, sa, b, sb, frame.armA, frame.armB, frame.axis, angular);
+    if (mass <= 1e-8f) return;
+    float speed = angular ? angularSpeed(a, b, frame.axis) : linearSpeed(a, b, frame.armA, frame.armB, frame.axis);
+    const bool limited = joint.limits.z != 0.f;
+    const float low = joint.limits.x;
+    const float high = joint.limits.y;
+    if (limited)
+    {
+        if (low == high)
+        {
+            lockJointRow(a, sa, b, sb, frame.armA, frame.armB, frame.axis, coordinate - low, dt, angular);
+            return;
+        }
+        // Signed impulse bounds enforce a stop without gluing the joint there.
+        const float predicted = coordinate + speed * dt;
+        const bool lower = coordinate < low || predicted < low;
+        const bool upper = coordinate > high || predicted > high;
+        if (lower || upper || accumulator.x != 0.f)
+        {
+            const bool atLow = lower || (!upper && accumulator.x > 0.f);
+            const float bound = atLow ? low : high;
+            const float error = coordinate - bound;
+            const bool violated = atLow ? error < 0.f : error > 0.f;
+            const float correction = (violated ? kJointCorrection : 1.f) * error / dt;
+            const float candidate = accumulator.x - (speed + correction) / mass;
+            const float next = atLow ? max(0.f, candidate) : min(0.f, candidate);
+            applyJointImpulse(a, sa, b, sb, frame.armA, frame.armB, frame.axis, next - accumulator.x, angular);
+            accumulator.x = next;
+            speed = angular ? angularSpeed(a, b, frame.axis) : linearSpeed(a, b, frame.armA, frame.armB, frame.axis);
+        }
+    }
+    if (joint.bodies.w == 0u) return;
+    float desired = joint.drive.x;
+    if (joint.bodies.w == kMotorPosition)
+    {
+        if (limited) desired = clamp(desired, low, high);
+        const float error = desired - coordinate;
+        const float stoppingSpeed = sqrt(2.f * joint.drive.y * mass * abs(error));
+        const float maxSpeed = min(12.f, stoppingSpeed);
+        desired = clamp(kJointCorrection * error / dt, -maxSpeed, maxSpeed);
+    }
+    if (limited) desired = clamp(desired, min(0.f, (low - coordinate) / dt), max(0.f, (high - coordinate) / dt));
+    const float maxImpulse = dt * joint.drive.y;
+    const float next = clamp(accumulator.y + (desired - speed) / mass, -maxImpulse, maxImpulse);
+    applyJointImpulse(a, sa, b, sb, frame.armA, frame.armB, frame.axis, next - accumulator.y, angular);
+    accumulator.y = next;
+}
+
+void solveSpring(Joint joint, JointFrame frame, float dt,
+    inout Body a, Shape sa, inout Body b, Shape sb, inout float4 accumulator)
+{
+    const float distance = length(frame.delta);
+    const float3 axis = distance > 1e-6f ? frame.delta / distance : frame.axis;
+    const float mass = jointMass(a, sa, b, sb, frame.armA, frame.armB, axis, false);
+    if (mass <= 1e-8f) return;
+    const float compliance = 1.f / (dt * (joint.spring.z + dt * joint.spring.y));
+    const float bias = (distance - joint.spring.x) * dt * joint.spring.y * compliance;
+    const float speed = linearSpeed(a, b, frame.armA, frame.armB, axis);
+    const float impulse = -(speed + bias + compliance * accumulator.z) / (mass + compliance);
+    applyJointImpulse(a, sa, b, sb, frame.armA, frame.armB, axis, impulse, false);
+    accumulator.z += impulse;
+}
+
+void solveJoints(float dt)
+{
+    for (uint index = 0; index < gJointCount; ++index)
+    {
+        const Joint joint = gJoints[index];
+        Body a = jointBody(joint.bodies.x);
+        Body b = gBodies[joint.bodies.y];
+        const Shape sa = jointShape(joint.bodies.x);
+        const Shape sb = gShapes[joint.bodies.y];
+        const JointFrame frame = jointFrame(joint, a, b);
+        float4 accumulator = gJointImpulse[index];
+        if (joint.bodies.z == kSpringJoint)
+        {
+            solveSpring(joint, frame, dt, a, sa, b, sb, accumulator);
+        }
+        else
+        {
+            const bool slider = joint.bodies.z == kSliderJoint;
+            const bool hinge = joint.bodies.z == kHingeJoint;
+            const float travel = dot(frame.delta, frame.axis);
+            // A slider constrains B against the corresponding point on A's moving rail.
+            const float3 armA = frame.armA + (slider ? travel * frame.axis : float3(0.f));
+            lockJointRow(a, sa, b, sb, armA, frame.armB, frame.reference, dot(frame.delta, frame.reference), dt, false);
+            lockJointRow(a, sa, b, sb, armA, frame.armB, frame.tangent, dot(frame.delta, frame.tangent), dt, false);
+            if (!slider)
+                lockJointRow(a, sa, b, sb, armA, frame.armB, frame.axis, travel, dt, false);
+            if (hinge || slider)
+            {
+                const float3 tilt = jointTilt(frame);
+                lockJointRow(a, sa, b, sb, armA, frame.armB, frame.reference, dot(tilt, frame.reference), dt, true);
+                lockJointRow(a, sa, b, sb, armA, frame.armB, frame.tangent, dot(tilt, frame.tangent), dt, true);
+                const float angle = jointAngle(frame);
+                if (slider) lockJointRow(a, sa, b, sb, armA, frame.armB, frame.axis, angle, dt, true);
+                solveJointTravel(joint, frame, hinge ? angle : travel, dt, hinge, a, sa, b, sb, accumulator);
+            }
+        }
+        if (joint.bodies.x != kWorldJointBody) gBodies[joint.bodies.x] = a;
+        gBodies[joint.bodies.y] = b;
+        gJointImpulse[index] = accumulator;
+    }
+}
+
+[numthreads(32, 1, 1)]
+void publishJoints(uint id : SV_DispatchThreadID)
+{
+    if (id >= gJointCount) return;
+    const Joint joint = gJoints[id];
+    const Body a = jointBody(joint.bodies.x);
+    const Body b = gBodies[joint.bodies.y];
+    const JointFrame frame = jointFrame(joint, a, b);
+    const bool slider = joint.bodies.z == kSliderJoint;
+    const bool hinge = joint.bodies.z == kHingeJoint;
+    const float distance = length(frame.delta);
+    const float travel = dot(frame.delta, frame.axis);
+    const float3 sideways = slider ? frame.delta - travel * frame.axis : frame.delta;
+    const float3 gapAxis = distance > 1e-6f ? frame.delta / distance : frame.axis;
+    const float coordinate = hinge ? jointAngle(frame) : (slider ? travel : distance);
+    const float speed = hinge ? angularSpeed(a, b, frame.axis)
+        : linearSpeed(a, b, frame.armA, frame.armB, slider ? frame.axis : gapAxis);
+    gJointObservations[id] = float4(coordinate, speed, length(sideways), gJointImpulse[id].y);
+}

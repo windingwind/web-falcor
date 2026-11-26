@@ -135,6 +135,11 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
 - This variant specializes Jolt's approach for box faces, spheres and a
   stationary floor, with a fixed iteration and contact order on the GPU.
 
+- `RigidJointSolve.slangh` follows Jolt's effective-mass constraint rows and
+  compliant spring terms in `Physics/Constraints/ConstraintPart`. The port
+  solves ball, hinge, slider, limits and motors in the same fixed joint order
+  as the Web-Falcor rigid contact loop.
+
 ## Newton
 
 - Project: https://github.com/newton-physics/newton

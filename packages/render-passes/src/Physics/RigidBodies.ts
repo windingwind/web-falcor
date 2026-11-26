@@ -14,10 +14,20 @@ import {
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 import { FixedStepTimeline, physicsStepAtTime, type PhysicsStepPass } from "./FixedStepTimeline.js";
 import { boundedPhysicsStep, PhysicsActions, readAction } from "./PhysicsActions.js";
+import {
+    kJointObservationBytes,
+    packRigidJoints,
+    readRigidJointAction,
+    readRigidJoints,
+    rigidJointCollisionMasks,
+    updateRigidJointMotor,
+    type RigidJointAction,
+} from "./RigidJoints.js";
 
 const kName = "RigidBodies";
 const kMaxBodies = 32;
 const kContactBytesPerPair = 4 * 64;
+const kRotatingShader = "RenderPasses/Physics/RotatingRigidBodies.cs.slang";
 const kStorage = ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource;
 const kDefaultBody = { shape: "sphere", extent: [0.25, 0.25, 0.25], center: [0, 1, 0], velocity: [0, 0, 0], mass: 1 };
 
@@ -57,6 +67,7 @@ function readSettings(properties: Properties) {
     });
     const settings = {
         bodies,
+        joints: readRigidJoints(reader, bodies),
         rotation: reader.boolean("rotation", false),
         contactManifold: reader.boolean("contactManifold", false),
         stepSeconds: reader.number("stepSeconds", 1 / 60, 0.001, 0.05),
@@ -70,18 +81,25 @@ function readSettings(properties: Properties) {
     reader.rejectUnknown();
     if (settings.contactManifold && !settings.rotation)
         throw new Error("Contact manifolds require rotation.");
+    if (settings.joints.length > 0 && !settings.contactManifold)
+        throw new Error("Rigid joints require rotation and contact manifolds.");
     return settings;
 }
 
-type Impulse = { body: number; momentum: Vector3; arm: Vector3 };
+type RigidAction = { kind: "impulse"; body: number; momentum: Vector3; arm: Vector3 } | RigidJointAction;
+type JointBuffers = { parameters: Buffer; masks: Buffer; impulses: Buffer; observations: Buffer };
 
 /** Ordered contacts in one GPU invocation, with an optional oriented-body solver. */
 export class RigidBodies extends RenderPass implements PhysicsStepPass {
     private readonly mSettings: ReturnType<typeof readSettings>;
     private readonly mTimeline = new FixedStepTimeline();
-    private readonly mActions = new PhysicsActions<Impulse>(this.mTimeline);
+    private readonly mActions = new PhysicsActions<RigidAction>(this.mTimeline);
     private readonly mShapes: Float32Array;
     private readonly mInitial: Float32Array;
+    private readonly mInitialJoints: ArrayBuffer;
+    private readonly mJointMasks: Uint32Array;
+    private mActiveJoints: ArrayBuffer;
+    private mJointPublish?: ComputePass;
     private mState: Buffer | undefined;
     private mIntegrate: ComputePass | undefined;
     private mStep = 0;
@@ -89,7 +107,10 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
     constructor(device: Device, properties: Properties) {
         super(device);
         this.mSettings = readSettings(properties);
-        const bodies = this.mSettings.bodies;
+        const { bodies, joints } = this.mSettings;
+        this.mInitialJoints = packRigidJoints(joints, bodies);
+        this.mActiveJoints = this.mInitialJoints.slice(0);
+        this.mJointMasks = rigidJointCollisionMasks(joints, bodies.length);
         this.mInitial = new Float32Array(
             bodies.flatMap(({ center, velocity, mass, angularVelocity, orientation }) => {
                 const linear = [...center, 1, ...center, 1, ...(mass > 0 ? velocity : [0, 0, 0]), 0];
@@ -110,21 +131,28 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
     }
 
     override getProperties(): Properties {
-        return new Properties(structuredClone(this.mSettings));
+        const { joints, ...settings } = this.mSettings;
+        return new Properties(structuredClone(joints.length > 0 ? { ...settings, joints } : settings));
     }
 
     schedulePhysicsAction(step: number, value: unknown): void {
         const { kind, ...fields } = readAction(value);
+        const reader = new PropertyReader(kName, new Properties(fields as Record<string, PropertyValue>));
+        if (kind === "motor") {
+            if (fields.mode === undefined || fields.target === undefined)
+                throw new Error("RigidBodies: motor actions require mode and target.");
+            this.mActions.add(step, readRigidJointAction(reader, this.mSettings.joints));
+            return;
+        }
         if (kind !== "impulse" || fields.body === undefined || fields.momentum === undefined) {
             throw new Error("RigidBodies: provide the body index and momentum for an impulse.");
         }
-        const reader = new PropertyReader(kName, new Properties(fields as Record<string, PropertyValue>));
         const body = reader.integer("body", 0, 0, this.mSettings.bodies.length - 1);
         if (this.mSettings.bodies[body]!.mass === 0) throw new Error("Cannot apply an impulse to a static body.");
         const momentum = reader.vector3("momentum", [0, 0, 0], -100, 100);
         const arm = this.mSettings.rotation ? reader.vector3("arm", [0, 0, 0], -10, 10) : ([0, 0, 0] as Vector3);
         reader.rejectUnknown();
-        this.mActions.add(step, { body, momentum, arm });
+        this.mActions.add(step, { kind, body, momentum, arm });
     }
 
     setPhysicsStep(step: number): void {
@@ -154,6 +182,18 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
                 .addInternal("contacts", "Contact points and previously accumulated impulses")
                 .rawBuffer(kContactBytesPerPair * this.mSettings.bodies.length ** 2)
                 .bindFlags(kStorage);
+        const jointCount = this.mSettings.joints.length;
+        if (jointCount > 0) {
+            const summaryBytes = jointCount * kJointObservationBytes;
+            reflection.addOutput("joints", "Joint coordinate, rate, anchor error and motor impulse")
+                .rawBuffer(summaryBytes).bindFlags(kStorage);
+            reflection.addInternal("jointParameters", "Joint endpoint frames, springs, stops and drives")
+                .rawBuffer(this.mInitialJoints.byteLength).bindFlags(ResourceBindFlags.ShaderResource);
+            reflection.addInternal("jointMasks", "Body pairs excluded from collisions by joints")
+                .rawBuffer(this.mJointMasks.byteLength).bindFlags(ResourceBindFlags.ShaderResource);
+            reflection.addInternal("jointImpulses", "Accumulated limit, motor and spring impulses")
+                .rawBuffer(summaryBytes).bindFlags(kStorage);
+        }
         return reflection;
     }
 
@@ -161,10 +201,19 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
         const state = data.getBuffer("bodies");
         const shapes = data.getBuffer("shapes");
         if (!state || !shapes) return;
+        const joints: JointBuffers | undefined = this.mSettings.joints.length > 0
+            ? {
+                parameters: data.getBuffer("jointParameters")!,
+                masks: data.getBuffer("jointMasks")!,
+                impulses: data.getBuffer("jointImpulses")!,
+                observations: data.getBuffer("joints")!,
+            }
+            : undefined;
         if (this.mState !== state) {
             this.mState = state;
             this.mTimeline.invalidate();
             shapes.setBlob(this.mShapes);
+            joints?.masks.setBlob(this.mJointMasks);
         }
         const contacts = this.mSettings.contactManifold ? data.getBuffer("contacts") : undefined;
         if (this.mSettings.contactManifold && !contacts) throw new Error("Missing rigid contact cache.");
@@ -173,26 +222,63 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
             () => {
                 state.setBlob(this.mInitial);
                 if (contacts) context.clearBuffer(contacts);
+                if (joints) {
+                    this.mActiveJoints = this.mInitialJoints.slice(0);
+                    joints.parameters.setBlob(this.mActiveJoints);
+                    context.clearBuffer(joints.impulses);
+                    this.publishJoints(context, state, joints);
+                }
             },
-            (step) => this.integrate(context, state, shapes, contacts, step),
+            (step) => {
+                this.integrate(context, state, shapes, contacts, joints, step);
+                if (joints) this.publishJoints(context, state, joints);
+            },
         );
     }
 
-    private integrate(context: RenderContext, state: Buffer, shapes: Buffer, contacts: Buffer | undefined, step: number): void {
+    private publishJoints(context: RenderContext, state: Buffer, buffers: JointBuffers): void {
+        this.mJointPublish ??= ComputePass.create(this.device, {
+            path: kRotatingShader,
+            csEntry: "publishJoints",
+            defines: { JOLT_CONTACTS: 1, RIGID_JOINTS: 1 },
+        });
+        const root = this.mJointPublish.getRootVar();
+        root["gBodies"] = state;
+        root["gJoints"] = buffers.parameters;
+        root["gJointImpulse"] = buffers.impulses;
+        root["gJointObservations"] = buffers.observations;
+        root["CB"]!["gJointCount"] = this.mSettings.joints.length;
+        this.mJointPublish.execute(context, this.mSettings.joints.length);
+    }
+
+    private integrate(
+        context: RenderContext,
+        state: Buffer,
+        shapes: Buffer,
+        contacts: Buffer | undefined,
+        joints: JointBuffers | undefined,
+        step: number,
+    ): void {
         const s = this.mSettings;
         const actions = this.mActions.at(step);
         const pass = (this.mIntegrate ??= ComputePass.create(this.device, {
             path: s.rotation
-                ? "RenderPasses/Physics/RotatingRigidBodies.cs.slang"
+                ? kRotatingShader
                 : "RenderPasses/Physics/RigidBodies.cs.slang",
             csEntry: "integrate",
-            defines: { JOLT_CONTACTS: Number(s.contactManifold) },
+            defines: { JOLT_CONTACTS: Number(s.contactManifold), ...(joints && { RIGID_JOINTS: 1 }) },
         }));
         const root = pass.getRootVar();
         root["gShapes"] = shapes;
         root["gBodies"] = state;
         if (contacts) root["gContacts"] = contacts;
         const cb = root["CB"]!;
+        if (joints) {
+            root["gJoints"] = joints.parameters;
+            root["gJointCollisionMasks"] = joints.masks;
+            root["gJointImpulse"] = joints.impulses;
+            cb["gJointCount"] = s.joints.length;
+        }
         cb["gCount"] = s.bodies.length;
         cb["gGravity"] = s.gravity;
         cb["gFloor"] = s.floor;
@@ -202,12 +288,19 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
         cb["gSubsteps"] = 0;
         cb["gIterations"] = 0;
         cb["gDt"] = 0;
+        let motorsChanged = false;
         for (const action of actions) {
+            if (action.kind === "motor") {
+                updateRigidJointMotor(this.mActiveJoints, action);
+                motorsChanged = true;
+                continue;
+            }
             cb["gImpulseBody"] = action.body;
             cb["gImpulse"] = action.momentum;
             if (s.rotation) cb["gArm"] = action.arm;
             pass.execute(context, 1);
         }
+        if (motorsChanged) joints!.parameters.setBlob(this.mActiveJoints);
         if (s.rotation) cb["gArm"] = [0, 0, 0];
         cb["gImpulseBody"] = 0xffffffff;
         cb["gImpulse"] = [0, 0, 0];
@@ -219,5 +312,5 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
 }
 
 registerRenderPass(kName, (device, properties) => new RigidBodies(device, properties), {
-    desc: "Small ordered sphere and box rigid-body solver with scheduled impulses",
+    desc: "Ordered sphere and box dynamics with timed impulses and optional joints",
 });
