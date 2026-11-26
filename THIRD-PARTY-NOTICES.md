@@ -153,6 +153,9 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
   `newton/_src/solvers/xpbd/kernels.py` at `f844b64a9487241d1717126d0d06328ebd720bbb`.
   It accumulates contacts in fixed pair order, weights the pose corrections by
   contact count, and applies restitution after recovering velocities.
+- `RigidJointXPBD.slangh` uses the positional joint constraints and
+  compliance and damping equations from the same Newton revision. Joint
+  rows run in array order and the actuator retains a bounded velocity impulse.
 
 ## NVIDIA Warp
 

@@ -56,11 +56,20 @@ async function period(
     return 2 * (crossings[1]! - crossings[0]!);
 }
 
-gpuTest("RigidJoints.hingeFollowsSmallAnglePendulumPeriod", async ({ device }) => {
+function jointTest(
+    name: string,
+    test: (device: Device, makeFixture: typeof fixture) => Promise<void>,
+) {
+    gpuTest(name, ({ device }) => test(device, fixture));
+    gpuTest(name + ".xpbd", ({ device }) =>
+        test(device, (device, settings) => fixture(device, { ...settings, solver: "xpbd" })));
+}
+
+jointTest("RigidJoints.hingeFollowsSmallAnglePendulumPeriod", async (device, makeFixture) => {
     const length = 0.65;
     const radius = 0.065;
     const angle = 0.15;
-    const rig = fixture(device, {
+    const rig = makeFixture(device, {
         bodies: [{ shape: "sphere", extent: [radius, radius, radius], center: [
             length * Math.sin(angle), 2 - length * Math.cos(angle), 0,
         ], mass: 1 }],
@@ -72,14 +81,14 @@ gpuTest("RigidJoints.hingeFollowsSmallAnglePendulumPeriod", async ({ device }) =
     log(`Rigid joint pendulum period: ${measured.toFixed(6)} s, analytic ${predicted.toFixed(6)} s`);
 });
 
-gpuTest("RigidJoints.sliderMotorStopsAtLimitAndSeeksExactly", async ({ device }) => {
+jointTest("RigidJoints.sliderMotorStopsAtLimitAndSeeksExactly", async (device, makeFixture) => {
     const settings = {
         bodies: [{ shape: "box", extent: [0.1, 0.1, 0.1], center: [0, 1, 0], mass: 1 }],
         joints: [{ kind: "Slider", anchorA: [0, 1, 0], axis: [1, 0, 0], limits: [-0.12, 0.25],
             motor: { mode: "Off", target: 0, maximumEffort: 35 } }],
     };
-    const sequential = fixture(device, settings);
-    const fresh = fixture(device, settings);
+    const sequential = makeFixture(device, settings);
+    const fresh = makeFixture(device, settings);
     function drive(rig: ReturnType<typeof fixture>) {
         rig.solver.schedulePhysicsAction(7, { kind: "motor", joint: 0, mode: "Velocity", target: -1 });
         rig.solver.schedulePhysicsAction(7, { kind: "motor", joint: 0, mode: "Velocity", target: 1.2 });
@@ -103,8 +112,8 @@ gpuTest("RigidJoints.sliderMotorStopsAtLimitAndSeeksExactly", async ({ device })
 });
 
 
-gpuTest("RigidJoints.positionMotorBrakesAsItApproachesTheTarget", async ({ device }) => {
-    const rig = fixture(device, {
+jointTest("RigidJoints.positionMotorBrakesAsItApproachesTheTarget", async (device, makeFixture) => {
+    const rig = makeFixture(device, {
         gravity: [0, 0, 0],
         bodies: [{ shape: "box", extent: [0.2, 0.08, 0.18], center: [0, 1, 0], mass: 0.9 }],
         joints: [{ kind: "Slider", anchorA: [0, 1, 0], axis: [1, 0, 0], limits: [0, 0.26],
@@ -116,8 +125,8 @@ gpuTest("RigidJoints.positionMotorBrakesAsItApproachesTheTarget", async ({ devic
     expectEq(Math.abs(result.joints[1]!) < 0.04, true, "motor slows near the target");
 });
 
-gpuTest("RigidJoints.ballPinsTheAnchorWithFreeRotation", async ({ device }) => {
-    const rig = fixture(device, {
+jointTest("RigidJoints.ballPinsTheAnchorWithFreeRotation", async (device, makeFixture) => {
+    const rig = makeFixture(device, {
         gravity: [0, 0, 0],
         bodies: [{ shape: "box", extent: [0.11, 0.11, 0.11], center: [0, 1, 0], mass: 1 }],
         joints: [{ kind: "Ball", anchorA: [0, 1, 0] }],
@@ -128,8 +137,8 @@ gpuTest("RigidJoints.ballPinsTheAnchorWithFreeRotation", async ({ device }) => {
     expectEq(Math.hypot(...result.bodies.subarray(20, 23)) > 0.2, true, "ball joint leaves rotation free");
 });
 
-gpuTest("RigidJoints.springPeriodMatchesMassAndStiffness", async ({ device }) => {
-    const rig = fixture(device, {
+jointTest("RigidJoints.springPeriodMatchesMassAndStiffness", async (device, makeFixture) => {
+    const rig = makeFixture(device, {
         gravity: [0, 0, 0],
         bodies: [{ shape: "sphere", extent: [0.08, 0.08, 0.08], center: [0.6, 1, 0], mass: 1 }],
         joints: [{ kind: "Spring", anchorA: [0, 1, 0], anchorB: [0.6, 1, 0], restLength: 0.45,

@@ -4,8 +4,9 @@ import { revolve } from "../bistro-physics.mjs";
 import { boxProp, physicsBenchSceneUrl } from "../physics-scene.mjs";
 import { runPhysicsDemo, stateBytes } from "../physics-replay.mjs";
 
-const [output] = process.argv.slice(2);
-if (!output) throw new Error("Usage: node hinge-pendulum-bench.mjs OUTPUT");
+const [output, solver] = process.argv.slice(2);
+if (!output || (solver !== undefined && solver !== "xpbd"))
+    throw new Error("Usage: node hinge-pendulum-bench.mjs OUTPUT [xpbd]");
 
 const length = 0.65;
 const radius = 0.065;
@@ -44,6 +45,7 @@ const rig = (gravity) => (instances) => ({
             id: "Bodies", type: "RigidBodies",
             params: {
                 rotation: true, contactManifold: true, substeps: 6, iterations: 10, gravity,
+                ...(solver && { solver }),
                 bodies: [{ shape: "sphere", center, mass: 1, extent: [radius, radius, radius] }],
                 joints: [{ kind: "Hinge", anchorA: pivot, axis: [0, 0, 1] }],
             },

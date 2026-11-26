@@ -135,6 +135,29 @@ float3 jointTilt(JointFrame frame)
     return normal * (atan2(normalLength, cosine) / normalLength);
 }
 
+void solveJointMotor(Joint joint, JointFrame frame, float coordinate, float dt, bool angular,
+    inout Body a, Shape sa, inout Body b, Shape sb, inout float4 accumulator, float mass, float speed)
+{
+    const bool limited = joint.limits.z != 0.f;
+    const float low = joint.limits.x;
+    const float high = joint.limits.y;
+    if (joint.bodies.w == 0u) return;
+    float desired = joint.drive.x;
+    if (joint.bodies.w == kMotorPosition)
+    {
+        if (limited) desired = clamp(desired, low, high);
+        const float error = desired - coordinate;
+        const float stoppingSpeed = sqrt(2.f * joint.drive.y * mass * abs(error));
+        const float maxSpeed = min(12.f, stoppingSpeed);
+        desired = clamp(kJointCorrection * error / dt, -maxSpeed, maxSpeed);
+    }
+    if (limited) desired = clamp(desired, min(0.f, (low - coordinate) / dt), max(0.f, (high - coordinate) / dt));
+    const float maxImpulse = dt * joint.drive.y;
+    const float next = clamp(accumulator.y + (desired - speed) / mass, -maxImpulse, maxImpulse);
+    applyJointImpulse(a, sa, b, sb, frame.armA, frame.armB, frame.axis, next - accumulator.y, angular);
+    accumulator.y = next;
+}
+
 void solveJointTravel(Joint joint, JointFrame frame, float coordinate, float dt, bool angular,
     inout Body a, Shape sa, inout Body b, Shape sb, inout float4 accumulator)
 {
@@ -169,21 +192,7 @@ void solveJointTravel(Joint joint, JointFrame frame, float coordinate, float dt,
             speed = angular ? angularSpeed(a, b, frame.axis) : linearSpeed(a, b, frame.armA, frame.armB, frame.axis);
         }
     }
-    if (joint.bodies.w == 0u) return;
-    float desired = joint.drive.x;
-    if (joint.bodies.w == kMotorPosition)
-    {
-        if (limited) desired = clamp(desired, low, high);
-        const float error = desired - coordinate;
-        const float stoppingSpeed = sqrt(2.f * joint.drive.y * mass * abs(error));
-        const float maxSpeed = min(12.f, stoppingSpeed);
-        desired = clamp(kJointCorrection * error / dt, -maxSpeed, maxSpeed);
-    }
-    if (limited) desired = clamp(desired, min(0.f, (low - coordinate) / dt), max(0.f, (high - coordinate) / dt));
-    const float maxImpulse = dt * joint.drive.y;
-    const float next = clamp(accumulator.y + (desired - speed) / mass, -maxImpulse, maxImpulse);
-    applyJointImpulse(a, sa, b, sb, frame.armA, frame.armB, frame.axis, next - accumulator.y, angular);
-    accumulator.y = next;
+    solveJointMotor(joint, frame, coordinate, dt, angular, a, sa, b, sb, accumulator, mass, speed);
 }
 
 void solveSpring(Joint joint, JointFrame frame, float dt,

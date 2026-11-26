@@ -133,6 +133,18 @@ void restoreXPBDBounce(inout Body a, Shape sa, inout Body b, Shape sb, uint base
     }
 }
 
+#if RIGID_JOINTS
+#include "RenderPasses/Physics/RigidJointXPBD.slangh"
+#endif
+
+bool ignoreXPBDPair(uint i, Shape sa, uint j, Shape sb)
+{
+#if RIGID_JOINTS
+    if ((gJointCollisionMasks[i] & (1u << j)) != 0u) return true;
+#endif
+    return sa.mass.x + sb.mass.x == 0.f;
+}
+
 void stepContactXPBD(float dt)
 {
     Body floor = {};
@@ -162,10 +174,14 @@ void stepContactXPBD(float dt)
         for (uint j = i + 1u; j < gCount; ++j)
         {
             const Shape sb = gShapes[j];
-            if (sa.mass.x + sb.mass.x == 0.f) continue;
+            if (ignoreXPBDPair(i, sa, j, sb)) continue;
             cacheXPBDPair(old[i], a, sa, old[j], gBodies[j], sb, base + kPointsPerPair * (j - i), false);
         }
     }
+
+#if RIGID_JOINTS
+    for (uint joint = 0u; joint < gJointCount; ++joint) gJointImpulse[joint] = 0.f;
+#endif
 
     for (uint iteration = 0u; iteration < gIterations; ++iteration)
     {
@@ -180,7 +196,7 @@ void stepContactXPBD(float dt)
             for (uint j = i + 1u; j < gCount; ++j)
             {
                 const Shape sb = gShapes[j];
-                if (sa.mass.x + sb.mass.x == 0.f) continue;
+                if (ignoreXPBDPair(i, sa, j, sb)) continue;
                 projectXPBDPair(a, sa, gBodies[j], sb, base + kPointsPerPair * (j - i), deltas[i], deltas[j]);
             }
         }
@@ -193,6 +209,9 @@ void stepContactXPBD(float dt)
             b.orientation = applyRotationDelta(b.orientation, weight * deltas[i].angular);
             gBodies[i] = b;
         }
+#if RIGID_JOINTS
+        projectJointPoses(dt);
+#endif
     }
 
     for (uint i = 0u; i < gCount; ++i)
@@ -203,6 +222,9 @@ void stepContactXPBD(float dt)
         b.angularVelocity.xyz = angularVelocityBetween(old[i].orientation, b.orientation, dt);
         gBodies[i] = b;
     }
+#if RIGID_JOINTS
+    applyXPBDJointMotors(dt);
+#endif
     if (gRestitution == 0.f) return;
     for (uint i = 0u; i < gCount; ++i)
     {
@@ -213,7 +235,7 @@ void stepContactXPBD(float dt)
         for (uint j = i + 1u; j < gCount; ++j)
         {
             const Shape sb = gShapes[j];
-            if (sa.mass.x + sb.mass.x == 0.f) continue;
+            if (ignoreXPBDPair(i, sa, j, sb)) continue;
             Body b = gBodies[j];
             restoreXPBDBounce(a, sa, b, sb, base + kPointsPerPair * (j - i));
             gBodies[j] = b;

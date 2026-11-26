@@ -88,8 +88,6 @@ function readSettings(properties: Properties) {
         throw new Error("Contact manifolds require rotation.");
     if (settings.solver === "xpbd" && (!settings.rotation || !settings.contactManifold))
         throw new Error("XPBD requires rotating bodies and contact manifolds.");
-    if (settings.solver === "xpbd" && settings.joints.length > 0)
-        throw new Error("XPBD joint constraints are not supported.");
     if (settings.joints.length > 0 && !settings.contactManifold)
         throw new Error("Rigid joints require rotation and contact manifolds.");
     return settings;
