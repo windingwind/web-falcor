@@ -482,12 +482,19 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
 {
     HitInfo traceRay(const Ray ray, out float hitT, uint rayFlags = RAY_FLAG_NONE, uint instanceInclusionMask = 0xff)
     {
+        AlphaTestHitFilter filter = { UseAlphaTest != 0 };
+        return traceRayFiltered(ray, filter, hitT, rayFlags);
+    }
+
+    /** Apply a custom material filter to triangle candidates, preserving other geometry queries. */
+    HitInfo traceRayFiltered<F : ITriangleHitFilter>(const Ray ray, F filter, out float hitT, uint rayFlags = RAY_FLAG_NONE)
+    {
         uint instance, primitive;
         float2 barycentrics;
         float t;
         HitInfo hit = {};
         hitT = 0.f;
-        if (traverseBvh(ray, false, UseAlphaTest != 0, instance, primitive, barycentrics, t, rayFlags))
+        if (traverseBvhFiltered(ray, false, filter, instance, primitive, barycentrics, t, rayFlags))
         {
             TriangleHit triangleHit;
             triangleHit.instanceID.index = instance;

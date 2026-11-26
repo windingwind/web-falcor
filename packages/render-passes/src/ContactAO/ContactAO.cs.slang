@@ -19,6 +19,20 @@ RWTexture2D<float4> gOutput;
 // and lift them to the hemisphere for cosine-weighted integration.
 static const float kGoldenAngle = 2.39996323f;
 
+/** Emissive fixtures fill their own contact shadows. Keep alpha coverage for other surfaces. */
+struct ContactBlockerFilter : ITriangleHitFilter
+{
+    bool accept(const uint instance, const uint primitive, const float2 barycentrics, const float t)
+    {
+        GeometryInstanceID id;
+        id.index = instance;
+        const uint material = gScene.getMaterialID(id);
+        if (gScene.materials.getMaterialHeader(material).isEmissive()) return false;
+        AlphaTestHitFilter alpha = { true };
+        return alpha.accept(instance, primitive, barycentrics, t);
+    }
+};
+
 float contactVisibility(float3 position, float3 normal)
 {
     const float3 axis = abs(normal.z) < 0.99f ? float3(0, 0, 1) : float3(0, 1, 0);
@@ -37,7 +51,8 @@ float contactVisibility(float3 position, float3 normal)
         const Ray ray = Ray(origin, direction, 0.f, gRadius);
         SceneRayQuery<1> query;
         float hitDistance;
-        if (query.traceRay(ray, hitDistance).isValid())
+        ContactBlockerFilter blocker;
+        if (query.traceRayFiltered(ray, blocker, hitDistance).isValid())
         {
             // Emphasize true contact and fade smoothly to zero at the radius.
             const float weight = saturate(1.f - hitDistance / gRadius);
