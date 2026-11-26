@@ -22,6 +22,14 @@ describe("glTF material texture roles", () => {
         const normal = convertGltfTexturePixels(new Uint8Array([200, 150, 255, 0]), GltfTextureRole.Normal, [1, 1, 1, 1], false, 0);
         expect(Array.from(normal)).toEqual([128, 128, 255, 255]);
     });
+    it("reconstructs positive Z for a normal map packed into red and green", () => {
+        const source = new Uint8Array([128, 128, 0, 255, 200, 128, 0, 255]);
+        const factors = [1, 1, 1, 1];
+        const normal = convertGltfTexturePixels(source, GltfTextureRole.Normal, factors, false);
+        expect(Array.from(normal)).toEqual([128, 128, 255, 255, 200, 128, 232, 255]);
+        const flat = convertGltfTexturePixels(source, GltfTextureRole.Normal, factors, false, 0);
+        expect(Array.from(flat)).toEqual([128, 128, 255, 255, 128, 128, 255, 255]);
+    });
     it("uses one shared transformed UV set and rejects unrepresentable mappings", () => {
         const transform = getGltfMaterialUvTransform({
             normalTexture: { index: 0, extensions: { KHR_texture_transform: { scale: [2, 3], rotation: Math.PI / 2, offset: [1, 2] } } },
