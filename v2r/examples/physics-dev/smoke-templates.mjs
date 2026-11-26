@@ -77,7 +77,7 @@ export function smokeTemplates(sources) {
     return {
         "bistro-plume-wind": {
             source: sources.G02,
-            title: "把香座上升的烟吹向右侧",
+            title: "用侧风吹偏香座上的烟柱",
             instruction: "第 18 步打开侧风，让桌上烟柱向世界坐标 +X 偏移，同时保留持续出烟。",
             edit: "timed-actions",
             checks: "按每格烟密度加权算烟柱中心，核对水平偏移并确认有残留烟。",
