@@ -84,6 +84,12 @@ npm install @web-falcor/falcor @web-falcor/render-passes @web-falcor/mogwai
 [docs/npm.md](docs/npm.md) has a minimal app, the Vite plugin that supplies the runtime assets (shaders, the Slang
 compiler, Pyodide), and the details of `web-falcor dev`.
 
+## V2R stack/5
+
+- [Renderer controls](docs/stack5-renderer-controls.md) covers area lights, material edits, raw depth and IDs, camera optics and cut history.
+- [Lighting protocol](docs/stack5-lighting-protocol.md) defines the renderer and harness contract.
+- [Joint certification](docs/stack5-certification.md) gives the worker commands and harness pin files.
+
 ## Migrating from native Falcor
 
 web-falcor keeps Falcor's structure, names and file formats, so most of a Falcor project carries over unchanged

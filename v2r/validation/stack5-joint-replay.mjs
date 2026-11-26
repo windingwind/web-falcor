@@ -4,8 +4,10 @@ import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { call, physicsRenderGraph } from "../examples/physics-replay.mjs";
 
-const [fixture, destination] = process.argv.slice(2);
-if (!fixture || !destination) throw new Error("Usage: node stack5-joint-replay.mjs FIXTURE.glb RECEIPT.json");
+const [fixture, destination, mode = "joint"] = process.argv.slice(2);
+assert.ok(fixture && destination && ["joint", "renderer"].includes(mode),
+    "Usage: node stack5-joint-replay.mjs FIXTURE.glb RECEIPT.json [joint|renderer]");
+const joint = mode === "joint";
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const asset = await readFile(fixture);
@@ -16,16 +18,16 @@ const light = {
     position: [0.4, 2.5, 0.25], direction: [0, -1, 0], up: [0, 0, 1], size: [1.8, 1.2], intensity: 4,
 };
 const graph = physicsRenderGraph({
-    lightOptions: { shadowMode: "RayTraced", areaLightGrid: 4 },
-    volume: { lightType: "Scene", steps: 48, shadowSteps: 4, densityScale: 20, ambient: [0.1, 0.1, 0.1] },
+    lightOptions: { shadowMode: "RayTraced", areaLightGrid: 16 },
+    volume: joint ? { lightType: "Scene", steps: 48, shadowSteps: 4, densityScale: 20, ambient: [0.1, 0.1, 0.1] } : undefined,
 });
 graph.passes.push({ id: "Contact", type: "ContactAO" }, { id: "Sensor", type: "SensorAOV" });
 graph.edges.push("G.vbuffer -> Contact.vbuffer", "G.vbuffer -> Sensor.vbuffer", "G.posW -> Sensor.posW");
 graph.outputs = [
-    "Tone.dst", "Volume.dst", "Light.color", "Light.diffuse", "Contact.ao", "G.mvec",
+    "Tone.dst", ...(joint ? ["Volume.dst"] : []), "Light.color", "Light.diffuse", "Contact.ao", "G.mvec",
     "Sensor.viewDepth", "Sensor.rayDistance", "Sensor.instanceId", "Sensor.materialId",
 ];
-const solverOutputs = ["Smoke.cells", "Smoke.domain"];
+const solverOutputs = joint ? ["Smoke.cells", "Smoke.domain"] : [];
 const physics = {
     graph: {
         passes: [{
@@ -41,7 +43,7 @@ const physics = {
     bindings: [],
     renderBindings: [{ output: solverOutputs[0], input: "Volume.cells" }, { output: solverOutputs[1], input: "Volume.domain" }],
 };
-const shape = { width: 128, height: 128, fps: 60, physics };
+const shape = { width: 128, height: 128, fps: 60, ...(joint && { physics }) };
 const action = ["Smoke", 6, { kind: "wind", velocity: [0.7, 0, 0] }];
 const end = 16;
 if (!process.env.V2R_READY_DEVICE) await call("init");
@@ -56,19 +58,29 @@ const materialEdits = [{ index: floor.index, baseColor: [0.5, 0.6, 0.7, 1], roug
 await call("setMaterials", materialEdits);
 const commands = [];
 const frames = {};
+const events = [];
+let epoch;
 async function start() {
-    await call("beginSeq", graph, shape);
+    ({ epoch } = await call("beginSeq", graph, shape));
     commands.push({ op: "beginSeq" });
-    await call("physicsAction", ...action);
-    commands.push({ op: "physicsAction", args: action });
+    if (joint) {
+        await call("physicsAction", ...action);
+        commands.push({ op: "physicsAction", args: action });
+    }
 }
 async function frame(step, pose, cut, label) {
     const args = {
-        physicsStep: step, frameIndex: step, time: step / shape.fps, camera: pose,
+        ...(joint && { physicsStep: step }), frameIndex: step, time: step / shape.fps, camera: pose,
         cut, readback: label ? graph.outputs : [], physicsReadback: label ? solverOutputs : [],
     };
     commands.push({ op: "stepSeq", args, ...(label && { label }) });
-    const { images, physicsImages } = await call("stepSeq", args);
+    const result = await call("stepSeq", args);
+    if (cut) {
+        assert.equal(result.epoch, epoch + 1, "cut must advance the history epoch");
+        epoch = result.epoch;
+    }
+    events.push({ command: commands.length - 1, epoch, ...(label && { label }) });
+    const { images, physicsImages } = result;
     if (!label) return;
     const channels = {};
     for (const [collection, names] of [[images, graph.outputs], [physicsImages, solverOutputs]]) {
@@ -77,7 +89,9 @@ async function frame(step, pose, cut, label) {
             const bytes = Buffer.from(b64, "base64");
             assert.ok(bytes.length > 0, name);
             channels[name] = { ...metadata, byteCount: bytes.length, sha256: hash(bytes) };
-            if (cut && name === "G.mvec") assert.ok(bytes.every((byte) => byte === 0), label + " cut motion");
+            if (name === "G.mvec") {
+                assert.equal(bytes.every((byte) => byte === 0), cut, label + " motion history");
+            }
         }
     }
     frames[label] = channels;
@@ -89,7 +103,8 @@ async function stop() {
 
 for (const label of ["sequential", "exactRepeat"]) {
     await start();
-    for (let step = 0; step < end; step++) await frame(step, camera, step === 0);
+    for (let step = 0; step < end - 1; step++) await frame(step, camera, step === 0);
+    await frame(end - 1, otherCamera, false, label === "sequential" ? "moving" : "movingRepeat");
     await frame(end, camera, true, label);
     await stop();
 }
@@ -99,14 +114,15 @@ await frame(end, camera, true, "cutAfterSkip");
 await frame(4, camera, true);
 await frame(end, camera, true, "skipAfterRewind");
 await stop();
+assert.deepEqual(frames.movingRepeat, frames.moving, "moving repeat");
 for (const label of ["exactRepeat", "cutAfterSkip", "skipAfterRewind"]) {
     assert.deepEqual(frames[label], frames.sequential, label);
 }
 for (const name of solverOutputs) assert.deepEqual(frames.skipOtherCamera[name], frames.sequential[name], name);
 assert.notEqual(frames.skipOtherCamera["Tone.dst"].sha256, frames.sequential["Tone.dst"].sha256);
-assert.notEqual(frames.sequential["Volume.dst"].sha256, frames.sequential["Light.color"].sha256);
+if (joint) assert.notEqual(frames.sequential["Volume.dst"].sha256, frames.sequential["Light.color"].sha256);
 
-const setup = { graph, shape, light, materialEdits };
+const setup = { mode, graph, shape, materialEdits };
 const fixtureSha256 = hash(asset);
 const commandSha256 = hash(JSON.stringify({ setup, commands }));
-await writeFile(destination, JSON.stringify({ fixtureSha256, commandSha256, adapter, catalog, setup, commands, frames }, null, 2) + "\n");
+await writeFile(destination, JSON.stringify({ fixtureSha256, commandSha256, adapter, catalog, setup, commands, events, frames }, null, 2) + "\n");

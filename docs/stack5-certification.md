@@ -1,13 +1,41 @@
 # Stack/5 harness pin
 
-Certify the merged physics and renderer commit once. Run the stack item review before handing the pin to the harness.
+Run the joint gate on the merged renderer and physics commit. It covers surface lighting, an area-lit physics volume, contact AO, a material edit, camera movement, raw depth and IDs, and the solver readbacks used by the volume. Use the generated development fixture. Record the stack item review alongside the gate so rl-env can verify the exact stack before enabling it.
 
-1. Record the full engine Git commit, tree and build tool versions from the clean integration checkout.
-2. Record the gate list on one approved 615-class worker and one approved 620-class worker. Keep the actual GPU model, driver version, browser/WebGPU runtime, adapter and check outcome in the driver matrix. Use the same committed sources, inputs, graph and replay commands on both workers.
-3. Save the live runtime pass catalog, then list the exact pass/channel pairs exercised by each approved replay, including type, format, units and background or unavailable values where defined.
-4. Record exact-repeat, cold-load, cut and skip receipts for both drivers. Include fixture and command hashes, frame indices and timestamps, reset/skip events and raw per-channel output hashes. Demand exact hashes for the repeat comparisons within each driver. Compare raw channel bytes across the approved 615/620 pair before proposing target entries, using the matching GPU models. Keep both per-driver hashes in the receipts. Include one replay with the renderer controls and lit physics enabled together.
-5. Publish the engine commit, the driver matrix, pass/channel manifest and receipt index together. The pin file lists the SHA-256 of each manifest and receipt index. The pin SHA-256 is the digest of the exact published pin bytes. The harness must verify these digests and the engine commit before enabling stack/5.
+## Run the pair
 
-Collect the combined replay with `node v2r/validation/stack5-joint-replay.mjs FIXTURE.glb RECEIPT.json`. Store the warm and cold records as `615/warm.json`, `615/cold.json` and the equivalent `620` paths. Each driver directory includes `driver.json` with `engine_commit`, `gpu`, `driver_version`, `warm_process`, `cold_process`, `warm_cache`, and `cold_cache`. Use `python3 v2r/validation/assemble-stack5-certificate.py DIRECTORY COMMIT TREE` to check both runs before producing the pin.
+Generate a fixture once, stage the same bundle to both workers, and use distinct fresh evidence directories for each attempt.
 
-Use generated fixtures or authorized development inputs. Store output images and replay artifacts on the NAS. Give the harness the pin and receipt locations after certification.
+```sh
+blender -b --python v2r/validation/build-material-fixture.py -- /absolute/path/fixture.glb
+bash v2r/validation/stage-stack5-driver-gate.sh . "$ENGINE_COMMIT" /absolute/path/fixture.glb /absolute/path/gate-input
+```
+
+On vp11 use an RTX A6000 on **615.71.10**. The worker takes the shared GPU lock and checks VRAM and load. On NEMO request one H200 on **620.70.06** via a Slurm batch job. On each worker, supply the installed WebGPU runtime (an engine runtime directory with tools, dependencies and Falcor sources, or the NEMO stack/3 runtime archive) and its Chromium installation.
+
+```sh
+bash "$STAGE/unpack-stack5-driver-gate.sh" "$STAGE" "$RUNTIME" "$EVIDENCE" 615 joint
+# On the H200 worker:
+bash "$STAGE/unpack-stack5-driver-gate.sh" "$STAGE" "$RUNTIME" "$EVIDENCE" 620 joint
+```
+
+The collector starts two independent browser processes per worker with separate cache directories. Each captures a sequential replay and its exact repeat, nonzero history with ordinary camera motion, exact zero motion after a cut, a direct skip, and a rewind followed by a second skip. It stores the commands, frame times, observed history epochs, raw channel sizes and SHA-256 hashes. All readbacks are from the graph before previews or encoding. Bring the two worker directories (`615/` and `620/`) into one evidence directory on the NAS.
+
+## Assemble and hand off
+
+```sh
+python3 v2r/validation/assemble-stack5-certificate.py \
+  "$EVIDENCE" "$ENGINE_COMMIT" "$(git rev-parse "$ENGINE_COMMIT^{tree}")"
+```
+
+| File | What rl-env verifies |
+| --- | --- |
+| `drivers.json` | GPU, driver version, Chromium and Node versions, adapter details, source identity and cold process/cache separation |
+| `passes-and-channels.json` | Live pass catalog plus the exact readback instances, ports, resource types, formats, units and sentinel values |
+| `replay-receipts.json` | Fixture and command hashes, paths and hashes for worker receipts, and cross-driver comparison |
+| `TARGET_DRIVERS.stack5.json` | Stack-specific entries for the two measured driver/GPU combinations |
+| `stack5-pin.json` and `stack5-pin.sha256` | Full engine commit and tree, digest per component, and the SHA-256 of the exact pin bytes |
+
+Review each gate and the byte-equality result before handing off the commit, pin hash, and component paths. The assembler emits the pin and proposed target entries only when the joint replay passes on both workers and all raw hashes match. Merge the proposed entries into the harness allowlist after stack review.
+
+For a renderer-only dry run, use worker mode `renderer` and add `--dry-run` when assembling. That mode emits the manifests and the cross-driver comparison for review without a harness pin or proposed target entries. The shared lighting contract is [a2081275](stack5-lighting-protocol.md), and the [renderer controls](stack5-renderer-controls.md) describe the raw depth, ID and motion ports.

@@ -126,3 +126,8 @@ ID 作用域为同一资产版本和导入配置。渲染过程中使用解析�
 - `beginSeq` 成功后将灯光编辑固定为该序列的输入。`stepSeq`、切镜、跳步、回退只改变各自的帧状态。对未被编辑覆盖的动画字段，仍按场景加载时的动画约定采样。编辑覆盖的字段在该序列内保持给定值。
 - 下一次 `run` 或 `beginSeq` 从原导入基线重新求值。置空或省略 `lighting` 都回到导入灯、原发光材质和原环境。同一图按相同输入重放应得到相同字节。单次渲染、序列结束或错误退出都不会把编辑写回基线。
 - 旧图无该字段时沿用原先的加载和图内照明路径，包括旧图自身的 `SceneLighting` 和 `LightningLight`。冻结图和配套渲染 pin 继续按原版本使用。
+
+
+## 接线与验收
+
+模型保存并重放 `ir.lighting`。给光照图接入 `GBufferRaster.vbuffer` 和 `GBufferRaster.viewW`，由 `DeferredLighting` 读取场景灯。烟火在 `PlaceableVolume` 使用场景灯时也读同一列表。矩形灯采样、相机与原始通道见 [Renderer controls](stack5-renderer-controls.md)。Harness 启用前按 [Stack/5 认证](stack5-certification.md) 核对引擎提交、协议版本和回放凭证。

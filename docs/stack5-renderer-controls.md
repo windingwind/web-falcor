@@ -8,13 +8,19 @@ Connect `GBufferRaster.vbuffer` to `ContactAO.vbuffer`. The pass traces a fixed 
 
 ## Rectangular area lights
 
-Use `setAreaLights` with a list of names, positions, normals, up vectors, full rectangle sizes and RGB radiances. The normal points toward the lit side. Sizes use scene units. An empty list removes the item lights. Imported lights are preserved.
+Put new lights in the program’s [`ir.lighting`](stack5-lighting-protocol.md). A rectangle uses its world position, emission direction, up vector, full width and height, and intensity in cd/m². For example:
 
-`DeferredLighting.areaLightGrid` is the number of samples per axis (16 by default, or fewer for interactive previews). Set `shadowMode: "RayTraced"` for partial occlusion of the lit rectangle. The pass jitters its samples independently at every pixel using a stable seed. Cost scales with the number of shadow samples and lights.
+```json
+{"op":"add_light","light":{"id":"user:window","type":"rectangle","position":[1,2,3],"direction":[0,-1,0],"up":[0,0,1],"size":[1.8,1.2],"intensity":500}}
+```
+
+Set `DeferredLighting.shadowMode` to `"RayTraced"` to see partial occlusion across the emitter. The default `areaLightGrid: 16` uses 256 samples per emitter per pixel. Each pixel uses its own fixed jitter pattern, so soft edges are smooth and replays use the same samples. Fewer samples speed up previews. Direct lighting, shadows and connected physics volumes use the same analytic lights.
+
+On the wide-panel check, the 99th-percentile error in the soft-shadow region was 1.92%. At native size and 5× the remaining noise looked like fine grain. For the Bistro Blender check, the shadowed-to-unshadowed ratio cancels different texture filtering in the raster G-buffer and deferred pass. The maximum error with the same panel samples was 0.082% across 128 points. The comparison measures diffuse shadow visibility.
 
 ## Materials and asset preflight
 
-Call `listMaterials` to obtain indices for the current scene, then `setMaterials` with a list of indexed edits. The editable glTF material factors are linear RGBA base color, metallic and roughness. An empty list restores the imported factors. Texture and material assignments stay in the asset.
+Call `listMaterials` to obtain indices for the current scene, then `setMaterials` with a list of indexed edits. The editable glTF material factors are linear RGBA base color, metallic and roughness. An empty list restores the imported factors. Texture and material assignments stay in the asset. For an imported normal map with X and Y stored in red and green and an entirely zero blue channel, the importer reconstructs positive Z so direct lighting can use the map.
 
 Install the validator once with `npm --prefix v2r/validation/gltf ci`, then run:
 
@@ -37,7 +43,13 @@ Connect `GBufferRaster.vbuffer` and `GBufferRaster.posW` to the corresponding `S
 
 ## Camera
 
-Perspective camera inputs include position, target, up vector and horizontal field of view in degrees. Optional fields include `depthRange: [near, far]` in scene units, `projectionShift: [x, y]` in normalized projection coordinates, and `focalDistance` and `apertureRadius` in scene units for lens-aware rendering. Omitting optional settings restores the loaded camera's original values. Replay keyframes can also carry these settings.
+Call `setCamera(camera, width / height)` for a still, or send the camera with `stepSeq`. The pose uses `origin`, `target`, optional `up` (default +Y), and `fov` (horizontal degrees).
+
+- `depthRange: [near, far]` controls clipping in scene units, with `0 < near < far`.
+- `projectionShift: [x, y]` offsets the principal point in normalized projection coordinates, positive right and up.
+- `focalDistance` and `apertureRadius` use scene units. Radius zero gives a pinhole. To blur a raster image, connect `GBufferRaster.posW` → `SpatialFocusField.posW`, then connect its `cocField` and the lit image to `ApertureBokeh.cocField` and `ApertureBokeh.color`. Send `ApertureBokeh.dst` to the tone mapper.
+
+Omitting an optics field restores that setting from the loaded camera. Replay keyframes can carry the same fields.
 
 ## Historical motion and cuts
 
@@ -45,4 +57,4 @@ Read `GBufferRaster.mvec` as `RG32Float`. Each XY pair is previous UV minus curr
 
 Send `cut: true` on the first `stepSeq` of the new shot, with its camera and frame time. The reply contains the incremented `epoch`. A single-sample raster cut returns exact zero motion. Send the next ordinary frame with `cut` omitted so it can use the new shot's history. Calling `cameraCut()` separately advances the temporal epoch. Use the per-frame flag when checking the raster motion channel. For raw integer IDs, use a single-sample readback.
 
-These ports are available for DEV adapter checks on the renderer work branch. The certified runtime manifest will name the channels exercised by the merged stack.
+For harness admission, use the exact pass instances and native formats in the [certification manifest](stack5-certification.md).
