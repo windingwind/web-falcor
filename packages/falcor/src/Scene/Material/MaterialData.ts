@@ -279,6 +279,11 @@ export interface BasicMaterialDesc {
     displacementScale?: number;
     displacementOffset?: number;
     texBaseColor?: number; // packed TextureHandle
+    /** Unfactored glTF handles, selected only when a runtime edit replaces factors. */
+    unfactoredBaseColor?: number;
+    unfactoredMetalRough?: number;
+    applyBaseColorFactor?: boolean;
+    applyMetalRoughFactors?: boolean;
     texSpecular?: number;
     texEmissive?: number;
     texNormalMap?: number;
@@ -309,7 +314,9 @@ export function packBasicMaterialBlob(header: MaterialHeaderDesc, mat: BasicMate
     let off = 16;
     // flags: bit 0 shading model (MetalRough=0), bits 1-2 normal map type.
     const normalMapType = mat.normalMapType ?? (mat.texNormalMap !== undefined ? NormalMapType.RGB : NormalMapType.None);
-    dv.setUint32(off, ((mat.shadingModel ?? ShadingModel.MetalRough) & 0x1) | ((normalMapType & 0x3) << 1), true); off += 4;
+    const factorFlags = (mat.applyBaseColorFactor ? 0x40000000 : 0) | (mat.applyMetalRoughFactors ? 0x80000000 : 0);
+    dv.setUint32(off, ((mat.shadingModel ?? ShadingModel.MetalRough) & 0x1) | ((normalMapType & 0x3) << 1) | factorFlags, true);
+    off += 4;
     dv.setFloat32(off, mat.emissiveFactor ?? 1, true); off += 4;
 
     const bc = mat.baseColor ?? new float4(1, 1, 1, 1);

@@ -60,6 +60,9 @@ struct BasicMaterialData
     TextureHandle texTransmission;
     TextureHandle texDisplacementMap;
 
+    bool usesBaseColorFactor() { return (flags & 0x40000000u) != 0u; }
+    bool usesMetalRoughFactors() { return (flags & 0x80000000u) != 0u; }
+
     // ---- accessors mirroring the upstream fields ----
 
     property float16_t4 baseColor

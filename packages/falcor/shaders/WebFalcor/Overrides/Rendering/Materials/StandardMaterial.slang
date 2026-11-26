@@ -74,11 +74,14 @@ struct StandardMaterial : MaterialBase, IMaterial
         float F0 = f * f;
 
         // Sample base color.
-        const float3 baseColor = ms.sampleTexture(data.texBaseColor, s, sd.uv, data.baseColor, lod).rgb;
+        const float3 baseColor = data.usesBaseColorFactor()
+            ? ms.sampleTexture(data.texBaseColor, s, sd.uv, float4(1.f), lod).rgb * data.baseColor.rgb
+            : ms.sampleTexture(data.texBaseColor, s, sd.uv, data.baseColor, lod).rgb;
 
         // Sample the specular texture.
         // Depending on the shading model this encodes the material parameters differently.
-        const float4 spec = ms.sampleTexture(data.texSpecular, s, sd.uv, data.specular, lod);
+        float4 spec = ms.sampleTexture(data.texSpecular, s, sd.uv, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
+        if (data.usesMetalRoughFactors()) spec.gb *= data.specular.gb;
 
 #if MATERIAL_SYSTEM_HAS_SPEC_GLOSS_MATERIALS
         if (data.getShadingModel() == ShadingModel::MetalRough)
@@ -167,12 +170,14 @@ struct StandardMaterial : MaterialBase, IMaterial
         float F0 = f * f;
 
         // Sample base color.
-        const float4 _baseColor = no_diff ms.sampleTexture(data.texBaseColor, s, sd.uv, data.baseColor, lod);
-        float3 baseColor = gradIO.getFloat(_baseColor.rgb, StandardMaterialParamLayout.baseColor);
+        const float4 _baseColor = no_diff ms.sampleTexture(data.texBaseColor, s, sd.uv, data.usesBaseColorFactor() ? float4(1.f) : float4(data.baseColor), lod);
+        const float3 _tintedBase = data.usesBaseColorFactor() ? _baseColor.rgb * data.baseColor.rgb : _baseColor.rgb;
+        float3 baseColor = gradIO.getFloat(_tintedBase, StandardMaterialParamLayout.baseColor);
 
         // Sample the specular texture.
         // Depending on the shading model this encodes the material parameters differently.
-        const float4 _spec = no_diff ms.sampleTexture(data.texSpecular, s, sd.uv, data.specular, lod);
+        float4 _spec = no_diff ms.sampleTexture(data.texSpecular, s, sd.uv, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
+        if (data.usesMetalRoughFactors()) _spec.gb *= data.specular.gb;
 
 #if MATERIAL_SYSTEM_HAS_SPEC_GLOSS_MATERIALS
         if (data.getShadingModel() == ShadingModel::MetalRough)

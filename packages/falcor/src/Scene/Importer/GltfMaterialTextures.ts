@@ -217,6 +217,8 @@ export async function buildGltfMaterials(
                 emissiveFactor: strength,
                 texBaseColor: await texture(pbr.baseColorTexture, GltfTextureRole.BaseColor, baseColor, opaque),
                 texSpecular: await texture(pbr.metallicRoughnessTexture, GltfTextureRole.MetalRough, [0, roughness, metallic, 1]),
+                unfactoredBaseColor: await texture(pbr.baseColorTexture, GltfTextureRole.BaseColor, [1, 1, 1, 1], opaque),
+                unfactoredMetalRough: await texture(pbr.metallicRoughnessTexture, GltfTextureRole.MetalRough, [0, 1, 1, 1]),
                 texEmissive: await texture(material.emissiveTexture, GltfTextureRole.Emissive, emissive),
                 texNormalMap: await texture(material.normalTexture, GltfTextureRole.Normal, [1, 1, 1, 1]),
             },

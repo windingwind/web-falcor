@@ -54,8 +54,12 @@ export function setItemMaterials(scene: Scene, edits: readonly ItemMaterialEdit[
             if (!Array.isArray(edit.baseColor) || edit.baseColor.length !== 4) throw new Error("baseColor requires RGBA.");
             const [r, g, b, a] = edit.baseColor;
             basic.baseColor = new float4(unit(r, "red"), unit(g, "green"), unit(b, "blue"), unit(a, "alpha"));
+            basic.texBaseColor = original.unfactoredBaseColor ?? original.texBaseColor;
+            basic.applyBaseColorFactor = true;
         }
         if (edit.roughness !== undefined || edit.metallic !== undefined) {
+            basic.texSpecular = original.unfactoredMetalRough ?? original.texSpecular;
+            basic.applyMetalRoughFactors = true;
             basic.specular = new float4(
                 specular.x, edit.roughness === undefined ? specular.y : unit(edit.roughness, "roughness"),
                 edit.metallic === undefined ? specular.z : unit(edit.metallic, "metallic"), specular.w,

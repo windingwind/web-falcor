@@ -487,6 +487,11 @@ struct MaterialSystem
 
         SamplerState s = getTextureSampler(header.getDefaultTextureSamplerID());
         float alpha = sampleTexture(header.getAlphaTextureHandle(), s, v.texC, float4(1.f), lod).a;
+        if (isBasicMaterial(materialID))
+        {
+            const BasicMaterialData basic = getBasicMaterialData(materialID);
+            if (basic.usesBaseColorFactor()) alpha *= basic.baseColor.a;
+        }
         float alphaThreshold = header.getAlphaThreshold();
 
         return evalAlphaTest(alpha, alphaThreshold, v.posW);
