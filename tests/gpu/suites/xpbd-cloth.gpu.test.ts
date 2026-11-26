@@ -100,3 +100,43 @@ gpuTest("XPBDCloth.newtonSelfContactSeparatesTwoNearlyOverlappingFolds", async (
     const replay = new Uint32Array((await resolved.sample(2)).buffer);
     expectEq(new Uint32Array(separated.buffer).every((word, i) => word === replay[i]), true);
 });
+
+gpuTest("XPBDCloth.newtonMaterialUsesMassAndDampsExtension", async ({ device }) => {
+    const options = {
+        newton: true, columns: 2, rows: 2, spacing: 0.2, origin: [-0.1, 2, 0],
+        gravity: [0, -10, 0], compliance: 0.08, substeps: 4, iterations: 10,
+    };
+    const light = fixture(device, { ...options, arealDensity: 0.1 });
+    const heavy = fixture(device, { ...options, arealDensity: 4 });
+    const damped = fixture(device, { ...options, arealDensity: 4, stretchDamping: 70 });
+    const [lightStep, heavyStep, dampedStep] = await Promise.all(
+        [light, heavy, damped].map(({ sample }) => sample(3)),
+    );
+    const lowerY = (state: Float32Array) => (state[25]! + state[37]!) * 0.5;
+    expectEq(lowerY(lightStep) > lowerY(heavyStep) + 0.02, true, "higher mass stretches the same material farther");
+    expectEq(lowerY(dampedStep) > lowerY(heavyStep) + 0.02, true, "damping resists rapid extension");
+});
+
+gpuTest("XPBDCloth.newtonMovingSphereSweepsTheSheetAndReplays", async ({ device }) => {
+    const options = {
+        newton: true, columns: 5, rows: 5, spacing: 0.15, origin: [-0.3, 1.6, 0],
+        gravity: [0, 0, 0], bending: true, bendCompliance: 0.015,
+        stretchDamping: 25, bendDamping: 0.4, contactFriction: 0.25,
+        sphereCenter: [0, 1.3, -0.55], sphereRadius: 0.24, substeps: 4, iterations: 6,
+    };
+    const rig = fixture(device, options);
+    const prior = await rig.sample(6);
+    rig.cloth.schedulePhysicsAction(7, { kind: "sphere", center: [0, 1.3, 0.5] });
+    const next = await rig.sample(7);
+    const center = 12 * (2 * options.columns + 2);
+    expectEq(prior[center + 2], 0);
+    const [x, y, z] = next.subarray(center, center + 3);
+    expectEq(z! > 0.5, true, "the sheet remains in front of the sweeping sphere");
+    const clearance = Math.hypot(x!, y! - 1.3, z! - 0.5);
+    expectEq(clearance >= options.sphereRadius - 1e-5, true, `sphere clearance: ${clearance}`);
+    expectEq(next[2], 0, "the pinned corner stays fixed");
+    const result = await rig.sample(8);
+    await rig.sample(0);
+    const replay = new Uint32Array((await rig.sample(8)).buffer);
+    expectEq(new Uint32Array(result.buffer).every((word, index) => word === replay[index]), true, "bitwise rewind");
+});

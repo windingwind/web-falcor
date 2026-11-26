@@ -47,6 +47,11 @@ function readSettings(properties: Properties) {
         floor: reader.number("floor", 0.01, -1000, 1000),
         sphereCenter: reader.vector3("sphereCenter", [0, 0.5, 0], -1000, 1000),
         sphereRadius: reader.number("sphereRadius", 0, 0, 100),
+        newton: reader.boolean("newton", false),
+        arealDensity: reader.number("arealDensity", 0.24, 0.01, 20),
+        stretchDamping: reader.number("stretchDamping", 0, 0, 100),
+        bendDamping: reader.number("bendDamping", 0, 0, 100),
+        contactFriction: reader.number("contactFriction", 0, 0, 1),
     };
     reader.rejectUnknown();
     if (2 * settings.pinSpan > settings.columns) throw new Error("XPBDCloth: pin regions must not overlap.");
@@ -55,12 +60,16 @@ function readSettings(properties: Properties) {
     }
     if (settings.selfThickness >= settings.spacing)
         throw new Error("XPBDCloth: self-collision thickness must be less than the vertex spacing.");
+    if (!settings.newton && (settings.arealDensity !== 0.24 || settings.stretchDamping !== 0 ||
+        settings.bendDamping !== 0 || settings.contactFriction !== 0))
+        throw new Error("XPBDCloth: material and collider friction options require newton.");
     if (settings.edgeContacts && settings.selfThickness <= 0)
         throw new Error("XPBDCloth: edge contacts need positive self-collision thickness.");
     return settings;
 }
 
-type ClothAction = { kind: "pins"; mask: number } | { kind: "wind"; acceleration: Vector3 };
+type ClothAction = { kind: "pins"; mask: number } | { kind: "wind"; acceleration: Vector3 }
+    | { kind: "sphere"; center: Vector3 };
 
 /** One GPU workgroup solves one bounded sheet. The state stores the explicit preceding step for motion vectors. */
 export class XPBDCloth extends RenderPass implements PhysicsStepPass {
@@ -70,6 +79,7 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
     private readonly mHinges?: Uint32Array;
     private mStep = 0;
     private mWind: Vector3;
+    private mSphereCenter: Vector3;
     private mPinMask: number;
     private mState: Buffer | undefined;
     private mInit: ComputePass | undefined;
@@ -81,11 +91,15 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
         const s = this.mSettings;
         if (s.bending) this.mHinges = clothHinges(s.columns, s.rows);
         this.mWind = s.wind;
+        this.mSphereCenter = s.sphereCenter;
         this.mPinMask = this.mSettings.pinMask;
     }
 
     override getProperties(): Properties {
-        return new Properties(structuredClone(this.mSettings));
+        const { newton, arealDensity, stretchDamping, bendDamping, contactFriction, ...legacy } = this.mSettings;
+        return new Properties(structuredClone(newton ? {
+            ...legacy, newton, arealDensity, stretchDamping, bendDamping, contactFriction,
+        } : legacy));
     }
 
     schedulePhysicsAction(step: number, value: unknown): void {
@@ -107,8 +121,18 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
                 this.mActions.add(step, { kind, acceleration });
                 break;
             }
+            case "sphere": {
+                if (!this.mSettings.newton || this.mSettings.sphereRadius <= 0 || fields.center === undefined)
+                    throw new Error("XPBDCloth: moving sphere actions need newton, positive radius and a centre.");
+                const center = reader.vector3("center", this.mSphereCenter, -1000, 1000);
+                if (center[1] < this.mSettings.floor)
+                    throw new Error("XPBDCloth: the sphere center must be at or above the floor.");
+                reader.rejectUnknown();
+                this.mActions.add(step, { kind, center });
+                break;
+            }
             default:
-                throw new Error("XPBDCloth: action must be 'pins' or 'wind'.");
+                throw new Error("XPBDCloth: action must be 'pins', 'wind' or 'sphere'.");
         }
     }
 
@@ -125,7 +149,10 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
     }
 
     temporalState() {
-        return { step: this.mTimeline.completedStep, pinMask: this.mPinMask, wind: [...this.mWind] };
+        return {
+            step: this.mTimeline.completedStep, pinMask: this.mPinMask, wind: [...this.mWind],
+            ...(this.mSettings.newton && { sphereCenter: [...this.mSphereCenter] }),
+        };
     }
 
     override reflect(): RenderPassReflection {
@@ -164,6 +191,7 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
             () => {
                 this.mPinMask = s.pinMask;
                 this.mWind = s.wind;
+                this.mSphereCenter = s.sphereCenter;
                 const pass = (this.mInit ??= ComputePass.create(this.device, { path: kShader, csEntry: "initialize" }));
                 const root = pass.getRootVar();
                 root["gState"] = state;
@@ -176,9 +204,11 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
                 pass.execute(context, s.columns * s.rows);
             },
             (step) => {
+                const sphereStart = this.mSphereCenter;
                 for (const action of this.mActions.at(step)) {
                     if (action.kind === "pins") this.mPinMask = action.mask;
-                    else this.mWind = action.acceleration;
+                    else if (action.kind === "wind") this.mWind = action.acceleration;
+                    else this.mSphereCenter = action.center;
                 }
                 const pass = (this.mIntegrate ??= ComputePass.create(this.device, {
                     path: kShader,
@@ -187,6 +217,7 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
                         BEND: Number(s.bending),
                         SELF_COLLISION: Number(s.selfThickness > 0),
                         EDGE_CONTACTS: Number(s.edgeContacts),
+                        ...(s.newton && { NEWTON_CLOTH: 1 }),
                     },
                 }));
                 const root = pass.getRootVar();
@@ -206,6 +237,12 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
                 cb["gFloor"] = s.floor;
                 cb["gSphereCenter"] = s.sphereCenter;
                 cb["gSphereRadius"] = s.sphereRadius;
+                if (s.newton) {
+                    cb["gArealDensity"] = s.arealDensity;
+                    cb["gStretchDamping"] = s.stretchDamping;
+                    cb["gContactFriction"] = s.contactFriction;
+                    if (hinges) cb["gBendDamping"] = s.bendDamping;
+                }
                 if (hinges && multipliers) {
                     root["gHinges"] = hinges;
                     root["gHingeLambda"] = multipliers;
@@ -215,7 +252,14 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
                     root["gSelfContacts"] = contacts;
                     cb["gSelfThickness"] = s.selfThickness;
                 }
+                const centerAt = (fraction: number) => sphereStart.map(
+                    (start, i) => start + fraction * (this.mSphereCenter[i]! - start),
+                );
                 for (let substep = 0; substep < s.substeps; substep++) {
+                    if (s.newton) {
+                        cb["gSphereStart"] = centerAt(substep / s.substeps);
+                        cb["gSphereCenter"] = centerAt((substep + 1) / s.substeps);
+                    }
                     cb["gRememberPrevious"] = Number(substep === 0);
                     pass.execute(context, kThreads);
                 }

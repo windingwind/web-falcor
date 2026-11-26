@@ -7,6 +7,7 @@ import { boxProp, clothProp, physicsBenchSceneUrl } from "../../physics-scene.mj
 import { planarSurfaceIso, referenceDensity } from "./water-density.mjs";
 
 const [kind, output] = process.argv.slice(2);
+const newton = process.env.V2R_NEWTON_REFERENCE === "1";
 const settings = JSON.parse(await readFile(new URL("settings.json", import.meta.url)));
 const spec = settings[kind];
 if (!spec?.camera || !output)
@@ -25,7 +26,7 @@ function fixtures() {
         const name = "Rigid.bodies";
         return {
             props: [deck, ...bodies],
-            passes: [{ id: "Rigid", type: "RigidBodies", params: { ...parameters, gravity: settings.gravity, stepSeconds, rotation: true, contactManifold: true } }],
+            passes: [{ id: "Rigid", type: "RigidBodies", params: { ...parameters, gravity: settings.gravity, stepSeconds, rotation: true, contactManifold: true, ...(newton && { solver: "xpbd" }) } }],
             bindings: bodies.map((_, body) => ({ mesh: body + 1, output: name, stride: 24, previous: 4, body, orientation: [12, 16] })),
             outputs: [name],
             measure(result) {
@@ -55,7 +56,12 @@ function fixtures() {
             passes: [{ id: "Cloth", type: "XPBDCloth", params: {
                 columns, rows, spacing, origin, substeps, iterations, stepSeconds,
                 gravity: settings.gravity, wind: [0, 0, 0], damping: 1, floor: -1000,
-                compliance: vertexMassKg / elasticStiffnessNPerM,
+                ...(newton ? {
+                    newton,
+                    // Match Blender's total configured vertex mass across the full sheet area.
+                    arealDensity: columns * rows * vertexMassKg / ((columns - 1) * (rows - 1) * spacing ** 2),
+                    compliance: 1 / elasticStiffnessNPerM,
+                } : { compliance: vertexMassKg / elasticStiffnessNPerM }),
             } }],
             actions: [["Cloth", 1, { kind: "pins", mask: 1 }]],
             bindings: [{ mesh: 2, output: name, stride: 12, previous: 4 }],

@@ -156,6 +156,9 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
 - `RigidJointXPBD.slangh` uses the positional joint constraints and
   compliance and damping equations from the same Newton revision. Joint
   rows run in array order and the actuator retains a bounded velocity impulse.
+- The optional particle contact and cloth material paths follow the same
+  revision's particle-shape projection, spring and bend damping equations.
+  Shader ownership and contact ordering use the existing Web-Falcor layouts.
 
 ## NVIDIA Warp
 
