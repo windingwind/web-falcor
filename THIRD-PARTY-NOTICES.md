@@ -152,6 +152,10 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
 - License: [Apache-2.0](licenses/Warp-Apache-2.0.txt)
 - `clothClosestEdgeWeights` adapts the forward segment closest-point
   calculation in `warp/native/intersect.h`, also used by Newton cloth.
+- `SmokeFireGrid.cs.slang` adapts the backtrace and iterative pressure projection
+  in `warp/examples/core/example_fluid.py` to a three-dimensional grid with
+  face-centred velocities and closed walls. Blender Mantaflow is a behaviour
+  comparison only. The solver does not include Blender code.
 
 ## SPlisHSPlasH
 

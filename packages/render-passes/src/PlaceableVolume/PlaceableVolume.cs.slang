@@ -17,6 +17,12 @@
  * (Pharr, Jakob and Humphreys, Physically Based Rendering, 4th ed., ch. 11).
  */
 
+#if PHYSICS_GRID
+import Rendering.Lights.LightHelpers;
+import Scene.Lights.LightData;
+#include "RenderPasses/Physics/SmokeFireGrid.slangh"
+#endif
+
 cbuffer CB
 {
     uint2 gFrameDim;
@@ -36,15 +42,28 @@ cbuffer CB
     uint gLightType;
     float3 gAmbient;
     float gEmissionStrength;
+#if PHYSICS_GRID
+    uint gPhysicsCellCount;
+    uint gVolumeLightCount;
+#endif
 };
 
 Texture2D<float4> gColor;
 Texture2D<float4> gPosition;
+#if PHYSICS_GRID
+StructuredBuffer<SmokeCell> gPhysicsCells;
+StructuredBuffer<SmokeDomain> gPhysicsDomain;
+StructuredBuffer<LightData> gVolumeLights;
+#else
 Texture3D<float4> gField;
+#endif
 RWTexture2D<float4> gOutput;
 
 // Mirrors VolumeLightType in PlaceableVolume.ts.
 static const uint kLightPoint = 1u;
+#if PHYSICS_GRID
+static const uint kLightScene = 2u;
+#endif
 
 static const float kInvFourPi = 0.07957747154594767f;
 // A ray direction component this small is treated as parallel to the slab (its inverse is +-kHuge).
@@ -68,8 +87,14 @@ static const float4 kFireRamp[kFireRampKeys] = {
 /** World point or direction (w = 0) into the field's unit cube. */
 float3 toField(float3 v, float w)
 {
+#if PHYSICS_GRID
+    const SmokeDomain domain = gPhysicsDomain[0];
+    const float3 extents = float3(domain.dims.xyz) * domain.lowAndSpacing.w;
+    return (v - domain.lowAndSpacing.xyz * w) / extents;
+#else
     const float4 h = float4(v, w);
     return float3(dot(gWorldToField[0], h), dot(gWorldToField[1], h), dot(gWorldToField[2], h));
+#endif
 }
 
 /** Entry and exit ray parameters of the unit cube for a field-space ray (empty when x >= y). */
@@ -89,24 +114,40 @@ float2 intersectUnitCube(float3 origin, float3 direction)
     return float2(max(max(tMin.x, tMin.y), tMin.z), min(min(tMax.x, tMax.y), tMax.z));
 }
 
+#if PHYSICS_GRID
+typedef float3 VolumeSample; // Density, temperature (K above ambient), heat release.
+#else
+typedef float2 VolumeSample; // Density and normalised temperature.
+#endif
+
 /** Trilinear field sample between voxel centres, clamped at the faces (eight loads, no sampler state). */
-float2 sampleField(float3 local)
+VolumeSample sampleField(float3 local)
 {
-    const int3 last = int3(gFieldDim) - 1;
-    const float3 position = local * float3(gFieldDim) - 0.5f;
+#if PHYSICS_GRID
+    const int3 dims = int3(gPhysicsDomain[0].dims.xyz);
+#else
+    const int3 dims = int3(gFieldDim);
+#endif
+    const int3 last = dims - 1;
+    const float3 position = local * float3(dims) - 0.5f;
     const float3 lattice = floor(position);
     const float3 fraction = position - lattice;
     const int3 base = int3(lattice);
-    float2 corners[8];
+    VolumeSample corners[8];
     for (uint corner = 0u; corner < 8u; corner++)
     {
         const int3 offset = int3(int(corner & 1u), int((corner >> 1u) & 1u), int((corner >> 2u) & 1u));
-        corners[corner] = gField.Load(int4(clamp(base + offset, int3(0), last), 0)).xy;
+        const int3 coordinate = clamp(base + offset, int3(0), last);
+#if PHYSICS_GRID
+        corners[corner] = gPhysicsCells[smokeIndex(coordinate, dims)].medium.xyw;
+#else
+        corners[corner] = gField.Load(int4(coordinate, 0)).xy;
+#endif
     }
-    const float2 x00 = lerp(corners[0], corners[1], fraction.x);
-    const float2 x10 = lerp(corners[2], corners[3], fraction.x);
-    const float2 x01 = lerp(corners[4], corners[5], fraction.x);
-    const float2 x11 = lerp(corners[6], corners[7], fraction.x);
+    const VolumeSample x00 = lerp(corners[0], corners[1], fraction.x);
+    const VolumeSample x10 = lerp(corners[2], corners[3], fraction.x);
+    const VolumeSample x01 = lerp(corners[4], corners[5], fraction.x);
+    const VolumeSample x11 = lerp(corners[6], corners[7], fraction.x);
     return lerp(lerp(x00, x10, fraction.y), lerp(x01, x11, fraction.y), fraction.z);
 }
 
@@ -149,6 +190,45 @@ float shadowTransmittance(float3 position, float3 towardsLight, float lightDista
     return exp(-opticalDepth * gSigmaScale * dt);
 }
 
+#if PHYSICS_GRID
+float3 scatterSceneLight(float3 position, float3 direction, LightData desc)
+{
+    AnalyticLightSample light;
+    if (evalLightApproximate(position, desc, light) ||
+        (desc.type == LightType::Distant && sampleDistantLight(position, desc, float2(0.f), light)))
+    {
+        const float phase = henyeyGreenstein(dot(light.dir, direction), gAnisotropy);
+        return light.Li * phase * shadowTransmittance(position, light.dir, light.distance);
+    }
+
+    // Four fixed samples keep area lights independent of presentation order and frame history.
+    float3 result = 0.f;
+    for (uint i = 0u; i < 4u; ++i)
+    {
+        const float2 uv = (float2(i & 1u, i >> 1u) + 0.5f) * 0.5f;
+        bool valid = false;
+        switch (desc.type)
+        {
+        case LightType::Rect:
+            valid = sampleRectAreaLight(position, desc, uv, light);
+            break;
+        case LightType::Disc:
+            valid = sampleDiscAreaLight(position, desc, uv, light);
+            break;
+        case LightType::Sphere:
+            valid = sampleSphereAreaLight(position, desc, uv, light);
+            break;
+        }
+        if (valid)
+        {
+            const float phase = henyeyGreenstein(dot(light.dir, direction), gAnisotropy);
+            result += light.Li * phase * shadowTransmittance(position, light.dir, light.distance);
+        }
+    }
+    return 0.25f * result;
+}
+#endif
+
 /** Camera ray direction through the centre of `pixel` (unprojected from the near plane). */
 float3 pixelRay(uint2 pixel)
 {
@@ -170,6 +250,16 @@ void main(uint3 threadId: SV_DispatchThreadID)
         return;
     }
 
+#if PHYSICS_GRID
+    const SmokeDomain domain = gPhysicsDomain[0];
+    const uint3 dims = domain.dims.xyz;
+    if (any(dims < 4u) || any(dims > 64u) ||
+        dims.x * dims.y * dims.z != gPhysicsCellCount || !(domain.lowAndSpacing.w > 0.f))
+    {
+        gOutput[pixel] = color;
+        return;
+    }
+#endif
     // The ray ends at the scene surface (posW.w != 0) or runs to infinity on background pixels.
     const float4 surface = gPosition[pixel];
     const bool hasSurface = surface.w != 0.f;
@@ -194,33 +284,50 @@ void main(uint3 threadId: SV_DispatchThreadID)
     for (uint step = 0u; step < gSteps; step++)
     {
         const float t = tNear + (float(step) + 0.5f) * dt;
-        const float2 voxel = sampleField(fieldOrigin + t * fieldDirection);
+        const VolumeSample voxel = sampleField(fieldOrigin + t * fieldDirection);
         const float extinction = voxel.x * gSigmaScale;
+#if PHYSICS_GRID
+        const float temperature = saturate(0.45f + voxel.y / 650.f);
+        float3 source = gEmissive != 0u ? fireEmission(temperature) * voxel.z * gEmissionStrength : float3(0.f);
+#else
         float3 source = gEmissive != 0u ? fireEmission(voxel.y) * gEmissionStrength : float3(0.f);
+#endif
         if (extinction > 0.f)
         {
             const float3 position = gCameraPos + t * direction;
-            float3 towardsLight;
-            float lightDistance;
-            float3 incident;
-            if (gLightType == kLightPoint)
+#if PHYSICS_GRID
+            if (gLightType == kLightScene)
             {
-                const float3 toLight = gLightVector - position;
-                const float distanceSquared = max(dot(toLight, toLight), kMinimumLightDistanceSquared);
-                lightDistance = sqrt(distanceSquared);
-                towardsLight = toLight / lightDistance;
-                incident = gLightRadiance / distanceSquared;
+                float3 inScattered = gAmbient;
+                for (uint id = 0; id < gVolumeLightCount; ++id)
+                    inScattered += scatterSceneLight(position, direction, gVolumeLights[id]);
+                source += extinction * gAlbedo * inScattered;
             }
             else
+#endif
             {
-                towardsLight = -normalize(gLightVector);
-                lightDistance = kHuge;
-                incident = gLightRadiance;
+                float3 towardsLight;
+                float lightDistance;
+                float3 incident;
+                if (gLightType == kLightPoint)
+                {
+                    const float3 toLight = gLightVector - position;
+                    const float distanceSquared = max(dot(toLight, toLight), kMinimumLightDistanceSquared);
+                    lightDistance = sqrt(distanceSquared);
+                    towardsLight = toLight / lightDistance;
+                    incident = gLightRadiance / distanceSquared;
+                }
+                else
+                {
+                    towardsLight = -normalize(gLightVector);
+                    lightDistance = kHuge;
+                    incident = gLightRadiance;
+                }
+                // cos between the light's travel direction (-towardsLight) and the scattered one (-direction).
+                const float phase = henyeyGreenstein(dot(towardsLight, direction), gAnisotropy);
+                const float3 inScattered = phase * incident * shadowTransmittance(position, towardsLight, lightDistance) + gAmbient;
+                source += extinction * gAlbedo * inScattered;
             }
-            // cos between the light's travel direction (-towardsLight) and the scattered one (-direction).
-            const float phase = henyeyGreenstein(dot(towardsLight, direction), gAnisotropy);
-            const float3 inScattered = phase * incident * shadowTransmittance(position, towardsLight, lightDistance) + gAmbient;
-            source += extinction * gAlbedo * inScattered;
         }
         const float stepTransmittance = exp(-extinction * dt);
         const float3 weight = extinction > kThinExtinction ? float3((1.f - stepTransmittance) / extinction) : float3(dt);

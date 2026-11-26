@@ -205,3 +205,48 @@ camera and add live cloth or rigid objects. The curtain limits single-ray specul
 with roughness up to 0.75, so the rough cloth does not show sharp silhouettes of window mullions. Amazon Lumberyard Bistro Interior is attributed to
 Amazon via [NVIDIA ORCA](https://developer.nvidia.com/orca/amazon-lumberyard-bistro) under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+### Solved smoke and fire
+
+`SmokeFireGrid` follows the pressure projection and backtrace in NVIDIA Warp's
+Stable Fluids example. It uses a three-dimensional, sealed box with cubic
+cells and face velocities. Each step supplies smoke, heat and optional fuel,
+applies hot-gas buoyancy and wind, projects face velocities to reduce
+compression, then transports the scalars using those velocities. Pressure
+uses a fixed number of iterations with separate input and output buffers.
+Fuel above the ignition temperature burns down over time. The flame renders
+from the model's burning rate independently of the residual smoke.
+
+- `low`, `source` and `radius` are world-space positions and distance in
+  metres. Cell spacing is `cellSize`. `sourceVelocity` and `wind` are m/s.
+  `smokeRate` and `fuelRate` are rates in model concentration units.
+  `heatRate` is the local temperature rise per second in Kelvin.
+- `{kind: "wind", velocity: [x, y, z]}` and
+  `{kind: "emitter", enabled: false}` apply before the requested step.
+  An emitter action changes the source only. Existing smoke, fuel and heat
+  remain in the simulated field and continue to evolve.
+- Each `cells` record is 32 bytes, X fastest. The first four little-endian
+  float32 words are the positive-X/Y/Z face velocities and padding.
+  The next four are smoke density, temperature above ambient in K, fuel
+  concentration and fuel consumed per second. The `domain` output is 32
+  bytes: three little-endian uint32 dimensions and padding, then four
+  float32 words for domain minimum XYZ and cell spacing.
+- A sequence with no geometry deformation uses `bindings: []` and
+  `renderBindings` of `{output, input}` pairs to connect the marked solver
+  buffers to unconnected display inputs. For example, connect
+  `Smoke.cells` and `Smoke.domain` to `Volume.cells` and `Volume.domain`
+  on `PlaceableVolume` with `source: "Physics"`. This preserves separate
+  state and display readbacks without copying cells to the CPU.
+- `lightType: "Scene"` scatters up to four active scene lights in authored
+  order. The pass integrates smoke tint and emission before tone mapping,
+  uses world depth to clip the visible ray, and can self-shadow the smoke.
+  It does not cast a shadow onto surfaces or model arbitrary colliders or
+  combustion chemistry.
+
+`v2r/examples/physics-reference/` reproduces the matched box, emitter, camera
+and intervention comparison against Blender Mantaflow. Blender is an
+independent behaviour check. Rate and density values are calibrated within
+each solver and should not be equated between engines. The automated GPU
+tests also check analytic smoke decay, pressure residual reduction, closed
+walls, fuel exhaustion, light response and byte-identical state and images
+at the same sample after a skip, camera cut and rewind.

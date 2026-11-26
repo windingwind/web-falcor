@@ -27,6 +27,7 @@ export async function exportDevTemplate(template, output, springSource) {
     const renderGraph = physicsRenderGraph({
         exposureCompensation: template.lighting.exposureCompensation,
         lightOptions: template.lighting.options,
+        volume: template.lighting.volume,
     });
     const { sampleStep, followupSteps = [], fps } = template.sequence;
     const stepSeconds = 1 / fps;

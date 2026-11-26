@@ -1,0 +1,16 @@
+struct SmokeCell
+{
+    float4 velocity; // Positive X, Y and Z faces, in metres per second.
+    float4 medium;   // Smoke density, temperature above ambient, fuel concentration, fuel consumed per second.
+};
+
+struct SmokeDomain
+{
+    uint4 dims;
+    float4 lowAndSpacing;
+};
+
+uint smokeIndex(int3 p, int3 dims)
+{
+    return uint(p.x + dims.x * (p.y + dims.y * p.z));
+}

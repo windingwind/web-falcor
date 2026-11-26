@@ -276,7 +276,7 @@ const V2R = {
         const t0 = performance.now();
         const g = buildGraph(device, ir, "V2R-seq", o.width, o.height);
         if (o.physics && (!scene || o.withScene === false)) throw new Error("Physics geometry needs a loaded scene.");
-        const physics = o.physics ? new PhysicsGeometry(device, o.physics, scene!) : undefined;
+        const physics = o.physics ? new PhysicsGeometry(device, o.physics, scene!, g) : undefined;
         clearItemDeformation(scene);
         if (scene) {
             scene.setVertexPoses([]);

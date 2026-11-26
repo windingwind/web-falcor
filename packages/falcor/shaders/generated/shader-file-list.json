@@ -861,6 +861,14 @@
       "url": "/packages/render-passes/src/Physics/LiquidSurface.cs.slang"
     },
     {
+      "path": "RenderPasses/Physics/SmokeFireGrid.cs.slang",
+      "url": "/packages/render-passes/src/Physics/SmokeFireGrid.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Physics/SmokeFireGrid.slangh",
+      "url": "/packages/render-passes/src/Physics/SmokeFireGrid.slangh"
+    },
+    {
       "path": "RenderPasses/PlaceableVolume/PlaceableVolume.cs.slang",
       "url": "/packages/render-passes/src/PlaceableVolume/PlaceableVolume.cs.slang"
     },

@@ -182,4 +182,5 @@ export * from "./Physics/WorldParticlePhysics.js";
 export * from "./Physics/XPBDCloth.js";
 export * from "./Physics/RigidBodies.js";
 export * from "./Physics/SPHLiquid.js";
+export * from "./Physics/SmokeFireGrid.js";
 export * from "./Physics/LiquidSurface.js";
