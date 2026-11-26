@@ -88,7 +88,10 @@ export function smokeTemplates(sources) {
             build() {
                 return {
                     lightScale: 0.065, sky: [2.8, 2.3, 1.9], exposureCompensation: -2.1,
-                    volume: { ...sharedVolume, densityScale: 32, ambient: [1.6, 1.45, 1.3] },
+                    volume: {
+                        ...sharedVolume, densityScale: 13, albedo: [0.34, 0.37, 0.42],
+                        ambient: [0.67, 0.68, 0.7], shadowSteps: 6,
+                    },
                     props: [sourceHolder("Brass incense dish", [3.49, 1.246, -1.69], [0.48, 0.27, 0.06])],
                     camera: { origin: [2.04, 1.95, -2.61], target: [3.48, 1.57, -1.68], fov: 40 },
                     otherCamera: { origin: [4.55, 1.99, -2.46], target: [3.49, 1.54, -1.69], fov: 40 },
@@ -119,7 +122,10 @@ export function smokeTemplates(sources) {
             build() {
                 return {
                     lightScale: 0.006, sky: [1.2, 1.15, 1.05], exposureCompensation: -1.2,
-                    volume: { ...sharedVolume, medium: "Fire", emissionStrength: 36 },
+                    volume: {
+                        ...sharedVolume, medium: "Fire", densityScale: 54, emissionStrength: 76,
+                        albedo: [0.35, 0.37, 0.41], ambient: [0.2, 0.23, 0.28],
+                    },
                     props: [sourceHolder("Ceramic burner", [-2.035, 0.862, 0.64], [0.17, 0.27, 0.34])],
                     camera: { origin: [-1.18, 1.36, 0.28], target: [-2.035, 1.07, 0.64], fov: 42 },
                     otherCamera: { origin: [-1.22, 1.42, 1.25], target: [-2.035, 1.07, 0.64], fov: 47 },
