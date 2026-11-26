@@ -195,10 +195,11 @@ float3 scatterSceneLight(float3 position, float3 direction, LightData desc)
 {
     AnalyticLightSample light;
     if (evalLightApproximate(position, desc, light) ||
-        (desc.type == LightType::Distant && sampleDistantLight(position, desc, float2(0.f), light)))
+        (desc.type == LightType::Distant && sampleDirectionalLight(position, desc, light)))
     {
         const float phase = henyeyGreenstein(dot(light.dir, direction), gAnisotropy);
-        return light.Li * phase * shadowTransmittance(position, light.dir, light.distance);
+        const float transmittance = desc.shadowDisabled != 0u ? 1.f : shadowTransmittance(position, light.dir, light.distance);
+        return light.Li * phase * transmittance;
     }
 
     // Four fixed samples keep area lights independent of presentation order and frame history.
@@ -222,7 +223,8 @@ float3 scatterSceneLight(float3 position, float3 direction, LightData desc)
         if (valid)
         {
             const float phase = henyeyGreenstein(dot(light.dir, direction), gAnisotropy);
-            result += light.Li * phase * shadowTransmittance(position, light.dir, light.distance);
+            const float transmittance = desc.shadowDisabled != 0u ? 1.f : shadowTransmittance(position, light.dir, light.distance);
+            result += light.Li * phase * transmittance;
         }
     }
     return 0.25f * result;

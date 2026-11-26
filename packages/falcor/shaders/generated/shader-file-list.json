@@ -855,6 +855,14 @@
       "url": "/packages/render-passes/src/Physics/SPHProjection.slangh"
     },
     {
+      "path": "RenderPasses/Physics/SmokeFireGrid.cs.slang",
+      "url": "/packages/render-passes/src/Physics/SmokeFireGrid.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Physics/SmokeFireGrid.slangh",
+      "url": "/packages/render-passes/src/Physics/SmokeFireGrid.slangh"
+    },
+    {
       "path": "RenderPasses/Physics/Splashsurf.slang",
       "url": "/packages/render-passes/src/Physics/Splashsurf.slang"
     },
