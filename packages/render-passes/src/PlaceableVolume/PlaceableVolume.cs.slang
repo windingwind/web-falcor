@@ -313,7 +313,8 @@ void main(uint3 threadId: SV_DispatchThreadID)
             const float temperature = saturate(0.45f + voxel.y / 650.f);
             // The coarse gas temperature is diluted by entrained air. The burning fraction
             // approximates the hotter unresolved flame sheet without writing heat into the simulation.
-            const float flameHeat = 1120.f * smoothstep(0.025f, 0.35f, voxel.z);
+            const float hotFraction = smoothstep(700.f, 875.f, 293.15f + voxel.y);
+            const float flameHeat = 1120.f * hotFraction * smoothstep(0.025f, 0.35f, voxel.z);
             const float3 emission = gUseThermal != 0u
                 ? thermalEmission(max(voxel.y, flameHeat))
                 : fireEmission(temperature);
