@@ -55,3 +55,13 @@ V2R_PHYSICS_BVH=gpu node v2r/examples/physics-dev/run.mjs replica-sink /path/to/
 纸箱台面与水槽边壁用简化的碰撞形状。街边缓冲板沿一条轴移动，接触时间由题目设定。交接包提供 DEV 模板、同帧对照和评分卡回放记录，正式 E 收录时由题目构建器测尺度、可见性、起始分和难度。
 
 七份模板的台账和对照图放在 NAS 的 `/data/nas/ac146902/v2r/runs/2026-11-25_a6000_physics-dev-templates/`。从 `index.json` 进入每份模板。编写器用 `control` 作为起始状态，用 `target` 和 `actions` 复现作者结果。街边题的起始状态用普通静止刚体，目标改接新增弹簧阶段。
+
+### DEV 兼容 harness 导出
+
+`v2r-physics-dev-template/1` 的新增字段可以和旧字段一同读取。顶层 `renderGraph` 是传给 `beginSeq` 的显示图。每一侧分别取 `control` 或 `target` 完整对象作为 `physics`，含 `graph`、`bindings` 以及显式的 `bvh: "gpu" | "cpu"`。模板入口默认选 `gpu`，也可用 `V2R_PHYSICS_BVH=cpu` 复跑后导出 CPU 版。
+
+两侧使用同一份有序的 `sequence.samples`，每项直接传给 `stepSeq`。同一 `physicsStep` 可以出现多次，也可在同一步换机位。回退会让步号变小，所以不要按步号排序或去重。计划先采样主机位的相邻两步，保留一次 `cut: false` 的运动读回。随后以 `cut: true` 换机位和回退。空数组表示该采样无需读回。把顶层 `actions` 保持原顺序，仅提交到目标侧的 `physicsAction(pass, step, action)`。对照侧采用 `control` 里的初值。
+
+自定义阶段保留 `customPass.ts`、`customPass.slang` 两个相对文件名，增加 `name` 和源码原始字节的 `tsSha256`、`slangSha256`。两个源文件和 `template.json` 同目录。校验摘要后，`/pass` 接收 `{ name, ts, slang }`，其中后两项是 UTF-8 源码文本。弹簧阶段的注册名是 `DevSpringBuffer`，文件名是 `DevSpringBuffer.ts` 与 `DevSpringBuffer.cs.slang`。载入源场景时按 `source.sha256` 查原文件。网格绑定使用合成后场景里的索引，所以需要按 `compositionSha256` 核对合成的 `scene.glb`。
+
+显示图的读回名为 `Tone.dst`、`G.mvec`、`Ray.posW`。物理读回名取对应物理图的 `outputs`。驱动限制物理图最多 16 个阶段、32 条边、8 个输出和 16 MiB 原始缓冲区。网格绑定最多 32 个、合计 100,000 个顶点。相机和采样接口以驱动代码为准。

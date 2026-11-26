@@ -28,6 +28,16 @@ const graph = {
     outputs: [kColor],
 };
 
+/** Builds the exact display graph used by the interactive physics demos. */
+export function physicsRenderGraph({ exposureCompensation = 0, lightOptions } = {}) {
+    const passes = graph.passes.map((pass) => {
+        if (pass.id === "Tone") return { ...pass, params: { ...pass.params, exposureCompensation } };
+        if (pass.id === "Light" && lightOptions) return { ...pass, params: { ...pass.params, ...lightOptions } };
+        return pass;
+    });
+    return { ...graph, passes, outputs: [...kOutputs] };
+}
+
 export async function call(fn, ...args) {
     const api = process.env.V2R_API ?? "http://127.0.0.1:8765";
     const response = await fetch(new URL("/call", api), {
@@ -98,12 +108,7 @@ export async function runPhysicsDemo({
     }
     const raw = physics.graph.outputs;
     assert.deepEqual(control.graph.outputs, raw, "controls must expose the same raw outputs");
-    const passes = graph.passes.map((pass) => {
-        if (pass.id === "Tone") return { ...pass, params: { ...pass.params, exposureCompensation } };
-        if (pass.id === "Light" && lightOptions) return { ...pass, params: { ...pass.params, ...lightOptions } };
-        return pass;
-    });
-    const render = { ...graph, passes, outputs: [...kOutputs] };
+    const render = physicsRenderGraph({ exposureCompensation, lightOptions });
     const start = (spec = physics) => call("beginSeq", render, { width: 512, height: 512, physics: spec, fps: 60 });
     const frame = (step, pose = camera, read = false, cut = false) =>
         call("stepSeq", {
