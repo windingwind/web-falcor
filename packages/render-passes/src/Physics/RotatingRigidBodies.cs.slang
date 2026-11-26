@@ -2,6 +2,9 @@
 #if JOLT_CONTACTS
 import RenderPasses.Physics.JoltManifold;
 #endif
+#if STATIC_MESH_CONTACTS || HULL_CONTACTS
+import RenderPasses.Physics.NewtonCloth;
+#endif
 cbuffer CB
 {
     uint gCount;
@@ -15,6 +18,12 @@ cbuffer CB
     float3 gGravity;
     float3 gImpulse;
     float3 gArm;
+#if STATIC_MESH_CONTACTS
+    uint gTriangleCount;
+#endif
+#if RIGID_JOINTS
+    uint gJointCount;
+#endif
 };
 
 struct Body
@@ -31,6 +40,16 @@ struct Shape
 {
     float4 extent;
     float4 mass; // inverse mass followed by local inverse inertia
+#if HULL_CONTACTS
+    float4 hullVerticesFaces; // vertex offset/count, face offset/count
+    float4 hullEdges; // edge offset/count
+    float4 inverseInertia0;
+    float4 inverseInertia1;
+    float4 inverseInertia2;
+    float4 inertia0;
+    float4 inertia1;
+    float4 inertia2;
+#endif
 };
 
 StructuredBuffer<Shape> gShapes;
@@ -49,7 +68,15 @@ float3 unrotate(float4 q, float3 p)
 
 float3 inertia(Body body, Shape shape, float3 v)
 {
-    return rotate(body.orientation, shape.mass.yzw * unrotate(body.orientation, v));
+    const float3 local = unrotate(body.orientation, v);
+#if HULL_CONTACTS
+    if (shape.extent.w == 2.f)
+    {
+        const float3x3 inverseInertia = float3x3(shape.inverseInertia0.xyz, shape.inverseInertia1.xyz, shape.inverseInertia2.xyz);
+        return rotate(body.orientation, mul(inverseInertia, local));
+    }
+#endif
+    return rotate(body.orientation, shape.mass.yzw * local);
 }
 
 void applyImpulse(inout Body body, Shape shape, float3 arm, float3 impulse)
@@ -57,6 +84,10 @@ void applyImpulse(inout Body body, Shape shape, float3 arm, float3 impulse)
     body.velocity.xyz += shape.mass.x * impulse;
     body.angularVelocity.xyz += inertia(body, shape, cross(arm, impulse));
 }
+
+#if RIGID_JOINTS
+#include "RenderPasses/Physics/RigidJointSolve.slangh"
+#endif
 
 float radiusOnAxis(float4 q, float3 extent, float3 axis)
 {
@@ -201,7 +232,12 @@ void integratePose(inout Body b, Shape s, float dt)
     // Integrate world angular momentum with the current world-space inertia.
     const float3 bodyW = unrotate(q, w);
     float3 bodyL = 0.f;
-    for (uint i = 0u; i < 3u; ++i) bodyL[i] = bodyW[i] / s.mass[i + 1u];
+#if HULL_CONTACTS
+    if (s.extent.w == 2.f)
+        bodyL = mul(float3x3(s.inertia0.xyz, s.inertia1.xyz, s.inertia2.xyz), bodyW);
+    else
+#endif
+        for (uint i = 0u; i < 3u; ++i) bodyL[i] = bodyW[i] / s.mass[i + 1u];
     const float3 momentum = rotate(q, bodyL);
     const float4 derivative = float4(q.w * w + cross(w, q.xyz), -dot(w, q.xyz));
     b.orientation = normalize(q + (0.5f * dt) * derivative);
@@ -284,9 +320,17 @@ uint faceContacts(Body reference, Shape refShape, Body other, Shape otherShape, 
     return contacts;
 }
 
+#if HULL_CONTACTS
+#include "RenderPasses/Physics/RigidConvexContacts.slangh"
+#endif
+
 uint buildContactPoints(Body a, Shape sa, Body b, Shape sb, bool ground,
     out float3 normal, out float3 onA[4], out float3 onB[4])
 {
+#if HULL_CONTACTS
+    if (sa.extent.w == 2.f || sb.extent.w == 2.f)
+        return hullContactPoints(a, sa, b, sb, ground, normal, onA, onB);
+#endif
     if (ground)
     {
         normal = float3(0.f, -1.f, 0.f);
@@ -326,6 +370,9 @@ void applyContactImpulse(inout Body a, Shape sa, float3 armA, inout Body b, Shap
     applyImpulse(b, sb, armB, impulse);
 }
 
+#if XPBD_CONTACTS
+#include "RenderPasses/Physics/RigidContactXPBD.slangh"
+#else
 void refreshPair(inout Body a, Shape sa, inout Body b, Shape sb, uint base, bool ground, float dt)
 {
     float3 normal, onA[4], onB[4];
@@ -426,6 +473,9 @@ void solveContacts(float dt)
             {
                 const Shape sb = gShapes[j];
                 if (sa.mass.x + sb.mass.x == 0.f) continue;
+#if RIGID_JOINTS
+                if ((gJointCollisionMasks[i] & (1u << j)) != 0u) continue;
+#endif
                 Body b = gBodies[j];
                 const uint pair = base + kPointsPerPair * (j - i);
                 if (iteration == 0u) refreshPair(a, sa, b, sb, pair, false, dt);
@@ -434,8 +484,12 @@ void solveContacts(float dt)
             }
             gBodies[i] = a;
         }
+#if RIGID_JOINTS
+        if (iteration > 0u) solveJoints(dt);
+#endif
     }
 }
+#endif
 #endif
 
 [numthreads(1, 1, 1)]
@@ -458,6 +512,9 @@ void integrate()
     const float dt = gDt / float(gSubsteps);
     for (uint sub = 0u; sub < gSubsteps; ++sub)
     {
+#if XPBD_CONTACTS
+        stepContactXPBD(dt);
+#else
         for (uint i = 0u; i < gCount; ++i)
         {
             const Shape shape = gShapes[i];
@@ -467,6 +524,9 @@ void integrate()
             gBodies[i] = b;
         }
 #if JOLT_CONTACTS
+#if RIGID_JOINTS
+        for (uint joint = 0u; joint < gJointCount; ++joint) gJointImpulse[joint] = 0.f;
+#endif
         solveContacts(dt);
 #else
         for (uint iteration = 0u; iteration < gIterations; ++iteration)
@@ -501,6 +561,7 @@ void integrate()
                 gBodies[i] = a;
             }
         }
+#endif
 #endif
     }
 }

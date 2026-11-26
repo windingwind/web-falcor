@@ -1,0 +1,262 @@
+// Newton SolverXPBD contact stages: project poses, recover velocities, then apply restitution.
+// Contact and body traversal stays ordered so no floating-point atomics are needed.
+
+static const uint kXPBDMaxBodies = 32u;
+static const float kXPBDRelaxation = 0.8f;
+
+struct PoseDelta
+{
+    float3 linear;
+    float3 angular;
+    uint count;
+};
+
+float4 applyRotationDelta(float4 orientation, float3 angle)
+{
+    const float4 derivative = float4(orientation.w * angle + cross(angle, orientation.xyz),
+        -dot(angle, orientation.xyz));
+    return normalize(orientation + 0.5f * derivative);
+}
+
+float3 angularVelocityBetween(float4 previous, float4 current, float dt)
+{
+    const float3 axisSin = previous.w * current.xyz - current.w * previous.xyz +
+        cross(previous.xyz, current.xyz);
+    const float cosine = dot(previous, current);
+    const float sine = length(axisSin);
+    if (sine < 1e-7f) return (2.f / dt) * axisSin;
+    const float angle = 2.f * atan2(sine, abs(cosine));
+    return ((cosine < 0.f ? -angle : angle) / (sine * dt)) * axisSin;
+}
+
+uint xpbdContactPoints(Body a, Shape sa, Body b, Shape sb, bool ground,
+    out float3 normal, out float3 onA[4], out float3 onB[4])
+{
+    if (ground || sa.extent.w == sb.extent.w || sa.extent.w == 2.f || sb.extent.w == 2.f)
+        return buildContactPoints(a, sa, b, sb, ground, normal, onA, onB);
+
+    // Sphere/box clipping returns the box witness point directly.
+    if (sa.extent.w == 1.f)
+    {
+        const float depth = sphereBox(a, sa.extent.x, b, sb.extent.xyz, normal, onB[0]);
+        onA[0] = a.position.xyz + sa.extent.x * normal;
+        return depth >= -kContactSlop ? 1u : 0u;
+    }
+    const float depth = sphereBox(b, sb.extent.x, a, sa.extent.xyz, normal, onA[0]);
+    onB[0] = b.position.xyz + sb.extent.x * normal;
+    normal = -normal;
+    return depth >= -kContactSlop ? 1u : 0u;
+}
+
+void cacheXPBDPair(Body oldA, Body a, Shape sa, Body oldB, Body b, Shape sb, uint base, bool ground)
+{
+    float3 normal, onA[4], onB[4];
+    // Points generated before prediction track sliding between the two surfaces.
+    // Predicted points also catch pairs making contact for the first time.
+    uint count = xpbdContactPoints(oldA, sa, oldB, sb, ground, normal, onA, onB);
+    if (count == 0u)
+    {
+        count = xpbdContactPoints(a, sa, b, sb, ground, normal, onA, onB);
+        oldA = a;
+        oldB = b;
+    }
+    for (uint k = 0u; k < kPointsPerPair; ++k)
+    {
+        CachedContact p = {};
+        if (k < count)
+        {
+            p.localA = float4(unrotate(oldA.orientation, onA[k] - oldA.position.xyz), 1.f);
+            p.localB = float4(unrotate(oldB.orientation, onB[k] - oldB.position.xyz), 0.f);
+            const float3 armA = rotate(a.orientation, p.localA.xyz);
+            const float3 armB = rotate(b.orientation, p.localB.xyz);
+            const float speed = dot(pointVelocity(b, armB) - pointVelocity(a, armA), normal);
+            p.normal = float4(normal, speed < -0.5f ? -gRestitution * speed : 0.f);
+        }
+        gContacts[base + k] = p;
+    }
+}
+
+void projectXPBDPair(Body a, Shape sa, Body b, Shape sb, uint base, inout PoseDelta da, inout PoseDelta db)
+{
+    for (uint k = 0u; k < kPointsPerPair; ++k)
+    {
+        CachedContact p = gContacts[base + k];
+        if (p.localA.w == 0.f) break;
+        const float3 n = p.normal.xyz;
+        const float3 anchorA = rotate(a.orientation, p.localA.xyz);
+        const float3 anchorB = rotate(b.orientation, p.localB.xyz);
+        // Surface anchors track slip; a sphere's normal always acts through its centre.
+        const float3 armA = sa.extent.w == 1.f ? sa.extent.x * n : anchorA;
+        const float3 armB = sb.extent.w == 1.f ? -sb.extent.x * n : anchorB;
+        const float3 separation = b.position.xyz - a.position.xyz;
+        const float gap = dot(separation + armB - armA, n);
+        if (gap >= 0.f) continue;
+        const float normalLambda = -kXPBDRelaxation * gap /
+            (effectiveMass(a, sa, armA, n) + effectiveMass(b, sb, armB, n));
+        float3 correction = normalLambda * n;
+
+        const float3 slipVector = separation + anchorB - anchorA;
+        const float3 tangent = slipVector - dot(slipVector, n) * n;
+        const float slip = length(tangent);
+        if (gFriction > 0.f && slip > 1e-7f)
+        {
+            const float3 dir = tangent / slip;
+            const float tangentLambda = kXPBDRelaxation * slip /
+                (effectiveMass(a, sa, armA, dir) + effectiveMass(b, sb, armB, dir));
+            correction -= min(tangentLambda, gFriction * normalLambda) * dir;
+        }
+        da.linear -= sa.mass.x * correction;
+        db.linear += sb.mass.x * correction;
+        da.angular -= inertia(a, sa, cross(armA, correction));
+        db.angular += inertia(b, sb, cross(armB, correction));
+        da.count += 1u;
+        db.count += 1u;
+        p.impulse.w = normalLambda;
+        gContacts[base + k] = p;
+    }
+}
+
+void restoreXPBDBounce(inout Body a, Shape sa, inout Body b, Shape sb, uint base)
+{
+    for (uint k = 0u; k < kPointsPerPair; ++k)
+    {
+        const CachedContact p = gContacts[base + k];
+        if (p.localA.w == 0.f) break;
+        if (p.normal.w == 0.f || p.impulse.w == 0.f) continue;
+        const float3 n = p.normal.xyz;
+        const float3 armA = rotate(a.orientation, p.localA.xyz);
+        const float3 armB = rotate(b.orientation, p.localB.xyz);
+        const float speed = dot(pointVelocity(b, armB) - pointVelocity(a, armA), n);
+        const float impulse = max(0.f, p.normal.w - speed) /
+            (effectiveMass(a, sa, armA, n) + effectiveMass(b, sb, armB, n));
+        applyContactImpulse(a, sa, armA, b, sb, armB, impulse * n);
+    }
+}
+
+#if RIGID_JOINTS
+#include "RenderPasses/Physics/RigidJointXPBD.slangh"
+#endif
+
+bool ignoreXPBDPair(uint i, Shape sa, uint j, Shape sb)
+{
+#if RIGID_JOINTS
+    if ((gJointCollisionMasks[i] & (1u << j)) != 0u) return true;
+#endif
+    return sa.mass.x + sb.mass.x == 0.f;
+}
+
+#if STATIC_MESH_CONTACTS
+#include "RenderPasses/Physics/RigidStaticMesh.slangh"
+#endif
+
+void stepContactXPBD(float dt)
+{
+    Body floor = {};
+    floor.orientation.w = 1.f;
+    Shape fixedShape = {};
+    Body old[kXPBDMaxBodies];
+    PoseDelta deltas[kXPBDMaxBodies];
+#if STATIC_MESH_CONTACTS
+    Body swept[kXPBDMaxBodies];
+#endif
+
+    for (uint i = 0u; i < gCount; ++i)
+    {
+        Body b = gBodies[i];
+        old[i] = b;
+        const Shape shape = gShapes[i];
+        if (shape.mass.x > 0.f)
+        {
+            integratePose(b, shape, dt);
+#if STATIC_MESH_CONTACTS
+            advanceSphereOnStaticMesh(old[i].position.xyz, shape, dt, b);
+            swept[i] = b;
+#endif
+            gBodies[i] = b;
+        }
+    }
+
+    for (uint i = 0u; i < gCount; ++i)
+    {
+        const Shape sa = gShapes[i];
+        const Body a = gBodies[i];
+        const uint base = kPointsPerPair * (i * gCount + i);
+        if (sa.mass.x > 0.f) cacheXPBDPair(old[i], a, sa, floor, floor, fixedShape, base, true);
+        for (uint j = i + 1u; j < gCount; ++j)
+        {
+            const Shape sb = gShapes[j];
+            if (ignoreXPBDPair(i, sa, j, sb)) continue;
+            cacheXPBDPair(old[i], a, sa, old[j], gBodies[j], sb, base + kPointsPerPair * (j - i), false);
+        }
+    }
+
+#if RIGID_JOINTS
+    for (uint joint = 0u; joint < gJointCount; ++joint) gJointImpulse[joint] = 0.f;
+#endif
+
+    for (uint iteration = 0u; iteration < gIterations; ++iteration)
+    {
+        PoseDelta groundDelta = {};
+        for (uint i = 0u; i < gCount; ++i) deltas[i] = groundDelta;
+        for (uint i = 0u; i < gCount; ++i)
+        {
+            const Shape sa = gShapes[i];
+            const Body a = gBodies[i];
+            const uint base = kPointsPerPair * (i * gCount + i);
+            if (sa.mass.x > 0.f) projectXPBDPair(a, sa, floor, fixedShape, base, deltas[i], groundDelta);
+            for (uint j = i + 1u; j < gCount; ++j)
+            {
+                const Shape sb = gShapes[j];
+                if (ignoreXPBDPair(i, sa, j, sb)) continue;
+                projectXPBDPair(a, sa, gBodies[j], sb, base + kPointsPerPair * (j - i), deltas[i], deltas[j]);
+            }
+        }
+        for (uint i = 0u; i < gCount; ++i)
+        {
+            if (deltas[i].count == 0u || gShapes[i].mass.x == 0.f) continue;
+            Body b = gBodies[i];
+            const float weight = 1.f / float(deltas[i].count);
+            b.position.xyz += weight * deltas[i].linear;
+            b.orientation = applyRotationDelta(b.orientation, weight * deltas[i].angular);
+            gBodies[i] = b;
+        }
+#if RIGID_JOINTS
+        projectJointPoses(dt);
+#endif
+    }
+
+    for (uint i = 0u; i < gCount; ++i)
+    {
+        if (gShapes[i].mass.x == 0.f) continue;
+        Body b = gBodies[i];
+#if STATIC_MESH_CONTACTS
+        b.velocity.xyz = swept[i].velocity.xyz + (b.position.xyz - swept[i].position.xyz) / dt;
+        b.angularVelocity.xyz = swept[i].angularVelocity.xyz +
+            angularVelocityBetween(swept[i].orientation, b.orientation, dt);
+#else
+        b.velocity.xyz = (b.position.xyz - old[i].position.xyz) / dt;
+        b.angularVelocity.xyz = angularVelocityBetween(old[i].orientation, b.orientation, dt);
+#endif
+        gBodies[i] = b;
+    }
+#if RIGID_JOINTS
+    applyXPBDJointMotors(dt);
+#endif
+    if (gRestitution == 0.f) return;
+    for (uint i = 0u; i < gCount; ++i)
+    {
+        const Shape sa = gShapes[i];
+        Body a = gBodies[i];
+        const uint base = kPointsPerPair * (i * gCount + i);
+        if (sa.mass.x > 0.f) restoreXPBDBounce(a, sa, floor, fixedShape, base);
+        for (uint j = i + 1u; j < gCount; ++j)
+        {
+            const Shape sb = gShapes[j];
+            if (ignoreXPBDPair(i, sa, j, sb)) continue;
+            Body b = gBodies[j];
+            restoreXPBDBounce(a, sa, b, sb, base + kPointsPerPair * (j - i));
+            gBodies[j] = b;
+        }
+        gBodies[i] = a;
+    }
+}

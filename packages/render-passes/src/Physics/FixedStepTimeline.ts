@@ -22,6 +22,8 @@ export function physicsStepAtTime(seconds: number, stepSeconds: number): number 
 
 /** A render pass that can sample an absolute physics step as well as scene time. */
 export interface PhysicsStepPass {
+    /** The duration of one complete step, in seconds, for a shared-clock graph. */
+    readonly physicsStepSeconds?: number;
     /** Selects the state to render on the next execution without changing the scene's camera or time. */
     setPhysicsStep(step: number): void;
 }

@@ -65,3 +65,11 @@ V2R_PHYSICS_BVH=gpu node v2r/examples/physics-dev/run.mjs replica-sink /path/to/
 自定义阶段保留 `customPass.ts`、`customPass.slang` 两个相对文件名，增加 `name` 和源码原始字节的 `tsSha256`、`slangSha256`。两个源文件和 `template.json` 同目录。校验摘要后，`/pass` 接收 `{ name, ts, slang }`，其中后两项是 UTF-8 源码文本。弹簧阶段的注册名是 `DevSpringBuffer`，文件名是 `DevSpringBuffer.ts` 与 `DevSpringBuffer.cs.slang`。载入源场景时按 `source.sha256` 查原文件。网格绑定使用合成后场景里的索引，所以需要按 `compositionSha256` 核对合成的 `scene.glb`。
 
 显示图的读回名为 `Tone.dst`、`G.mvec`、`Ray.posW`。物理读回名取对应物理图的 `outputs`。驱动限制物理图最多 16 个阶段、32 条边、8 个输出和 16 MiB 原始缓冲区。网格绑定最多 32 个、合计 100,000 个顶点。相机和采样接口以驱动代码为准。
+
+## stack/5 新物理能力的 DEV 参考
+
+这些参考在本地物理分支可运行。以下新增求解器通过显式参数选择，已有的七份模板继续按原参数重放。计分要等联合版本核验，再按独立的物理行登记。
+
+- 凸包。给 `RigidBodies` 传 `rotation: true, contactManifold: true, solver: "xpbd"`。刚体声明 `shape: "hull"`，`hull` 内为 4–24 个局部顶点与 4–44 个闭合三角面。求解器以体积质心为旋转轴，显示网格的原点需与之相同。读 `Bodies.bodies` 的原旋转布局。[斜坡参考](v2r/examples/physics-reference/rigid-convex-ramp.mjs)。
+- 高速小球。相同求解模式下，`staticTriangles` 接受最多 512 个静止世界空间三角面。运动球会查询它在一个子步内走过的路径；球的位置和反弹速度从同一刚体状态读取。[台面薄板参考](v2r/examples/physics-reference/rigid-static-mesh.mjs)。
+- 三维软体。`XPBDSoftBody` 接受以米为单位的四面体网格、材料密度、刚度、阻尼与平地高度。按时刻执行 `{kind: "platen", height: 1.03}` 移动压板。原始 `vertices` 每顶点 12 个 float32，依次为当前坐标、上一坐标、速度，各带一项对齐；`platen` 返回当前和上一平面高度对应的变换位置，8 个 float32。可量压缩厚度、释放后回弹和球形软体自由落体。当前碰撞限定为平地和按时刻移动的平面压板。[压板参考](v2r/examples/physics-reference/soft-body-platen.mjs)。

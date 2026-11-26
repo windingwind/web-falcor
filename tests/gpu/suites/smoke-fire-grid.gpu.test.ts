@@ -8,6 +8,7 @@ import { bitwiseEqual, makeScene, read } from "./stylize-helpers.js";
 const kCells = "Smoke.cells";
 const kDomain = "Smoke.domain";
 const kSource = "Smoke.source";
+const kFine = "Smoke.fine";
 const kImage = "Volume.dst";
 const kDims = [12, 14, 9] as const;
 const kGrid = { width: kDims[0], height: kDims[1], depth: kDims[2], cellSize: 0.1, low: [-0.6, 0, 2.2], source: [0, 0.25, 2.65], radius: 0.19 };
@@ -15,9 +16,9 @@ const kStride = kSmokeCellBytes / 4;
 const kPoseA: Pose = { pos: [0.9, 0.9, 4.5], target: [0, 0.55, 2.65] };
 const kPoseB: Pose = { pos: [-0.9, 0.9, 4.5], target: [0, 0.55, 2.65] };
 
-function addVolume(device: Device, graph: RenderGraph) {
+function addVolume(device: Device, graph: RenderGraph, settings: Record<string, unknown> = {}) {
     graph.addPass(createPass(device, "PlaceableVolume", {
-        source: "Physics", lightType: "Scene", steps: 24, shadowSteps: 3,
+        source: "Physics", lightType: "Scene", steps: 24, shadowSteps: 3, ...settings,
     }), "Volume");
     // Exercise the march with uploaded inputs independently of the raster pipeline.
     const texture = (value: number) => device.createTexture2D(
@@ -28,7 +29,7 @@ function addVolume(device: Device, graph: RenderGraph) {
     graph.setInput("Volume.posW", texture(0));
 }
 
-function createTestGraph(device: Device, properties: Properties, scene?: Scene) {
+function createTestGraph(device: Device, properties: Properties, scene?: Scene, volume?: Record<string, unknown>) {
     const graph = new RenderGraph(device, "Smoke and fire check");
     const solver = new SmokeFireGrid(device, properties);
     graph.addPass(solver, "Smoke");
@@ -36,10 +37,13 @@ function createTestGraph(device: Device, properties: Properties, scene?: Scene) 
     graph.markOutput(kCells);
     graph.markOutput(kDomain);
     graph.markOutput(kSource);
+    const fine = properties.get("detailStrength", 0) > 0;
+    if (fine) graph.markOutput(kFine);
     if (scene) {
-        addVolume(device, graph);
+        addVolume(device, graph, volume);
         graph.addEdge(kCells, "Volume.cells");
         graph.addEdge(kDomain, "Volume.domain");
+        if (fine) graph.addEdge(kFine, "Volume.fine");
         graph.markOutput(kImage);
         graph.setScene(scene);
     }
@@ -121,6 +125,57 @@ gpuTest("SmokeFireGrid.stationarySourceFollowsAnalyticDecay", async ({ device })
     expectEq(divergenceNorm(driven), 0, "stationary velocity");
 });
 
+gpuTest("SmokeFireGrid.timedFanChangesOnlyAfterItsStep", async ({ device }) => {
+    const props = new Properties({
+        ...kGrid, pressureIterations: 24, heatRate: 0, buoyancy: 0, sourceVelocity: [0, 0.65, 0],
+        prescribedSource: true, windInletCenter: [-0.31, 0.32, 2.65], windInletHalfSize: [0.09, 0.21, 0.29],
+    });
+    const changing = createTestGraph(device, props);
+    const control = createTestGraph(device, props);
+    changing.solver.schedulePhysicsAction(9, { kind: "wind", velocity: [2.5, 0, 0] });
+    const before = await sample(device, changing.graph, 8);
+    const untouched = await sample(device, control.graph, 8);
+    expectEq(bitwiseEqual(stateFloats(before.state), stateFloats(untouched.state)), true, "no change before the action");
+    const active = await sample(device, changing.graph, 24);
+    const original = await sample(device, control.graph, 24);
+    const fanFace = 2 + kDims[0] * (3 + kDims[1] * 4);
+    const velocity = stateFloats(active.state)[fanFace * kStride]!;
+    expectEq(velocity > stateFloats(original.state)[fanFace * kStride]! + 0.2, true,
+        `positive air speed at the fan: ${velocity} m/s`);
+    expectEq(bitwiseEqual(stateFloats(active.state), stateFloats(original.state)), false, "fan changes the state");
+    const rewound = await sample(device, changing.graph, 8);
+    const replay = await sample(device, changing.graph, 24);
+    expectEq(bitwiseEqual(stateFloats(rewound.state), stateFloats(untouched.state)), true, "rewind restores the initial inlet");
+    expectEq(bitwiseEqual(stateFloats(replay.state), stateFloats(active.state)), true, "skip through the inlet action replays exactly");
+});
+
+gpuTest("SmokeFireGrid.thermalForceChangesRiseAndReplays", async ({ device }) => {
+    const properties = {
+        ...kGrid, pressureIterations: 36, prescribedSource: true, sourceTemperatureOffset: 25,
+        sourceVelocity: [0, 0.35, 0], heatRate: 0, mantaflowStep: true, secondOrderAdvection: true, cooling: 0,
+    };
+    const grid = (buoyancy: number) => createTestGraph(device, new Properties({ ...properties, buoyancy })).graph;
+    const heated = grid(0.06), neutral = grid(0);
+    const centerHeight = (cells: Float32Array) => {
+        let sum = 0, mass = 0;
+        for (let i = 0; i < cells.length / kStride; i++) {
+            const density = cells[i * kStride + 4]!;
+            const row = Math.floor(i / kDims[0]) % kDims[1];
+            sum += density * (row + 0.5) * kGrid.cellSize;
+            mass += density;
+        }
+        return sum / mass;
+    };
+    const end = 40;
+    const warm = await sample(device, heated, end);
+    const cold = await sample(device, neutral, end);
+    expectEq(centerHeight(stateFloats(warm.state)) > centerHeight(stateFloats(cold.state)) + 0.02, true,
+        "temperature-dependent acceleration lifts smoke");
+    await sample(device, heated, 0);
+    const rewind = await sample(device, heated, end);
+    expectEq(bitwiseEqual(stateFloats(rewind.state), stateFloats(warm.state)), true, "heating replays exactly");
+});
+
 gpuTest("SmokeFireGrid.morePressureIterationsReduceDivergence", async ({ device }) => {
     const withIterations = (pressureIterations: number) => createTestGraph(device, new Properties({
         ...kGrid, enabled: true, sourceVelocity: [0.4, 2, -0.15], pressureIterations,
@@ -128,6 +183,22 @@ gpuTest("SmokeFireGrid.morePressureIterationsReduceDivergence", async ({ device 
     const rough = divergenceNorm(stateFloats((await sample(device, withIterations(4), 1)).state));
     const refined = divergenceNorm(stateFloats((await sample(device, withIterations(64), 1)).state));
     expectEq(refined < rough * 0.5, true, `pressure reduces flux imbalance: ${refined} vs ${rough} per second`);
+});
+
+gpuTest("SmokeFireGrid.conjugatePressureReducesFluxErrorAndReplays", async ({ device }) => {
+    const withSolver = (pressureCg: boolean) => createTestGraph(device, new Properties({
+        ...kGrid, pressureIterations: 36, pressureCg, mantaflowStep: true, prescribedSource: true,
+        sourceVelocity: [0.35, 0.8, -0.12], buoyancy: 0, heatRate: 0,
+    })).graph;
+    const jacobi = withSolver(false), cg = withSolver(true);
+    const expected = await sample(device, cg, 1);
+    const oldResidual = divergenceNorm(stateFloats((await sample(device, jacobi, 1)).state));
+    const newResidual = divergenceNorm(stateFloats(expected.state));
+    expectEq(newResidual < 0.12 * oldResidual, true, `pressure residual: ${oldResidual} to ${newResidual}`);
+    const later = await sample(device, cg, 6);
+    await sample(device, cg, 0);
+    const replay = await sample(device, cg, 6);
+    expectEq(bitwiseEqual(stateFloats(later.state), stateFloats(replay.state)), true, "fixed reduction order replays");
 });
 
 gpuTest("SmokeFireGrid.fireNeedsFuelAndLeavesResidualSmoke", async ({ device }) => {
@@ -242,4 +313,65 @@ gpuTest("SmokeFireGrid.publishesTheActualSourceForPlacementChecks", async ({ dev
         near(floats[0]!, source[0]!, 1e-6, "source X follows the actual position used by the solver");
         near(floats[3]!, kGrid.radius, 1e-6, "actual source radius");
     }
+});
+
+gpuTest("SmokeFireGrid.confinementAndAdvectedDetailStayReproducible", async ({ device }) => {
+    const scene = makeScene(device);
+    setPose(scene, kPoseA);
+    const settings = { ...kGrid, pressureIterations: 8, vorticity: 3.5, detailStrength: 1.0, heatRate: 310 };
+    const detailed = createTestGraph(device, new Properties(settings), scene);
+    const alternateSeed = createTestGraph(device, new Properties({ ...settings, detailSeed: 4407 }));
+    const coarseVorticity = createTestGraph(device, new Properties({ ...settings, detailStrength: 0 }));
+    const coarseNeutral = createTestGraph(device, new Properties({ ...settings, detailStrength: 0, vorticity: 0 }));
+    async function detail(graph: RenderGraph) {
+        const buffer = graph.getOutputResource(kFine);
+        if (!(buffer instanceof Buffer)) throw new Error("Missing high-resolution smoke.");
+        return stateFloats(await device.renderContext.readBuffer(buffer));
+    }
+    const action = { kind: "wind", velocity: [1.8, 0, 0] };
+    for (const rig of [detailed, alternateSeed, coarseVorticity, coarseNeutral]) rig.solver.schedulePhysicsAction(5, action);
+    const expected = await sample(device, detailed.graph, 24, true);
+    const expectedFine = await detail(detailed.graph);
+    expectEq(expectedFine.length, 4 * 8 * kDims[0] * kDims[1] * kDims[2], "2× resolution on every axis");
+    expectEq(expectedFine.every(Number.isFinite) && expectedFine.some((value) => value > 0), true, "active fine voxels");
+    const seeded = await sample(device, alternateSeed.graph, 24);
+    expectEq(bitwiseEqual(stateFloats(expected.state), stateFloats(seeded.state)), true, "upres seed leaves dynamics intact");
+    expectEq(bitwiseEqual(expectedFine, await detail(alternateSeed.graph)), false, "different detail seed changes fine field");
+    const vorticalState = await sample(device, coarseVorticity.graph, 24);
+    expectEq(bitwiseEqual(stateFloats(expected.state), stateFloats(vorticalState.state)), true, "upres leaves coarse dynamics intact");
+    const neutralState = await sample(device, coarseNeutral.graph, 24);
+    expectEq(bitwiseEqual(stateFloats(vorticalState.state), stateFloats(neutralState.state)), false, "confinement changes the motion");
+    setPose(scene, kPoseB);
+    await sample(device, detailed.graph, 4);
+    setPose(scene, kPoseA);
+    scene.camera.resetHistory();
+    const replay = await sample(device, detailed.graph, 24, true);
+    expectEq(bitwiseEqual(stateFloats(expected.state), stateFloats(replay.state)), true, "rewound coarse state");
+    expectEq(bitwiseEqual(expectedFine, await detail(detailed.graph)), true, "rewound advected detail");
+    expectEq(bitwiseEqual(expected.image!, replay.image!), true, "rewound lit appearance");
+    detailed.graph.getPass("Volume")!.setProperties(new Properties({ shadowSteps: 0 }));
+    const unshadowed = await sample(device, detailed.graph, 24, true);
+    const radiance = (pixels: Float32Array) => pixels.reduce((sum, value, index) => index % 4 === 3 ? sum : sum + value, 0);
+    expectEq(radiance(unshadowed.image!) > radiance(replay.image!), true, "thick smoke attenuates incident light");
+});
+
+gpuTest("SmokeFireGrid.thermalEmissionFollowsTemperatureWithWarmColor", async ({ device }) => {
+    const scene = makeScene(device);
+    setPose(scene, kPoseA);
+    const medium = { medium: "Fire", thermalEmission: true, densityScale: 0, emissionStrength: 4 };
+    const make = (heatRate: number) => createTestGraph(device, new Properties({
+        ...kGrid, ignition: 0, heatRate, fuelRate: 1.8, burnRate: 9, buoyancy: 0.001,
+        pressureIterations: 8, detailStrength: 1, sourceVelocity: [0, 0.2, 0],
+    }), scene, medium);
+    const cold = make(70);
+    const hot = make(7100);
+    const c = await sample(device, cold.graph, 32, true);
+    const h = await sample(device, hot.graph, 32, true);
+    expectEq(c.image!.every((value) => Math.abs(value - 0.12) < 1e-6), true, "cool material produces no visible emission");
+    const channels = [0, 0, 0];
+    for (let i = 0; i < h.image!.length; i += 4) {
+        for (let axis = 0; axis < 3; axis++) channels[axis]! += h.image![i + axis]! - c.image![i + axis]!;
+    }
+    expectEq(channels[0]! > 0.05 && channels[0]! > channels[1]! && channels[1]! >= channels[2]!,
+        true, "the hot burn emits warm blackbody radiance");
 });

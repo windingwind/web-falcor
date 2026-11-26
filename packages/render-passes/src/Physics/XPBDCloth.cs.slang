@@ -24,6 +24,13 @@ cbuffer CB
     float gFoldAngle;
     float gBendCompliance;
     float gSelfThickness;
+#if NEWTON_CLOTH
+    float gArealDensity;
+    float gStretchDamping;
+    float gBendDamping;
+    float gContactFriction;
+    float3 gSphereStart;
+#endif
 };
 
 struct ClothVertex
@@ -70,7 +77,15 @@ void solve(uint a, uint b, uint lambdaIndex, float rest, float alpha)
     const float lengthAB = length(d);
     if (lengthAB < 1e-7f || va.w + vb.w == 0.f) return;
     const float oldLambda = sLambda[lambdaIndex];
+#if NEWTON_CLOTH
+    const float gamma = gCompliance * gStretchDamping / gDt;
+    const float3 previousAB = gState[a].position.xyz - gState[b].position.xyz;
+    const float shift = dot(d / lengthAB, d - previousAB);
+    const float delta = (rest - lengthAB - alpha * oldLambda - gamma * shift) /
+        ((1.f + gamma) * (va.w + vb.w) + alpha);
+#else
     const float delta = (rest - lengthAB - alpha * oldLambda) / (va.w + vb.w + alpha);
+#endif
     sLambda[lambdaIndex] = oldLambda + delta;
     const float3 correction = delta * d / lengthAB;
     sPose[a] = float4(va.xyz + va.w * correction, va.w);
@@ -125,7 +140,16 @@ void solveBending(uint thread)
                 + c.w * dot(grad[2], grad[2]) + d.w * dot(grad[3], grad[3]);
             if (w < 1e-10f) continue;
             const float before = gHingeLambda[id];
+#if NEWTON_CLOTH
+            const float gamma = gBendCompliance * gBendDamping / gDt;
+            const float shift = dot(grad[0], a.xyz - gState[ids.x].position.xyz) +
+                dot(grad[1], b.xyz - gState[ids.y].position.xyz) +
+                dot(grad[2], c.xyz - gState[ids.z].position.xyz) +
+                dot(grad[3], d.xyz - gState[ids.w].position.xyz);
+            const float delta = (-angle - alpha * before - gamma * shift) / ((1.f + gamma) * w + alpha);
+#else
             const float delta = (-angle - alpha * before) / (w + alpha);
+#endif
             gHingeLambda[id] = before + delta;
             sPose[ids.x] = float4(a.xyz + a.w * delta * grad[0], a.w);
             sPose[ids.y] = float4(b.xyz + b.w * delta * grad[1], b.w);
@@ -287,6 +311,62 @@ void solveSelfCollision(uint thread, uint count)
 }
 #endif
 
+#if NEWTON_CLOTH
+float inverseVertexMass(uint i)
+{
+    const uint column = i % gColumns;
+    const uint row = i / gColumns;
+    const float width = column == 0u || column + 1u == gColumns ? 0.5f : 1.f;
+    const float height = row == 0u || row + 1u == gRows ? 0.5f : 1.f;
+    return 1.f / (gArealDensity * gSpacing * gSpacing * width * height);
+}
+
+float3 clothContactDelta(float3 normal, float depth, float3 relativeDisplacement)
+{
+    const float3 tangent = relativeDisplacement - dot(relativeDisplacement, normal) * normal;
+    const float slip = length(tangent);
+    const float slipFraction = slip > 1e-7f ? min(1.f, gContactFriction * depth / slip) : 0.f;
+    return depth * normal - slipFraction * tangent;
+}
+
+float3 projectMovingContact(float3 p, float3 previous)
+{
+    if (gSphereRadius > 0.f)
+    {
+        const float3 start = previous - gSphereStart;
+        const float3 end = p - gSphereCenter;
+        const float3 relative = end - start;
+        const float distance = length(end);
+        float3 normal = distance > 1e-7f ? end / distance : float3(0.f, 1.f, 0.f);
+        float depth = gSphereRadius - distance;
+
+        // Solve the sphere intersection in relative coordinates, even when both endpoints are outside.
+        const float a = dot(relative, relative);
+        const float b = dot(start, relative);
+        const float c = dot(start, start) - gSphereRadius * gSphereRadius;
+        const float discriminant = b * b - a * c;
+        if (a > 1e-10f && c >= 0.f && b < 0.f && discriminant >= 0.f)
+        {
+            const float t = c / (-b + sqrt(discriminant));
+            if (t <= 1.f)
+            {
+                const float3 hit = start + t * relative;
+                const float hitDistance = length(hit);
+                if (hitDistance > 1e-7f)
+                {
+                    normal = hit / hitDistance;
+                    depth = gSphereRadius - dot(end, normal);
+                }
+            }
+        }
+        if (depth > 0.f) p += clothContactDelta(normal, depth, relative);
+    }
+    const float floorDepth = gFloor - p.y;
+    if (floorDepth > 0.f)
+        p += clothContactDelta(float3(0.f, 1.f, 0.f), floorDepth, p - previous);
+    return p;
+}
+#else
 float3 projectContact(float3 p)
 {
     if (gSphereRadius > 0.f)
@@ -299,6 +379,7 @@ float3 projectContact(float3 p)
     p.y = max(gFloor, p.y);
     return p;
 }
+#endif
 
 [numthreads(kThreads, 1, 1)]
 void integrate(uint3 local : SV_GroupThreadID)
@@ -309,7 +390,12 @@ void integrate(uint3 local : SV_GroupThreadID)
     {
         const ClothVertex v = gState[i];
         const float3 velocity = gDamping * v.velocity.xyz + gDt * (gGravity + gWind);
-        sPose[i] = pinned(i) ? float4(v.position.xyz, 0.f) : float4(v.position.xyz + gDt * velocity, 1.f);
+#if NEWTON_CLOTH
+        const float inverseMass = inverseVertexMass(i);
+#else
+        const float inverseMass = 1.f;
+#endif
+        sPose[i] = pinned(i) ? float4(v.position.xyz, 0.f) : float4(v.position.xyz + gDt * velocity, inverseMass);
         for (uint edge = 0u; edge < 4u; ++edge) sLambda[edge * kMaxVertices + i] = 0.f;
     }
 #if BEND
@@ -337,7 +423,12 @@ void integrate(uint3 local : SV_GroupThreadID)
         for (uint i = thread; i < count; i += kThreads)
         {
             const float4 pose = sPose[i];
-            if (pose.w != 0.f) sPose[i] = float4(projectContact(pose.xyz), pose.w);
+            if (pose.w == 0.f) continue;
+#if NEWTON_CLOTH
+            sPose[i] = float4(projectMovingContact(pose.xyz, gState[i].position.xyz), pose.w);
+#else
+            sPose[i] = float4(projectContact(pose.xyz), pose.w);
+#endif
         }
         GroupMemoryBarrierWithGroupSync();
     }

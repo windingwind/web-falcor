@@ -135,6 +135,11 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
 - This variant specializes Jolt's approach for box faces, spheres and a
   stationary floor, with a fixed iteration and contact order on the GPU.
 
+- `RigidJointSolve.slangh` follows Jolt's effective-mass constraint rows and
+  compliant spring terms in `Physics/Constraints/ConstraintPart`. The port
+  solves ball, hinge, slider, limits and motors in the same fixed joint order
+  as the Web-Falcor rigid contact loop.
+
 ## Newton
 
 - Project: https://github.com/newton-physics/newton
@@ -144,6 +149,19 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
   `newton/_src/solvers/vbd/particle_vbd_kernels.py` and triangle closest-point
   weights from `newton/_src/geometry/kernels.py`. The Slang port applies them
   as position constraints with stable geometry order in the existing cloth pass.
+- `RigidContactXPBD.slangh` follows the rigid-contact projection of
+  `newton/_src/solvers/xpbd/kernels.py` at `f844b64a9487241d1717126d0d06328ebd720bbb`.
+  It accumulates contacts in fixed pair order, weights the pose corrections by
+  contact count, and applies restitution after recovering velocities.
+- `RigidJointXPBD.slangh` uses the positional joint constraints and
+  compliance and damping equations from the same Newton revision. Joint
+  rows run in array order and the actuator retains a bounded velocity impulse.
+- The optional particle contact and cloth material paths follow the same
+  revision's particle-shape projection, spring and bend damping equations.
+  Shader ownership and contact ordering use the existing Web-Falcor layouts.
+- `XPBDSoftBody.cs.slang` adapts the two tetrahedral strain constraints
+  in Newton's SolverXPBD. Vertex-disjoint sets replace atomic accumulation
+  so the exact ordering can be captured in replay.
 
 ## NVIDIA Warp
 
@@ -154,8 +172,11 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
   calculation in `warp/native/intersect.h`, also used by Newton cloth.
 - `SmokeFireGrid.cs.slang` adapts the backtrace and iterative pressure projection
   in `warp/examples/core/example_fluid.py` to a three-dimensional grid with
-  face-centred velocities and closed walls. Blender Mantaflow is a behaviour
-  comparison only. The solver does not include Blender code.
+  face-centred velocities and closed walls.
+- The optional reference smoke step follows the order and equations described by
+  [Mantaflow](https://github.com/tum-pbs/mantaflow) (Apache-2.0). It applies
+  signed inlet velocities and buoyancy in Web-Falcor's SI units. Blender 4.4.3
+  supplies the independent comparison scenes.
 
 ## SPlisHSPlasH
 
@@ -165,4 +186,16 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
 - License: [MIT](licenses/splishsplash-MIT.txt)
 - `SPHProjection.slangh` adapts the pressure factor, density rate and density projection
   from `SPlisHSPlasH/DFSPH/TimeStepDFSPH.cpp`. The bounded integer implementation uses
-  fixed Jacobi iterations and retains this project's existing kernel and wall contacts.
+  fixed Jacobi iterations and retains this project's existing kernel. The opt-in
+  wall pressure also evaluates equal-volume stationary samples in the solid.
+
+
+## Smoke detail references
+
+- The vorticity confinement force is based on the equation in [Visual
+  Simulation of Smoke](https://graphics.stanford.edu/courses/cs448-01-spring/papers/fedkiw.pdf)
+  by Fedkiw, Stam and Jensen. The visual refinement follows the separation
+  of simulated motion and advected detail in [Wavelet Turbulence for Fluid
+  Simulation](https://cgl.ethz.ch/Downloads/Publications/Papers/2008/Kim08/Kim08.pdf)
+  by Kim, Thürey, James and Gross. The implemented detail is seeded value
+  noise. No source from either paper was copied.

@@ -843,6 +843,26 @@
       "url": "/packages/render-passes/src/Physics/RigidBodies.cs.slang"
     },
     {
+      "path": "RenderPasses/Physics/RigidContactXPBD.slangh",
+      "url": "/packages/render-passes/src/Physics/RigidContactXPBD.slangh"
+    },
+    {
+      "path": "RenderPasses/Physics/RigidConvexContacts.slangh",
+      "url": "/packages/render-passes/src/Physics/RigidConvexContacts.slangh"
+    },
+    {
+      "path": "RenderPasses/Physics/RigidJointSolve.slangh",
+      "url": "/packages/render-passes/src/Physics/RigidJointSolve.slangh"
+    },
+    {
+      "path": "RenderPasses/Physics/RigidJointXPBD.slangh",
+      "url": "/packages/render-passes/src/Physics/RigidJointXPBD.slangh"
+    },
+    {
+      "path": "RenderPasses/Physics/RigidStaticMesh.slangh",
+      "url": "/packages/render-passes/src/Physics/RigidStaticMesh.slangh"
+    },
+    {
       "path": "RenderPasses/Physics/RotatingRigidBodies.cs.slang",
       "url": "/packages/render-passes/src/Physics/RotatingRigidBodies.cs.slang"
     },
@@ -873,6 +893,10 @@
     {
       "path": "RenderPasses/Physics/XPBDCloth.cs.slang",
       "url": "/packages/render-passes/src/Physics/XPBDCloth.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Physics/XPBDSoftBody.cs.slang",
+      "url": "/packages/render-passes/src/Physics/XPBDSoftBody.cs.slang"
     },
     {
       "path": "RenderPasses/PlaceableVolume/PlaceableVolume.cs.slang",

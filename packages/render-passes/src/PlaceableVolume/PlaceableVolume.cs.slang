@@ -45,6 +45,9 @@ cbuffer CB
 #if PHYSICS_GRID
     uint gPhysicsCellCount;
     uint gVolumeLightCount;
+    uint gUseFine;
+    uint gUseThermal;
+    float4 gBlackbody[17]; // Planck spectrum projected to RGB, 700–2300 K.
 #endif
 };
 
@@ -54,6 +57,7 @@ Texture2D<float4> gPosition;
 StructuredBuffer<SmokeCell> gPhysicsCells;
 StructuredBuffer<SmokeDomain> gPhysicsDomain;
 StructuredBuffer<LightData> gVolumeLights;
+StructuredBuffer<float4> gFineMedium;
 #else
 Texture3D<float4> gField;
 #endif
@@ -124,7 +128,7 @@ typedef float2 VolumeSample; // Density and normalised temperature.
 VolumeSample sampleField(float3 local)
 {
 #if PHYSICS_GRID
-    const int3 dims = int3(gPhysicsDomain[0].dims.xyz);
+    const int3 dims = int3(gPhysicsDomain[0].dims.xyz) * (gUseFine != 0u ? 2 : 1);
 #else
     const int3 dims = int3(gFieldDim);
 #endif
@@ -139,7 +143,9 @@ VolumeSample sampleField(float3 local)
         const int3 offset = int3(int(corner & 1u), int((corner >> 1u) & 1u), int((corner >> 2u) & 1u));
         const int3 coordinate = clamp(base + offset, int3(0), last);
 #if PHYSICS_GRID
-        corners[corner] = gPhysicsCells[smokeIndex(coordinate, dims)].medium.xyw;
+        const uint index = smokeIndex(coordinate, dims);
+        if (gUseFine != 0u) corners[corner] = gFineMedium[index].xyw;
+        else corners[corner] = gPhysicsCells[index].medium.xyw;
 #else
         corners[corner] = gField.Load(int4(coordinate, 0)).xy;
 #endif
@@ -166,6 +172,17 @@ float3 fireEmission(float temperature)
     return kFireRamp[kFireRampKeys - 1u].yzw;
 }
 
+#if PHYSICS_GRID
+float3 thermalEmission(float temperatureRise)
+{
+    const float kelvin = 293.15f + temperatureRise;
+    if (kelvin < 700.f) return 0.f;
+    const float entry = clamp((kelvin - 700.f) * 0.01f, 0.f, 16.f);
+    const uint below = min(uint(entry), 15u);
+    return lerp(gBlackbody[below].xyz, gBlackbody[below + 1u].xyz, entry - float(below));
+}
+#endif
+
 /** Henyey-Greenstein phase function; cosTheta between the light's travel direction and the scattered direction. */
 float henyeyGreenstein(float cosTheta, float g)
 {
@@ -186,6 +203,9 @@ float shadowTransmittance(float3 position, float3 towardsLight, float lightDista
     for (uint step = 0u; step < gShadowSteps; step++)
     {
         opticalDepth += sampleField(origin + (float(step) + 0.5f) * dt * direction).x;
+#if PHYSICS_GRID
+        if (gUseFine != 0u && opticalDepth * gSigmaScale * dt > 9.f) return 0.f;
+#endif
     }
     return exp(-opticalDepth * gSigmaScale * dt);
 }
@@ -289,8 +309,19 @@ void main(uint3 threadId: SV_DispatchThreadID)
         const VolumeSample voxel = sampleField(fieldOrigin + t * fieldDirection);
         const float extinction = voxel.x * gSigmaScale;
 #if PHYSICS_GRID
-        const float temperature = saturate(0.45f + voxel.y / 650.f);
-        float3 source = gEmissive != 0u ? fireEmission(temperature) * voxel.z * gEmissionStrength : float3(0.f);
+        float3 source = 0.f;
+        if (gEmissive != 0u && voxel.z > 0.f)
+        {
+            const float temperature = saturate(0.45f + voxel.y / 650.f);
+            // The coarse gas temperature is diluted by entrained air. The burning fraction
+            // approximates the hotter unresolved flame sheet without writing heat into the simulation.
+            const float hotFraction = smoothstep(700.f, 875.f, 293.15f + voxel.y);
+            const float flameHeat = 1120.f * hotFraction * smoothstep(0.025f, 0.35f, voxel.z);
+            const float3 emission = gUseThermal != 0u
+                ? thermalEmission(max(voxel.y, flameHeat))
+                : fireEmission(temperature);
+            source = emission * voxel.z * gEmissionStrength;
+        }
 #else
         float3 source = gEmissive != 0u ? fireEmission(voxel.y) * gEmissionStrength : float3(0.f);
 #endif
@@ -335,6 +366,9 @@ void main(uint3 threadId: SV_DispatchThreadID)
         const float3 weight = extinction > kThinExtinction ? float3((1.f - stepTransmittance) / extinction) : float3(dt);
         radiance += transmittance * source * weight;
         transmittance *= stepTransmittance;
+#if PHYSICS_GRID
+        if (gUseFine != 0u && transmittance < 0.0005f) break;
+#endif
     }
 
     if (transmittance == 1.f && all(radiance == 0.f))

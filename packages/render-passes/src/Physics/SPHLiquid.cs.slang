@@ -17,6 +17,9 @@ cbuffer CB
     int gViscosity;
     int gStepTicks;
     int gGateX;
+    int gWallRestitution;
+    uint gWallPressure;
+    uint gNeighbourCapacity;
     int3 gOrigin;
     int3 gGravity;
     int3 gLow;
@@ -107,8 +110,8 @@ void density(uint3 thread : SV_DispatchThreadID)
 
 void wall(inout int p, inout int v, int minimum, int maximum)
 {
-    if (p < minimum) { p = minimum; v = max(0, -8 * v / 100); }
-    if (p > maximum) { p = maximum; v = min(0, -8 * v / 100); }
+    if (p < minimum) { p = minimum; v = max(0, -gWallRestitution * v / 1000); }
+    if (p > maximum) { p = maximum; v = min(0, -gWallRestitution * v / 1000); }
 }
 
 LiquidParticle integrateParticle(LiquidParticle result, int3 start, int3 velocity, uint densityValue)

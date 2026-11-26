@@ -6,8 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { readBackground } from "./particle-baffle-scene.mjs";
 
 /** Composes a self-contained batch snapshot with bind-pose meshes for the live solver. */
-function composePhysicsScene(background, additions, removeActors) {
-    const { gltf, binary } = readBackground(background);
+function composePhysicsScene({ gltf, binary }, additions, removeActors) {
     const buffers = [binary];
     let offset = binary.length;
     function append(data, type, components, bounds = {}) {
@@ -60,16 +59,36 @@ function composePhysicsScene(background, additions, removeActors) {
     return { gltf, buffers };
 }
 
-export function physicsSceneUrl(background, additions, removeActors) {
-    const { gltf, buffers } = composePhysicsScene(background, additions, removeActors);
+function embeddedSceneUrl({ gltf, buffers }) {
     gltf.buffers[0].uri = "data:application/octet-stream;base64," + Buffer.concat(buffers).toString("base64");
     return "data:model/gltf+json;base64," + Buffer.from(JSON.stringify(gltf)).toString("base64");
+}
+
+export function physicsSceneUrl(background, additions, removeActors) {
+    return embeddedSceneUrl(composePhysicsScene(readBackground(background), additions, removeActors));
+}
+
+/** Original geometry and authored analytical lights for a controlled solver comparison. */
+export function physicsBenchSceneUrl(additions, lights) {
+    const gltf = {
+        asset: { version: "2.0" },
+        scene: 0,
+        scenes: [{ nodes: lights.map((_, index) => index) }],
+        extensionsUsed: ["KHR_lights_punctual"],
+        extensions: { KHR_lights_punctual: { lights: lights.map(({ translation, ...light }) => light) } },
+        nodes: lights.map(({ translation }, light) => ({ translation, extensions: { KHR_lights_punctual: { light } } })),
+        meshes: [],
+        materials: [],
+        accessors: [],
+        bufferViews: [],
+    };
+    return embeddedSceneUrl(composePhysicsScene({ gltf, binary: Buffer.alloc(0) }, additions));
 }
 
 /** Large assets stay in binary form and are served by the loopback driver. */
 export async function writePhysicsScene(backgroundPath, output, additions, { removeActors, lightScale = 1 } = {}) {
     const path = resolve(output);
-    const { gltf, buffers } = composePhysicsScene(await readFile(backgroundPath), additions, removeActors);
+    const { gltf, buffers } = composePhysicsScene(readBackground(await readFile(backgroundPath)), additions, removeActors);
     for (const light of gltf.extensions?.KHR_lights_punctual?.lights ?? [])
         light.intensity = (light.intensity ?? 1) * lightScale;
     const json = Buffer.from(JSON.stringify(gltf));

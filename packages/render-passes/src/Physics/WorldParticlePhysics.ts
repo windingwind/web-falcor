@@ -43,6 +43,8 @@ interface Settings {
     readonly baffleHalfExtent: Vector3;
     readonly radius: number;
     readonly restitution: number;
+    readonly xpbdContact: boolean;
+    readonly friction: number;
 }
 
 function readSettings(properties: Properties): Settings {
@@ -60,8 +62,12 @@ function readSettings(properties: Properties): Settings {
         baffleHalfExtent: reader.vector3("baffleHalfExtent", [0.09, 0.85, 0.75], 0.001, kWorldBound),
         radius: reader.number("radius", 0.012, 0, 10),
         restitution: reader.number("restitution", 0.7, 0, 1),
+        xpbdContact: reader.boolean("xpbdContact", false),
+        friction: reader.number("friction", 0, 0, 1),
     };
     reader.rejectUnknown();
+    if (settings.friction !== 0 && !settings.xpbdContact)
+        throw new Error("WorldParticlePhysics: friction requires XPBD contact.");
     return settings;
 }
 
@@ -89,7 +95,8 @@ export class WorldParticlePhysics extends RenderPass implements PhysicsStepPass 
     }
 
     override getProperties(): Properties {
-        return new Properties({ ...structuredClone(this.mSettings) });
+        const { xpbdContact, friction, ...legacy } = this.mSettings;
+        return new Properties(structuredClone(xpbdContact ? { ...legacy, xpbdContact, friction } : legacy));
     }
 
     /** Sample the last completed simulation step at the supplied scene time. */
@@ -98,6 +105,10 @@ export class WorldParticlePhysics extends RenderPass implements PhysicsStepPass 
     }
 
     /** Choose the absolute simulation step to publish on the next graph execution. */
+    get physicsStepSeconds(): number {
+        return this.mSettings.stepSeconds;
+    }
+
     setPhysicsStep(step: number): void {
         this.mRequestedStep = clipStep(step);
     }
@@ -161,10 +172,14 @@ export class WorldParticlePhysics extends RenderPass implements PhysicsStepPass 
 
     private integrate(context: RenderContext, records: Buffer, step: number): void {
         this.mActiveCenter = this.mBaffleMoves.get(step) ?? this.mActiveCenter;
-        const pass = (this.mIntegrate ??= ComputePass.create(this.device, { path: kShaderFile, csEntry: "integrate" }));
+        const settings = this.mSettings;
+        const pass = (this.mIntegrate ??= ComputePass.create(this.device, {
+            path: kShaderFile,
+            csEntry: "integrate",
+            ...(settings.xpbdContact && { defines: { XPBD_PARTICLE_CONTACT: 1 } }),
+        }));
         const root = pass.getRootVar();
         const constants = root["CB"]!;
-        const settings = this.mSettings;
         constants["gCount"] = settings.count;
         constants["gStepSeconds"] = settings.stepSeconds;
         constants["gGravity"] = settings.gravity;
@@ -172,6 +187,7 @@ export class WorldParticlePhysics extends RenderPass implements PhysicsStepPass 
         constants["gBaffleHalfExtent"] = settings.baffleHalfExtent;
         constants["gRadius"] = settings.radius;
         constants["gRestitution"] = settings.restitution;
+        if (settings.xpbdContact) constants["gFriction"] = settings.friction;
         root["gRecords"] = records;
         pass.execute(context, settings.count);
     }

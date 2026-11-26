@@ -3,6 +3,7 @@ import { RigidBodies } from "@web-falcor/render-passes";
 import { expectEq, gpuTest } from "../harness/registry.js";
 
 type Body = {
+    hull?: { vertices: number[][]; faces: number[][] };
     shape: string;
     center: number[];
     extent: number[];
@@ -145,4 +146,106 @@ gpuTest("RigidBodies.joltManifoldSupportsOffsetStackAndReplaysImpact", async ({ 
     await sample(4);
     const replay = new Uint32Array((await sample(78)).buffer);
     expectEq(new Uint32Array(struck.buffer).every((word, index) => word === replay[index]), true);
+});
+
+const xpbd = { rotation: true, contactManifold: true, solver: "xpbd", iterations: 12 } as const;
+
+gpuTest("RigidBodies.xpbdProjectsStackAndReplaysTimedImpact", async ({ device }) => {
+    const box = { shape: "box", extent: [0.25, 0.25, 0.25] };
+    const { pass, sample } = fixture(device, [
+        ...Array.from({ length: 3 }, (_, i) => ({ ...box, center: [0, 0.251 + i * 0.501, 0] })),
+        { shape: "sphere", extent: [0.2, 0.2, 0.2], center: [-1, 0.201, 0.12], mass: 2 },
+    ], { ...xpbd, friction: 0.5, restitution: 0 });
+    pass.schedulePhysicsAction(32, { kind: "impulse", body: 3, momentum: [20, 0, 0] });
+    const standing = await sample(30);
+    for (let i = 0; i < 3; ++i)
+        expectEq(Math.abs(standing[24 * i + 1]! - (0.25 + 0.5 * i)) < 0.01, true, `height of box ${i}`);
+    const struck = await sample(120);
+    expectEq(struck[49]! < standing[49]! - 0.15, true, `top from ${standing[49]} to ${struck[49]}, body x: ${[struck[0], struck[24], struck[48], struck[72]]}`);
+    await sample(0);
+    const replay = new Uint32Array((await sample(120)).buffer);
+    expectEq(new Uint32Array(struck.buffer).every((word, index) => word === replay[index]), true);
+});
+
+gpuTest("RigidBodies.xpbdSeparatesRestitutionFromPoseProjection", async ({ device }) => {
+    const sphere = { shape: "sphere", extent: [0.25, 0.25, 0.25] };
+    const { sample } = fixture(device, [
+        { ...sphere, center: [-0.26, 1, 0], velocity: [1, 0, 0] },
+        { ...sphere, center: [0.26, 1, 0], velocity: [-1, 0, 0] },
+    ], { ...xpbd, gravity: [0, 0, 0], friction: 0, restitution: 0.6 });
+    const before = await sample(0);
+    const state = await sample(2);
+    expectEq(before[8], 1);
+    expectEq(Math.abs(state[8]! + 0.6) < 1e-4, true, `bounce speed: ${state[8]}`);
+    expectEq(Math.abs(state[32]! - 0.6) < 1e-4, true);
+});
+
+gpuTest("RigidBodies.xpbdContactFrictionProducesRolling", async ({ device }) => {
+    const { sample } = fixture(device, [
+        { shape: "sphere", center: [0, 0.25, 0], extent: [0.25, 0.25, 0.25], velocity: [2, 0, 0] },
+    ], { ...xpbd, friction: 0.8, restitution: 0 });
+    const end = await sample(48);
+    expectEq(Math.abs(end[8]! + 0.25 * end[22]!) < 0.04, true, "the sphere rolls without sliding");
+    expectEq(Math.abs(end[8]! - 10 / 7) < 0.04, true, `analytic rolling speed: ${end[8]}`);
+});
+
+gpuTest("RigidBodies.xpbdSweepsSphereAcrossAThinStaticTriangle", async ({ device }) => {
+    const sphere = { shape: "sphere", center: [-2, 1, 0], extent: [0.1, 0.1, 0.1], velocity: [100, 0, 0] };
+    const { sample } = fixture(device, [sphere], {
+        ...xpbd, stepSeconds: 0.05, substeps: 1, gravity: [0, 0, 0], friction: 0, restitution: 0.4,
+        staticTriangles: [[[0, 0, -1], [0, 0, 1], [0, 3, 0]]],
+    });
+    const first = await sample(1);
+    expectEq(Math.abs(first[8]! + 40) < 0.001, true, `impact velocity: ${first[8]}`);
+    expectEq(Math.abs(first[0]! + 1.34) < 0.001, true, `continuous contact time: ${first[0]}`);
+    await sample(0);
+    const replay = new Uint32Array((await sample(1)).buffer);
+    expectEq(new Uint32Array(first.buffer).every((word, i) => word === replay[i]), true);
+});
+
+gpuTest("RigidBodies.xpbdTriangleSweepRejectsAnEmptyBoundingBoxCorner", async ({ device }) => {
+    const sphere = { shape: "sphere", center: [-2, 2.8, 0.85], extent: [0.08, 0.08, 0.08], velocity: [100, 0, 0] };
+    const { sample } = fixture(device, [sphere], {
+        ...xpbd, stepSeconds: 0.05, substeps: 1, gravity: [0, 0, 0], friction: 0, restitution: 0.4,
+        staticTriangles: [[[0, 0, -1], [0, 0, 1], [0, 3, 0]]],
+    });
+    const result = await sample(1);
+    expectEq(Math.abs(result[0]! - 3) < 1e-6, true, "the sphere passes outside the triangle");
+    expectEq(result[8], 100);
+});
+
+const kTetraHull = {
+    vertices: [[0, 0, 0], [0.4, 0, 0], [0, 0.4, 0], [0, 0, 0.4]],
+    faces: [[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]],
+};
+
+gpuTest("RigidBodies.xpbdConvexHullFindsTheActualSupportFace", async ({ device }) => {
+    const hull = { shape: "hull", hull: kTetraHull, center: [0, 0.13, 0] };
+    const { sample } = fixture(device, [hull], { ...xpbd, restitution: 0 });
+    const settled = await sample(60);
+    expectEq(Math.abs(settled[1]! - 0.10) < 0.004, true, `tetrahedron centroid height: ${settled[1]}`);
+    expectEq(Math.abs(settled[15]!) > 0.995, true, "face support keeps the resting tetrahedron upright");
+    await sample(0);
+    const replay = new Uint32Array((await sample(60)).buffer);
+    expectEq(new Uint32Array(settled.buffer).every((word, i) => word === replay[i]), true);
+});
+
+gpuTest("RigidBodies.xpbdSphereMissesTheEmptyCornerOfAConvexHull", async ({ device }) => {
+    const fixed = { shape: "hull", hull: kTetraHull, center: [0, 1.5, 0], mass: 0 };
+    const sphere = { shape: "sphere", extent: [0.03, 0.03, 0.03], center: [-0.5, 1.7, 0.2], velocity: [5, 0, 0] };
+    const { sample } = fixture(device, [fixed, sphere], { ...xpbd, gravity: [0, 0, 0], friction: 0 });
+    const through = await sample(12);
+    expectEq(Math.abs(through[24]! - 0.5) < 1e-4, true, "does not collide with the hull's empty bounding box");
+    expectEq(Math.abs(through[32]! - 5) < 1e-4, true, "velocity stays unchanged");
+});
+
+gpuTest("RigidBodies.xpbdConvexFaceClipsAgainstARotatedBox", async ({ device }) => {
+    const angle = Math.PI / 10;
+    const fixed = { shape: "box", extent: [0.4, 0.1, 0.4], center: [0, 0.4, 0], mass: 0,
+        orientation: [0, Math.sin(angle), 0, Math.cos(angle)] };
+    const tetra = { shape: "hull", hull: kTetraHull, center: [0, 0.63, 0] };
+    const { sample } = fixture(device, [fixed, tetra], { ...xpbd, friction: 0.5, restitution: 0 });
+    const resting = await sample(70);
+    expectEq(Math.abs(resting[25]! - 0.6) < 0.004, true, `box supports the hull at ${resting[25]}`);
+    expectEq(Math.abs(resting[39]!) > 0.995, true, "multiple contact points balance the hull");
 });

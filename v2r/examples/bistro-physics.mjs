@@ -4,10 +4,14 @@ import { pathToFileURL } from "node:url";
 import { boxProp, clothProp, writePhysicsScene } from "./physics-scene.mjs";
 import { kStepSeconds, runPhysicsDemo, stateBytes } from "./physics-replay.mjs";
 
-function curtain() {
+function curtain(solver) {
     const settings = {
         origin: [-0.33, 2.59, -3.12],
         columns: 21,
+        ...(solver === "newton" && {
+            newton: true, arealDensity: 0.24, stretchDamping: 8, bendDamping: 0.04,
+            compliance: 7e-5,
+        }),
         rows: 17,
         spacing: 0.071,
         stepSeconds: kStepSeconds,
@@ -82,7 +86,7 @@ export function revolve(name, profile, color, roughness) {
     return { name, positions: Float32Array.from(positions), indices: Uint32Array.from(indices), color, roughness };
 }
 
-function bottles() {
+function bottles(solver) {
     const extent = [0.056, 0.19, 0.056];
     const tableY = 1.244;
     const body = (x, z) => ({
@@ -93,6 +97,7 @@ function bottles() {
     });
     const settings = {
         bodies: [body(3.28, -1.62), body(3.73, -1.82)],
+        ...(solver !== undefined && { solver }),
         rotation: true,
         contactManifold: true,
         stepSeconds: kStepSeconds,
@@ -169,10 +174,10 @@ function bottles() {
     };
 }
 
-export function bistroDemo(kind) {
+export function bistroDemo(kind, solver) {
     if (kind !== "cloth" && kind !== "rigid") throw new Error("Unknown Bistro physics demo.");
     return {
-        ...(kind === "cloth" ? curtain() : bottles()),
+        ...(kind === "cloth" ? curtain(solver) : bottles(solver)),
         lightScale: 0.065,
         sky: [2.8, 2.3, 1.9],
         exposureCompensation: -2.7,
@@ -181,9 +186,11 @@ export function bistroDemo(kind) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-    const [kind, output, backgroundPath] = process.argv.slice(2);
+    const [kind, output, backgroundPath, solver] = process.argv.slice(2);
     if (!output || !backgroundPath) throw new Error("Usage: bistro-physics.mjs <cloth|rigid> <output> <G02.glb>");
-    const { props, removeActors, lightScale, ...demo } = bistroDemo(kind);
+    if (solver !== undefined && solver !== (kind === "rigid" ? "xpbd" : "newton"))
+        throw new Error("Choose xpbd for the rigid demo or newton for the cloth demo.");
+    const { props, removeActors, lightScale, ...demo } = bistroDemo(kind, solver);
     const sceneUrl = await writePhysicsScene(backgroundPath, join(output, "scene.glb"), props, {
         removeActors,
         lightScale,
