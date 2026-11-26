@@ -11,6 +11,44 @@
 
 The per-particle solver is a semi-implicit gravity step with a swept point against an expanded box. A particle that a move places inside the box exits through the nearest face, with ties in axis order. One thread owns every record update. The simulator has no inter-particle forces and supports steps 0–3600 in the first clip implementation. The box pose snaps at the recorded step. Rendering the example's visible baffle uses paired glTF animation. Binding arbitrary scene mesh transforms to the solver is a separate integration.
 
+### Shared clock for new graphs
+
+Pass `physics.clock: { units: "SI", stepSeconds: 1 / 60 }` to `beginSeq`
+and the same `clock` to `checkPhysics`. Every time-stepped pass must report
+that duration via `physicsStepSeconds`. The driver rejects a mismatched
+solver duration before running the graph. Stateless stages do not need to
+report a duration. A time-stepped custom pass reports the duration in
+seconds alongside its `setPhysicsStep` implementation.
+
+A sample with `physicsStep: k` reads the state after step `k` and uses
+`k * stepSeconds` inside the physics graph. A sample without an explicit
+step takes the last completed physics step at the requested scene time.
+Camera, presentation frames and render time remain independently editable.
+Physics actions address the step before which they execute. Legacy graphs
+without a shared clock retain their original time sampling.
+
+Set `sampleSteps` on `checkPhysics` to check up to seven additional steps
+before `finalStep`. The receipt includes each checkpoint's raw buffer hashes.
+A fresh graph must agree byte for byte after skipping, repeating, and
+rewinding through those checkpoints.
+
+Use metres for positions, metres per second for velocity, metres per
+second squared for gravity, kilograms for mass, and radians for rotation
+angles. Solver-specific authoring parameters keep their previous meanings.
+For example, the existing liquid rest density is a dimensionless kernel
+sum. Existing cloth compliance uses the equivalent of unit inverse mass,
+so for a stiffness in newtons per metre pass vertex mass divided by
+stiffness. These solver-specific conversions still apply with a shared clock.
+
+| Setting | Unit or meaning |
+| --- | --- |
+| Rigid impulse and lever arm | kg·m/s and world metres |
+| Angular velocity | radians per second |
+| Friction and restitution | Dimensionless coefficients |
+| Cloth wind | Acceleration in m/s² |
+| Smoke source and fan velocity | m/s. Legacy smoke wind relaxes the flow toward the supplied velocity |
+| Liquid restDensity and viscosity | Kernel sum and solver coefficient, respectively. Both differ from SI material properties |
+
 ## Interactive example
 
 Start the normal V2R driver in one terminal and run the example in another.

@@ -188,16 +188,19 @@ const fixture = fixtures();
 const { props, passes, outputs, bindings = [], actions = [], edges = [], measure, volume } = fixture;
 const graph = { passes, edges, outputs };
 const render = physicsRenderGraph({ volume });
-const physics = { graph, bindings, bvh: "gpu", renderBindings: fixture.renderBindings };
+const useSharedClock = process.env.V2R_PHYSICS_CLOCK === "1";
+const clock = useSharedClock ? { units: "SI", stepSeconds } : undefined;
+const physics = { graph, bindings, bvh: "gpu", renderBindings: fixture.renderBindings, clock };
 const cuts = ["Tone.dst", "G.mvec", "Ray.posW"];
 const otherCamera = { ...spec.camera, origin: [-spec.camera.origin[0], ...spec.camera.origin.slice(1)] };
 
 async function start() {
-    await call("beginSeq", render, { width: settings.size, height: settings.size, physics, fps: settings.fps });
+    const fps = useSharedClock ? 24 : settings.fps;
+    await call("beginSeq", render, { width: settings.size, height: settings.size, physics, fps });
     for (const [pass, step, action] of actions) await call("physicsAction", pass, step, action);
 }
-function frame(step, camera = spec.camera, cut = true, readback = []) {
-    return call("stepSeq", { physicsStep: step, time: step * stepSeconds, camera, cut, readback, physicsReadback: outputs });
+function frame(step, camera = spec.camera, cut = true, readback = [], time = step * stepSeconds) {
+    return call("stepSeq", { physicsStep: step, time, camera, cut, readback, physicsReadback: outputs });
 }
 function compare(a, b, compareImages) {
     for (const name of outputs)
@@ -222,7 +225,7 @@ try {
     }
     await call("endSeq");
     await start();
-    compare(recorded, await frame(spec.snapshot, otherCamera), false);
+    compare(recorded, await frame(spec.snapshot, otherCamera, true, [], useSharedClock ? 10 : undefined), false);
     compare(recorded, await frame(spec.snapshot, spec.camera, true, cuts), true);
     await frame(0);
     compare(recorded, await frame(spec.snapshot, spec.camera, true, cuts), true);
@@ -231,6 +234,15 @@ try {
     const stateDigests = Object.fromEntries(outputs.map((name) =>
         [name, createHash("sha256").update(stateBytes(recorded, name)).digest("hex")]));
     await writeFile(join(output, "metrics.json"), JSON.stringify({ engine: "Web-Falcor", adapter, steps, stateDigests }, null, 2) + "\n");
+    if (clock) {
+        await call("endSeq");
+        const check = await call("checkPhysics", graph, {
+            fps: 24, clock, finalStep: spec.snapshot, sampleSteps: [0, Math.floor(spec.snapshot / 2)],
+            actions: actions.map(([pass, step, value]) => ({ pass, step, value })),
+        });
+        assert.deepEqual(check.sha256, stateDigests, "render and solver-only checkpoints must use the same clock");
+        await writeFile(join(output, "replay-receipt.json"), JSON.stringify(check, null, 2) + "\n");
+    }
 } finally {
     await call("endSeq");
 }

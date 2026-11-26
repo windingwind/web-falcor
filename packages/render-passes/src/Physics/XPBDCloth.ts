@@ -116,6 +116,10 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
         this.setPhysicsStep(physicsStepAtTime(time, this.mSettings.stepSeconds));
     }
 
+    get physicsStepSeconds(): number {
+        return this.mSettings.stepSeconds;
+    }
+
     setPhysicsStep(step: number): void {
         this.mStep = boundedPhysicsStep(step);
     }

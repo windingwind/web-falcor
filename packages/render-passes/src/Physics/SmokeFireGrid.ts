@@ -109,6 +109,10 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
         this.setPhysicsStep(physicsStepAtTime(time, this.settings.stepSeconds));
     }
 
+    get physicsStepSeconds(): number {
+        return this.settings.stepSeconds;
+    }
+
     setPhysicsStep(step: number): void {
         this.requestedStep = boundedPhysicsStep(step);
     }

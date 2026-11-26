@@ -3,6 +3,7 @@
 import { Buffer, Properties, RenderGraph, createPass, type Device, type Scene } from "@web-falcor/falcor";
 import { WorldParticlePhysics, decodeParticleRecords } from "@web-falcor/render-passes";
 import { sampleFrame } from "../../../v2r/frame-controls.js";
+import { checkPhysicsGraph } from "../../../v2r/physics-geometry.js";
 import { expectEq, gpuTest } from "../harness/registry.js";
 import { kPoseA, kPoseB, setPose } from "./fx-helpers.js";
 import { bitwiseEqual, makeScene, read } from "./stylize-helpers.js";
@@ -162,4 +163,32 @@ gpuTest("WorldParticlePhysics.skipCutRewindAndFreshReplayMatchBits", async ({ de
     const unmoved = makeGraph(device, properties, scene);
     const control = await sample(device, unmoved.graph, kEndStep);
     expectEq(equalBytes(reference.records, control.records), false, "moving the baffle changed the trajectories");
+});
+
+gpuTest("WorldParticlePhysics.sharedClockChecksPhysicalSeconds", async ({ device }) => {
+    const graph = {
+        passes: [{ id: "Physics", type: "WorldParticlePhysics", params: { count: 2, stepSeconds: 0.02 } }],
+        edges: [],
+        outputs: [kRecords],
+    };
+    const legacy = await checkPhysicsGraph(device, graph, { finalStep: 8, fps: 50 });
+    const shared = await checkPhysicsGraph(device, graph, {
+        finalStep: 8, fps: 24, clock: { units: "SI", stepSeconds: 0.02 }, sampleSteps: [0, 3, 6],
+    });
+    expectEq(shared.replayExact, true);
+    expectEq(shared.sha256[kRecords], legacy.sha256[kRecords], "presentation fps leaves physical state unchanged");
+    const snapshots = shared.snapshots!;
+    expectEq(snapshots.map(({ step }) => step).join(","), "0,3,6,8", "hashes identify each requested snapshot");
+    expectEq(snapshots[0]!.sha256[kRecords] !== snapshots[2]!.sha256[kRecords], true, "physics evolves between snapshots");
+    expectEq(snapshots[3]!.sha256[kRecords], shared.sha256[kRecords], "final hash is unchanged");
+
+    let mismatch = "";
+    try {
+        await checkPhysicsGraph(device, graph, {
+            finalStep: 8, fps: 24, clock: { units: "SI", stepSeconds: 1 / 60 },
+        });
+    } catch (error) {
+        mismatch = String(error);
+    }
+    expectEq(mismatch.includes("differs from the shared physics clock"), true, "reject conflicting solver duration");
 });

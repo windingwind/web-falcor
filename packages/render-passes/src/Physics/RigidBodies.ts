@@ -155,6 +155,10 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
         this.mActions.add(step, { kind, body, momentum, arm });
     }
 
+    get physicsStepSeconds(): number {
+        return this.mSettings.stepSeconds;
+    }
+
     setPhysicsStep(step: number): void {
         this.mStep = boundedPhysicsStep(step);
     }

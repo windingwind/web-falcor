@@ -10,6 +10,7 @@ import {
     type Scene,
     type VertexPose,
 } from "@web-falcor/falcor";
+import { physicsStepAtTime, validatePhysicsStep, type PhysicsStepPass } from "@web-falcor/render-passes";
 import { sampleFrame } from "./frame-controls.js";
 
 type PassSpec = { id: string; type: string; params?: Record<string, unknown> };
@@ -66,8 +67,28 @@ export type PhysicsRenderBinding = {
     output: string;
     input: string;
 };
+/** Opt-in clock shared by all time-stepped passes in the physics graph. */
+export type PhysicsClockSpec = { units: "SI"; stepSeconds: number };
+
+function checkPhysicsClock(graph: RenderGraph, clock: PhysicsClockSpec): void {
+    if (
+        !clock || clock.units !== "SI" ||
+        !Number.isFinite(clock.stepSeconds) || clock.stepSeconds < 0.001 || clock.stepSeconds > 0.1
+    ) throw new Error("Physics clock requires SI units and a step duration from 0.001 to 0.1 seconds.");
+    for (const { pass } of graph.getPasses()) {
+        const timed = pass as RenderPass & Partial<PhysicsStepPass>;
+        if (!timed.setPhysicsStep) continue;
+        const actual = timed.physicsStepSeconds;
+        if (actual === undefined || !Number.isFinite(actual) ||
+            Math.abs(actual - clock.stepSeconds) > 4 * Number.EPSILON * clock.stepSeconds) {
+            throw new Error(`${pass.name}: solver step duration differs from the shared physics clock.`);
+        }
+    }
+}
+
 export type PhysicsGeometrySpec = {
     graph: GraphSpec;
+    clock?: PhysicsClockSpec;
     bindings: MeshPoseBinding[];
     renderBindings?: PhysicsRenderBinding[];
     bvh?: "gpu" | "cpu";
@@ -181,6 +202,7 @@ function unpackPose(bytes: Uint8Array, binding: ResolvedBinding, cut: boolean): 
 export class PhysicsGeometry {
     readonly graph: RenderGraph;
     private readonly bindings: ResolvedBinding[];
+    private readonly clock?: PhysicsClockSpec;
     private readonly refitMode: "auto" | "gpu" | "cpu";
     private readonly renderBindings: PhysicsRenderBinding[];
 
@@ -198,9 +220,17 @@ export class PhysicsGeometry {
             throw new Error("Invalid BVH refit mode.");
         this.refitMode = spec.bvh ?? "auto";
         this.graph = buildPhysicsGraph(device, spec.graph);
+        if (spec.clock !== undefined) {
+            checkPhysicsClock(this.graph, spec.clock);
+            this.clock = { ...spec.clock };
+        }
     }
 
     async sample(time: number, step: number | undefined, cut: boolean): Promise<void> {
+        if (this.clock) {
+            step = step === undefined ? physicsStepAtTime(time, this.clock.stepSeconds) : validatePhysicsStep(step);
+            time = step * this.clock.stepSeconds;
+        }
         sampleFrame(this.graph, time, undefined, step);
         const context = this.graph.device.renderContext;
         this.graph.execute(context);
@@ -245,12 +275,14 @@ export function scheduleAction(pass: RenderPass | undefined, step: number, actio
 export type PhysicsCheck = {
     finalStep: number;
     fps: number;
+    clock?: PhysicsClockSpec;
+    sampleSteps?: number[];
     actions?: { pass: string; step: number; value: unknown }[];
 };
 
 /** Compile and map marked outputs, comparing a stepped run to skips, a rewind and a fresh graph. */
 export async function checkPhysicsGraph(device: Device, spec: GraphSpec, check: PhysicsCheck) {
-    const { finalStep, fps, actions = [] } = check;
+    const { finalStep, fps, clock, sampleSteps = [], actions = [] } = check;
     if (
         !Number.isInteger(finalStep) ||
         finalStep < 2 ||
@@ -262,12 +294,19 @@ export async function checkPhysicsGraph(device: Device, spec: GraphSpec, check: 
     ) {
         throw new Error("Invalid physics check settings (2–240 steps, 1–240 Hz, up to 512 actions).");
     }
+    if (!Array.isArray(sampleSteps) || sampleSteps.length > 7 ||
+        sampleSteps.some((step, index) =>
+            !Number.isInteger(step) || step < 0 || step >= finalStep || (index > 0 && step <= sampleSteps[index - 1]!))) {
+        throw new Error("Provide up to seven strictly increasing replay steps before the final step.");
+    }
+    const checkpoints = new Set([...sampleSteps, finalStep]);
     const context = device.renderContext;
     const compile = () => buildPhysicsGraph(device, spec);
     const stepped = compile();
     const fresh = compile();
+    const stepSeconds = clock?.stepSeconds ?? 1 / fps;
     const tick = (graph: RenderGraph, step: number) => {
-        sampleFrame(graph, step / fps, undefined, step);
+        sampleFrame(graph, clock ? step * stepSeconds : step / fps, undefined, step);
         graph.execute(context);
     };
     const snapshot = async (graph: RenderGraph) => {
@@ -283,6 +322,10 @@ export async function checkPhysicsGraph(device: Device, spec: GraphSpec, check: 
     device.gpuDevice.pushErrorScope("validation");
     let errorScopeOpen = true;
     try {
+        if (clock !== undefined) {
+            checkPhysicsClock(stepped, clock);
+            checkPhysicsClock(fresh, clock);
+        }
         stepped.compile(context);
         fresh.compile(context);
         for (const event of actions) {
@@ -291,41 +334,57 @@ export async function checkPhysicsGraph(device: Device, spec: GraphSpec, check: 
             }
             schedule(fresh, event);
         }
+        const expected = new Map<number, Uint8Array[]>();
         for (let step = 0; step <= finalStep; step++) {
             for (const event of actions) if (event.step === step) schedule(stepped, event);
             tick(stepped, step);
+            if (checkpoints.has(step)) expected.set(step, await snapshot(stepped));
         }
-        const expected = await snapshot(stepped);
-        tick(fresh, finalStep);
-        const skipped = await snapshot(fresh);
-        tick(fresh, 1);
-        tick(fresh, finalStep);
-        const rewound = await snapshot(fresh);
+        const requireExact = async (step: number, operation: string) => {
+            const sampled = await snapshot(fresh);
+            expected.get(step)!.forEach((buffer, index) => {
+                const actual = sampled[index]!;
+                if (buffer.length !== actual.length || !buffer.every((byte, i) => byte === actual[i])) {
+                    throw new Error(`Physics replay mismatch for '${spec.outputs[index]}' at step ${step} (${operation}).`);
+                }
+            });
+        };
+        for (const step of checkpoints) {
+            tick(fresh, step);
+            await requireExact(step, "skip");
+            if (sampleSteps.length > 0) {
+                tick(fresh, step);
+                await requireExact(step, "repeat");
+            }
+        }
+        tick(fresh, sampleSteps.length ? 0 : 1);
+        for (const step of checkpoints) {
+            tick(fresh, step);
+            await requireExact(step, "rewind");
+        }
         const error = await device.gpuDevice.popErrorScope();
         errorScopeOpen = false;
         if (error) throw new Error(`WebGPU validation: ${error.message}`);
-        for (const sampled of [skipped, rewound]) {
-            expected.forEach((buffer, i) => {
-                if (
-                    buffer.length !== sampled[i]!.length ||
-                    !buffer.every((byte, index) => byte === sampled[i]![index])
-                ) {
-                    throw new Error(`Physics replay mismatch for '${spec.outputs[i]}'.`);
-                }
-            });
-        }
-        const hashes = await Promise.all(
-            expected.map(async (data) => {
+
+        const hashOutputs = async (buffers: Uint8Array[]) => {
+            const hashes = await Promise.all(buffers.map(async (data) => {
                 const digest = await crypto.subtle.digest("SHA-256", Uint8Array.from(data));
                 return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-            }),
-        );
+            }));
+            return Object.fromEntries(spec.outputs.map((name, i) => [name, hashes[i]!]));
+        };
+        const final = expected.get(finalStep)!;
+        const sha256 = await hashOutputs(final);
+        const snapshots = sampleSteps.length ? await Promise.all([...expected].map(async ([step, buffers]) => ({
+            step, sha256: step === finalStep ? sha256 : await hashOutputs(buffers),
+        }))) : undefined;
         return {
             ok: true,
             replayExact: true,
             allocatedBytes: stepped.getAllocatedBytes(),
-            outputs: Object.fromEntries(spec.outputs.map((name, i) => [name, expected[i]!.byteLength])),
-            sha256: Object.fromEntries(spec.outputs.map((name, i) => [name, hashes[i]])),
+            outputs: Object.fromEntries(spec.outputs.map((name, i) => [name, final[i]!.byteLength])),
+            sha256,
+            ...(snapshots && { snapshots }),
         };
     } finally {
         if (errorScopeOpen) await device.gpuDevice.popErrorScope();

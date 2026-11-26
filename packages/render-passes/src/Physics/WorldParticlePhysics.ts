@@ -98,6 +98,10 @@ export class WorldParticlePhysics extends RenderPass implements PhysicsStepPass 
     }
 
     /** Choose the absolute simulation step to publish on the next graph execution. */
+    get physicsStepSeconds(): number {
+        return this.mSettings.stepSeconds;
+    }
+
     setPhysicsStep(step: number): void {
         this.mRequestedStep = clipStep(step);
     }
