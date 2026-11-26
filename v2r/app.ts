@@ -34,6 +34,8 @@ import { buildGraph, checkPhysicsGraph, PhysicsGeometry, scheduleAction, type Gr
 import { setItemAreaLights, type ItemAreaLight } from "./area-light-controls.js";
 
 import { listItemMaterials, setItemMaterials, type ItemMaterialEdit } from "./material-controls.js";
+import { LightingInputError, type EvaluatedLighting } from "./scene-light-program.js";
+import { installSceneLighting, rememberSceneLighting, resolveSceneLighting, type LightingScope } from "./scene-light-rig.js";
 
 type Cam = ItemCamera;
 /** One stepSeq frame. frameIndex, presentationTime, shake and shutter are the stack/3.1 hooks. */
@@ -54,13 +56,13 @@ type SeqFrame = {
     deformation?: ItemDeformation;
 };
 type SceneLoadOptions = { lightAnimation?: string };
-type IR = GraphSpec;
+type IR = GraphSpec & { lighting?: unknown };
 
 let device: Device;
 let profiler: Profiler;
 let scene: Scene | null = null;
 /** The graph a beginSeq call built and the frame counter of its stepSeq calls. */
-type Sequence = { g: RenderGraph; physics?: PhysicsGeometry; o: { width: number; height: number; withScene?: boolean }; marked: Set<string>; t: number };
+type Sequence = { g: RenderGraph; physics?: PhysicsGeometry; lighting?: LightingScope; o: { width: number; height: number; withScene?: boolean }; marked: Set<string>; t: number };
 let seq: Sequence | null = null;
 let physicsBusy = false;
 const inputs = new Map<string, { w: number; h: number; data: Float32Array; ver: number }>();
@@ -115,6 +117,7 @@ async function renderShutterFrame(
         renderContext: device.renderContext, graph: sequence.g, scene, withScene: sequence.o.withScene !== false,
         request, frameIndex, aspect, cut: f.cut === true, readbacks: f.readback ?? [],
         shake: f.shake ? createCameraShake(f.shake) : undefined,
+        refreshLighting: sequence.lighting?.refreshAnimatedLights,
         prepareGeometry: sequence.physics ? (time, cut) => sequence.physics!.sample(time, undefined, cut) : undefined,
     });
     await new Promise((r) => setTimeout(r, 30));
@@ -157,10 +160,25 @@ async function readGraphOutputs(graph: RenderGraph, names: readonly string[]): P
     return outputs;
 }
 
+function lightingError(error: unknown): { ok: false; errors: string[] } {
+    if (!(error instanceof LightingInputError)) throw error;
+    return { ok: false, errors: [error.message] };
+}
+
+function renderLighting(ir: IR, withScene: boolean, isolateExisting: boolean): EvaluatedLighting | undefined {
+    const edits = ir.lighting;
+    if (edits === undefined && !isolateExisting) return undefined;
+    if (!withScene || !scene) {
+        if (edits === undefined || (Array.isArray(edits) && !edits.length)) return undefined;
+        throw new LightingInputError("lighting: edits need a loaded scene");
+    }
+    return resolveSceneLighting(scene, edits);
+}
+
 const V2R = {
     async init() {
         if (physicsBusy) throw new Error("Physics is executing.");
-        if (seq?.physics) V2R.endSeq();
+        if (seq?.physics || seq?.lighting) V2R.endSeq();
         const t0 = performance.now();
         device = await Device.create();
         profiler = new Profiler(device);
@@ -169,14 +187,26 @@ const V2R = {
         return { ms: performance.now() - t0, timestamp: profiler.available, adapter: (device as unknown as { adapterInfo?: unknown }).adapterInfo ?? null };
     },
     async loadScene(url: string, sky: number[] | null, options: SceneLoadOptions = {}) {
-        if (seq?.physics) V2R.endSeq();
+        if (seq?.physics || seq?.lighting) V2R.endSeq();
         const lightAnimation = parseLightAnimationMode(options.lightAnimation);
         const t0 = performance.now();
         scene = await GltfImporter.importFromUrl(device, url);
         if (sky) scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([sky[0]!, sky[1]!, sky[2]!, 1]) } as never));
         applyAnimationPolicy(scene, lightAnimation);
         snapshotLighting(scene);
+        rememberSceneLighting(scene);
         return { ms: performance.now() - t0, instances: scene.getGeometryInstanceCount() };
+    },
+    /** Resolve the proposed program without changing a render or its scene. */
+    listLights(options?: { lighting?: unknown }) {
+        try {
+            if (options !== undefined && (!options || typeof options !== "object" || Array.isArray(options))) {
+                throw new LightingInputError("listLights: expected an options object");
+            }
+            return { lights: resolveSceneLighting(scene, options?.lighting).lights };
+        } catch (error) {
+            return lightingError(error);
+        }
     },
     /** Set a fixed item-authored rectangle rig between sequences. */
     setAreaLights(specs: readonly ItemAreaLight[]) {
@@ -236,7 +266,7 @@ const V2R = {
      *  parse, other extensions go through the importers via sceneBuilder.importScene); glb/gltf keep the pinned path.
      *  keepCamera: the file's camera stays (aspect set); env/sky from the file unless `sky` is given. */
     async loadSceneAny(url: string, sky: number[] | null, aspect = 1, route: string | null = null, options: SceneLoadOptions = {}) {
-        if (seq?.physics) V2R.endSeq();
+        if (seq?.physics || seq?.lighting) V2R.endSeq();
         const lightAnimation = parseLightAnimationMode(options.lightAnimation);
         const t0 = performance.now();
         const lower = url.toLowerCase(); const base = url.slice(0, url.lastIndexOf("/"));
@@ -253,6 +283,7 @@ const V2R = {
         scene.camera.setAspectRatio(aspect);
         applyAnimationPolicy(scene, lightAnimation);
         snapshotLighting(scene);
+        rememberSceneLighting(scene);
         return { ms: performance.now() - t0, ...V2R.sceneInfo() };
     },
     /** SCN spike: bounds, file camera pose, light/env counts and the scene statistics. */
@@ -290,21 +321,34 @@ const V2R = {
     /** Builds the graph once; later stepSeq calls execute it frame by frame. */
     beginSeq(ir: IR, o: { width: number; height: number; withScene?: boolean; fps?: number; physics?: PhysicsGeometrySpec }) {
         if (physicsBusy) throw new Error("Physics is executing.");
+        let lightingPlan: EvaluatedLighting | undefined;
+        try {
+            lightingPlan = renderLighting(ir, o.withScene !== false, false);
+        } catch (error) {
+            return lightingError(error);
+        }
         logs.length = 0;
         if (o.fps) tclock().fps = o.fps;
-        if (seq?.physics) V2R.endSeq();
+        if (seq?.physics || seq?.lighting) V2R.endSeq();
         else seq = null;
         const t0 = performance.now();
         const g = buildGraph(device, ir, "V2R-seq", o.width, o.height);
         if (o.physics && (!scene || o.withScene === false)) throw new Error("Physics geometry needs a loaded scene.");
         const physics = o.physics ? new PhysicsGeometry(device, o.physics, scene!) : undefined;
         clearItemDeformation(scene);
+        let lighting: LightingScope | undefined;
         if (scene) {
             scene.setVertexPoses([]);
             restoreLighting(scene);
-            if (o.withScene !== false) g.setScene(scene);
+            if (lightingPlan) lighting = installSceneLighting(scene, lightingPlan);
+            try {
+                if (o.withScene !== false) g.setScene(scene);
+            } catch (error) {
+                lighting?.restore();
+                throw error;
+            }
         }
-        seq = { g, physics, o, marked: new Set(ir.outputs), t: 0 };
+        seq = { g, physics, lighting, o, marked: new Set(ir.outputs), t: 0 };
         return { ok: true, buildMs: performance.now() - t0, epoch: tclock().epoch };
     },
     /** One frame: optional camera, input aliases ({V2RInput key: stored key}), camera cut; returns readbacks + per-pass GPU ms.
@@ -346,6 +390,7 @@ const V2R = {
                     res.posed = poseScene(scene, frameTime, f.cut === true);
                     if (seq.physics) res.scenePoseMs = performance.now() - start;
                 }
+                seq.lighting?.refreshAnimatedLights();
                 sampleFrame(seq.g, frameTime, frameIndex, f.physicsStep, f.cut === true);
                 const t1 = performance.now();
                 seq.g.execute(ctx); await ctx.submitAndWait();
@@ -403,6 +448,7 @@ const V2R = {
             seq.physics.graph.releaseResources(device.renderContext);
             seq.g.releaseResources(device.renderContext);
         }
+        seq?.lighting?.restore();
         seq = null;
         alias.clear();
         clearItemDeformation(scene);
@@ -419,6 +465,13 @@ const V2R = {
     /** Independent still: the scene is posed at `time` (default 0, the load-time pose), so a preceding sequence never leaks its last pose. */
     async run(ir: IR, o: { width: number; height: number; frames?: number; warmup?: number; readback?: string[]; withScene?: boolean; time?: number; deformation?: ItemDeformation; physicsStep?: number }) {
         if (physicsBusy) throw new Error("Physics is executing.");
+        let lightingPlan: EvaluatedLighting | undefined;
+        try {
+            lightingPlan = renderLighting(ir, o.withScene !== false, !!seq?.lighting);
+        } catch (error) {
+            return lightingError(error);
+        }
+        let lighting: LightingScope | undefined;
         logs.length = 0;
         const res: Record<string, unknown> = { ok: false };
         const ctx = device.renderContext;
@@ -427,9 +480,14 @@ const V2R = {
         try {
             const t0 = performance.now();
             const g = new RenderGraph(device, "V2R");
-            if (scene) { scene.setVertexPoses([]); restoreLighting(scene); }
+            if (scene) {
+                scene.setVertexPoses([]);
+                if (!seq?.lighting) restoreLighting(scene);
+                if (lightingPlan) lighting = installSceneLighting(scene, lightingPlan);
+            }
             applyFrameDeformation(res, o.deformation, o.time ?? 0, o.withScene !== false);
             if (scene && o.withScene !== false) res.posed = poseScene(scene, o.time ?? 0, true);
+            lighting?.refreshAnimatedLights();
             g.onResize(o.width, o.height);
             for (const p of ir.passes) g.addPass(createPass(device, p.type, p.params ?? {}), p.id);
             for (const e of ir.edges) { const [a, b] = parseEdge(e); g.addEdge(a, b); }
@@ -456,6 +514,7 @@ const V2R = {
         } catch (e) {
             errs.push(String((e as Error)?.stack ?? e).slice(0, 60000));
         }
+        lighting?.restore();
         // A still's deformation belongs to that still only.
         clearItemDeformation(scene);
         const ve = await device.gpuDevice.popErrorScope();

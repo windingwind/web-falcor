@@ -268,7 +268,8 @@ float3 evalDirectAnalytic(const ShadingData sd, const IMaterialInstance mi, inou
 
     // Sample local light source.
     AnalyticLightSample ls;
-    if (!sampleLight(sd.posW, gScene.getLight(lightIndex), sg, ls))
+    const LightData light = gScene.getLight(lightIndex);
+    if (!sampleLight(sd.posW, light, sg, ls))
         return float3(0.f);
 
     // Reject sample if not in the hemisphere of a BSDF lobe.
@@ -283,7 +284,7 @@ float3 evalDirectAnalytic(const ShadingData sd, const IMaterialInstance mi, inou
     const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, ls.dir) >= 0.f ? sd.faceN : -sd.faceN);
 
     // Test visibility by tracing a shadow ray.
-    bool V = traceShadowRay(origin, ls.dir, ls.distance);
+    bool V = light.shadowDisabled != 0u || traceShadowRay(origin, ls.dir, ls.distance);
     if (!V)
         return float3(0.f);
 

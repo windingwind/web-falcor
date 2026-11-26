@@ -139,11 +139,12 @@ float3 evalDirectAnalytic(const ShadingData sd, const IMaterialInstance mi, cons
     for (uint lightIndex = 0; lightIndex < lightCount; lightIndex++)
     {
         AnalyticLightSample ls;
-        bool valid = sampleLight(rayOrigin, gScene.getLight(lightIndex), sg, ls);
+        const LightData light = gScene.getLight(lightIndex);
+        bool valid = sampleLight(rayOrigin, light, sg, ls);
 
         if (valid && dot(ls.dir, getFlippedShadingNormal(sd)) > kMinCosTheta)
         {
-            bool V = traceShadowRay(rayOrigin, ls.dir, ls.distance);
+            bool V = light.shadowDisabled != 0u || traceShadowRay(rayOrigin, ls.dir, ls.distance);
             contribution += V ? mi.eval(sd, ls.dir, sg) * ls.Li * invPdf : float3(0);
         }
     }

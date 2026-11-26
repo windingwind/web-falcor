@@ -265,7 +265,7 @@ void evalLambertGGX(const BSDFProperties p, const float3 N, const float3 V, cons
     spec = F * (D * vis * NoL);
 }
 
-#if HAS_RECT_LIGHTS
+#if HAS_FINITE_EMITTERS
 uint areaSampleHash(uint v)
 {
     const uint state = v * 747796405u + 2891336453u;
@@ -362,19 +362,34 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         for (uint i = 0; i < lightCount; i++)
         {
             const LightData light = gScene.getLight(i);
-#if HAS_RECT_LIGHTS
-            const bool isRect = light.type == uint(LightType::Rect);
-            const uint sampleCount = isRect ? AREA_LIGHT_GRID * AREA_LIGHT_GRID : 1;
+#if HAS_FINITE_EMITTERS
+            const bool isArea = light.type >= uint(LightType::Rect);
+            const bool softSun = SHADOW_MODE == 2 && light.type == uint(LightType::Distant)
+                && light.cosSubtendedAngle < 1.f && light.shadowDisabled == 0u;
+            const uint sampleCount = (isArea || softSun) ? AREA_LIGHT_GRID * AREA_LIGHT_GRID : 1;
 #else
             const uint sampleCount = 1;
 #endif
             for (uint sampleIndex = 0; sampleIndex < sampleCount; ++sampleIndex)
             {
                 AnalyticLightSample ls;
-#if HAS_RECT_LIGHTS
-                if (isRect)
+#if HAS_FINITE_EMITTERS
+                if (isArea)
                 {
-                    if (!sampleRectAreaLight(sd.posW, light, areaSamplePosition(pixel, i, sampleIndex), ls)) continue;
+                    const float2 uv = areaSamplePosition(pixel, i, sampleIndex);
+                    bool valid;
+                    if (light.type == uint(LightType::Rect)) valid = sampleRectAreaLight(sd.posW, light, uv, ls);
+                    else if (light.type == uint(LightType::Disc)) valid = sampleDiscAreaLight(sd.posW, light, uv, ls);
+                    else valid = sampleSphereAreaLight(sd.posW, light, uv, ls);
+                    if (!valid) continue;
+                }
+                else if (light.type == uint(LightType::Distant))
+                {
+                    if (softSun)
+                    {
+                        if (!sampleDistantLight(sd.posW, light, areaSamplePosition(pixel, i, sampleIndex), ls)) continue;
+                    }
+                    else if (!sampleDirectionalLight(sd.posW, light, ls)) continue;
                 }
                 else
 #endif
@@ -384,7 +399,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 #endif
                 const float NdotL = dot(orientedFaceN, ls.dir);
                 if ((NdotL <= kMinCosTheta && !hasTransmission) || (NdotL >= -kMinCosTheta && !hasReflection)) continue;
-                const float vis = evalVisibility(sd, ls, i);
+                const float vis = light.shadowDisabled != 0u ? 1.f : evalVisibility(sd, ls, i);
                 if (int(i) == gShadowLightIndex) visOut = vis;
                 if (vis <= 0.f) continue;
 #if BRDF_MODEL == 0

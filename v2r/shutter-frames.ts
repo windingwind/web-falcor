@@ -231,6 +231,7 @@ export interface ShutterRenderOptions {
     /** Optional camera shake, evaluated at each sub-sample's camera clock. */
     readonly shake?: CameraShake;
     /** Optional physics geometry sampled on the scene clock before posing. */
+    readonly refreshLighting?: () => void;
     readonly prepareGeometry?: (time: number, cut: boolean) => Promise<void>;
 }
 
@@ -271,6 +272,7 @@ export async function renderShutterSubSamples(options: ShutterRenderOptions): Pr
             }
             posed = poseScene(scene, sceneTime, settle) || posed;
         }
+        options.refreshLighting?.();
         sampleFrame(graph, sceneTime, frameIndex, undefined, settle && !!options.prepareGeometry);
         const executeStart = performance.now();
         graph.execute(renderContext);

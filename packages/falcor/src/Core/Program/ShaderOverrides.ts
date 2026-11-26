@@ -70,6 +70,8 @@ export const kShaderOverrides: Readonly<Record<string, string>> = {
     // Newer-Slang nested brace-init fix.
     "Rendering/Materials/PBRT/PBRTConductorMaterial.slang": "WebFalcor/Overrides/Rendering/Materials/PBRT/PBRTConductorMaterial.slang",
     // 64-bit traversal bitmask kept as uint2 (no 64-bit ints in WGSL).
+    "Rendering/Lights/LightHelpers.slang": "WebFalcor/Overrides/Rendering/Lights/LightHelpers.slang",
+    "Scene/Lights/LightData.slang": "WebFalcor/Overrides/Scene/Lights/LightData.slang",
     "Rendering/Lights/LightBVHSampler.slang": "WebFalcor/Overrides/Rendering/Lights/LightBVHSampler.slang",
     // WGSL has no 64-bit integers: SplitMix64 state emulated as uint2 (lo, hi), bit-identical sequences.
     "Utils/Sampling/Pseudorandom/SplitMix64.slang": "WebFalcor/Overrides/Utils/Sampling/Pseudorandom/SplitMix64.slang",

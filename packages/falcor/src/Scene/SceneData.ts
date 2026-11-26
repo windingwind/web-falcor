@@ -237,6 +237,9 @@ export interface AnalyticLight {
     posW?: float3;
     /** Direction (directional/spot), normalized. */
     dirW?: float3;
+    /** Punctual light range in scene units. Zero or undefined means unbounded. */
+    range?: number;
+    castShadow?: boolean;
     /** Emitted radiance/intensity. */
     intensity: float3;
     /** Distant light: half-angle subtended by the light (radians). */
@@ -263,6 +266,8 @@ export interface AnalyticLight {
 export class SceneLight implements AnalyticLight {
     type: LightType;
     name?: string;
+    range?: number;
+    castShadow?: boolean;
     nodeID?: number;
     /** Mirrors Animatable::setIsAnimated: whether the scene's animation drives this light. */
     animated = true;
@@ -281,6 +286,8 @@ export class SceneLight implements AnalyticLight {
         this.type = desc.type;
         this.name = desc.name;
         this.nodeID = desc.nodeID;
+        this.range = desc.range;
+        this.castShadow = desc.castShadow;
         this.propertyAnimation = desc.propertyAnimation;
         this._posW = desc.posW;
         this._dirW = desc.dirW;
@@ -366,6 +373,9 @@ export function packLights(lights: AnalyticLight[]): ArrayBuffer {
         dv.setFloat32(base + 48, cosSubtended, true);
         dv.setFloat32(base + 52, light.penumbraAngle ?? 0, true); // penumbraAngle
 
+        dv.setFloat32(base + 56, light.range ?? 0, true);
+        dv.setUint32(base + 60, light.castShadow === false ? 1 : 0, true);
+
         // Area-light shape params (tangent/bitangent are the local axes; surfaceArea
         // per Light.cpp {Rect,Disc,Sphere}Light::update using the transformed axes).
         if (isArea) {
@@ -398,6 +408,8 @@ export function packLights(lights: AnalyticLight[]): ArrayBuffer {
             if (sinTheta > 0) {
                 const cosTheta = d[2]!; // dot(up, d)
                 transMat = matrixFromRotationAxisAngle(Math.acos(cosTheta), new float3(axis[0]!, axis[1]!, axis[2]!));
+            } else if (d[2]! < 0) {
+                transMat = matrixFromRotationAxisAngle(Math.PI, new float3(1, 0, 0));
             }
         }
         const transMatIT = inverse(transpose(transMat));

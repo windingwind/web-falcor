@@ -163,8 +163,13 @@ export class CascadedShadowMap extends RenderPass {
     /** Index into the scene's active (GPU) light list of the shadowed directional light, or -1. */
     private findLight(): number {
         const lights = this.scene!.activeLights;
-        if (this.lightIndex >= 0) return this.lightIndex < lights.length && lights[this.lightIndex]!.type === LightType.Directional ? this.lightIndex : -1;
-        return lights.findIndex((l) => l.type === LightType.Directional);
+        const castsDirectionalShadow = (light: (typeof lights)[number]) =>
+            (light.type === LightType.Directional || light.type === LightType.Distant) && light.castShadow !== false;
+        if (this.lightIndex >= 0) {
+            const light = lights[this.lightIndex];
+            return light && castsDirectionalShadow(light) ? this.lightIndex : -1;
+        }
+        return lights.findIndex(castsDirectionalShadow);
     }
 
     private build(clip: boolean): void {

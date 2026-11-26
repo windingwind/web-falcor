@@ -31,6 +31,7 @@ import { TextureManager } from "../Material/TextureManager.js";
 import { fovYToFocalLength } from "../Camera/Camera.js";
 
 interface GltfLight {
+    name?: string;
     type: "point" | "directional" | "spot";
     color?: number[];
     intensity?: number;
@@ -390,10 +391,10 @@ export class GltfImporter {
                 const dirW = normalize3(transformVector(world, new float3(0, 0, -1)));
                 const propertyAnimation = lightPropertyAnimation(L, lightTracks.get(lightRef));
                 if (L.type === "directional") {
-                    lights.push({ type: LightType.Directional, dirW, intensity, nodeID: nodeIndex, propertyAnimation });
+                    lights.push({ type: LightType.Directional, name: L.name, dirW, intensity, nodeID: nodeIndex, propertyAnimation });
                 } else {
                     // point and spot are both Falcor PointLight (spot = cone cutoff).
-                    const light: AnalyticLight = { type: LightType.Point, posW: transformPoint(world, new float3(0, 0, 0)), dirW, intensity, nodeID: nodeIndex, propertyAnimation };
+                    const light: AnalyticLight = { type: LightType.Point, name: L.name, range: L.range, posW: transformPoint(world, new float3(0, 0, 0)), dirW, intensity, nodeID: nodeIndex, propertyAnimation };
                     if (L.type === "spot") {
                         light.openingAngle = L.spot?.outerConeAngle ?? Math.PI / 4;
                         light.penumbraAngle = Math.max(0, (L.spot?.outerConeAngle ?? Math.PI / 4) - (L.spot?.innerConeAngle ?? 0));

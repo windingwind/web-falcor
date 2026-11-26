@@ -257,7 +257,7 @@ export class DeferredLighting extends RenderPass {
         const defines = scene.getSceneDefines().addAll({
             BRDF_MODEL: this.brdf === "Material" ? 0 : 1,
             SHADOW_MODE: shadowMode,
-            HAS_RECT_LIGHTS: scene.activeLights.some((light) => light.type === LightType.Rect) ? 1 : 0,
+            HAS_FINITE_EMITTERS: scene.activeLights.some((light) => light.type >= LightType.Distant) ? 1 : 0,
             AREA_LIGHT_GRID: this.mAreaGrid,
             USE_ANALYTIC_LIGHTS: this.analyticLights && scene.useAnalyticLights ? 1 : 0,
             USE_ENV_LIGHT: useEnv ? 1 : 0,
@@ -315,7 +315,7 @@ export class DeferredLighting extends RenderPass {
         } else {
             // Ray-traced mode shadows every analytic light; the visibility output reports the first directional one.
             const lights = scene.activeLights;
-            cb["gShadowLightIndex"] = shadowMode === 2 ? lights.findIndex((l) => l.type === 1) : -1;
+            cb["gShadowLightIndex"] = shadowMode === 2 ? lights.findIndex((l) => (l.type === LightType.Directional || l.type === LightType.Distant) && l.castShadow !== false) : -1;
             cb["gCascadeCount"] = 0;
         }
         if (useEnv) root["gEnvSH"] = this.shBuffer!;

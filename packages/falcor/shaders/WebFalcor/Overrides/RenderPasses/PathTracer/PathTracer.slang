@@ -126,6 +126,8 @@ struct PathTracer
         float3  dir;        ///< Ray direction for visibility evaluation (normalized).
         uint    lightType;  ///< Light type this sample comes from (LightType casted to uint).
 
+        bool shadowDisabled = false;
+
         Ray getVisibilityRay() { return Ray(origin, dir, 0.f, distance); }
     };
 
@@ -629,7 +631,9 @@ struct PathTracer
 
         // Sample local light source.
         AnalyticLightSample lightSample;
-        if (!sampleLight(vertex.pos, gScene.getLight(lightIndex), sg, lightSample)) return false;
+        const LightData light = gScene.getLight(lightIndex);
+        if (!sampleLight(vertex.pos, light, sg, lightSample)) return false;
+        ls.shadowDisabled = light.shadowDisabled != 0u;
 
         // Setup returned sample.
         ls.pdf = lightSample.pdf / lightCount;
@@ -1025,8 +1029,12 @@ struct PathTracer
                         }
                     }
 
-                    logTraceRay(PixelStatsRayType::Visibility);
-                    bool visible = vq.traceVisibilityRay(ray);
+                    bool visible = true;
+                    if (!ls.shadowDisabled)
+                    {
+                        logTraceRay(PixelStatsRayType::Visibility);
+                        visible = vq.traceVisibilityRay(ray);
+                    }
                     if (visible) addToPathContribution(path, Lr);
                 }
             }
