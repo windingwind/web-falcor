@@ -76,6 +76,7 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
     private requestedStep = 0;
     private cells?: Buffer;
     private domain?: Buffer;
+    private source?: Buffer;
     private enabled: boolean;
     private wind: Vector3;
 
@@ -126,6 +127,7 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
         const cellBytes = this.count * kSmokeCellBytes;
         reflection.addOutput("cells", "Face velocities and smoke, temperature, fuel, burn rate").rawBuffer(cellBytes).bindFlags(kStorage);
         reflection.addOutput("domain", "Dimensions, origin and cell spacing").rawBuffer(kSmokeDomainBytes).bindFlags(kStorage);
+        reflection.addOutput("source", "Actual source position and radius in metres").rawBuffer(16).bindFlags(kStorage);
         reflection.addInternal("forced", "State after applying the source and forces").rawBuffer(cellBytes).bindFlags(kStorage);
         reflection.addInternal("projected", "Pressure-projected state").rawBuffer(cellBytes).bindFlags(kStorage);
         reflection.addInternal("divergence", "Face flux imbalance").rawBuffer(4 * this.count).bindFlags(kStorage);
@@ -137,6 +139,7 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
     override execute(context: RenderContext, data: RenderData): void {
         const cells = data.getBuffer("cells")!;
         const domain = data.getBuffer("domain")!;
+        const source = data.getBuffer("source")!;
         const settings = this.settings;
         if (domain !== this.domain) {
             this.domain = domain;
@@ -144,6 +147,10 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
             new Uint32Array(bytes, 0, 4).set(settings.dims);
             new Float32Array(bytes, 16, 4).set([...settings.low, settings.cellSize]);
             domain.setBlob(new Uint8Array(bytes));
+        }
+        if (source !== this.source) {
+            this.source = source;
+            source.setBlob(new Float32Array([...settings.source, settings.radius]));
         }
         if (cells !== this.cells) {
             this.cells = cells;
