@@ -36,6 +36,7 @@ function readSettings(properties: Properties) {
         radius: reader.number("radius", 0.19, 0.02, 2),
         splashsurf: reader.boolean("splashsurf", false),
         meshReconstruction: reader.boolean("meshReconstruction", false),
+        fluidDensity: reader.boolean("fluidDensity", false),
         positionIterations: reader.integer("positionIterations", 5, 0, 15),
         normalIterations: reader.integer("normalIterations", 4, 0, 15),
         meshRelaxation: reader.number("meshRelaxation", 0.62, 0, 1),
@@ -46,6 +47,8 @@ function readSettings(properties: Properties) {
     reader.rejectUnknown();
     if (settings.meshReconstruction && !settings.splashsurf)
         throw new Error("Cubic mesh reconstruction requires the splashsurf density field.");
+    if (settings.fluidDensity && !settings.meshReconstruction)
+        throw new Error("Fluid-only density requires cubic mesh reconstruction.");
     const limit = settings.meshReconstruction ? 6600 : 2700;
     if (settings.x * settings.y * settings.z > limit)
         throw new Error(`LiquidSurface supports at most ${limit} cells in this mode.`);
@@ -69,7 +72,8 @@ export class LiquidSurface extends RenderPass {
     }
 
     override getProperties(): Properties {
-        return new Properties(structuredClone(this.mSettings));
+        const { fluidDensity, ...settings } = this.mSettings;
+        return new Properties(structuredClone({ ...settings, ...(fluidDensity && { fluidDensity }) }));
     }
 
     override reflect(data: CompileData): RenderPassReflection {
@@ -87,6 +91,11 @@ export class LiquidSurface extends RenderPass {
         r.addInternal("slabs", "Particle candidates in each X slice")
             .rawBuffer(4 * (s.x + 1) * words)
             .bindFlags(kStorage);
+        if (s.fluidDensity) {
+            r.addInternal("fluidDensity", "Density of fluid neighbours at current and previous particle positions")
+                .rawBuffer((bytes / kLiquidParticleBytes) * 8)
+                .bindFlags(kStorage);
+        }
         const cells = s.x * s.y * s.z;
         const slots = s.meshReconstruction ? kVerticesPerCube : kTetrahedraPerCell * kVerticesPerTetrahedron;
         r.addOutput("vertices", "Fixed triangle slots, with current and previous xyz and optional encoded normals")
@@ -122,7 +131,8 @@ export class LiquidSurface extends RenderPass {
             surface = data.getBuffer("vertices");
         if (!particles || !field || !surface) return;
         const s = this.mSettings;
-        const defines = { SPLASHSURF: Number(s.splashsurf), RECONSTRUCT_MESH: Number(s.meshReconstruction) };
+        const defines = { SPLASHSURF: Number(s.splashsurf), RECONSTRUCT_MESH: Number(s.meshReconstruction),
+            ...(s.fluidDensity && { FLUID_SURFACE_DENSITY: 1 }) };
         const slabs = data.getBuffer("slabs")!;
         const particleCount = particles.size / kLiquidParticleBytes;
         const binSlabs = (this.mBinSlabs ??= ComputePass.create(this.device, {
@@ -132,6 +142,8 @@ export class LiquidSurface extends RenderPass {
         }));
         this.bindSlabs(binSlabs, particles, slabs);
         binSlabs.execute(ctx, (s.x + 1) * Math.ceil(particleCount / 32));
+        const fluidDensity = s.fluidDensity ? data.getBuffer("fluidDensity")! : undefined;
+        if (fluidDensity) this.measureNeighbours(ctx, data, particles, slabs, fluidDensity);
         const sample = (this.mSample ??= ComputePass.create(this.device, {
             path: kShader,
             csEntry: "sampleDensity",
@@ -139,10 +151,11 @@ export class LiquidSurface extends RenderPass {
         }));
         const sampleRoot = this.bindSlabs(sample, particles, slabs);
         sampleRoot["gField"] = field;
+        if (fluidDensity) sampleRoot["gFluidDensity"] = fluidDensity;
         sampleRoot["CB"]!["gIso"] = s.iso;
         sample.execute(ctx, (s.x + 1) * (s.y + 1) * (s.z + 1));
         if (s.meshReconstruction) {
-            this.mesh(ctx, data, particles, field, surface, slabs);
+            this.mesh(ctx, data, particles, field, surface, slabs, fluidDensity);
             return;
         }
         const extract = (this.mExtract ??= ComputePass.create(this.device, {
@@ -154,6 +167,15 @@ export class LiquidSurface extends RenderPass {
         extract.execute(ctx, s.x * s.y * s.z * kTetrahedraPerCell);
     }
 
+    private measureNeighbours(ctx: RenderContext, data: RenderData, particles: Buffer, slabs: Buffer,
+        fluidDensity?: Buffer): void {
+        const pass = this.meshPass("countNeighbours");
+        const root = this.bindSlabs(pass, particles, slabs);
+        root["gNeighbourCounts"] = data.getBuffer("neighbourCounts")!;
+        if (fluidDensity) root["gWriteFluidDensity"] = fluidDensity;
+        pass.execute(ctx, particles.size / kLiquidParticleBytes);
+    }
+
     private mesh(
         ctx: RenderContext,
         data: RenderData,
@@ -161,6 +183,7 @@ export class LiquidSurface extends RenderPass {
         field: Buffer,
         surface: Buffer,
         slabs: Buffer,
+        fluidDensity?: Buffer,
     ): void {
         const table = data.getBuffer("caseTable")!;
         const cases = data.getBuffer("cubeCases")!;
@@ -175,12 +198,7 @@ export class LiquidSurface extends RenderPass {
         const s = this.mSettings;
         const cells = s.x * s.y * s.z;
         const edgeCount = 3 * (s.x + 1) * (s.y + 1) * (s.z + 1);
-        const particleCount = particles.size / kLiquidParticleBytes;
-
-        const neighbours = this.meshPass("countNeighbours");
-        const neighbourRoot = this.bindSlabs(neighbours, particles, slabs);
-        neighbourRoot["gNeighbourCounts"] = counts;
-        neighbours.execute(ctx, particleCount);
+        if (!fluidDensity) this.measureNeighbours(ctx, data, particles, slabs);
 
         const classify = this.meshPass("classifyCubes");
         const classifyRoot = this.bindField(classify, field);
@@ -191,6 +209,7 @@ export class LiquidSurface extends RenderPass {
         const edgeRoot = this.bindSlabs(edgePass, particles, slabs);
         edgeRoot["gField"] = field;
         edgeRoot["gNeighbourCounts"] = counts;
+        if (fluidDensity) edgeRoot["gFluidDensity"] = fluidDensity;
         edgeRoot["gEdgeTarget"] = front;
         edgeRoot["CB"]!["gFeatureMinWeight"] = s.featureMinWeight;
         edgeRoot["CB"]!["gFeatureNeighbours"] = s.featureNeighbours;
@@ -214,6 +233,7 @@ export class LiquidSurface extends RenderPass {
             root["gEdgeTarget"] = back;
             if (entry === "sampleMeshNormals") {
                 this.bindSlabs(pass, particles, slabs);
+                if (fluidDensity) root["gFluidDensity"] = fluidDensity;
             } else {
                 root["gAdjacency"] = adjacency;
                 if (entry === "smoothMeshPositions") cb["gMeshRelaxation"] = s.meshRelaxation;
@@ -244,7 +264,8 @@ export class LiquidSurface extends RenderPass {
             pass = ComputePass.create(this.device, {
                 path: kShader,
                 csEntry,
-                defines: { SPLASHSURF: 1, RECONSTRUCT_MESH: 1 },
+                defines: { SPLASHSURF: 1, RECONSTRUCT_MESH: 1,
+                    ...(this.mSettings.fluidDensity && { FLUID_SURFACE_DENSITY: 1 }) },
             });
             this.mMeshPasses.set(csEntry, pass);
         }

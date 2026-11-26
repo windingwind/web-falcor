@@ -148,6 +148,32 @@ gpuTest("SPHLiquid.splashsurfSplineReconstructsOutwardSphere", async ({ device }
     expectEq(count > 100 && count % 3 === 0, true);
 });
 
+gpuTest("SPHLiquid.reconstructedDensityIgnoresPublishedPressureDensity", async ({ device }) => {
+    const check = async (restDensity: number, fluidDensity: boolean) => {
+        const output = await checkPhysicsGraph(device, {
+            passes: [
+                { id: "Water", type: "SPHLiquid", params: {
+                    width: 1, height: 1, depth: 1, origin: [0, 0.5, 0], gateOpen: true, restDensity,
+                } },
+                { id: "Surface", type: "LiquidSurface", params: {
+                    x: 12, y: 12, z: 12, origin: [-0.36, 0.14, -0.36], cellSize: [0.06, 0.06, 0.06],
+                    radius: 0.29, iso: 0.2, splashsurf: true, meshReconstruction: true, fluidDensity,
+                } },
+            ],
+            edges: ["Water.particles -> Surface.particles"],
+            outputs: ["Water.particles", "Surface.vertices"],
+        }, { finalStep: 2, fps: 60, sampleSteps: [0] });
+        expectEq(output.replayExact, true);
+        return output.snapshots![0]!.sha256;
+    };
+    const isolated = await check(1, true);
+    const wallDensity = await check(10, true);
+    const legacy = await check(10, false);
+    expectEq(isolated["Water.particles"] === wallDensity["Water.particles"], false, "pressure densities differ");
+    expectEq(isolated["Surface.vertices"], wallDensity["Surface.vertices"], "surface normalization uses fluid weight");
+    expectEq(wallDensity["Surface.vertices"] === legacy["Surface.vertices"], false, "the isolated contour remains visible");
+});
+
 gpuTest("SPHLiquid.sharedCubeEdgesSmoothAndReplay", async ({ device }) => {
     const spec = {
         passes: [

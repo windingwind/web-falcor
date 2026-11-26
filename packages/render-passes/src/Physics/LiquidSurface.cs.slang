@@ -30,6 +30,15 @@ struct SurfaceVertex
     uint shading; // legacy float activity marker, or octahedral normal in smooth mode
 };
 StructuredBuffer<LiquidParticle> gParticles;
+#if FLUID_SURFACE_DENSITY
+StructuredBuffer<float2> gFluidDensity;
+
+float2 surfaceWeights(uint index)
+{
+    // Reconstruct the liquid, leaving wall samples in the pressure solve.
+    return rcp(gFluidDensity[index]);
+}
+#endif
 struct FieldSample
 {
     float densityNow;
@@ -130,10 +139,17 @@ void sampleDensity(uint3 thread : SV_DispatchThreadID)
         const float3 b = p - particle.previous.xyz;
         const float2 distanceSquared = float2(dot(a, a), dot(b, b));
 #if SPLASHSURF
+#if FLUID_SURFACE_DENSITY
+        const float2 weights = surfaceWeights(j);
+#endif
         if (distanceSquared.x < radiusSquared)
         {
             const float distance = sqrt(distanceSquared.x);
+#if FLUID_SURFACE_DENSITY
+            const float weight = weights.x;
+#else
             const float weight = 1.f / particle.position.w;
+#endif
             const float q = (2.f * distance) / gRadius;
             density.x += weight * splashsurfCubic(q);
 #if !RECONSTRUCT_MESH
@@ -142,7 +158,14 @@ void sampleDensity(uint3 thread : SV_DispatchThreadID)
 #endif
         }
         if (distanceSquared.y < radiusSquared)
-            density.y += splashsurfCubic((2.f * sqrt(distanceSquared.y)) / gRadius) / particle.previous.w;
+        {
+            const float contribution = splashsurfCubic((2.f * sqrt(distanceSquared.y)) / gRadius);
+#if FLUID_SURFACE_DENSITY
+            density.y += contribution * weights.y;
+#else
+            density.y += contribution / particle.previous.w;
+#endif
+        }
 #else
         const float2 q = max(1.f - distanceSquared / radiusSquared, 0.f);
         density += q * q * q;

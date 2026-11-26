@@ -17,6 +17,9 @@ struct MeshEdge
 StructuredBuffer<uint2> gCaseTable;
 RWStructuredBuffer<uint2> gCubeCases;
 RWStructuredBuffer<float2> gNeighbourCounts;
+#if FLUID_SURFACE_DENSITY
+RWStructuredBuffer<float2> gWriteFluidDensity;
+#endif
 StructuredBuffer<MeshEdge> gEdgeSource;
 RWStructuredBuffer<MeshEdge> gEdgeTarget;
 RWStructuredBuffer<uint> gAdjacency;
@@ -29,11 +32,17 @@ float cubicAtDistance(float distance)
     return splashsurfCubic((2.f * distance) / gRadius);
 }
 
-float2 neighbourKernel(LiquidParticle p, uint index, float radiusSquared)
+void accumulateNeighbour(LiquidParticle p, uint index, float radiusSquared, inout float2 count,
+    inout float2 density)
 {
     const LiquidParticle q = gParticles[index];
     const float3 a = p.position.xyz - q.position.xyz, b = p.previous.xyz - q.previous.xyz;
-    return saturate(1.f - float2(dot(a, a), dot(b, b)) / radiusSquared);
+    const float2 distanceSquared = float2(dot(a, a), dot(b, b));
+    count += saturate(1.f - distanceSquared / radiusSquared);
+#if FLUID_SURFACE_DENSITY
+    if (distanceSquared.x < radiusSquared) density.x += cubicAtDistance(sqrt(distanceSquared.x));
+    if (distanceSquared.y < radiusSquared) density.y += cubicAtDistance(sqrt(distanceSquared.y));
+#endif
 }
 
 [numthreads(64, 1, 1)]
@@ -42,7 +51,7 @@ void countNeighbours(uint3 thread : SV_DispatchThreadID)
     const uint i = thread.x;
     if (i >= gParticleCount) return;
     const LiquidParticle p = gParticles[i];
-    float2 count = 0.f;
+    float2 count = 0.f, density = 1.f; // The particle contributes its own kernel peak.
     const float r2 = gRadius * gRadius;
     const float2 positions = float2(p.position.x, p.previous.x);
     const float high = gOrigin.x + float(gCells.x) * gCellSize.x;
@@ -56,16 +65,19 @@ void countNeighbours(uint3 thread : SV_DispatchThreadID)
             {
                 const uint j = 32u * word + uint(firstbitlow(mask));
                 mask &= mask - 1u;
-                if (i != j) count += neighbourKernel(p, j, r2);
+                if (i != j) accumulateNeighbour(p, j, r2, count, density);
             }
         }
     }
     else
     {
         for (uint j = 0u; j < gParticleCount; ++j)
-            if (i != j) count += neighbourKernel(p, j, r2);
+            if (i != j) accumulateNeighbour(p, j, r2, count, density);
     }
     gNeighbourCounts[i] = count;
+#if FLUID_SURFACE_DENSITY
+    gWriteFluidDensity[i] = density;
+#endif
 }
 
 [numthreads(64, 1, 1)]
@@ -108,7 +120,11 @@ float featureWeight(float3 p, uint pose)
         const float4 record = pose == 0u ? q.position : q.previous;
         const float d = distance(p, record.xyz);
         if (d >= gRadius) continue;
+#if FLUID_SURFACE_DENSITY
+        const float w = cubicAtDistance(d) * surfaceWeights(j)[pose];
+#else
         const float w = cubicAtDistance(d) / max(record.w, 1e-6f);
+#endif
         num += w * gNeighbourCounts[j][pose];
         den += w;
     }
@@ -249,7 +265,11 @@ void sampleMeshNormals(uint3 thread : SV_DispatchThreadID)
             const float3 delta = edge.position.xyz - q.xyz;
             const float d = length(delta);
             if (d >= gRadius || d < 1e-7f) continue;
+#if FLUID_SURFACE_DENSITY
+            const float factor = -splashsurfCubicDerivative(2.f * d / gRadius) * surfaceWeights(j).x / d;
+#else
             const float factor = -splashsurfCubicDerivative(2.f * d / gRadius) / (d * max(q.w, 1e-6f));
+#endif
             outward += factor * delta;
         }
     }
