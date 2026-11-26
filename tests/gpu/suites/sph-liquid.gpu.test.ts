@@ -212,3 +212,60 @@ gpuTest("SPHLiquid.dfsphRelievesCompressionAndReplays", async ({ device }) => {
     );
     expectEq(checked.replayExact, true);
 });
+
+gpuTest("SPHLiquid.staticWallContributesKernelSupport", async ({ device }) => {
+    const options = {
+        width: 1, height: 1, depth: 1, spacing: 0.08, smoothing: 0.176,
+        low: [-1, 0, -1], high: [1, 1, 1], origin: [0, 0.04, 0],
+        gateX: 0.5, gateOpen: true, gravity: [0, 0, 0], dfsph: true,
+        restDensity: 9, substeps: 1, viscosity: 0, wallRestitution: 0,
+    };
+    const dry = fixture(device, options);
+    const supported = fixture(device, { ...options, wallPressure: true });
+    const initial = await supported.sample(0);
+    const start = await supported.sample(1);
+    const baseline = await dry.sample(1);
+    expectEq(baseline[3], 1, "one isolated particle has only its own volume");
+    expectEq(start[3]! > baseline[3]! + 1, true, "stationary wall samples contribute density");
+    expectEq(start[1], initial[1], "a supported and unforced particle stays at rest");
+    const compressed = fixture(device, { ...options, wallPressure: true, restDensity: 1.5 });
+    const released = await compressed.sample(1);
+    expectEq(released[1]! > initial[1]!, true, "solid volume pushes compressed liquid inward");
+});
+
+gpuTest("SPHLiquid.flagsAnExhaustedNeighbourBudget", async ({ device }) => {
+    const { sample } = fixture(device, {
+        dfsph: true, neighbourBudget: 1, width: 3, height: 3, depth: 3, substeps: 1,
+    });
+    const initial = await sample(0);
+    const stepped = await sample(1);
+    expectEq(initial[3]! > 0, true, "fresh state does not report overflow");
+    expectEq(stepped[3], -1, "overflow is visible in particle state");
+    expectEq((await sample(0))[3], initial[3], "rewind clears diagnostic state");
+});
+
+gpuTest("SPHLiquid.compactRefinedBlockReplaysWithReconstructedSurface", async ({ device }) => {
+    const result = await checkPhysicsGraph(
+        device,
+        {
+            passes: [
+                { id: "Water", type: "SPHLiquid", params: {
+                    width: 11, height: 10, depth: 10, origin: [-0.3, 0.18, -0.26],
+                    spacing: 0.055, smoothing: 0.121, restDensity: 6.89,
+                    gateX: 0.82, neighbourBudget: 128, wallPressure: true,
+                    dfsph: true, substeps: 1,
+                } },
+                { id: "Surface", type: "LiquidSurface", params: {
+                    x: 12, y: 9, z: 9, origin: [-0.43, 0.07, -0.39], cellSize: [0.075, 0.075, 0.09],
+                    splashsurf: true, meshReconstruction: true, iso: 0.31, radius: 0.121,
+                } },
+            ],
+            edges: ["Water.particles -> Surface.particles"],
+            outputs: ["Water.particles", "Surface.vertices"],
+        },
+        { finalStep: 4, fps: 60, sampleSteps: [0, 2], actions: [{ pass: "Water", step: 1, value: { kind: "gate" } }] },
+    );
+    expectEq(result.replayExact, true);
+    expectEq(result.outputs["Water.particles"], 1100 * 48);
+    expectEq(result.outputs["Surface.vertices"], 12 * 9 * 9 * 15 * 32);
+});

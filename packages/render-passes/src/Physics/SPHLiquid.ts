@@ -18,6 +18,7 @@ import { boundedPhysicsStep, PhysicsActions, readAction } from "./PhysicsActions
 const kName = "SPHLiquid";
 const kShader = "RenderPasses/Physics/SPHLiquid.cs.slang";
 const kMaxParticles = 1024;
+export const kMaxProjectedLiquidParticles = 8192;
 const kGridBuckets = 256;
 const kWorldUnits = 4096;
 const kDensityUnits = 1024;
@@ -30,9 +31,9 @@ export const kLiquidParticleBytes = 48;
 function readSettings(properties: Properties) {
     const reader = new PropertyReader(kName, properties);
     const settings = {
-        width: reader.integer("width", 6, 1, 16),
-        height: reader.integer("height", 8, 1, 16),
-        depth: reader.integer("depth", 6, 1, 16),
+        width: reader.integer("width", 6, 1, 64),
+        height: reader.integer("height", 8, 1, 32),
+        depth: reader.integer("depth", 6, 1, 32),
         spacing: reader.number("spacing", 0.09, 0.01, 1),
         smoothing: reader.number("smoothing", 0.19, 0.02, 2),
         restDensity: reader.number("restDensity", 3.5, 1, 32),
@@ -47,15 +48,24 @@ function readSettings(properties: Properties) {
         stepSeconds: reader.number("stepSeconds", 1 / 60, 0.001, 0.04),
         substeps: reader.integer("substeps", 4, 1, 8),
         dfsph: reader.boolean("dfsph", false),
-        pressureIterations: reader.integer("pressureIterations", 2, 1, 6),
+        pressureIterations: reader.integer("pressureIterations", 2, 1, 24),
+        neighbourBudget: reader.integer("neighbourBudget", 0, 0, 512),
+        wallPressure: reader.boolean("wallPressure", false),
+        wallRestitution: reader.number("wallRestitution", 0.08, 0, 1),
         seed: reader.integer("seed", 1879, 0, 0xffffffff),
     };
     reader.rejectUnknown();
     const dimensions = [settings.width, settings.height, settings.depth];
-    if (settings.width * settings.height * settings.depth > kMaxParticles || settings.smoothing < settings.spacing) {
-        throw new Error(
-            "The SPH block supports 1,024 particles and needs a smoothing radius at least one spacing wide.",
-        );
+    const count = settings.width * settings.height * settings.depth;
+    const compact = settings.neighbourBudget > 0;
+    if (count > (compact ? kMaxProjectedLiquidParticles : kMaxParticles) || settings.smoothing < settings.spacing) {
+        throw new Error("SPH needs a smoothing radius at least one spacing wide and a block within the particle budget.");
+    }
+    if ((compact || settings.wallPressure) && !settings.dfsph) {
+        throw new Error("Compact neighbours and wall pressure require density projection.");
+    }
+    if (settings.wallPressure && settings.smoothing > 4 * settings.spacing) {
+        throw new Error("Wall pressure supports a kernel radius up to four particle spacings.");
     }
     if (settings.gateX <= settings.low[0] || settings.gateX >= settings.high[0])
         throw new Error("Gate must be inside the domain.");
@@ -151,10 +161,10 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
         if (this.mSettings.dfsph) {
             r.addInternal("grid", "Sparse neighbour buckets").rawBuffer(this.gridBytes).bindFlags(kStorage);
             r.addInternal("neighbours", "Stable particle indices and kernel gradients")
-                .rawBuffer(8 * this.mCount * this.mCount)
+                .rawBuffer(8 * this.mCount * (this.mSettings.neighbourBudget || this.mCount))
                 .bindFlags(kStorage);
             r.addInternal("projection", "Per-particle density and pressure diagonal")
-                .rawBuffer(12 * this.mCount)
+                .rawBuffer(32 * this.mCount)
                 .bindFlags(kStorage);
             r.addInternal("velocityA", "First pressure velocity buffer")
                 .rawBuffer(16 * this.mCount)
@@ -253,6 +263,7 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
         cb["gCount"] = this.mCount;
         cb["gGateOpen"] = Number(this.mGateOpen);
         cb["gStepTicks"] = Math.round((s.stepSeconds * kTicksPerSecond) / s.substeps);
+        cb["gWallRestitution"] = Math.round(1000 * s.wallRestitution);
         cb["gSmoothing"] = world(s.smoothing);
         cb["gRestDensity"] = Math.round(s.restDensity * kDensityUnits);
         cb["gPressure"] = Math.round(s.pressure * kForceCoefficientUnits);
@@ -283,6 +294,7 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
         const velocityB = data.getBuffer("velocityB")!;
         const stepTicks = Math.round((s.stepSeconds * kTicksPerSecond) / s.substeps);
         const smoothing = world(s.smoothing);
+        const neighbourCapacity = s.neighbourBudget || this.mCount;
         const dispatch = (
             entry: ProjectionKernel,
             buffers: Record<string, Buffer>,
@@ -302,7 +314,16 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
             dispatch(
                 "buildProjection",
                 { gGrid: grid, gState: state, gNeighbours: neighbours, gProjection: projection },
-                { gSmoothing: smoothing },
+                {
+                    gSmoothing: smoothing,
+                    gNeighbourCapacity: neighbourCapacity,
+                    gWallPressure: Number(s.wallPressure),
+                    gSpacing: world(s.spacing),
+                    gLow: s.low.map(world),
+                    gHigh: s.high.map(world),
+                    gGateX: world(s.gateX),
+                    gGateOpen: Number(this.mGateOpen),
+                },
             );
             dispatch(
                 "predictVelocity",
@@ -310,6 +331,7 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
                 {
                     gStepTicks: stepTicks,
                     gGravity: s.gravity.map(world),
+                    gNeighbourCapacity: neighbourCapacity,
                     gViscosity: Math.round(this.mViscosity * kForceCoefficientUnits),
                 },
             );
@@ -321,6 +343,7 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
                     { gNeighbours: neighbours, gProjection: projection, gVelocityIn: src, gCorrection: correction },
                     {
                         gDensityProjection: Number(iteration > 0),
+                        gNeighbourCapacity: neighbourCapacity,
                         gSmoothing: smoothing,
                         gStepTicks: stepTicks,
                         gRestDensity: Math.round(s.restDensity * kDensityUnits),
@@ -333,7 +356,7 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
                     gVelocityIn: src,
                     gVelocityOut: dst,
                     gCorrection: correction,
-                });
+                }, { gNeighbourCapacity: neighbourCapacity });
                 [src, dst] = [dst, src];
             }
             dispatch(
@@ -341,6 +364,7 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
                 { gState: state, gVelocityIn: src, gProjection: projection },
                 {
                     gBeginStep: Number(substep === 0),
+                    gWallRestitution: Math.round(1000 * s.wallRestitution),
                     gGateOpen: Number(this.mGateOpen),
                     gStepTicks: stepTicks,
                     gGateX: world(s.gateX),

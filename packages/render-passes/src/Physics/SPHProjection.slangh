@@ -7,6 +7,8 @@ struct ProjectionData
     uint count;
     uint density;
     uint diagonal;
+    uint overflow;
+    int4 wallGradient;
 };
 RWStructuredBuffer<Atomic<uint>> gGrid;
 RWStructuredBuffer<uint2> gNeighbours; // index / viscosity weight, signed gradient
@@ -16,6 +18,8 @@ RWStructuredBuffer<int4> gVelocityOut;
 RWStructuredBuffer<int> gCorrection;
 
 uint gridWords() { return (gCount + 31u) / 32u; }
+static const uint kNeighbourIndexBits = 13u;
+static const uint kNeighbourIndexMask = (1u << kNeighbourIndexBits) - 1u;
 
 [numthreads(64, 1, 1)]
 void binParticles(uint3 thread : SV_DispatchThreadID)
@@ -35,6 +39,38 @@ uint packGradient(int3 gradient)
 int3 unpackGradient(uint value)
 {
     return int3(asint(value << 22u), asint(value << 12u), asint(value << 2u)) >> 22;
+}
+
+uint kernelWeight(uint squared, uint radiusSquared, uint shift)
+{
+    return kFraction - ((squared >> shift) * kFraction) / (radiusSquared >> shift);
+}
+
+// A stationary wall supplies the same volume per sample as a fluid particle. The regular
+// solid lattice includes corner cells once. It contributes density, its derivative and the
+// pressure reaction without adding movable particles to the simulation.
+int3 sampleSolidVolume(int3 position, uint radiusSquared, uint shift, inout uint density)
+{
+    const int3 high = int3(gGateOpen != 0u ? gHigh.x : gGateX, gHigh.y, gHigh.z);
+    if (all(position - gLow >= gSmoothing) && all(high - position >= gSmoothing)) return 0;
+    const int3 base = gLow + liquidCell(position - gLow, gSpacing) * gSpacing + gSpacing / 2;
+    const int radius = (gSmoothing + gSpacing - 1) / gSpacing;
+    int3 gradient = 0;
+    for (int z = -radius; z <= radius; ++z)
+        for (int y = -radius; y <= radius; ++y)
+            for (int x = -radius; x <= radius; ++x)
+            {
+                const int3 fixedPoint = base + gSpacing * int3(x, y, z);
+                if (all(fixedPoint >= gLow) && all(fixedPoint < high)) continue;
+                const int3 d = position - fixedPoint;
+                const uint squared = squaredLength(d);
+                if (squared >= radiusSquared) continue;
+                const uint q = kernelWeight(squared, radiusSquared, shift);
+                const uint q2 = q * q / kFraction;
+                density += q * q * q / (kFraction * kFraction);
+                gradient += d * int(q2) / (4 * gSmoothing);
+            }
+    return gradient;
 }
 
 [numthreads(64, 1, 1)]
@@ -63,18 +99,26 @@ void buildProjection(uint3 thread : SV_DispatchThreadID)
             if (any(abs(d) >= gSmoothing)) continue;
             const uint squared = squaredLength(d);
             if (squared >= radiusSquared) continue;
-            const uint q = kFraction - ((squared >> shift) * kFraction) / (radiusSquared >> shift);
+            const uint q = kernelWeight(squared, radiusSquared, shift);
             const uint q2 = q * q / kFraction;
             density += q * q * q / (kFraction * kFraction);
             // Negative kernel gradient, in units of 256 * h/6.
             const int3 gradient = d * int(q2) / (4 * gSmoothing);
             gradientSum += gradient;
             diagonal += squaredLength(gradient);
-            gNeighbours[i * gCount + count++] = uint2(j | (q << 10u), packGradient(gradient));
+            if (count < gNeighbourCapacity)
+                gNeighbours[i * gNeighbourCapacity + count] = uint2(j | (q << kNeighbourIndexBits), packGradient(gradient));
+            ++count;
         }
     }
     // Diagonal of the local density operator, including this particle and its neighbours.
-    gProjection[i] = {count, density, max(1u, diagonal / 256u + squaredLength(gradientSum / 8) / 4u)};
+    int3 wallGradient = 0;
+    if (gWallPressure != 0u)
+        wallGradient = sampleSolidVolume(position, radiusSquared, shift, density);
+    gradientSum += wallGradient;
+    const uint factor = max(1u, diagonal / 256u + squaredLength(gradientSum / 8) / 4u);
+    gProjection[i] = {min(count, gNeighbourCapacity), density, factor,
+        uint(count > gNeighbourCapacity), int4(wallGradient, 0)};
 }
 
 [numthreads(64, 1, 1)]
@@ -86,9 +130,9 @@ void predictVelocity(uint3 thread : SV_DispatchThreadID)
     int3 acceleration = gGravity / 8;
     for (uint edge = 0u; edge < gProjection[i].count; ++edge)
     {
-        const uint packed = gNeighbours[i * gCount + edge].x;
-        const uint j = packed & 1023u;
-        const int weight = gViscosity * int(packed >> 10u) / int(kFraction);
+        const uint packed = gNeighbours[i * gNeighbourCapacity + edge].x;
+        const uint j = packed & kNeighbourIndexMask;
+        const int weight = gViscosity * int(packed >> kNeighbourIndexBits) / int(kFraction);
         acceleration += weight * (gridPosition(gState[j].velocity.xyz) - velocity) / int(2u * gProjection[j].density);
     }
     const int3 force = clamp(acceleration, -2000000, 2000000);
@@ -105,11 +149,13 @@ void measureCompression(uint3 thread : SV_DispatchThreadID)
     int rate = 0;
     for (uint edge = 0u; edge < own.count; ++edge)
     {
-        const uint2 neighbour = gNeighbours[i * gCount + edge];
-        const int3 dv = gVelocityIn[neighbour.x & 1023u].xyz - velocity;
+        const uint2 neighbour = gNeighbours[i * gNeighbourCapacity + edge];
+        const int3 dv = gVelocityIn[neighbour.x & kNeighbourIndexMask].xyz - velocity;
         const int3 product = dv * unpackGradient(neighbour.y);
         rate += (product.x + product.y + product.z) / 256;
     }
+    const int3 wallProduct = -velocity * own.wallGradient.xyz;
+    rate += (wallProduct.x + wallProduct.y + wallProduct.z) / 256;
     // Positive rate means increasing density. The second projection also corrects
     // positive predicted density error, letting free surfaces separate.
     const int densityError = clamp(int(own.density) - int(gRestDensity), -4096, 4096);
@@ -126,11 +172,11 @@ void projectVelocity(uint3 thread : SV_DispatchThreadID)
 {
     const uint i = thread.x;
     if (i >= gCount) return;
-    int3 change = 0;
+    int3 change = gCorrection[i] * gProjection[i].wallGradient.xyz / 256;
     for (uint edge = 0u; edge < gProjection[i].count; ++edge)
     {
-        const uint2 neighbour = gNeighbours[i * gCount + edge];
-        const int coefficient = gCorrection[i] + gCorrection[neighbour.x & 1023u];
+        const uint2 neighbour = gNeighbours[i * gNeighbourCapacity + edge];
+        const int coefficient = gCorrection[i] + gCorrection[neighbour.x & kNeighbourIndexMask];
         change += coefficient * unpackGradient(neighbour.y) / 256;
     }
     gVelocityOut[i] = int4(clamp(gVelocityIn[i].xyz + change, -kMaxSpeed, kMaxSpeed), 0);
@@ -144,5 +190,8 @@ void advanceProjected(uint3 thread : SV_DispatchThreadID)
     LiquidParticle particle = gState[i];
     if (gBeginStep != 0u) particle.previous = particle.position;
     const int3 position = gridPosition(particle.position.xyz);
-    gState[i] = integrateParticle(particle, position, gVelocityIn[i].xyz, gProjection[i].density);
+    LiquidParticle updated = integrateParticle(particle, position, gVelocityIn[i].xyz, gProjection[i].density);
+    // Persist a detectable invalid result until reset if any neighbour could not be stored.
+    if (gProjection[i].overflow != 0u || particle.position.w < 0.f) updated.position.w = -1.f;
+    gState[i] = updated;
 }

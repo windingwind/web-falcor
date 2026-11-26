@@ -159,8 +159,11 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
   calculation in `warp/native/intersect.h`, also used by Newton cloth.
 - `SmokeFireGrid.cs.slang` adapts the backtrace and iterative pressure projection
   in `warp/examples/core/example_fluid.py` to a three-dimensional grid with
-  face-centred velocities and closed walls. Blender Mantaflow is a behaviour
-  comparison only. The solver does not include Blender code.
+  face-centred velocities and closed walls.
+- The optional reference smoke step follows the order and equations described by
+  [Mantaflow](https://github.com/tum-pbs/mantaflow) (Apache-2.0). It applies
+  signed inlet velocities and buoyancy in Web-Falcor's SI units. Blender 4.4.3
+  supplies the independent comparison scenes.
 
 ## SPlisHSPlasH
 
@@ -170,4 +173,5 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
 - License: [MIT](licenses/splishsplash-MIT.txt)
 - `SPHProjection.slangh` adapts the pressure factor, density rate and density projection
   from `SPlisHSPlasH/DFSPH/TimeStepDFSPH.cpp`. The bounded integer implementation uses
-  fixed Jacobi iterations and retains this project's existing kernel and wall contacts.
+  fixed Jacobi iterations and retains this project's existing kernel. The opt-in
+  wall pressure also evaluates equal-volume stationary samples in the solid.

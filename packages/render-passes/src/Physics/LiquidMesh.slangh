@@ -29,6 +29,13 @@ float cubicAtDistance(float distance)
     return splashsurfCubic((2.f * distance) / gRadius);
 }
 
+float2 neighbourKernel(LiquidParticle p, uint index, float radiusSquared)
+{
+    const LiquidParticle q = gParticles[index];
+    const float3 a = p.position.xyz - q.position.xyz, b = p.previous.xyz - q.previous.xyz;
+    return saturate(1.f - float2(dot(a, a), dot(b, b)) / radiusSquared);
+}
+
 [numthreads(64, 1, 1)]
 void countNeighbours(uint3 thread : SV_DispatchThreadID)
 {
@@ -37,12 +44,26 @@ void countNeighbours(uint3 thread : SV_DispatchThreadID)
     const LiquidParticle p = gParticles[i];
     float2 count = 0.f;
     const float r2 = gRadius * gRadius;
-    for (uint j = 0u; j < gParticleCount; ++j)
+    const float2 positions = float2(p.position.x, p.previous.x);
+    const float high = gOrigin.x + float(gCells.x) * gCellSize.x;
+    if (gParticleCount > 1024u && all(positions >= gOrigin.x) && all(positions <= high))
     {
-        if (i == j) continue;
-        const LiquidParticle q = gParticles[j];
-        const float3 a = p.position.xyz - q.position.xyz, b = p.previous.xyz - q.previous.xyz;
-        count += saturate(1.f - float2(dot(a, a), dot(b, b)) / r2);
+        const uint now = slabAt(positions.x).base, before = slabAt(positions.y).base;
+        for (uint word = 0u; word < slabWords(); ++word)
+        {
+            uint mask = gSlabs[now + word] | gSlabs[before + word];
+            while (mask != 0u)
+            {
+                const uint j = 32u * word + uint(firstbitlow(mask));
+                mask &= mask - 1u;
+                if (i != j) count += neighbourKernel(p, j, r2);
+            }
+        }
+    }
+    else
+    {
+        for (uint j = 0u; j < gParticleCount; ++j)
+            if (i != j) count += neighbourKernel(p, j, r2);
     }
     gNeighbourCounts[i] = count;
 }

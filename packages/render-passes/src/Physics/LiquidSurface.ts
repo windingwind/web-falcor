@@ -13,7 +13,7 @@ import {
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 import { splashsurfCases } from "./SplashsurfCases.js";
-import { kLiquidParticleBytes } from "./SPHLiquid.js";
+import { kLiquidParticleBytes, kMaxProjectedLiquidParticles } from "./SPHLiquid.js";
 
 const kName = "LiquidSurface";
 const kShader = "RenderPasses/Physics/LiquidSurface.cs.slang";
@@ -76,8 +76,8 @@ export class LiquidSurface extends RenderPass {
         const s = this.mSettings;
         const r = new RenderPassReflection();
         const bytes = data.connectedResources?.getField("particles")?.width ?? kLiquidParticleBytes;
-        if (bytes < kLiquidParticleBytes || bytes > 1024 * kLiquidParticleBytes || bytes % kLiquidParticleBytes !== 0) {
-            throw new Error("LiquidSurface needs 1–1,024 SPH particle records.");
+        if (bytes < kLiquidParticleBytes || bytes > kMaxProjectedLiquidParticles * kLiquidParticleBytes || bytes % kLiquidParticleBytes !== 0) {
+            throw new Error(`LiquidSurface needs 1–${kMaxProjectedLiquidParticles} SPH particle records.`);
         }
         r.addInput("particles", "SPH particle state").rawBuffer(bytes).bindFlags(kStorage);
         r.addInternal("field", "Current and previous scalar fields")
@@ -178,11 +178,8 @@ export class LiquidSurface extends RenderPass {
         const particleCount = particles.size / kLiquidParticleBytes;
 
         const neighbours = this.meshPass("countNeighbours");
-        const neighbourRoot = neighbours.getRootVar();
-        neighbourRoot["gParticles"] = particles;
+        const neighbourRoot = this.bindSlabs(neighbours, particles, slabs);
         neighbourRoot["gNeighbourCounts"] = counts;
-        neighbourRoot["CB"]!["gParticleCount"] = particleCount;
-        neighbourRoot["CB"]!["gRadius"] = s.radius;
         neighbours.execute(ctx, particleCount);
 
         const classify = this.meshPass("classifyCubes");

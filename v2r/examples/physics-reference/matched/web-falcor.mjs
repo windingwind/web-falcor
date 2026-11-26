@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { call, physicsRenderGraph, stateBytes } from "../../physics-replay.mjs";
 import { boxProp, clothProp, physicsBenchSceneUrl } from "../../physics-scene.mjs";
+import { planarSurfaceIso, referenceDensity } from "./water-density.mjs";
 
 const [kind, output] = process.argv.slice(2);
 const settings = JSON.parse(await readFile(new URL("settings.json", import.meta.url)));
@@ -75,7 +76,14 @@ function fixtures() {
     if (kind === "water") return water();
     const {
         low, high, cellSize, source, radius, initialVelocity, windStep, windVelocity, windInletCenter, windInletHalfSize,
+        windProbe, heatProbe, thermal, surfaceBandCells,
     } = parameters;
+    const useThermal = process.env.V2R_SMOKE_THERMAL === "1";
+    const reference = process.env.V2R_SMOKE_REFERENCE_STEP === "1";
+    const pressureCg = process.env.V2R_SMOKE_CG === "1";
+    const matchSurfaceBand = process.env.V2R_SMOKE_INLET_SHELL === "1";
+    const gravityOverExtent = -settings.gravity[1] / Math.max(...high.map((x, i) => x - low[i]));
+    const buoyancy = useThermal ? gravityOverExtent * thermal.thermalBuoyancy / thermal.kelvinPerHeatUnit : 0;
     const [width, height, depth] = high.map((v, i) => Math.round((v - low[i]) / cellSize));
     const base = boxProp("Smoke housing", [0, 0.03, 0], [0.13, 0.03, 0.13], [0.42, 0.23, 0.085]);
     return {
@@ -83,7 +91,12 @@ function fixtures() {
         passes: [{ id: "Smoke", type: "SmokeFireGrid", params: {
             width, height, depth, cellSize, low, source, radius, stepSeconds,
             sourceVelocity: initialVelocity, prescribedSource: true, sourceDensity: 1,
-            smokeRate: 0, heatRate: 0, buoyancy: 0, dissipation: 0, pressureIterations: 60,
+            smokeRate: 0, heatRate: 0, buoyancy, dissipation: 0, cooling: 0, pressureIterations: pressureCg ? 48 : 60,
+            mantaflowStep: reference, pressureCg,
+            secondOrderAdvection: process.env.V2R_SMOKE_SECOND_ORDER === "1",
+            inletSurfaceBand: matchSurfaceBand ? cellSize * surfaceBandCells : 0,
+            sourceTemperatureOffset: useThermal ? thermal.sourceHeat * thermal.kelvinPerHeatUnit : 0,
+            densityBuoyancy: useThermal ? gravityOverExtent * thermal.densityBuoyancy : 0,
             windInletCenter, windInletHalfSize,
         } }],
         actions: [["Smoke", windStep, { kind: "wind", velocity: windVelocity }]],
@@ -103,21 +116,39 @@ function fixtures() {
                     upperX += rho * (low[0] + (x + 0.5) * cellSize);
                 }
             }
-            return { centerHeight: sumRho ? sumY / sumRho : null, upperCenterX: upperRho ? upperX / upperRho : null };
+            const strides = [1, width, width * height];
+            const probe = (world, axis) => {
+                const grid = world.map((v, i) => Math.round((v - low[i]) / cellSize - 0.5));
+                const cell = grid[0] + width * (grid[1] + height * grid[2]);
+                // Web-Falcor stores positive-face velocities in metres per second.
+                const at = (i) => bytes.readFloatLE(32 * i + 4 * axis);
+                return 0.5 * (at(cell) + at(cell - strides[axis]));
+            };
+            return {
+                centerHeight: sumRho ? sumY / sumRho : null,
+                upperCenterX: upperRho ? upperX / upperRho : null,
+                windProbeMps: probe(windProbe, 0), heatProbeMps: probe(heatProbe, 1),
+            };
         },
     };
 }
 
 function water() {
-    const { low, high, initialLow, initialHigh, spacing, substeps } = spec;
+    const { low, high, initialLow, initialHigh, substeps } = spec;
+    const fine = process.env.V2R_WATER_FINE_WALL === "1";
+    const spacing = fine ? spec.spacing / 2 : spec.spacing;
+    const support = 2.2 * spacing;
     const [width, height, depth] = initialHigh.map((v, i) => Math.round((v - initialLow[i]) / spacing));
     const origin = initialLow.map((v) => v + spacing / 2);
-    const dims = [40, 14, 11];
+    const dims = fine ? [41, 15, 10] : [40, 14, 11];
+    const padding = fine ? 0.055 : 0.15;
+    const restDensity = fine ? referenceDensity(spacing, support) : 6.89;
     const surface = {
         x: dims[0], y: dims[1], z: dims[2],
-        origin: low.map((v) => v - 0.15),
-        cellSize: high.map((v, i) => (v - low[i] + 0.3) / dims[i]),
-        radius: 0.176, iso: 0.31, splashsurf: true, meshReconstruction: true,
+        origin: low.map((v) => v - padding),
+        cellSize: high.map((v, i) => (v - low[i] + padding * 2) / dims[i]),
+        radius: support, iso: fine ? planarSurfaceIso(spacing, support, restDensity) : 0.31,
+        splashsurf: true, meshReconstruction: true,
     };
     const count = width * height * depth;
     const vertices = dims.reduce((a, b) => a * b, 15);
@@ -135,8 +166,10 @@ function water() {
     return {
         props: [deck, { name: "Reconstructed liquid", positions, indices, color: [0.18, 0.53, 0.64], metallic: 0.12, roughness: 0.11 }],
         passes: [{ id: "Water", type: "SPHLiquid", params: {
-            width, height, depth, spacing, smoothing: 0.176, restDensity: 6.89, pressure: 530, viscosity: 0,
-            low, high, origin, gateX: initialHigh[0], stepSeconds, substeps, dfsph: true, gravity: settings.gravity,
+            width, height, depth, spacing, smoothing: support, restDensity,
+            pressure: 530, viscosity: 0, low, high, origin, gateX: initialHigh[0],
+            stepSeconds, substeps, dfsph: true, gravity: settings.gravity,
+            ...(fine && { wallPressure: true, wallRestitution: 0, neighbourBudget: 160 }),
         } }, { id: "Surface", type: "LiquidSurface", params: surface }],
         edges: [name + " -> Surface.particles"],
         actions: [["Water", 1, { kind: "gate" }]],
@@ -147,6 +180,7 @@ function water() {
             assert.equal(particles.length, 48 * count);
             let particleFront = -Infinity, maxSpeed = 0;
             for (let i = 0; i < count; i++) {
+                assert.ok(particles.readFloatLE(i * 48 + 12) >= 0, "liquid neighbour capacity exceeded");
                 particleFront = Math.max(particleFront, particles.readFloatLE(i * 48));
                 maxSpeed = Math.max(maxSpeed, Math.hypot(...readVector(particles, i * 48 + 32, 3)));
             }

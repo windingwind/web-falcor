@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 from statistics import quantiles
 from struct import iter_unpack, unpack_from
 import gzip
@@ -280,14 +281,17 @@ def smoke(scene):
     emitter = bpy.context.object
     fan = box("Air inlet", case["windInletCenter"], case["windInletHalfSize"], None)
     domain, config = fluid_domain("GAS")
-    config.cache_data_format = "OPENVDB"
+    config.cache_data_format = "UNI"
     config.use_noise = False
     config.vorticity = 0
-    config.alpha = config.beta = 0
+    thermal = os.getenv("V2R_SMOKE_THERMAL") == "1"
+    heat = case["thermal"]
+    config.alpha = heat["densityBuoyancy"] if thermal else 0
+    config.beta = heat["thermalBuoyancy"] if thermal else 0
     config_flow = flow(emitter, "SMOKE", "INFLOW")
-    config_flow.surface_distance = 0.8
+    config_flow.surface_distance = case["surfaceBandCells"]
     config_flow.density = 1
-    config_flow.temperature = 0
+    config_flow.temperature = heat["sourceHeat"] if thermal else 0
     config_flow.use_initial_velocity = True
     config_flow.velocity_coord = to_blender(case["initialVelocity"])
     config_flow.volume_density = 1
@@ -298,7 +302,7 @@ def smoke(scene):
     fan_flow = flow(fan, "SMOKE", "INFLOW")
     fan_flow.density = 0
     fan_flow.temperature = 0
-    fan_flow.surface_distance = 0.8
+    fan_flow.surface_distance = case["surfaceBandCells"]
     fan_flow.volume_density = 1
     fan_flow.use_initial_velocity = True
     fan_flow.velocity_coord = to_blender(case["windVelocity"])
@@ -324,7 +328,20 @@ def smoke(scene):
         density = list(gas.density_grid)
         if len(density) != width * height * depth:
             raise RuntimeError(f"Incomplete gas cache at step {step}")
-        dx, dy, _ = [(b - a) / n for a, b, n in zip(case["low"], case["high"], (width, height, depth))]
+        dx, dy, dz = [(b - a) / n for a, b, n in zip(case["low"], case["high"], (width, height, depth))]
+        velocities = list(gas.velocity_grid)
+        if len(velocities) != 3 * width * height * depth:
+            raise RuntimeError("Incomplete gas velocity grid")
+        strides = [1, width, width * depth]
+
+        def probe(world, axis):
+            x = round((world[0] - case["low"][0]) / dx - 0.5)
+            y = round((case["high"][2] - world[2]) / dz - 0.5)
+            z = round((world[1] - case["low"][1]) / dy - 0.5)
+            i = x + width * (y + depth * z)
+            # Blender's grid stores cells per Mantaflow time unit and uses negative face locations.
+            cell_speed = 0.5 * (velocities[3 * i + axis] + velocities[3 * (i + strides[axis]) + axis])
+            return cell_speed * dx * 2.5
         low_x, low_y, _ = case["low"]
         upper = int((source_position[1] + 2 * case["radius"] - low_y) / dy + 0.5)
         sum_rho, sum_y, upper_rho, upper_x = 0, 0, 0, 0
@@ -336,7 +353,9 @@ def smoke(scene):
                 upper_rho += rho
                 upper_x += rho * (low_x + (i % width + 0.5) * dx)
         return {"centerHeight": sum_y / sum_rho if sum_rho > 0 else None,
-                "upperCenterX": upper_x / upper_rho if upper_rho > 0 else None}
+                "upperCenterX": upper_x / upper_rho if upper_rho > 0 else None,
+                "windProbeMps": probe(case["windProbe"], 0),
+                "heatProbeMps": probe(case["heatProbe"], 2)}
     return measure
 
 

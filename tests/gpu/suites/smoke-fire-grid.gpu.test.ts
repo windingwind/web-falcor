@@ -145,6 +145,33 @@ gpuTest("SmokeFireGrid.timedFanChangesOnlyAfterItsStep", async ({ device }) => {
     expectEq(bitwiseEqual(stateFloats(replay.state), stateFloats(active.state)), true, "skip through the inlet action replays exactly");
 });
 
+gpuTest("SmokeFireGrid.thermalForceChangesRiseAndReplays", async ({ device }) => {
+    const properties = {
+        ...kGrid, pressureIterations: 36, prescribedSource: true, sourceTemperatureOffset: 25,
+        sourceVelocity: [0, 0.35, 0], heatRate: 0, mantaflowStep: true, secondOrderAdvection: true, cooling: 0,
+    };
+    const grid = (buoyancy: number) => createTestGraph(device, new Properties({ ...properties, buoyancy })).graph;
+    const heated = grid(0.06), neutral = grid(0);
+    const centerHeight = (cells: Float32Array) => {
+        let sum = 0, mass = 0;
+        for (let i = 0; i < cells.length / kStride; i++) {
+            const density = cells[i * kStride + 4]!;
+            const row = Math.floor(i / kDims[0]) % kDims[1];
+            sum += density * (row + 0.5) * kGrid.cellSize;
+            mass += density;
+        }
+        return sum / mass;
+    };
+    const end = 40;
+    const warm = await sample(device, heated, end);
+    const cold = await sample(device, neutral, end);
+    expectEq(centerHeight(stateFloats(warm.state)) > centerHeight(stateFloats(cold.state)) + 0.02, true,
+        "temperature-dependent acceleration lifts smoke");
+    await sample(device, heated, 0);
+    const rewind = await sample(device, heated, end);
+    expectEq(bitwiseEqual(stateFloats(rewind.state), stateFloats(warm.state)), true, "heating replays exactly");
+});
+
 gpuTest("SmokeFireGrid.morePressureIterationsReduceDivergence", async ({ device }) => {
     const withIterations = (pressureIterations: number) => createTestGraph(device, new Properties({
         ...kGrid, enabled: true, sourceVelocity: [0.4, 2, -0.15], pressureIterations,
@@ -152,6 +179,22 @@ gpuTest("SmokeFireGrid.morePressureIterationsReduceDivergence", async ({ device 
     const rough = divergenceNorm(stateFloats((await sample(device, withIterations(4), 1)).state));
     const refined = divergenceNorm(stateFloats((await sample(device, withIterations(64), 1)).state));
     expectEq(refined < rough * 0.5, true, `pressure reduces flux imbalance: ${refined} vs ${rough} per second`);
+});
+
+gpuTest("SmokeFireGrid.conjugatePressureReducesFluxErrorAndReplays", async ({ device }) => {
+    const withSolver = (pressureCg: boolean) => createTestGraph(device, new Properties({
+        ...kGrid, pressureIterations: 36, pressureCg, mantaflowStep: true, prescribedSource: true,
+        sourceVelocity: [0.35, 0.8, -0.12], buoyancy: 0, heatRate: 0,
+    })).graph;
+    const jacobi = withSolver(false), cg = withSolver(true);
+    const expected = await sample(device, cg, 1);
+    const oldResidual = divergenceNorm(stateFloats((await sample(device, jacobi, 1)).state));
+    const newResidual = divergenceNorm(stateFloats(expected.state));
+    expectEq(newResidual < 0.12 * oldResidual, true, `pressure residual: ${oldResidual} to ${newResidual}`);
+    const later = await sample(device, cg, 6);
+    await sample(device, cg, 0);
+    const replay = await sample(device, cg, 6);
+    expectEq(bitwiseEqual(stateFloats(later.state), stateFloats(replay.state)), true, "fixed reduction order replays");
 });
 
 gpuTest("SmokeFireGrid.fireNeedsFuelAndLeavesResidualSmoke", async ({ device }) => {

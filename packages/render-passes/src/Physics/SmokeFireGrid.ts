@@ -46,6 +46,12 @@ function readSettings(properties: Properties) {
         wind: reader.vector3("wind", [0, 0, 0], -5, 5),
         prescribedSource: reader.boolean("prescribedSource", false),
         sourceDensity: reader.number("sourceDensity", 1, 0, 20),
+        inletSurfaceBand: reader.number("inletSurfaceBand", 0, 0, 2),
+        sourceTemperatureOffset: reader.number("sourceTemperatureOffset", 0, -500, 2000),
+        mantaflowStep: reader.boolean("mantaflowStep", false),
+        pressureCg: reader.boolean("pressureCg", false),
+        secondOrderAdvection: reader.boolean("secondOrderAdvection", false),
+        densityBuoyancy: reader.number("densityBuoyancy", 0, -20, 20),
         windInletCenter: reader.vector3("windInletCenter", [0, 0, 0], -1000, 1000),
         windInletHalfSize: reader.vector3("windInletHalfSize", [0, 0, 0], 0, 1000),
         buoyancy: reader.number("buoyancy", 0.018, 0, 0.1),
@@ -62,6 +68,9 @@ function readSettings(properties: Properties) {
     const high = settings.low.map((value, axis) => value + dims[axis]! * settings.cellSize);
     if (settings.source.some((value, axis) => value < settings.low[axis]! || value > high[axis]!))
         throw new Error("SmokeFireGrid source must be inside the domain.");
+    if (settings.secondOrderAdvection && !settings.mantaflowStep) {
+        throw new Error("Second-order smoke transport requires the Mantaflow step order.");
+    }
     if (settings.windInletHalfSize.some((value) => value > 0)) {
         if (settings.windInletHalfSize.some((size, axis) => size === 0 ||
             settings.windInletCenter[axis]! - size < settings.low[axis]! ||
@@ -75,7 +84,11 @@ function readSettings(properties: Properties) {
 type SmokeAction =
     | { kind: "wind"; velocity: Vector3 }
     | { kind: "emitter"; enabled: boolean };
-type Kernel = "clearCells" | "injectForces" | "measureDivergence" | "relaxPressure" | "applyPressure" | "advect";
+type Kernel =
+    | "clearCells" | "injectForces" | "emitMedium" | "referenceForces"
+    | "measureDivergence" | "relaxPressure" | "applyPressure" | "advect" | "correctAdvection"
+    | "initCg" | "cgMatrixProduct" | "cgResidualDot" | "cgReduceDot" | "cgUpdate" | "cgDirection";
+const kCgThreads = 128;
 
 /** A bounded 3D fixed-step Stable Fluids solver with closed walls and a timed smoke/heat/fuel source. */
 export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
@@ -144,10 +157,23 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
         reflection.addOutput("domain", "Dimensions, origin and cell spacing").rawBuffer(kSmokeDomainBytes).bindFlags(kStorage);
         reflection.addOutput("source", "Actual source position and radius in metres").rawBuffer(16).bindFlags(kStorage);
         reflection.addInternal("forced", "State after applying the source and forces").rawBuffer(cellBytes).bindFlags(kStorage);
-        reflection.addInternal("projected", "Pressure-projected state").rawBuffer(cellBytes).bindFlags(kStorage);
+        reflection.addInternal("projected", "Transported or pressure-projected state").rawBuffer(cellBytes).bindFlags(kStorage);
+        if (this.settings.secondOrderAdvection) {
+            reflection.addInternal("corrected", "Second-order transported state").rawBuffer(cellBytes).bindFlags(kStorage);
+        }
         reflection.addInternal("divergence", "Face flux imbalance").rawBuffer(4 * this.count).bindFlags(kStorage);
         reflection.addInternal("pressureA", "First pressure iterate").rawBuffer(4 * this.count).bindFlags(kStorage);
-        reflection.addInternal("pressureB", "Second pressure iterate").rawBuffer(4 * this.count).bindFlags(kStorage);
+        if (this.settings.pressureCg) {
+            reflection.addInternal("residual", "Pressure residual").rawBuffer(4 * this.count).bindFlags(kStorage);
+            reflection.addInternal("direction", "Conjugate search direction").rawBuffer(4 * this.count).bindFlags(kStorage);
+            reflection.addInternal("product", "Laplacian times the search direction").rawBuffer(4 * this.count).bindFlags(kStorage);
+            reflection.addInternal("dotParts", "Fixed-order workgroup dot products")
+                .rawBuffer(4 * Math.ceil(this.count / kCgThreads)).bindFlags(kStorage);
+            reflection.addInternal("dotValues", "Two residual dot products and one direction dot product")
+                .rawBuffer(12).bindFlags(kStorage);
+        } else {
+            reflection.addInternal("pressureB", "Second pressure iterate").rawBuffer(4 * this.count).bindFlags(kStorage);
+        }
         return reflection;
     }
 
@@ -189,32 +215,89 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
         const forced = data.getBuffer("forced")!;
         const projected = data.getBuffer("projected")!;
         const divergence = data.getBuffer("divergence")!;
-        let pressureIn = data.getBuffer("pressureA")!;
-        let pressureOut = data.getBuffer("pressureB")!;
-        this.dispatch(context, "injectForces", { gInCells: cells, gOutCells: forced }, {
+        let pressure = data.getBuffer("pressureA")!;
+        const sourceConstants = {
             gSource: settings.source, gRadius: settings.radius, gEnabled: Number(this.enabled),
             gSourceVelocity: settings.sourceVelocity, gWind: this.wind,
             gPrescribedSource: Number(settings.prescribedSource), gSourceDensity: settings.sourceDensity,
+            gInletSurfaceBand: settings.inletSurfaceBand, gSourceTemperatureOffset: settings.sourceTemperatureOffset,
             gWindInletCenter: settings.windInletCenter, gWindInletHalfSize: settings.windInletHalfSize,
             gSmokeRate: settings.smokeRate, gHeatRate: settings.heatRate, gFuelRate: settings.fuelRate,
-            gBuoyancy: settings.buoyancy, gCooling: settings.cooling, gDissipation: settings.dissipation,
+            gBuoyancy: settings.buoyancy, gDensityBuoyancy: settings.densityBuoyancy,
+            gCooling: settings.cooling, gDissipation: settings.dissipation,
             gIgnition: settings.ignition, gBurnRate: settings.burnRate,
-        });
-        this.dispatch(context, "measureDivergence", {
-            gInCells: forced, gWriteDivergence: divergence, gOutPressure: pressureIn,
-        });
-        for (let iteration = 0; iteration < settings.pressureIterations; iteration++) {
-            this.dispatch(context, "relaxPressure", {
-                gDivergence: divergence, gInPressure: pressureIn, gOutPressure: pressureOut,
-            });
-            [pressureIn, pressureOut] = [pressureOut, pressureIn];
+        };
+        if (settings.mantaflowStep) {
+            this.dispatch(context, "emitMedium", { gInCells: cells, gOutCells: forced }, sourceConstants);
+            this.dispatch(context, "advect", { gInCells: forced, gOutCells: projected });
+            let transported = projected;
+            if (settings.secondOrderAdvection) {
+                transported = data.getBuffer("corrected")!;
+                this.dispatch(context, "correctAdvection", {
+                    gInCells: forced, gAdvectedCells: projected, gOutCells: transported,
+                });
+            }
+            this.dispatch(context, "referenceForces", { gInCells: transported, gOutCells: forced }, sourceConstants);
+        } else {
+            this.dispatch(context, "injectForces", { gInCells: cells, gOutCells: forced }, sourceConstants);
         }
-        this.dispatch(context, "applyPressure", { gInCells: forced, gInPressure: pressureIn, gOutCells: projected });
-        this.dispatch(context, "advect", { gInCells: projected, gOutCells: cells });
+        this.dispatch(context, "measureDivergence", {
+            gInCells: forced, gWriteDivergence: divergence, gOutPressure: pressure,
+        });
+        if (settings.pressureCg) {
+            this.solvePressureCg(context, data, pressure, divergence);
+        } else {
+            let next = data.getBuffer("pressureB")!;
+            for (let iteration = 0; iteration < settings.pressureIterations; iteration++) {
+                this.dispatch(context, "relaxPressure", {
+                    gDivergence: divergence, gInPressure: pressure, gOutPressure: next,
+                });
+                [pressure, next] = [next, pressure];
+            }
+        }
+        this.dispatch(context, "applyPressure", {
+            gInCells: forced, gInPressure: pressure, gOutCells: settings.mantaflowStep ? cells : projected,
+        });
+        if (!settings.mantaflowStep) {
+            this.dispatch(context, "advect", { gInCells: projected, gOutCells: cells });
+        }
+    }
+
+    private solvePressureCg(context: RenderContext, data: RenderData, pressure: Buffer, divergence: Buffer): void {
+        const buffers = {
+            gResidual: data.getBuffer("residual")!,
+            gDirection: data.getBuffer("direction")!,
+            gProduct: data.getBuffer("product")!,
+            gDotParts: data.getBuffer("dotParts")!,
+            gDotValues: data.getBuffer("dotValues")!,
+        };
+        const groupCount = Math.ceil(this.count / kCgThreads);
+        const run = (entry: Kernel, used: readonly (keyof typeof buffers)[], slot = 0, threads = this.count,
+                     extra: Record<string, Buffer> = {}) => {
+            const selected = Object.fromEntries(used.map((name) => [name, buffers[name]]));
+            this.dispatch(context, entry, { ...selected, ...extra },
+                { gCgCount: this.count, gCgGroups: groupCount, gCgSlot: slot }, [threads, 1, 1]);
+        };
+        const measureResidual = (slot: number) => {
+            run("cgResidualDot", ["gResidual", "gDotParts"]);
+            run("cgReduceDot", ["gDotParts", "gDotValues"], slot, 1);
+        };
+        run("initCg", ["gResidual", "gDirection"], 0, this.count, { gDivergence: divergence });
+        measureResidual(0);
+        for (let iteration = 0; iteration < this.settings.pressureIterations; iteration++) {
+            const current = iteration % 2;
+            run("cgMatrixProduct", ["gDirection", "gProduct", "gDotParts"]);
+            run("cgReduceDot", ["gDotParts", "gDotValues"], 2, 1);
+            run("cgUpdate", ["gResidual", "gDirection", "gProduct", "gDotValues"], current,
+                this.count, { gOutPressure: pressure });
+            measureResidual(1 - current);
+            run("cgDirection", ["gResidual", "gDirection", "gDotValues"], current);
+        }
     }
 
     private dispatch(
         context: RenderContext, entry: Kernel, buffers: Record<string, Buffer>, constants: Record<string, number | Vector3> = {},
+        dispatchSize: Vector3 = this.settings.dims,
     ): void {
         let pass = this.passes.get(entry);
         if (!pass) {
@@ -227,7 +310,7 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
         for (const [name, value] of Object.entries({
             gDims: dims, gLow: low, gCellSize: cellSize, gStep: stepSeconds, ...constants,
         })) root["CB"]![name] = value;
-        pass.execute(context, ...dims);
+        pass.execute(context, ...dispatchSize);
     }
 }
 

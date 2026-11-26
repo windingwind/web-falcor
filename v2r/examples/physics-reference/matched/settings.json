@@ -34,7 +34,10 @@
     "steps": 72, "snapshot": 64,
     "low": [-0.7, 0, -0.5], "high": [0.7, 1.6, 0.5], "cellSize": 0.05,
     "source": [0, 0.18, 0], "radius": 0.085, "initialVelocity": [0, 0.52, 0],
-    "windStep": 19, "windVelocity": [1.5, 0, 0],
+    "windStep": 19, "windVelocity": [1.5, 0, 0], "surfaceBandCells": 0.8,
+    "windProbe": [-0.275, 0.375, 0.025],
+    "heatProbe": [0.025, 0.225, 0.025],
+    "thermal": {"kelvinPerHeatUnit": 100, "sourceHeat": 0.25, "densityBuoyancy": 0, "thermalBuoyancy": 1},
     "windInletCenter": [-0.45, 0.37, 0], "windInletHalfSize": [0.075, 0.18, 0.23],
     "camera": {"origin": [1.55, 1.03, 2.85], "target": [0, 0.55, 0], "fov": 51}
   }
