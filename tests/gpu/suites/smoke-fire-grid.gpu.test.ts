@@ -7,6 +7,7 @@ import { bitwiseEqual, makeScene, read } from "./stylize-helpers.js";
 
 const kCells = "Smoke.cells";
 const kDomain = "Smoke.domain";
+const kSource = "Smoke.source";
 const kImage = "Volume.dst";
 const kDims = [12, 14, 9] as const;
 const kGrid = { width: kDims[0], height: kDims[1], depth: kDims[2], cellSize: 0.1, low: [-0.6, 0, 2.2], source: [0, 0.25, 2.65], radius: 0.19 };
@@ -34,6 +35,7 @@ function createTestGraph(device: Device, properties: Properties, scene?: Scene) 
     graph.onResize(64, 64);
     graph.markOutput(kCells);
     graph.markOutput(kDomain);
+    graph.markOutput(kSource);
     if (scene) {
         addVolume(device, graph);
         graph.addEdge(kCells, "Volume.cells");
@@ -225,4 +227,19 @@ gpuTest("SmokeFireGrid.rawDisplayBindingMatchesSameGraphVolume", async ({ device
         rejected = String(error).includes("Invalid external raw buffer binding");
     }
     expectEq(rejected, true, "reject incompatible raw layouts before execution");
+});
+
+gpuTest("SmokeFireGrid.publishesTheActualSourceForPlacementChecks", async ({ device }) => {
+    const original = [0, 0.25, 2.65];
+    const moved = [0.09, 0.25, 2.65];
+    for (const source of [original, moved]) {
+        const { graph } = createTestGraph(device, new Properties({ ...kGrid, source }));
+        await sample(device, graph, 0);
+        const buffer = graph.getOutputResource(kSource);
+        if (!(buffer instanceof Buffer)) throw new Error("Missing source buffer.");
+        const floats = stateFloats(await device.renderContext.readBuffer(buffer));
+        expectEq(floats.length, 4, "XYZ and radius");
+        near(floats[0]!, source[0]!, 1e-6, "source X follows the actual position used by the solver");
+        near(floats[3]!, kGrid.radius, 1e-6, "actual source radius");
+    }
 });

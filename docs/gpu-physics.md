@@ -230,7 +230,10 @@ from the model's burning rate independently of the residual smoke.
   The next four are smoke density, temperature above ambient in K, fuel
   concentration and fuel consumed per second. The `domain` output is 32
   bytes: three little-endian uint32 dimensions and padding, then four
-  float32 words for domain minimum XYZ and cell spacing.
+  float32 words for domain minimum XYZ and cell spacing. The separate
+  `source` output publishes actual position XYZ and radius as float32 metres,
+  so a wind item can require the source to remain fixed and measure the
+  deflection only above the source.
 - A sequence with no geometry deformation uses `bindings: []` and
   `renderBindings` of `{output, input}` pairs to connect the marked solver
   buffers to unconnected display inputs. For example, connect

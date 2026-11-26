@@ -4,6 +4,8 @@ import { stateBytes } from "../physics-replay.mjs";
 
 const kCells = "Smoke.cells";
 const kDomain = "Smoke.domain";
+const kSource = "Smoke.source";
+const kBistroSource = [3.49, 1.38, -1.69];
 const kCellBytes = 32;
 
 function physics(params) {
@@ -11,7 +13,7 @@ function physics(params) {
         graph: {
             passes: [{ id: "Smoke", type: "SmokeFireGrid", params }],
             edges: [],
-            outputs: [kCells, kDomain],
+            outputs: [kCells, kDomain, kSource],
         },
         bindings: [],
         renderBindings: [
@@ -22,7 +24,7 @@ function physics(params) {
 }
 
 /** Meters for the centroid, Kelvin for temperature rise, and solver concentration units for fuel and smoke. */
-export function smokeObservations(frame) {
+export function smokeObservations(frame, plume = undefined) {
     const cells = stateBytes(frame, kCells);
     const domain = stateBytes(frame, kDomain);
     const width = domain.readUInt32LE(0);
@@ -37,6 +39,8 @@ export function smokeObservations(frame) {
     let yMoment = 0;
     let releaseRate = 0;
     let peakTemperatureRise = 0;
+    let upperDensity = 0;
+    let upperMoment = 0;
     for (let offset = 0; offset < cells.length; offset += kCellBytes) {
         const cell = offset / kCellBytes;
         const x = x0 + (cell % width + 0.5) * spacing;
@@ -45,11 +49,25 @@ export function smokeObservations(frame) {
         density += weight;
         xMoment += weight * x;
         yMoment += weight * y;
+        if (plume && y >= plume.upperFromY) {
+            upperDensity += weight;
+            upperMoment += weight * x;
+        }
         peakTemperatureRise = Math.max(peakTemperatureRise, cells.readFloatLE(offset + 20));
         releaseRate += cells.readFloatLE(offset + 28);
     }
     assert.ok(density > 0 && Number.isFinite(density + xMoment + yMoment + releaseRate + peakTemperatureRise));
+    let plumeChecks;
+    if (plume) {
+        const source = stateBytes(frame, kSource);
+        assert.equal(source.length, 16);
+        const measured = [0, 4, 8].map((offset) => source.readFloatLE(offset));
+        const sourceDisplacement = Math.hypot(...measured.map((value, axis) => value - plume.authoredSource[axis]));
+        assert.ok(upperDensity > 0 && Number.isFinite(upperMoment + sourceDisplacement));
+        plumeChecks = { upperSmokeCenterX: upperMoment / upperDensity, sourceDisplacement };
+    }
     return {
+        ...plumeChecks,
         smokeCenterX: xMoment / density,
         smokeCenterY: yMoment / density,
         smokeAmount: density * spacing ** 3,
@@ -80,9 +98,17 @@ export function smokeTemplates(sources) {
             title: "用侧风吹偏香座上的烟柱",
             instruction: "第 18 步打开侧风，让桌上烟柱向世界坐标 +X 偏移，同时保留持续出烟。",
             edit: "timed-actions",
-            checks: "按每格烟密度加权算烟柱中心，核对水平偏移并确认有残留烟。",
+            checks: "核对烟源保持原位、上部烟柱随风偏移，并确认仍有足量的烟。",
             observations: [
-                { channel: "Smoke.cells", domain: "Smoke.domain", extractor: "smokeCenterX", units: "m" },
+                {
+                    channel: "Smoke.cells", domain: "Smoke.domain", extractor: "upperSmokeCenterX", units: "m",
+                    upperFromY: kBistroSource[1] + sharedGrid.radius,
+                    failureRule: { minimumDownwindMetres: sharedGrid.radius / 2, rationale: "A shift below one quarter of the source diameter is not a visible deflection." },
+                },
+                {
+                    channel: "Smoke.source", extractor: "sourceDisplacement", units: "m", authoredSource: kBistroSource,
+                    failureRule: { movedMetres: sharedGrid.cellSize / 2, rationale: "Moving the source half a grid cell changes its placement." },
+                },
                 { channel: "Smoke.cells", domain: "Smoke.domain", extractor: "smokeAmount", units: "model concentration × m³" },
             ],
             build() {
@@ -95,15 +121,19 @@ export function smokeTemplates(sources) {
                     props: [sourceHolder("Brass incense dish", [3.49, 1.246, -1.69], [0.48, 0.27, 0.06])],
                     camera: { origin: [2.04, 1.95, -2.61], target: [3.48, 1.57, -1.68], fov: 40 },
                     otherCamera: { origin: [4.55, 1.99, -2.46], target: [3.49, 1.54, -1.69], fov: 40 },
-                    makePhysics: physics({ ...sharedGrid, low: [3.03, 1.285, -2.05], source: [3.49, 1.38, -1.69] }),
+                    makePhysics: physics({ ...sharedGrid, low: [3.03, 1.285, -2.05], source: kBistroSource }),
                     at: 18, end: 68,
                     actions: [wind(1.7, 18)],
                     partialActions: [wind(0.75, 18)],
                     evaluate(before, after, _followups, partial) {
-                        const summary = [before, partial, after].map(smokeObservations);
-                        assert.ok(summary[2].smokeCenterX - summary[0].smokeCenterX > 0.06, "wind must visibly displace the plume");
-                        assert.ok(summary[2].smokeCenterX > summary[1].smokeCenterX &&
-                            summary[1].smokeCenterX > summary[0].smokeCenterX, "partial wind should deflect less");
+                        const summary = [before, partial, after].map((frame) => smokeObservations(frame, {
+                            authoredSource: kBistroSource,
+                            upperFromY: kBistroSource[1] + sharedGrid.radius,
+                        }));
+                        assert.ok(summary.every((entry) => entry.sourceDisplacement < 0.0005), "the physical source must stay fixed");
+                        assert.ok(summary[2].upperSmokeCenterX - summary[0].upperSmokeCenterX > 0.06, "wind must visibly displace the upper plume");
+                        assert.ok(summary[2].upperSmokeCenterX > summary[1].upperSmokeCenterX &&
+                            summary[1].upperSmokeCenterX > summary[0].upperSmokeCenterX, "partial wind should deflect less");
                         return { control: summary[0], partial: summary[1], target: summary[2] };
                     },
                 };
@@ -116,7 +146,10 @@ export function smokeTemplates(sources) {
             edit: "timed-actions",
             checks: "核对燃料消耗速率下降和余烟存在，再看火光是否随放热变弱。",
             observations: [
-                { channel: "Smoke.cells", domain: "Smoke.domain", extractor: "fuelConsumptionRate", units: "model fuel amount per s" },
+                {
+                    channel: "Smoke.cells", domain: "Smoke.domain", extractor: "fuelConsumptionRate", units: "model fuel amount per s",
+                    failureRule: { fractionOfNominalFuelFeed: 0.3, rationale: "A burner still consuming 30% of its designed fuel feed is still burning." },
+                },
                 { channel: "Smoke.cells", domain: "Smoke.domain", extractor: "smokeAmount", units: "model concentration × m³" },
             ],
             build() {
@@ -135,9 +168,9 @@ export function smokeTemplates(sources) {
                     }),
                     at: 30, end: 67,
                     actions: [off(30)],
-                    partialActions: [off(59)],
+                    partialActions: [off(48)],
                     evaluate(before, after, _followups, partial) {
-                        const summary = [before, partial, after].map(smokeObservations);
+                        const summary = [before, partial, after].map((frame) => smokeObservations(frame));
                         const [continuous, late, stopped] = summary;
                         assert.ok(stopped.fuelConsumptionRate < 0.35 * continuous.fuelConsumptionRate &&
                             stopped.smokeAmount > 0.00008, "fire must fade with residual smoke");
