@@ -6,6 +6,8 @@ import {
 import {
     LightingInputError, evaluateLighting, isAnalytic, lightUnit, type EvaluatedLighting, type Light, type Vector,
 } from "./scene-light-program.js";
+import { kHdriDirectory, kHdriPresets } from "./hdri-presets.js";
+import type { Device } from "@web-falcor/falcor";
 
 const kEnvironment = "env:world";
 const kRadians = Math.PI / 180;
@@ -27,6 +29,47 @@ interface Baseline {
     emissive: Map<number, number>;
 }
 const baselines = new WeakMap<Scene, Baseline>();
+
+/** Loaded preset HDRIs for one device. A new device (init) starts an empty cache. */
+let presetDevice: Device | null = null;
+const presetMaps = new Map<string, EnvMap>();
+
+function presetCache(device: Device): Map<string, EnvMap> {
+    if (presetDevice !== device) {
+        presetMaps.clear();
+        presetDevice = device;
+    }
+    return presetMaps;
+}
+
+/** Preset HDRIs the program uses that are not loaded on this device yet. */
+export function missingEnvironmentPresets(device: Device, program: EvaluatedLighting): string[] {
+    const cache = presetCache(device);
+    const ids = program.lights.flatMap((light) => (light.type === "environment" && light.hdri ? [light.hdri] : []));
+    return [...new Set(ids)].filter((id) => !cache.has(id));
+}
+
+function hex(bytes: ArrayBuffer): string {
+    return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** Fetch, check and decode staged preset HDRIs. A missing file or a SHA-256 mismatch is a staging error. */
+export async function loadEnvironmentPresets(device: Device, ids: readonly string[]): Promise<void> {
+    const cache = presetCache(device);
+    for (const id of ids) {
+        const preset = kHdriPresets.find((entry) => entry.id === id);
+        if (!preset) throw new Error(`HDRI preset ${id} is not listed`);
+        const url = `${kHdriDirectory}/${preset.file}`;
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`HDRI preset ${id}: ${url} is not staged (${response.status})`);
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        const digest = hex(await crypto.subtle.digest("SHA-256", bytes));
+        if (digest !== preset.sha256) throw new Error(`HDRI preset ${id}: SHA-256 ${digest} does not match ${preset.sha256}`);
+        const isExr = preset.file.toLowerCase().endsWith(".exr");
+        const image = await EnvMap.decodeOnPool(bytes, isExr);
+        cache.set(id, EnvMap.createFromDecoded(device, { image, bytes, isExr, path: url }));
+    }
+}
 
 function xyz(v: float3): Vector { return [v.x, v.y, v.z]; }
 function directionOf(v: float3 | undefined): Vector { return xyz(normalize3(v ?? kDown)); }
@@ -216,9 +259,13 @@ export function installSceneLighting(scene: Scene, program: EvaluatedLighting): 
         replacements.push(native);
     }
     const environment = program.lights.find((light) => light.id === kEnvironment)!;
-    const source = environment.color ? new EnvMap(scene.device, {
+    const preset = environment.hdri ? presetCache(scene.device).get(environment.hdri) : undefined;
+    if (environment.hdri && !preset) throw new Error(`HDRI preset ${environment.hdri} was not loaded`);
+    const source = preset ?? (environment.color ? new EnvMap(scene.device, {
         width: 1, height: 1, data: new Float32Array([...environment.color, 1]),
-    }) : baseline.environment.env;
+    }) : baseline.environment.env);
+    // A replaced source (colour or preset) uses the multiplier as is; the imported one keeps its own intensity.
+    const replaced = preset !== undefined || environment.color !== undefined;
     const restore = () => {
         scene.analyticLights.splice(0, scene.analyticLights.length, ...previousLights);
         scene.updateLights();
@@ -254,7 +301,7 @@ export function installSceneLighting(scene: Scene, program: EvaluatedLighting): 
             scene.updateMaterial(index);
         }
         restoreEnv(scene, {
-            env: source, intensity: environment.enabled ? environment.intensity * (environment.color ? 1 : baseline.environment.intensity) : 0,
+            env: source, intensity: environment.enabled ? environment.intensity * (replaced ? 1 : baseline.environment.intensity) : 0,
             rotation: environment.rotationDeg!,
         });
     } catch (error) {

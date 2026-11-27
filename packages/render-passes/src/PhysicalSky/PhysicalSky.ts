@@ -13,11 +13,14 @@
  * Up axis is +y (glTF / Falcor default). Below the horizon the horizon radiance times groundAlbedo is returned.
  * Sun disk: angular radius sunAngularRadiusDeg, radiance sunIntensity * T(airmass) with an RGB Rayleigh +
  * turbidity-scaled aerosol transmittance (Kasten-Young airmass); an approximation, not part of Preetham's model.
+ * Sun direction (pass only): sunSource "fixed" (default) uses sunDir; "sceneSun" uses the scene's first active
+ * sun (Distant) light, else its first active directional light, else sunDir. The sky then agrees with the shadows.
  */
 
 import {
     ComputePass,
     EnvMap,
+    LightType,
     FieldFlags,
     Properties,
     RenderData,
@@ -31,6 +34,7 @@ import {
     type CompileData,
     type Device,
     type RenderContext,
+    type Scene,
     type UIWidgets,
 } from "@web-falcor/falcor";
 
@@ -55,6 +59,10 @@ export const kDefaultPhysicalSky: PhysicalSkyParams = {
     sunAngularRadiusDeg: 0.27,
     groundAlbedo: [0.3, 0.3, 0.3],
 };
+
+/** Where the pass takes the sun direction from. */
+export type PhysicalSkySunSource = "fixed" | "sceneSun";
+const kSunSources: readonly PhysicalSkySunSource[] = ["fixed", "sceneSun"];
 
 const norm3 = (v: readonly number[]): [number, number, number] => {
     const l = Math.hypot(v[0]!, v[1]!, v[2]!) || 1;
@@ -121,6 +129,14 @@ export function evalPhysicalSky(dir: readonly number[], params: PhysicalSkyParam
     return rgb;
 }
 
+/** Towards the sun: the scene's first active sun (Distant) light, else its first active directional light, else null. */
+export function sceneSunDirection(scene: Scene | null | undefined): [number, number, number] | null {
+    const lights = scene?.activeLights ?? [];
+    const light = lights.find((l) => l.type === LightType.Distant && l.dirW) ?? lights.find((l) => l.type === LightType.Directional && l.dirW);
+    if (!light?.dirW || !Math.hypot(light.dirW.x, light.dirW.y, light.dirW.z)) return null;
+    return norm3([-light.dirW.x, -light.dirW.y, -light.dirW.z]);
+}
+
 /** Lat-long EnvMap of the sky (height = width / 2). The sun disk is included when it covers at least one texel
  *  (otherwise use withSun=false and an analytic DirectionalLight for the sun). */
 export function createPhysicalSkyEnvMap(device: Device, params: PhysicalSkyParams = kDefaultPhysicalSky, width = 1024, withSun = false): EnvMap {
@@ -142,12 +158,27 @@ export function createPhysicalSkyEnvMap(device: Device, params: PhysicalSkyParam
 
 export class PhysicalSky extends RenderPass {
     private p: PhysicalSkyParams = { ...kDefaultPhysicalSky };
+    private mSunSource: PhysicalSkySunSource = "fixed";
     private pass: ComputePass | null = null;
     private dummy: Texture | null = null;
 
     constructor(device: Device, props: Properties) {
         super(device);
         for (const k of Object.keys(this.p) as (keyof PhysicalSkyParams)[]) (this.p as unknown as Record<string, unknown>)[k] = props.get(k, this.p[k]);
+        const source = props.get("sunSource", "fixed");
+        if (!kSunSources.includes(source as PhysicalSkySunSource)) {
+            throw new Error(`PhysicalSky: property 'sunSource' must be one of ${kSunSources.join(", ")}, got ${JSON.stringify(source)}`);
+        }
+        this.mSunSource = source as PhysicalSkySunSource;
+    }
+
+    get sunSource(): PhysicalSkySunSource {
+        return this.mSunSource;
+    }
+
+    /** Towards the sun as the pass draws it, per sunSource. */
+    get sunDirection(): [number, number, number] {
+        return (this.mSunSource === "sceneSun" ? sceneSunDirection(this.scene) : null) ?? norm3(this.p.sunDir);
     }
 
     get params(): PhysicalSkyParams {
@@ -155,7 +186,8 @@ export class PhysicalSky extends RenderPass {
     }
 
     override getProperties(): Properties {
-        return new Properties({ ...this.p });
+        // sunSource is listed only when set, so default graphs serialise as before.
+        return new Properties(this.mSunSource === "fixed" ? { ...this.p } : { ...this.p, sunSource: this.mSunSource });
     }
 
     override renderUI(ui: UIWidgets): void {
@@ -196,7 +228,7 @@ export class PhysicalSky extends RenderPass {
         }
         const right = norm3([fwd[1]! * up[2]! - fwd[2]! * up[1]!, fwd[2]! * up[0]! - fwd[0]! * up[2]!, fwd[0]! * up[1]! - fwd[1]! * up[0]!]);
         const trueUp = [right[1] * fwd[2]! - right[2] * fwd[1]!, right[2] * fwd[0]! - right[0] * fwd[2]!, right[0] * fwd[1]! - right[1] * fwd[0]!];
-        const s = norm3(this.p.sunDir);
+        const s = this.sunDirection;
         const thetaS = Math.acos(Math.min(Math.max(s[1], 0), 1));
         const c = preethamCoefficients(this.p.turbidity, thetaS);
         const tr = sunTransmittance(this.p.turbidity, s[1]);

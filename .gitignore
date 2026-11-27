@@ -38,3 +38,6 @@ tests/oracle/out-native/image-tests/*/*
 !tests/oracle/out-native/image-tests/scene/USDPreviewSurface
 !tests/oracle/out-native/image-tests/scene/Volumes
 !tests/oracle/out-native/image-tests/scene/TriangleWinding
+
+# Staged preset HDRIs (v2r/hdri-presets.ts lists their SHA-256)
+v2r/hdri/

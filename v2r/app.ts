@@ -39,7 +39,9 @@ import {
 } from "./material-controls.js";
 import { gltfObjectMaterials } from "./material-objects.js";
 import { LightingInputError, type EvaluatedLighting } from "./scene-light-program.js";
-import { installSceneLighting, rememberSceneLighting, resolveSceneLighting, type LightingScope } from "./scene-light-rig.js";
+import {
+    installSceneLighting, loadEnvironmentPresets, missingEnvironmentPresets, rememberSceneLighting, resolveSceneLighting, type LightingScope,
+} from "./scene-light-rig.js";
 
 type Cam = ItemCamera;
 /** One stepSeq frame. frameIndex, presentationTime, shake and shutter are the stack/3.1 hooks. */
@@ -187,6 +189,9 @@ function renderLighting(ir: IR, withScene: boolean, isolateExisting: boolean): E
     }
     return resolveSceneLighting(scene, edits);
 }
+
+type SeqOptions = { width: number; height: number; withScene?: boolean; fps?: number; physics?: PhysicsGeometrySpec };
+type SeqStart = { ok: false; errors: string[] } | { ok: true; buildMs: number; epoch: number };
 
 const V2R = {
     async init() {
@@ -370,7 +375,7 @@ const V2R = {
     setFps(fps: number) { tclock().fps = fps; return tclock().fps; },
     cameraCut() { return tclock().cut(); },
     /** Builds the graph once; later stepSeq calls execute it frame by frame. */
-    beginSeq(ir: IR, o: { width: number; height: number; withScene?: boolean; fps?: number; physics?: PhysicsGeometrySpec }) {
+    beginSeq(ir: IR, o: SeqOptions): SeqStart | Promise<SeqStart> {
         if (physicsBusy) throw new Error("Physics is executing.");
         let lightingPlan: EvaluatedLighting | undefined;
         let materialPlan: Map<number, ItemMaterialEdit> | undefined;
@@ -380,6 +385,9 @@ const V2R = {
         } catch (error) {
             return lightingError(error);
         }
+        // Programs without a preset HDRI stay synchronous; a preset is loaded once per device, then the call repeats.
+        const presets = lightingPlan ? missingEnvironmentPresets(device, lightingPlan) : [];
+        if (presets.length) return loadEnvironmentPresets(device, presets).then(() => V2R.beginSeq(ir, o));
         logs.length = 0;
         if (o.fps) tclock().fps = o.fps;
         if (seq?.physics || seq?.lighting) V2R.endSeq();
@@ -527,6 +535,8 @@ const V2R = {
         } catch (error) {
             return lightingError(error);
         }
+        const presets = lightingPlan ? missingEnvironmentPresets(device, lightingPlan) : [];
+        if (presets.length) await loadEnvironmentPresets(device, presets);
         let lighting: LightingScope | undefined;
         logs.length = 0;
         const res: Record<string, unknown> = { ok: false };

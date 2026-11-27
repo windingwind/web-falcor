@@ -1,4 +1,6 @@
 /** Resolve the ordered lighting protocol without modifying the loaded scene. */
+import { kHdriPresetIds } from "./hdri-presets.js";
+
 export type Vector = [number, number, number];
 type Size = [number, number];
 type AnalyticType = keyof typeof kGeometry;
@@ -42,6 +44,8 @@ export interface Light {
     materialIndex?: number;
     present?: boolean;
     rotationDeg?: Vector;
+    /** Environment only: a preset CC0 HDRI that replaces the environment source (see hdri-presets.ts). */
+    hdri?: string;
 }
 export interface EvaluatedLighting {
     lights: Light[];
@@ -130,7 +134,7 @@ function patchLight(previous: Light | undefined, id: string, fields: Fields, pat
     const changedType = type !== previous?.type;
     const geometry = analytic ? kGeometry[type] : [];
     allowed(fields, analytic ? ["type", ...kCommon, ...geometry, ...(kOptional[type] ?? [])] :
-        type === "environment" ? ["name", "intensity", "enabled", "rotationDeg", "color"] : ["name", "intensity", "enabled"], path);
+        type === "environment" ? ["name", "intensity", "enabled", "rotationDeg", "color", "hdri"] : ["name", "intensity", "enabled"], path);
     if (changedType) {
         for (const key of geometry) {
             if (!Object.hasOwn(fields, key)) reject(`${path}.${key}`, "required for this light type");
@@ -155,9 +159,21 @@ function patchLight(previous: Light | undefined, id: string, fields: Fields, pat
     if (Object.hasOwn(fields, "castShadow")) result.castShadow = boolean(fields.castShadow, `${path}.castShadow`);
     if (Object.hasOwn(fields, "color")) {
         if (Object.hasOwn(fields, "colorTemperatureK")) reject(path, "color and colorTemperatureK are mutually exclusive");
+        if (Object.hasOwn(fields, "hdri")) reject(path, "color and hdri are mutually exclusive");
         result.color = color(fields.color, `${path}.color`);
         delete result.colorTemperatureK;
-        if (type === "environment") result.present = true;
+        if (type === "environment") {
+            result.present = true;
+            delete result.hdri;
+        }
+    }
+    if (Object.hasOwn(fields, "hdri")) {
+        if (typeof fields.hdri !== "string" || !kHdriPresetIds.includes(fields.hdri)) {
+            reject(`${path}.hdri`, `expected one of the preset HDRIs: ${kHdriPresetIds.join(", ") || "(none staged)"}`);
+        }
+        result.hdri = fields.hdri;
+        result.present = true;
+        delete result.color;
     }
     if (Object.hasOwn(fields, "colorTemperatureK")) {
         result.colorTemperatureK = number(fields.colorTemperatureK, `${path}.colorTemperatureK`, 1667, 25000);
