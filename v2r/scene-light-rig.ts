@@ -7,6 +7,7 @@ import {
     LightingInputError, evaluateLighting, isAnalytic, lightUnit, type EvaluatedLighting, type Light, type Vector,
 } from "./scene-light-program.js";
 import { kHdriDirectory, kHdriPresets } from "./hdri-presets.js";
+import { hemisphereImage } from "./hemisphere-env.js";
 import type { Device } from "@web-falcor/falcor";
 
 const kEnvironment = "env:world";
@@ -261,9 +262,10 @@ export function installSceneLighting(scene: Scene, program: EvaluatedLighting): 
     const environment = program.lights.find((light) => light.id === kEnvironment)!;
     const preset = environment.hdri ? presetCache(scene.device).get(environment.hdri) : undefined;
     if (environment.hdri && !preset) throw new Error(`HDRI preset ${environment.hdri} was not loaded`);
-    const source = preset ?? (environment.color ? new EnvMap(scene.device, {
-        width: 1, height: 1, data: new Float32Array([...environment.color, 1]),
-    }) : baseline.environment.env);
+    const source = preset ?? (environment.color ? new EnvMap(scene.device, environment.groundColor
+        ? hemisphereImage(environment.color, environment.groundColor)
+        : { width: 1, height: 1, data: new Float32Array([...environment.color, 1]) },
+    ) : baseline.environment.env);
     // A replaced source (colour or preset) uses the multiplier as is; the imported one keeps its own intensity.
     const replaced = preset !== undefined || environment.color !== undefined;
     const restore = () => {

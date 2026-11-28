@@ -37,12 +37,12 @@ ID 作用域为同一资产版本和导入配置。渲染过程中使用解析�
 | `rectangle` | `intensity`，`cd/m2` | `position`、`direction`、`up`、`size: [width, height]`，使用全宽全高 |
 | `disc` / `sphere` | `intensity`，`cd/m2` | `position`、`radius`；圆盘还用 `direction` 和 `up` |
 | `emissive` | `intensity`，`multiplier` | 相对导入发光强度，默认 1。响应含只读 `materialIndex`，禁用后保留强度设置。 |
-| `environment` | `intensity`，`multiplier` | 相对导入环境强度。可设置 `rotationDeg: [x, y, z]`，也可用线性 RGB `color` 指定纯色来源，或用 `hdri` 换成预置 CC0 HDRI（`v2r/hdri-presets.ts` 列出 ID）。响应含只读 `present`。 |
+| `environment` | `intensity`，`multiplier` | 相对导入环境强度。可设置 `rotationDeg: [x, y, z]`，也可用线性 RGB `color` 指定纯色来源，再加 `groundColor` 变成上下两色半球（`color` 为地平线以上的天空，`groundColor` 为以下的地面），或用 `hdri` 换成预置 CC0 HDRI（`v2r/hdri-presets.ts` 列出 ID）。响应含只读 `present`。 |
 
 - 共有响应字段为 `id`、`name`、`type`、`enabled`、`intensity` 和 `unit`。解析灯还返回 `castShadow` 和 `color`，可带 `colorTemperatureK`。新增时必填 `id`、`type`、`intensity`，以及下列各类型必填的几何字段。名称默认用 ID，颜色默认白色，启用和投影默认开启，`range` 默认 `null`。
 - `direction` 是光线传播的世界方向，灯面朝此前方。非零方向归一化。圆盘和矩形的 `up` 不能与 `direction` 共线。使用世界坐标，不依赖相机或灯名。距离以场景单位表示，米制资产为米。角度为度，聚光灯用半角，范围为 `0 ≤ inner ≤ outer ≤ 90`。`range: null` 表示无距离截断。
 - 颜色是有限的线性 RGB，范围 0–1。色温支持 1667–25000 K，驱动换算成线性 RGB。补丁中的 `colorTemperatureK` 替换先前颜色，补丁中的 `color` 清除先前色温；同一编辑同时指定两者返回错误。列表始终可以读取生效的 RGB，采用色温时附原始 K 值。导入灯没有色温标记时保留其原始光色。
-- `intensity` 可为 0，尺寸和有限距离必须为正。解析灯禁用时保留设置。光源的 `castShadow` 控制其遮挡计算。接触暗影继续由几何决定。编辑环境强度或旋转会沿用原环境。无环境来源时，提供 `color` 即可建立纯色环境，再启用和调强度。`hdri` 与 `color` 互斥，后设的一个取代前者；两者都以 `intensity` 作为绝对倍数，不再乘导入环境强度。预置文件需暂存在 renderer 的 `v2r/hdri/` 下，renderer 首次使用时校验 SHA-256，缺文件或校验不符都是暂存错误，不是模型输入错误。不设 `hdri` 时路径与之前完全相同。
+- `intensity` 可为 0，尺寸和有限距离必须为正。解析灯禁用时保留设置。光源的 `castShadow` 控制其遮挡计算。接触暗影继续由几何决定。编辑环境强度或旋转会沿用原环境。无环境来源时，提供 `color` 即可建立纯色环境，再启用和调强度。`hdri` 与 `color` 互斥，后设的一个取代前者；两者都以 `intensity` 作为绝对倍数，不再乘导入环境强度。预置文件需暂存在 renderer 的 `v2r/hdri/` 下，renderer 首次使用时校验 SHA-256，缺文件或校验不符都是暂存错误，不是模型输入错误。不设 `hdri` 时路径与之前完全相同。`groundColor` 必须与 `color` 同时存在（可在之前的编辑里设 `color`），与 `hdri` 互斥，设 `hdri` 会清除它；两色半球随 `rotationDeg` 一起旋转。不设 `groundColor` 时纯色路径与之前完全相同。
 
 必填几何字段：
 

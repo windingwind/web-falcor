@@ -46,6 +46,8 @@ export interface Light {
     rotationDeg?: Vector;
     /** Environment only: a preset CC0 HDRI that replaces the environment source (see hdri-presets.ts). */
     hdri?: string;
+    /** Environment only: with `color` (the sky, above the horizon), the radiance below the horizon (two-colour hemisphere). */
+    groundColor?: Vector;
 }
 export interface EvaluatedLighting {
     lights: Light[];
@@ -134,7 +136,7 @@ function patchLight(previous: Light | undefined, id: string, fields: Fields, pat
     const changedType = type !== previous?.type;
     const geometry = analytic ? kGeometry[type] : [];
     allowed(fields, analytic ? ["type", ...kCommon, ...geometry, ...(kOptional[type] ?? [])] :
-        type === "environment" ? ["name", "intensity", "enabled", "rotationDeg", "color", "hdri"] : ["name", "intensity", "enabled"], path);
+        type === "environment" ? ["name", "intensity", "enabled", "rotationDeg", "color", "hdri", "groundColor"] : ["name", "intensity", "enabled"], path);
     if (changedType) {
         for (const key of geometry) {
             if (!Object.hasOwn(fields, key)) reject(`${path}.${key}`, "required for this light type");
@@ -174,6 +176,12 @@ function patchLight(previous: Light | undefined, id: string, fields: Fields, pat
         result.hdri = fields.hdri;
         result.present = true;
         delete result.color;
+        delete result.groundColor;
+    }
+    if (Object.hasOwn(fields, "groundColor")) {
+        if (Object.hasOwn(fields, "hdri")) reject(path, "groundColor and hdri are mutually exclusive");
+        if (!result.color) reject(`${path}.groundColor`, "groundColor needs a sky color: set color as well");
+        result.groundColor = color(fields.groundColor, `${path}.groundColor`);
     }
     if (Object.hasOwn(fields, "colorTemperatureK")) {
         result.colorTemperatureK = number(fields.colorTemperatureK, `${path}.colorTemperatureK`, 1667, 25000);
