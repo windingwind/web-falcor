@@ -12,6 +12,8 @@ describe("KHR_materials_unlit (UnlitTest)", () => {
         const [orange, blue] = await build(samples.UnlitTest as GltfMaterialInput[]);
         for (const [material, colour] of [[orange!, [1, 0.217637640824031, 0]], [blue!, [0, 0.217637640824031, 1]]] as const) {
             expect(material.header?.emissive).toBe(false);
+            // No lobes: Schlick's grazing reflection would otherwise survive a zero reflectance.
+            expect(material.header?.activeLobes).toBe(0);
             expect(material.header?.alphaMode).toBe(AlphaMode.Opaque);
             expect([material.basic.emissive!.x, material.basic.emissive!.y, material.basic.emissive!.z]).toEqual(colour);
             expect(material.basic.emissiveFactor).toBe(1);
@@ -20,6 +22,11 @@ describe("KHR_materials_unlit (UnlitTest)", () => {
             // Metal-rough: zero base colour with metallic 1 leaves no diffuse and no specular reflectance.
             expect([material.basic.specular!.y, material.basic.specular!.z]).toEqual([1, 1]);
         }
+    });
+    it("keeps doubleSided, which also lets the back face emit", async () => {
+        const [front, both] = await build([samples.UnlitTest[0]!, { ...samples.UnlitTest[0]!, doubleSided: true }] as GltfMaterialInput[]);
+        expect(front!.header?.doubleSided).toBe(false);
+        expect(both!.header?.doubleSided).toBe(true);
     });
     it("leaves the same material lit without the extension", async () => {
         const [lit] = await build([{ ...samples.UnlitTest[0]!, extensions: undefined }]);

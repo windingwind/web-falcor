@@ -250,10 +250,12 @@ type GltfTextureLoader = (
  * KHR_materials_unlit: the surface shows its base colour (factor times texture) unshaded, keeps alpha and
  * doubleSided, and ignores every other material property. three.js (MeshBasicMaterial) and the Khronos sample
  * renderer output exactly that colour. The engine has no unlit material, so the base colour becomes emission
- * (radiance equal to the linear base colour, as in Blender's import) over a black BSDF: zero base colour with
- * metallic 1 has neither a diffuse nor a specular lobe, so lights and the sky add nothing. The material is not
- * flagged emissive, which keeps the surface out of the light collection: it is seen directly and in BSDF-sampled
- * reflections but does not light the scene, as in both reference viewers. Only front faces emit.
+ * (radiance equal to the linear base colour, as in Blender's import) over a BSDF with no active lobes, so lights
+ * and the sky add nothing (zero reflectance alone would keep Schlick's grazing reflection). Zero base colour with
+ * metallic 1 also zeroes the reflectance that raster passes read from the material properties. The material is
+ * not flagged emissive, which keeps the surface out of the light collection: it is seen directly and in
+ * BSDF-sampled reflections but does not light the scene, as in both reference viewers. A double-sided unlit
+ * surface emits from both faces (StandardMaterial emits from back faces only for lobe-less double-sided materials).
  */
 async function buildUnlitMaterial(
     material: GltfMaterialInput,
@@ -269,6 +271,7 @@ async function buildUnlitMaterial(
         header: {
             doubleSided: material.doubleSided ?? false,
             emissive: false,
+            activeLobes: 0,
             alphaMode: material.alphaMode === "MASK" ? AlphaMode.Mask : opaque ? AlphaMode.Opaque : undefined,
             alphaThreshold: cutoff,
         },

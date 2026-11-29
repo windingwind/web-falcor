@@ -37,6 +37,14 @@ import Scene.Material.StandardMaterialParamLayout;
 import Scene.Material.BasicMaterialData;
 import Scene.Material.ShadingUtils;
 
+/** Whether emission reaches the viewer: front faces only, except for a double-sided material without active lobes
+    (WebFalcor: the glTF importer's KHR_materials_unlit mapping), which emits from both faces as unlit surfaces do.
+*/
+bool emitsTowardViewer(const ShadingData sd)
+{
+    return sd.frontFacing || (sd.mtl.isDoubleSided() && sd.mtl.getActiveLobes() == 0);
+}
+
 /** Implementation of Falcor's standard surface material.
 
     The material is a linear combination of six BSDF lobes handling
@@ -126,9 +134,9 @@ struct StandardMaterial : MaterialBase, IMaterial
 
         // Sample the emissive texture.
         // The standard material supports uniform emission over the hemisphere.
-        // Note that the material is only emissive on the front-facing side.
+        // Note that the material is only emissive on the front-facing side; see emitsTowardViewer().
         float3 emission = {};
-        if (sd.frontFacing)
+        if (emitsTowardViewer(sd))
         {
             emission = ms.sampleTexture(data.texEmissive, s, sd.uv, float4(data.emissive, 1), lod).rgb * data.emissiveFactor;
         }
@@ -226,9 +234,9 @@ struct StandardMaterial : MaterialBase, IMaterial
 
         // Sample the emissive texture.
         // The standard material supports uniform emission over the hemisphere.
-        // Note that the material is only emissive on the front-facing side.
+        // Note that the material is only emissive on the front-facing side; see emitsTowardViewer().
         float3 emission = {};
-        if (sd.frontFacing)
+        if (emitsTowardViewer(sd))
         {
             float4 _emission = no_diff ms.sampleTexture(data.texEmissive, s, sd.uv, float4(data.emissive, 1), lod);
             emission = gradIO.getFloat(_emission.rgb, StandardMaterialParamLayout.emissiveColor);

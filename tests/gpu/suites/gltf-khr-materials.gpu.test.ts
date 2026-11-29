@@ -1,0 +1,89 @@
+/** Rendered behaviour of the glTF material-extension mappings (CPU tests cover the material descriptions). */
+import { encode } from "fast-png";
+import { EnvMap, LightType, Scene, TextureManager, float2, float3, float4, type Device, type SceneMaterialDesc } from "@web-falcor/falcor";
+import { decodeGltfTextureImage } from "../../../packages/falcor/src/Scene/Importer/GltfTextureImage.js";
+import { buildGltfMaterials, type GltfMaterialInput } from "../../../packages/falcor/src/Scene/Importer/GltfMaterialTextures.js";
+import samples from "../../../packages/falcor/tests/fixtures/khronos/materials.json" with { type: "json" };
+import { gpuTest, expectEq } from "../harness/registry.js";
+import { buildGraph } from "./fx-helpers.js";
+import { read } from "./stylize-helpers.js";
+
+const kSize = 64;
+const kCenter = ((kSize / 2) * kSize + kSize / 2) * 4;
+
+/** A unit panel in the z = 0 plane facing +Z. */
+function panel() {
+    return {
+        materialID: 0,
+        vertices: [new float3(-1, -1, 0), new float3(1, -1, 0), new float3(1, 1, 0), new float3(-1, 1, 0)].map((position, index) => ({
+            position,
+            normal: new float3(0, 0, 1),
+            tangent: new float4(1, 0, 0, 1),
+            texCrd: new float2(index === 1 || index === 2 ? 1 : 0, index >= 2 ? 1 : 0),
+        })),
+        indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+    };
+}
+
+/** Linear radiance at the panel centre under a sun and a uniform sky, seen from +Z or from behind. */
+async function renderCenter(
+    device: Device,
+    materials: SceneMaterialDesc[],
+    manager: TextureManager,
+    o: { sun: number; sky: number; behind?: boolean; graph?: "Raster" | "PathTracer" },
+): Promise<number[]> {
+    // Grazing mirror geometry: the camera sits at 78.7 degrees from the normal and the sun shines from the mirrored
+    // direction, so H = N and Schlick's Fresnel at F0 = 0 is 0.8^5 = 0.34; any lobe left active shows a glint.
+    const sun = { type: LightType.Directional, dirW: new float3(0, 0.98, -0.196), intensity: new float3(o.sun, o.sun, o.sun) };
+    const scene = new Scene(device, [panel()], materials, [sun], manager);
+    scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([o.sky, o.sky, o.sky, 1]) } as never));
+    scene.camera.setPosition(new float3(0, 4, o.behind ? -0.8 : 0.8));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    const lighting =
+        o.graph === "PathTracer"
+            ? (["MinimalPathTracer", "Light", { maxBounces: 2 }] as const)
+            : (["DeferredLighting", "Light", { brdf: "Material", shadowMode: "None" }] as const);
+    const edges: [string, string][] = [
+        ["G.vbuffer", "Light.vbuffer"],
+        ["G.viewW", "Light.viewW"],
+    ];
+    const graph = buildGraph(device, scene, [[...lighting]], edges, ["Light.color"], kSize, kSize);
+    graph.execute(device.renderContext);
+    const color = await read(device, graph.getOutput("Light.color")!);
+    return [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
+}
+
+const close = (a: number[], b: readonly number[], tolerance: number) => a.every((value, index) => Math.abs(value - b[index]!) <= tolerance);
+
+gpuTest("GltfKhrMaterials.unlitShowsLinearBaseColourUnderAnyLight", async ({ device }) => {
+    const manager = new TextureManager();
+    const materials = await buildGltfMaterials(samples.UnlitTest as GltfMaterialInput[], [], manager);
+    const orange = [1, 0.217637640824031, 0];
+    for (const graph of ["Raster", "PathTracer"] as const) {
+        for (const [sun, sky] of [[0, 0], [3, 0.5], [30, 2]] as const) {
+            const pixel = await renderCenter(device, materials, manager, { sun, sky, graph });
+            expectEq(close(pixel, orange, 2e-3), true, `${graph}: unlit pixel ${pixel} equals the base colour with sun ${sun}, sky ${sky}`);
+        }
+    }
+});
+
+gpuTest("GltfKhrMaterials.unlitTextureAndBackFace", async ({ device }) => {
+    const manager = new TextureManager();
+    // sRGB 188 decodes to linear ~0.5; factor 0.5 makes the expected linear red ~0.25.
+    const texture = await decodeGltfTextureImage(
+        new Blob([new Uint8Array(encode({ width: 1, height: 1, channels: 4, depth: 8, data: new Uint8Array([188, 188, 188, 255]) }))]),
+    );
+    const material: GltfMaterialInput = {
+        pbrMetallicRoughness: { baseColorTexture: { index: 0 }, baseColorFactor: [0.5, 1, 1, 1] },
+        doubleSided: true,
+        extensions: { KHR_materials_unlit: {} },
+    };
+    const materials = await buildGltfMaterials([material], [texture], manager);
+    const linear = ((188 / 255 + 0.055) / 1.055) ** 2.4;
+    const expected = [0.5 * linear, linear, linear];
+    for (const behind of [false, true]) {
+        const pixel = await renderCenter(device, materials, manager, { sun: 10, sky: 1, behind });
+        expectEq(close(pixel, expected, 6e-3), true, `textured unlit ${behind ? "back" : "front"} face ${pixel} equals ${expected}`);
+    }
+});
