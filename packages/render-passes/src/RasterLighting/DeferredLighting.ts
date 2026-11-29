@@ -38,6 +38,7 @@ import {
     SAMPLE_GENERATOR_UNIFORM,
     SampleGenerator,
     float4x4,
+    type Texture,
     registerRenderPass,
     type CompileData,
     type Device,
@@ -49,6 +50,8 @@ import { kCascadedShadowMapData, kMaxCascades, type CascadedShadowMapData } from
 /** Optional per-instance clip input (GBufferRaster's clip buffer layout: one float4 per geometry instance). */
 const kClipBuffer = "clipBuffer";
 const kClipStride = 16;
+
+import { GlassRefraction } from "../Glass/GlassRefraction.js";
 
 const kShaderFile = "RenderPasses/RasterLighting/DeferredLighting.cs.slang";
 const kSHShaderFile = "RenderPasses/RasterLighting/EnvSH.cs.slang";
@@ -76,6 +79,29 @@ export const kDefaultEnvOcclusionFade = false;
  * 2026-11-30); stack/6.1 turns it on once its Blender mismatch is understood and a regression test guards it.
  */
 export const kDefaultBackFaceShadingNormal = false;
+/**
+ * Transmission (D87 A2b): Auto = when the scene has a StandardMaterial with specularTransmission > 0, the lit frame is
+ * composited through GlassRefraction's ray-traced refraction (the same code as the GlassRefraction pass), so glass is
+ * see-through as part of the scene shading, below the render graph; scenes without such materials run exactly as
+ * before. Off = glass shades as an opaque surface (reflection only).
+ */
+const kTransmissionModes = ["Auto", "Off"] as const;
+type TransmissionMode = (typeof kTransmissionModes)[number];
+/**
+ * GlassRefraction settings for the in-lighting composite: the batch-7 recipe card's see-through glass, with hits behind
+ * glass lit like DeferredLighting's own surfaces (unshadowed SH sky, shadows stopped by glass).
+ */
+const kTransmissionGlass = {
+    backgroundSource: "RayTraced",
+    reflectionSource: "RayTraced",
+    roughRays: 4,
+    thicknessModel: "Material",
+    thickness: 0.05,
+    envReflection: true,
+    shadowsThroughGlass: false,
+    skyVisibility: false,
+    strength: 1,
+} as const;
 
 const kOptionalOutputs = [
     { name: "visibility", texname: "gVisibility", format: ResourceFormat.R32Float, desc: "Visibility of the shadowed light (1 = lit)" },
@@ -113,6 +139,11 @@ export class DeferredLighting extends RenderPass {
     private cookieWorldSize = 10;
     /** Directional lights: uv offset of the cookie (e.g. animated for drifting cloud shadows). */
     private cookieOffset: number[] = [0, 0];
+    private transmission: TransmissionMode = "Auto";
+    /** In-lighting glass composite (Auto transmission), created on first use. */
+    private glass: GlassRefraction | null = null;
+    /** Lit frame before the glass composite; reallocated when the output size changes. */
+    private litFrame: Texture | null = null;
 
     constructor(device: Device, props: Properties) {
         super(device);
@@ -150,6 +181,10 @@ export class DeferredLighting extends RenderPass {
         this.cookieWorldSize = props.get("cookieWorldSize", 10);
         this.cookieOffset = [...props.get<number[]>("cookieOffset", [0, 0])];
         if (!(this.cookieWorldSize > 0)) throw new Error(`DeferredLighting: cookieWorldSize must be > 0 (${this.cookieWorldSize})`);
+        const transmission = props.get<string>("transmission", "Auto");
+        if (!(kTransmissionModes as readonly string[]).includes(transmission))
+            throw new Error(`DeferredLighting: unknown transmission '${transmission}' (${kTransmissionModes.join(", ")})`);
+        this.transmission = transmission as TransmissionMode;
         this.sampleGenerator = SampleGenerator.create(device, SAMPLE_GENERATOR_UNIFORM);
     }
 
@@ -174,6 +209,7 @@ export class DeferredLighting extends RenderPass {
             cookieLight: this.cookieLight,
             cookieWorldSize: this.cookieWorldSize,
             cookieOffset: [...this.cookieOffset],
+            ...(this.transmission !== "Auto" && { transmission: this.transmission }),
         });
     }
 
@@ -219,6 +255,18 @@ export class DeferredLighting extends RenderPass {
         this.pass = null;
         this.passKey = "";
         this.shSource = null;
+        this.glass?.setScene(scene);
+    }
+
+    /** The texture the lighting kernel writes: the output itself, or the pre-composite frame when glass is shown. */
+    private lightingTarget(color: Texture, composite: boolean): Texture {
+        if (!composite) return color;
+        if (!this.litFrame || this.litFrame.width !== color.width || this.litFrame.height !== color.height) {
+            this.litFrame?.destroy();
+            this.litFrame = this.device.createTexture2D(color.width, color.height, ResourceFormat.RGBA32Float, 1, 1, undefined,
+                ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess);
+        }
+        return this.litFrame;
     }
 
     /** Whether the env specular term traces its visibility ray (see kEnvOcclusionModes). */
@@ -356,9 +404,18 @@ export class DeferredLighting extends RenderPass {
             cb["gCookieDim"] = [cookie!.width, cookie!.height];
             root["gCookie"] = cookie!;
         }
-        root["gOutputColor"] = color;
+        const composite = this.transmission === "Auto" && scene.hasSpecularTransmission();
+        const target = this.lightingTarget(color, composite);
+        root["gOutputColor"] = target;
         for (const o of outputs) if (o.tex) root[o.texname] = o.tex;
         this.pass.execute(ctx, color.width, color.height);
+        if (composite) {
+            if (!this.glass) {
+                this.glass = new GlassRefraction(this.device, new Properties({ ...kTransmissionGlass }));
+                this.glass.setScene(scene);
+            }
+            this.glass.composite(ctx, target, renderData.getTexture("vbuffer")!, color);
+        }
     }
 }
 

@@ -283,6 +283,31 @@ export class GlassRefraction extends RenderPass {
         const background = (screenSpace ? renderData.getTexture("background") : undefined) ?? color;
         const backgroundPosition = screenSpace ? renderData.getTexture("backgroundPosW") : undefined;
         const reflectionInput = renderData.getTexture("reflection");
+        const outputs = kOptionalOutputs.map((output) => ({ ...output, texture: renderData.getTexture(output.name) }));
+        this.run(context, destination, color, vbuffer, background, backgroundPosition, reflectionInput, outputs);
+    }
+
+    /**
+     * The composite without a render graph: `destination` = `color` with the glass pixels of the current scene refracted
+     * in (no optional inputs or outputs). DeferredLighting calls this to show transmissive materials as part of its own
+     * shading. `color` and `destination` must be different textures of the same size.
+     */
+    composite(context: RenderContext, color: Texture, vbuffer: Texture, destination: Texture): void {
+        const outputs = kOptionalOutputs.map((output) => ({ ...output, texture: undefined as Texture | undefined }));
+        this.run(context, destination, color, vbuffer, color, undefined, undefined, outputs);
+    }
+
+    private run(
+        context: RenderContext,
+        destination: Texture,
+        color: Texture,
+        vbuffer: Texture,
+        background: Texture,
+        backgroundPosition: Texture | undefined,
+        reflectionInput: Texture | undefined,
+        outputs: readonly ((typeof kOptionalOutputs)[number] & { texture: Texture | undefined })[],
+    ): void {
+        const screenSpace = this.mBackgroundSource === GlassBackgroundSource.ScreenSpace;
         const optionalInputs = [backgroundPosition, reflectionInput].filter((input): input is Texture => input !== undefined);
         validateInputSizes(destination, [color, vbuffer, background, ...optionalInputs]);
         if (!this.scene) {
@@ -293,7 +318,6 @@ export class GlassRefraction extends RenderPass {
         }
         const scene = this.scene;
         const environmentMap = scene.getEnvMap();
-        const outputs = kOptionalOutputs.map((output) => ({ ...output, texture: renderData.getTexture(output.name) }));
 
         const tracesScene = !screenSpace || (this.mReflectionSource === GlassReflectionSource.RayTraced && !reflectionInput);
         // Lights and env light only shade the hits of traced rays; without tracing they stay out of the program.

@@ -916,6 +916,17 @@ export class Scene {
     getMaterialCount(): number {
         return this.materialCount;
     }
+    /**
+     * Whether any StandardMaterial has specularTransmission > 0: the materials GlassRefraction shows as glass, and the
+     * ones DeferredLighting then composites see-through (checked per frame, so material edits take effect).
+     */
+    hasSpecularTransmission(): boolean {
+        return this.materialDescs.some(
+            (material) =>
+                (material.header?.materialType ?? MaterialType.Standard) === MaterialType.Standard &&
+                (material.basic.specularTransmission ?? 0) > 0,
+        );
+    }
     private instanceCount = 0;
     /** Native mesh ID per triangle instance (instances of one builder mesh share it). */
     private meshIDs = new Uint32Array(0);
