@@ -29,3 +29,22 @@ models (`packages/falcor/tests/fixtures/khronos/`).
 - GPU test: `tests/gpu/suites/gltf-khr-materials.gpu.test.ts` renders UnlitTest under three sun/sky levels
   through DeferredLighting and MinimalPathTracer, plus a textured double-sided unlit panel from both sides,
   and expects the pixel to equal the linear base colour.
+
+## KHR_materials_transmission and KHR_materials_volume
+
+- three.js: `MeshPhysicalMaterial` with `transmission` (and `transmissionMap`), `thickness` (default 0),
+  `attenuationColor` and `attenuationDistance` (default infinity); the transmission pass refracts a
+  screen-space copy of the opaque scene.
+- Sample Renderer: transmission replaces the dielectric's diffuse term by `transmissionFactor`, tinted by the
+  base colour; the refracted ray runs through `thickness` times the model scale (thin when 0) and is attenuated
+  by Beer-Lambert with `sigma = -log(max(attenuationColor, 1e-4)) / attenuationDistance`.
+- Importer: `specularTransmission = transmissionFactor * (1 - metallicFactor)` (glTF leaves the metal lobe
+  alone; the standard material's weight replaces both, so this is exact for metallic 0 or 1), transmission
+  colour and texture = the base colour factor and texture, IoR stays the header default 1.5 until
+  KHR_materials_ior. Without a volume (`thicknessFactor` 0) the material is thin-walled (`thinSurface`); with one
+  it bounds a medium with `volumeAbsorption = -ln(max(attenuationColor, 1e-4)) / attenuationDistance` per
+  world unit. The path tracer applies that absorption through its nested-dielectric interior list; the raster
+  GlassRefraction pass reads the same fields.
+- Limits: `transmissionTexture` has no engine slot (the factor applies everywhere, with a warning);
+  `thicknessTexture` is ignored, since it only steers rasterizers' refraction offset; a metallic texture does not
+  modulate the transmission weight. Raster frames without GlassRefraction show glass as reflection only.

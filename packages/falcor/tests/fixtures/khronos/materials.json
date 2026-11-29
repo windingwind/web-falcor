@@ -28,5 +28,673 @@
         "KHR_materials_unlit": {}
       }
     }
+  ],
+  "TransmissionTest": [
+    {
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 0
+        },
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.4934999942779541
+      },
+      "name": "Cloth Backdrop"
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.9559729695320129,
+          0.17788879573345184,
+          0.09530720859766006,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.0
+      },
+      "name": "RedTransTexture",
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1,
+          "transmissionTexture": {
+            "index": 1
+          }
+        }
+      }
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.8468738198280334,
+          0.8713662624359131,
+          0.09305903315544128,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.0
+      },
+      "name": "YellowTrans",
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        }
+      }
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.08650036156177521,
+          0.46207714080810547,
+          0.8468738198280334,
+          1.0
+        ],
+        "baseColorTexture": {
+          "index": 2
+        },
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.0
+      },
+      "alphaMode": "MASK",
+      "name": "BlueTransWithMask",
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1,
+          "transmissionTexture": {
+            "index": 1
+          }
+        }
+      }
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.1499594897031784,
+          0.83077073097229,
+          0.19120188057422638,
+          1.0
+        ],
+        "baseColorTexture": {
+          "index": 3
+        },
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.0
+      },
+      "alphaMode": "MASK",
+      "name": "GreenMask",
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        }
+      }
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.9559729695320129,
+          0.17788879573345184,
+          0.09530720859766006,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "metallicRoughnessTexture": {
+          "index": 4
+        }
+      },
+      "name": "RedTransTextureRough",
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1,
+          "transmissionTexture": {
+            "index": 1
+          }
+        }
+      }
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.8468738198280334,
+          0.8713662624359131,
+          0.09305903315544128,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "metallicRoughnessTexture": {
+          "index": 5
+        }
+      },
+      "name": "YellowTransRough",
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        }
+      }
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.08650036156177521,
+          0.46207714080810547,
+          0.8468738198280334,
+          1.0
+        ],
+        "baseColorTexture": {
+          "index": 2
+        },
+        "metallicFactor": 0.0,
+        "metallicRoughnessTexture": {
+          "index": 4
+        }
+      },
+      "alphaMode": "MASK",
+      "name": "BlueTransWithMask",
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1,
+          "transmissionTexture": {
+            "index": 1
+          }
+        }
+      }
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.1499594897031784,
+          0.83077073097229,
+          0.19120188057422638,
+          1.0
+        ],
+        "baseColorTexture": {
+          "index": 3
+        },
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.3199999928474426
+      },
+      "alphaMode": "MASK",
+      "name": "GreenMaskRough",
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        }
+      }
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.9559729695320129,
+          0.17788879573345184,
+          0.09530720859766006,
+          1.0
+        ],
+        "roughnessFactor": 0.0,
+        "metallicRoughnessTexture": {
+          "index": 6
+        }
+      },
+      "name": "RedTransTextureMetal",
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1,
+          "transmissionTexture": {
+            "index": 1
+          }
+        }
+      }
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.8468738198280334,
+          0.8713662624359131,
+          0.09305903315544128,
+          1.0
+        ],
+        "roughnessFactor": 0.0,
+        "metallicRoughnessTexture": {
+          "index": 7
+        }
+      },
+      "name": "YellowTransMetal",
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        }
+      }
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.1499594897031784,
+          0.83077073097229,
+          0.19120188057422638,
+          1.0
+        ],
+        "baseColorTexture": {
+          "index": 3
+        },
+        "roughnessFactor": 0.0,
+        "metallicRoughnessTexture": {
+          "index": 6
+        }
+      },
+      "alphaMode": "MASK",
+      "name": "GreenMaskMetal",
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        }
+      }
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.08650036156177521,
+          0.46207714080810547,
+          0.8468738198280334,
+          1.0
+        ],
+        "baseColorTexture": {
+          "index": 2
+        },
+        "roughnessFactor": 0.0,
+        "metallicRoughnessTexture": {
+          "index": 6
+        }
+      },
+      "alphaMode": "MASK",
+      "name": "BlueTransWithMask",
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1,
+          "transmissionTexture": {
+            "index": 1
+          }
+        }
+      }
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.8999999761581421
+      },
+      "emissiveTexture": {
+        "index": 8
+      },
+      "emissiveFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "name": "LabelMaterial"
+    }
+  ],
+  "AttenuationTest": [
+    {
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        },
+        "KHR_materials_volume": {
+          "attenuationColor": [
+            0.1,
+            0.5,
+            0.9
+          ],
+          "attenuationDistance": 1,
+          "thicknessFactor": 1
+        }
+      },
+      "name": "R2_and_R4_ThicknessFac_1.0",
+      "pbrMetallicRoughness": {
+        "metallicFactor": 0,
+        "roughnessFactor": 0
+      }
+    },
+    {
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        },
+        "KHR_materials_volume": {
+          "attenuationColor": [
+            0.1,
+            0.5,
+            0.9
+          ],
+          "attenuationDistance": 1,
+          "thicknessFactor": 1.5
+        }
+      },
+      "name": "R2_ThicknessFac_1.5",
+      "pbrMetallicRoughness": {
+        "metallicFactor": 0,
+        "roughnessFactor": 0
+      }
+    },
+    {
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        },
+        "KHR_materials_volume": {
+          "attenuationColor": [
+            0.1,
+            0.5,
+            0.9
+          ],
+          "attenuationDistance": 1,
+          "thicknessFactor": 2
+        }
+      },
+      "name": "R2_ThicknessFac_2.0",
+      "pbrMetallicRoughness": {
+        "metallicFactor": 0,
+        "roughnessFactor": 0
+      }
+    },
+    {
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        },
+        "KHR_materials_volume": {
+          "attenuationColor": [
+            0.1,
+            0.5,
+            0.9
+          ],
+          "attenuationDistance": 1,
+          "thicknessFactor": 0.5
+        }
+      },
+      "name": "R2_ThicknessFac_0.50",
+      "pbrMetallicRoughness": {
+        "metallicFactor": 0,
+        "roughnessFactor": 0
+      }
+    },
+    {
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        },
+        "KHR_materials_volume": {
+          "attenuationColor": [
+            0.1,
+            0.5,
+            0.9
+          ],
+          "attenuationDistance": 1,
+          "thicknessFactor": 0.25
+        }
+      },
+      "name": "R2_ThicknessFac_0.25",
+      "pbrMetallicRoughness": {
+        "metallicFactor": 0,
+        "roughnessFactor": 0
+      }
+    },
+    {
+      "name": "LabelMaterial",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 0
+        },
+        "metallicFactor": 0,
+        "roughnessFactor": 0.8
+      }
+    },
+    {
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        },
+        "KHR_materials_volume": {
+          "attenuationColor": [
+            0.1,
+            0.5,
+            0.9
+          ],
+          "attenuationDistance": 1,
+          "thicknessFactor": 2,
+          "thicknessTexture": {
+            "index": 1
+          }
+        }
+      },
+      "name": "R3_ThicknessTex_Mat",
+      "pbrMetallicRoughness": {
+        "metallicFactor": 0,
+        "roughnessFactor": 0
+      }
+    },
+    {
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        },
+        "KHR_materials_volume": {
+          "attenuationColor": [
+            0.1,
+            0.5,
+            0.9
+          ],
+          "attenuationDistance": 1,
+          "thicknessFactor": 1
+        }
+      },
+      "name": "R5_Attenuation_1.0",
+      "pbrMetallicRoughness": {
+        "metallicFactor": 0,
+        "roughnessFactor": 0
+      }
+    },
+    {
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        },
+        "KHR_materials_volume": {
+          "attenuationColor": [
+            0.1,
+            0.5,
+            0.9
+          ],
+          "attenuationDistance": 0.6666666667,
+          "thicknessFactor": 1
+        }
+      },
+      "name": "R5_Attenuation_1.5",
+      "pbrMetallicRoughness": {
+        "metallicFactor": 0,
+        "roughnessFactor": 0
+      }
+    },
+    {
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        },
+        "KHR_materials_volume": {
+          "attenuationColor": [
+            0.1,
+            0.5,
+            0.9
+          ],
+          "attenuationDistance": 0.5,
+          "thicknessFactor": 1
+        }
+      },
+      "name": "R5_Attenuation_2.0",
+      "pbrMetallicRoughness": {
+        "metallicFactor": 0,
+        "roughnessFactor": 0
+      }
+    },
+    {
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        },
+        "KHR_materials_volume": {
+          "attenuationColor": [
+            0.1,
+            0.5,
+            0.9
+          ],
+          "attenuationDistance": 2,
+          "thicknessFactor": 1
+        }
+      },
+      "name": "R5_Attenuation_0.50",
+      "pbrMetallicRoughness": {
+        "metallicFactor": 0,
+        "roughnessFactor": 0
+      }
+    },
+    {
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        },
+        "KHR_materials_volume": {
+          "attenuationColor": [
+            0.1,
+            0.5,
+            0.9
+          ],
+          "attenuationDistance": 4,
+          "thicknessFactor": 1
+        }
+      },
+      "name": "R5_Attenuation_0.25",
+      "pbrMetallicRoughness": {
+        "metallicFactor": 0,
+        "roughnessFactor": 0
+      }
+    },
+    {
+      "name": "FlatBackdrop",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 2
+        },
+        "metallicFactor": 0,
+        "roughnessFactor": 0.5
+      }
+    },
+    {
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        }
+      },
+      "name": "R1_Sample_1.0",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.1,
+          0.5,
+          0.9,
+          1
+        ],
+        "metallicFactor": 0,
+        "roughnessFactor": 0
+      }
+    },
+    {
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        }
+      },
+      "name": "R1_Sample_1.5",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.0316227766,
+          0.3535533906,
+          0.8538149682,
+          1
+        ],
+        "metallicFactor": 0,
+        "roughnessFactor": 0
+      }
+    },
+    {
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        }
+      },
+      "name": "R1_Sample_2.0",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.01,
+          0.25,
+          0.81,
+          1
+        ],
+        "metallicFactor": 0,
+        "roughnessFactor": 0
+      }
+    },
+    {
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        }
+      },
+      "name": "R1_Sample_0.50",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.316227766,
+          0.7071067812,
+          0.9486832981,
+          1
+        ],
+        "metallicFactor": 0,
+        "roughnessFactor": 0
+      }
+    },
+    {
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_transmission": {
+          "transmissionFactor": 1
+        }
+      },
+      "name": "R1_Sample_0.25",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.5623413252,
+          0.8408964153,
+          0.9740037464,
+          1
+        ],
+        "metallicFactor": 0,
+        "roughnessFactor": 0
+      }
+    }
   ]
 }

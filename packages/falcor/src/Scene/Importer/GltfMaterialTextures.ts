@@ -5,6 +5,7 @@
  */
 import type { GltfDecodedTexture } from "./GltfTextureImage.js";
 import { float3, float4 } from "../../Utils/Math/Vector.js";
+import { Logger } from "../../Utils/Logger.js";
 import { AlphaMode, TextureHandleMode, packTextureHandle } from "../Material/MaterialData.js";
 import type { TextureManager } from "../Material/TextureManager.js";
 import type { SceneMaterialDesc } from "../Scene.js";
@@ -36,6 +37,13 @@ export interface GltfMaterialInput {
     readonly extensions?: {
         KHR_materials_emissive_strength?: { emissiveStrength?: number };
         KHR_materials_unlit?: Record<string, never>;
+        KHR_materials_transmission?: { transmissionFactor?: number; transmissionTexture?: GltfMaterialTextureInfo };
+        KHR_materials_volume?: {
+            thicknessFactor?: number;
+            thicknessTexture?: GltfMaterialTextureInfo;
+            attenuationDistance?: number;
+            attenuationColor?: number[];
+        };
     };
 }
 
@@ -214,9 +222,12 @@ export async function buildGltfMaterials(
             results.push(await buildUnlitMaterial(material, baseColor, opaque, cutoff, texture));
             continue;
         }
+        const transmission = getGltfTransmission(material, metallic);
+        const texBaseColor = await texture(pbr.baseColorTexture, GltfTextureRole.BaseColor, baseColor, opaque);
         results.push({
             name: material.name,
             header: {
+                thinSurface: transmission?.thin,
                 doubleSided: material.doubleSided ?? false,
                 emissive: emissive.some((value) => value > 0) && strength > 0,
                 alphaMode: material.alphaMode === "MASK" ? AlphaMode.Mask : opaque ? AlphaMode.Opaque : undefined,
@@ -227,7 +238,14 @@ export async function buildGltfMaterials(
                 specular: new float4(0, roughness, metallic, 0),
                 emissive: new float3(emissive[0]!, emissive[1]!, emissive[2]!),
                 emissiveFactor: strength,
-                texBaseColor: await texture(pbr.baseColorTexture, GltfTextureRole.BaseColor, baseColor, opaque),
+                texBaseColor,
+                ...(transmission && {
+                    specularTransmission: transmission.weight,
+                    // glTF tints transmitted light by the base colour (factor times texture).
+                    transmission: new float3(baseColor[0]!, baseColor[1]!, baseColor[2]!),
+                    texTransmission: texBaseColor,
+                    volumeAbsorption: transmission.absorption,
+                }),
                 texSpecular: await texture(pbr.metallicRoughnessTexture, GltfTextureRole.MetalRough, [0, roughness, metallic, 1]),
                 unfactoredBaseColor: await texture(pbr.baseColorTexture, GltfTextureRole.BaseColor, [1, 1, 1, 1], opaque),
                 unfactoredMetalRough: await texture(pbr.metallicRoughnessTexture, GltfTextureRole.MetalRough, [0, 1, 1, 1]),
@@ -285,4 +303,51 @@ async function buildUnlitMaterial(
             texEmissive: await texture(baseColorTexture, GltfTextureRole.Emissive, baseColor.slice(0, 3)),
         },
     };
+}
+
+/** The standard-material transmission parameters of a glTF material. */
+export interface GltfTransmission {
+    /** specularTransmission: the share of the BSDF that is the specular transmission lobe. */
+    readonly weight: number;
+    /** Thin-walled (no KHR_materials_volume thickness): no medium, the surface tints and passes light. */
+    readonly thin: boolean;
+    /** Beer-Lambert absorption coefficient per world unit inside the volume. */
+    readonly absorption: float3;
+}
+
+/**
+ * KHR_materials_transmission and KHR_materials_volume, or undefined for an opaque material.
+ *
+ * glTF mixes the dielectric's diffuse lobe into specular transmission by transmissionFactor and leaves the metal
+ * lobe alone; the standard material's specularTransmission instead replaces metal and dielectric alike, so the weight
+ * is transmissionFactor * (1 - metallicFactor), exact for metallic 0 or 1. A volume with thicknessFactor > 0 makes the
+ * surface the boundary of a medium (not thin) with absorption -ln(attenuationColor) / attenuationDistance, as both
+ * reference viewers compute it; without one the material is thin-walled. Per-texel transmission and thickness maps have
+ * no engine slot: the factors apply, with a warning for transmissionTexture. thicknessTexture only steers the
+ * rasterizers' refraction offset, which the engine's ray-traced glass does not need.
+ */
+export function getGltfTransmission(material: GltfMaterialInput, metallic: number): GltfTransmission | undefined {
+    const extension = material.extensions?.KHR_materials_transmission;
+    const factor = extension?.transmissionFactor ?? 0;
+    if (!Number.isFinite(factor) || factor < 0 || factor > 1) throw new Error("glTF transmissionFactor must be in [0, 1]");
+    if (factor === 0) return undefined;
+    if (extension?.transmissionTexture) {
+        Logger.warning(`GltfImporter: material '${material.name ?? ""}' transmissionTexture is not supported; transmissionFactor applies everywhere`);
+    }
+    const volume = material.extensions?.KHR_materials_volume;
+    const thickness = volume?.thicknessFactor ?? 0;
+    const distance = volume?.attenuationDistance ?? Infinity;
+    const colour = volume?.attenuationColor ?? [1, 1, 1];
+    if (
+        !Number.isFinite(thickness) ||
+        thickness < 0 ||
+        !(distance > 0) ||
+        colour.length !== 3 ||
+        !colour.every((value) => Number.isFinite(value) && value >= 0 && value <= 1)
+    )
+        throw new Error("glTF KHR_materials_volume values must be in their specification ranges");
+    const thin = thickness === 0;
+    // The Khronos Sample Renderer clamps the colour to 1e-4 before the logarithm; so does this.
+    const coefficient = (channel: number) => (thin || distance === Infinity ? 0 : -Math.log(Math.max(colour[channel]!, 1e-4)) / distance);
+    return { weight: factor * (1 - metallic), thin, absorption: new float3(coefficient(0), coefficient(1), coefficient(2)) };
 }

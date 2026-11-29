@@ -5,6 +5,8 @@
 `8f492390ddc7a2ae221a1369ef560589cf8c70fb` (the ref `scripts/download-scenes.mjs` pins). Only the
 material JSON is copied; no geometry or images.
 
-| Key | Source | Licence |
+| Key | Source | Licence and attribution (from the model's README) |
 | --- | --- | --- |
-| `UnlitTest` | `Models/UnlitTest/glTF/UnlitTest.gltf` | CC-BY-4.0, © The Khronos Group Inc. |
+| `UnlitTest` | `Models/UnlitTest/glTF/UnlitTest.gltf` | CC-BY-4.0, © 2019 Analytical Graphics, Inc. (Ed Mackey) |
+| `TransmissionTest` | `Models/TransmissionTest/glTF/TransmissionTest.gltf` | CC0-1.0 (Adobe) |
+| `AttenuationTest` | `Models/AttenuationTest/glTF/AttenuationTest.gltf` | CC-BY-4.0, © 2021 Analytical Graphics, Inc. (Ed Mackey) |

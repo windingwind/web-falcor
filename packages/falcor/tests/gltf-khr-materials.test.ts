@@ -38,3 +38,48 @@ describe("KHR_materials_unlit (UnlitTest)", () => {
         expect(Array.from(coverage)).toEqual([0, 0, 0, 64]);
     });
 });
+
+/** A sample material by name, with texture references dropped (only the factors are under test here). */
+const byName = (materials: readonly GltfMaterialInput[], name: string): GltfMaterialInput => {
+    const material = materials.find((candidate) => candidate.name === name)!;
+    const { baseColorTexture: _b, metallicRoughnessTexture: _m, ...factors } = material.pbrMetallicRoughness ?? {};
+    return { ...material, pbrMetallicRoughness: factors, normalTexture: undefined, emissiveTexture: undefined };
+};
+const xyz = (value: { x: number; y: number; z: number } | undefined) => (value ? [value.x, value.y, value.z] : undefined);
+
+describe("KHR_materials_transmission (TransmissionTest)", () => {
+    const sample = samples.TransmissionTest as GltfMaterialInput[];
+    it("makes a thin, base-colour-tinted specular transmitter", async () => {
+        const yellow = byName(sample, "YellowTrans");
+        const [material] = await build([yellow]);
+        expect(material!.basic.specularTransmission).toBe(1);
+        expect(material!.header?.thinSurface).toBe(true);
+        expect(xyz(material!.basic.transmission)).toEqual(yellow.pbrMetallicRoughness!.baseColorFactor!.slice(0, 3));
+        expect(xyz(material!.basic.volumeAbsorption)).toEqual([0, 0, 0]);
+    });
+    it("leaves metals opaque and opaque materials untouched", async () => {
+        const [metal, backdrop] = await build([byName(sample, "YellowTransMetal"), byName(sample, "LabelMaterial")]);
+        // metallicFactor defaults to 1: glTF transmission only replaces the dielectric's diffuse lobe.
+        expect(metal!.basic.specularTransmission).toBe(0);
+        expect(backdrop!.basic.specularTransmission).toBeUndefined();
+        expect(backdrop!.header?.thinSurface).toBeUndefined();
+    });
+});
+
+describe("KHR_materials_volume (AttenuationTest)", () => {
+    const sample = samples.AttenuationTest as GltfMaterialInput[];
+    it("turns thickness into a medium with Beer-Lambert absorption", async () => {
+        const [thick, halfDistance] = await build([byName(sample, "R2_and_R4_ThicknessFac_1.0"), byName(sample, "R5_Attenuation_2.0")]);
+        expect(thick!.header?.thinSurface).toBe(false);
+        const expected = [0.1, 0.5, 0.9].map((colour) => -Math.log(colour));
+        xyz(thick!.basic.volumeAbsorption)!.forEach((value, index) => expect(value).toBeCloseTo(expected[index]!, 6));
+        // attenuationDistance 0.5 doubles the coefficient.
+        xyz(halfDistance!.basic.volumeAbsorption)!.forEach((value, index) => expect(value).toBeCloseTo(2 * expected[index]!, 6));
+    });
+    it("keeps transmission without a volume thin and unabsorbed", async () => {
+        const [sampleOne] = await build([byName(sample, "R1_Sample_1.0")]);
+        expect(sampleOne!.header?.thinSurface).toBe(true);
+        expect(xyz(sampleOne!.basic.volumeAbsorption)).toEqual([0, 0, 0]);
+        expect(xyz(sampleOne!.basic.transmission)).toEqual([0.1, 0.5, 0.9]);
+    });
+});
