@@ -33,7 +33,10 @@ export interface GltfMaterialInput {
     readonly doubleSided?: boolean;
     readonly alphaMode?: "OPAQUE" | "MASK" | "BLEND";
     readonly alphaCutoff?: number;
-    readonly extensions?: { KHR_materials_emissive_strength?: { emissiveStrength?: number } };
+    readonly extensions?: {
+        KHR_materials_emissive_strength?: { emissiveStrength?: number };
+        KHR_materials_unlit?: Record<string, never>;
+    };
 }
 
 /** Sampling semantics are explicit, including linear data versus encoded color. */
@@ -207,6 +210,10 @@ export async function buildGltfMaterials(
         )
             throw new Error("glTF material factors must be finite and in their specification ranges");
         const opaque = material.alphaMode === undefined || material.alphaMode === "OPAQUE";
+        if (material.extensions?.KHR_materials_unlit) {
+            results.push(await buildUnlitMaterial(material, baseColor, opaque, cutoff, texture));
+            continue;
+        }
         results.push({
             name: material.name,
             header: {
@@ -230,4 +237,49 @@ export async function buildGltfMaterials(
         });
     }
     return results;
+}
+
+type GltfTextureLoader = (
+    reference: GltfMaterialTextureInfo | undefined,
+    role: GltfTextureRole,
+    factors: readonly number[],
+    opaque?: boolean,
+) => Promise<number | undefined>;
+
+/**
+ * KHR_materials_unlit: the surface shows its base colour (factor times texture) unshaded, keeps alpha and
+ * doubleSided, and ignores every other material property. three.js (MeshBasicMaterial) and the Khronos sample
+ * renderer output exactly that colour. The engine has no unlit material, so the base colour becomes emission
+ * (radiance equal to the linear base colour, as in Blender's import) over a black BSDF: zero base colour with
+ * metallic 1 has neither a diffuse nor a specular lobe, so lights and the sky add nothing. The material is not
+ * flagged emissive, which keeps the surface out of the light collection: it is seen directly and in BSDF-sampled
+ * reflections but does not light the scene, as in both reference viewers. Only front faces emit.
+ */
+async function buildUnlitMaterial(
+    material: GltfMaterialInput,
+    baseColor: readonly number[],
+    opaque: boolean,
+    cutoff: number,
+    texture: GltfTextureLoader,
+): Promise<SceneMaterialDesc> {
+    const baseColorTexture = material.pbrMetallicRoughness?.baseColorTexture;
+    const alpha = opaque ? 1 : baseColor[3]!;
+    return {
+        name: material.name,
+        header: {
+            doubleSided: material.doubleSided ?? false,
+            emissive: false,
+            alphaMode: material.alphaMode === "MASK" ? AlphaMode.Mask : opaque ? AlphaMode.Opaque : undefined,
+            alphaThreshold: cutoff,
+        },
+        basic: {
+            baseColor: new float4(0, 0, 0, alpha),
+            specular: new float4(0, 1, 1, 0),
+            emissive: new float3(baseColor[0]!, baseColor[1]!, baseColor[2]!),
+            emissiveFactor: 1,
+            // Black RGB that still carries the texture alpha for MASK/BLEND coverage.
+            texBaseColor: opaque ? undefined : await texture(baseColorTexture, GltfTextureRole.BaseColor, [0, 0, 0, alpha]),
+            texEmissive: await texture(baseColorTexture, GltfTextureRole.Emissive, baseColor.slice(0, 3)),
+        },
+    };
 }
