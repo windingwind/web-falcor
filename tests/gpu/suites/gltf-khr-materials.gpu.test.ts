@@ -5,7 +5,7 @@ import { decodeGltfTextureImage } from "../../../packages/falcor/src/Scene/Impor
 import { buildGltfMaterials, type GltfMaterialInput } from "../../../packages/falcor/src/Scene/Importer/GltfMaterialTextures.js";
 import samples from "../../../packages/falcor/tests/fixtures/khronos/materials.json" with { type: "json" };
 import { gpuTest, expectEq } from "../harness/registry.js";
-import { buildGraph } from "./fx-helpers.js";
+import { buildGraph, type PassDecl } from "./fx-helpers.js";
 import { read } from "./stylize-helpers.js";
 
 const kSize = 64;
@@ -30,7 +30,7 @@ async function renderCenter(
     device: Device,
     materials: SceneMaterialDesc[],
     manager: TextureManager,
-    o: { sun: number; sky: number; behind?: boolean; graph?: "Raster" | "PathTracer" },
+    o: { sun: number; sky: number; behind?: boolean; graph?: "Raster" | "PathTracer" | "Production"; exposure?: number },
 ): Promise<number[]> {
     // Grazing mirror geometry: the camera sits at 78.7 degrees from the normal and the sun shines from the mirrored
     // direction, so H = N and Schlick's Fresnel at F0 = 0 is 0.8^5 = 0.34; any lobe left active shows a glint.
@@ -40,19 +40,42 @@ async function renderCenter(
     scene.camera.setPosition(new float3(0, 4, o.behind ? -0.8 : 0.8));
     scene.camera.setTarget(new float3(0, 0, 0));
     scene.camera.setAspectRatio(1);
-    const lighting =
-        o.graph === "PathTracer"
-            ? (["MinimalPathTracer", "Light", { maxBounces: 2 }] as const)
-            : (["DeferredLighting", "Light", { brdf: "Material", shadowMode: "None" }] as const);
     const edges: [string, string][] = [
         ["G.vbuffer", "Light.vbuffer"],
         ["G.viewW", "Light.viewW"],
     ];
-    const graph = buildGraph(device, scene, [[...lighting]], edges, ["Light.color"], kSize, kSize);
+    let passes: PassDecl[];
+    let output = "Light.color";
+    if (o.graph === "Production") {
+        // recipes.base_program: CSM -> DeferredLighting(LambertGGX, ShadowMap, envSpecularOcclusion Auto) -> ToneMapper(Aces).
+        passes = [
+            ["CascadedShadowMap", "CSM"],
+            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto" }],
+            ["ToneMapper", "T", { ...kProductionToneMapper, exposureCompensation: o.exposure ?? 0 }],
+        ];
+        edges.push(["CSM.shadowMap", "Light.shadowMap"], ["Light.color", "T.src"]);
+        output = "T.dst";
+    } else if (o.graph === "PathTracer") passes = [["MinimalPathTracer", "Light", { maxBounces: 2 }]];
+    else passes = [["DeferredLighting", "Light", { brdf: "Material", shadowMode: "None" }]];
+    const graph = buildGraph(device, scene, passes, edges, ["Light.color", output], kSize, kSize);
     graph.execute(device.renderContext);
-    const color = await read(device, graph.getOutput("Light.color")!);
-    return [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
+    const pixel = async (name: string) => {
+        const color = await read(device, graph.getOutput(name)!);
+        return [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
+    };
+    return o.graph === "Production" ? [...(await pixel("Light.color")), ...(await pixel(output))] : pixel(output);
 }
+
+const kProductionToneMapper = {
+    operator: "Aces",
+    autoExposure: false,
+    useSceneMetadata: false,
+    filmSpeed: 100,
+    fNumber: 1,
+    shutter: 1,
+    outputFormat: "RGBA32Float",
+    whiteBalance: false,
+};
 
 const close = (a: number[], b: readonly number[], tolerance: number) => a.every((value, index) => Math.abs(value - b[index]!) <= tolerance);
 
@@ -86,4 +109,63 @@ gpuTest("GltfKhrMaterials.unlitTextureAndBackFace", async ({ device }) => {
         const pixel = await renderCenter(device, materials, manager, { sun: 10, sky: 1, behind });
         expectEq(close(pixel, expected, 6e-3), true, `textured unlit ${behind ? "back" : "front"} face ${pixel} equals ${expected}`);
     }
+});
+
+gpuTest("GltfKhrMaterials.unlitInProductionGraph", async ({ device }) => {
+    // The v2r graph: LambertGGX has its own Schlick and envBRDFApprox has a bias, neither of which reads the lobes.
+    const manager = new TextureManager();
+    const materials = await buildGltfMaterials(samples.UnlitTest as GltfMaterialInput[], [], manager);
+    const orange = [1, 0.217637640824031, 0];
+    for (const exposure of [0, 2]) {
+        let reference: number[] | undefined;
+        for (const [sun, sky] of [[0, 0], [3, 0.5], [30, 2]] as const) {
+            const pixel = await renderCenter(device, materials, manager, { sun, sky, graph: "Production", exposure });
+            const linear = pixel.slice(0, 3),
+                mapped = pixel.slice(3);
+            expectEq(close(linear, orange, 2e-3), true, `production lighting ${linear} equals the base colour with sun ${sun}, sky ${sky}`);
+            reference ??= mapped;
+            expectEq(close(mapped, reference, 1e-5), true, `tone-mapped unlit ${mapped} at EV ${exposure} ignores sun ${sun}, sky ${sky}`);
+        }
+    }
+});
+
+/** Production-graph linear radiance at the panel centre, camera and sun mirrored to the front (+Z) or back (-Z). */
+async function renderLitSide(device: Device, materials: SceneMaterialDesc[], manager: TextureManager, back: boolean): Promise<number[]> {
+    const side = back ? -1 : 1;
+    const sun = { type: LightType.Directional, dirW: new float3(0.2, -0.3, -side), intensity: new float3(3, 3, 3) };
+    const scene = new Scene(device, [panel()], materials, [sun], manager);
+    scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([0.4, 0.5, 0.7, 1]) } as never));
+    scene.camera.setPosition(new float3(0.5, 1, 3 * side));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    const graph = buildGraph(
+        device,
+        scene,
+        [
+            ["CascadedShadowMap", "CSM"],
+            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto" }],
+        ],
+        [
+            ["G.vbuffer", "Light.vbuffer"],
+            ["G.viewW", "Light.viewW"],
+            ["CSM.shadowMap", "Light.shadowMap"],
+        ],
+        ["Light.color"],
+        kSize,
+        kSize,
+    );
+    graph.execute(device.renderContext);
+    const color = await read(device, graph.getOutput("Light.color")!);
+    return [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
+}
+
+gpuTest("GltfKhrMaterials.transmissionInterimLook", async ({ device }) => {
+    // Measurement, not a golden: the production-graph glass pixel of TransmissionTest's factor-only YellowTrans, logged
+    // so the look between A2a (importer) and A2b (GlassRefraction in the graph) is on record.
+    const yellow = (samples.TransmissionTest as GltfMaterialInput[]).find((material) => material.name === "YellowTrans")!;
+    const manager = new TextureManager();
+    const materials = await buildGltfMaterials([{ ...yellow, doubleSided: true }], [], manager);
+    const pixel = await renderLitSide(device, materials, manager, false);
+    console.log(`[transmissionInterimLook] specularTransmission=${materials[0]!.basic.specularTransmission ?? "unset"} L.color=${pixel.join(",")}`);
+    expectEq(pixel.every(Number.isFinite), true, "glass pixel is finite");
 });

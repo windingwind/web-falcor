@@ -2,7 +2,8 @@
 import { describe, expect, it } from "vitest";
 import samples from "./fixtures/khronos/materials.json" with { type: "json" };
 import { buildGltfMaterials, convertGltfTexturePixels, GltfTextureRole, type GltfMaterialInput } from "../src/Scene/Importer/GltfMaterialTextures.js";
-import { AlphaMode } from "../src/Scene/Material/MaterialData.js";
+import { AlphaMode, MaterialType, packMaterialHeader } from "../src/Scene/Material/MaterialData.js";
+import { float16ToFloat32 } from "../src/Utils/Math/Float16.js";
 import { TextureManager } from "../src/Scene/Material/TextureManager.js";
 
 const build = (materials: readonly GltfMaterialInput[]) => buildGltfMaterials(materials, [], new TextureManager());
@@ -94,6 +95,10 @@ describe("KHR_materials_ior (IORTestGrid)", () => {
     it("maps the infinite index 0 to 1000 and rejects indices below 1", async () => {
         const [infinite] = await build([{ extensions: { KHR_materials_ior: { ior: 0 } } }]);
         expect(infinite!.header?.ior).toBe(1000);
+        // The header stores the IoR as fp16 (packedData.z); 1000 survives exactly, so F0 = (999/1001)^2 ~ 0.996.
+        const stored = float16ToFloat32(packMaterialHeader({ materialType: MaterialType.Standard, ior: 1000 })[2]! & 0xffff);
+        expect(stored).toBe(1000);
+        expect(((stored - 1) / (stored + 1)) ** 2).toBeCloseTo(0.996, 3);
         await expect(build([{ extensions: { KHR_materials_ior: { ior: 0.5 } } }])).rejects.toThrow("at least 1");
     });
 });

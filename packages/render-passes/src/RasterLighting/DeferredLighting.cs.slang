@@ -442,6 +442,14 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         specular += Lspec * envBRDFApprox(props.specularReflectance, props.roughness, NoV);
 #endif
 #endif
+        // A material without active lobes (the glTF importer's KHR_materials_unlit) reflects nothing. The material
+        // eval honours that, but the LambertGGX model and envBRDFApprox (its bias term) do not, so drop both terms;
+        // emission and the shadow visibility output stay.
+        if (sd.mtl.getActiveLobes() == 0)
+        {
+            diffuse = float3(0.f);
+            specular = float3(0.f);
+        }
     }
     else
     {

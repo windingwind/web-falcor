@@ -21,14 +21,21 @@ models (`packages/falcor/tests/fixtures/khronos/`).
   and texture alpha are kept; other properties are ignored.
 - Engine: StandardMaterial emits only from front faces; a double-sided material without active lobes (only
   this mapping produces one) now also emits from back faces, as both viewers show unlit back faces.
-  DeferredLighting adds material emission whatever the emissive flag, and its env specular term reads the
-  zero specular albedo.
+  DeferredLighting adds material emission whatever the emissive flag. Its material BRDF honours the lobes, but the
+  LambertGGX model the v2r graph uses has its own Schlick term and envBRDFApprox a bias, so DeferredLighting drops
+  the diffuse and specular terms of a lobe-less material (emission and the shadow visibility output stay).
 - Limits: a runtime base-colour edit does not recolour an unlit material. Registry preview exposures and
   lighting-edit items tuned on scenes with unlit materials were tuned on shaded scans and need recomputing
   and revalidating on the new stack.
-- GPU test: `tests/gpu/suites/gltf-khr-materials.gpu.test.ts` renders UnlitTest under three sun/sky levels
-  through DeferredLighting and MinimalPathTracer, plus a textured double-sided unlit panel from both sides,
-  and expects the pixel to equal the linear base colour.
+- GPU test: `tests/gpu/suites/gltf-khr-materials.gpu.test.ts` renders UnlitTest under three sun/sky levels in
+  a grazing mirror setup through DeferredLighting (material BRDF), MinimalPathTracer and the production graph
+  (`recipes.base_program`: CSM, DeferredLighting LambertGGX + ShadowMap + envSpecularOcclusion Auto, ACES
+  ToneMapper at EV 0 and +2), plus a textured double-sided unlit panel from both sides. The pixel must equal the
+  linear base colour, and the tone-mapped pixel must not change with the lighting.
+- Record (2026-11-30, visuspool11, RTX A6000, driver 615.71.10, Node 22.13.1, headless Chromium/Vulkan,
+  `v2r/run_gpu_tests_headless.mjs`): all pass, ~8 s of tests per run. With DeferredLighting from `aaa13c12` the
+  production check fails (pixel 1.083 for base colour 1.0 at sun 3). Receipts:
+  `~/Research/reports/v2r/2026-11-30-d87-importer/`.
 
 ## KHR_materials_transmission and KHR_materials_volume
 
@@ -45,6 +52,10 @@ models (`packages/falcor/tests/fixtures/khronos/`).
   it bounds a medium with `volumeAbsorption = -ln(max(attenuationColor, 1e-4)) / attenuationDistance` per
   world unit. The path tracer applies that absorption through its nested-dielectric interior list; the raster
   GlassRefraction pass reads the same fields.
+- Impact: transmission scenes change; without the raster GlassRefraction pass (A2b), LambertGGX frames show glass
+  as reflection only, so A2a ships to a stack only together with A2b. Measured on the production graph
+  (TransmissionTest YellowTrans, sun 3, sky 0.4/0.5/0.7, vp11 615.71.10): before A2a the glass pixel is
+  1.118, 1.242, 0.181 (opaque yellow); after A2a, without A2b, 0.019, 0.023, 0.033 (near black).
 - Limits: `transmissionTexture` has no engine slot (the factor applies everywhere, with a warning);
   `thicknessTexture` is ignored, since it only steers rasterizers' refraction offset; a metallic texture does not
   modulate the transmission weight. Raster frames without GlassRefraction show glass as reflection only.
@@ -57,3 +68,6 @@ models (`packages/falcor/tests/fixtures/khronos/`).
   the transmission ray.
 - Importer: the header IoR, from which the standard material derives the same F0 and its refraction; absent
   extension = header default 1.5 (byte-identical to before); 0 becomes 1000 as in three.js.
+- Impact: materials that carry KHR_materials_ior change F0 even when they are opaque (correct per the
+  specification); scenes with them are an expected change in the stack/6 retest. The header stores the IoR as
+  fp16; 1000 round-trips exactly.
