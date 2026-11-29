@@ -48,3 +48,12 @@ models (`packages/falcor/tests/fixtures/khronos/`).
 - Limits: `transmissionTexture` has no engine slot (the factor applies everywhere, with a warning);
   `thicknessTexture` is ignored, since it only steers rasterizers' refraction offset; a metallic texture does not
   modulate the transmission weight. Raster frames without GlassRefraction show glass as reflection only.
+
+## KHR_materials_ior
+
+- three.js: `MeshPhysicalMaterial.ior` (default 1.5; an ior of 0 becomes 1000, three.js #26167), used for the
+  dielectric F0 and for transmission refraction.
+- Sample Renderer: `f0 = ((ior - 1) / (ior + 1))^2` (times the KHR_materials_specular colour), and the ior bends
+  the transmission ray.
+- Importer: the header IoR, from which the standard material derives the same F0 and its refraction; absent
+  extension = header default 1.5 (byte-identical to before); 0 becomes 1000 as in three.js.

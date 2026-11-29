@@ -83,3 +83,17 @@ describe("KHR_materials_volume (AttenuationTest)", () => {
         expect(xyz(sampleOne!.basic.transmission)).toEqual([0.1, 0.5, 0.9]);
     });
 });
+
+describe("KHR_materials_ior (IORTestGrid)", () => {
+    const sample = samples.IORTestGrid as GltfMaterialInput[];
+    it("sets the header IoR, and leaves the default when the extension is absent", async () => {
+        const names = ["IOR1.0_Black_R0_M0_T0_S0.25", "IOR1.33_Black_R0_M0_T0_S0.25", "IOR1.5_Black_R0_M0_T0_S0.25", "IOR2.42_Black_R0_M0_T0_S1"];
+        const materials = await build(names.map((name) => byName(sample, name)));
+        expect(materials.map((material) => material.header?.ior)).toEqual([1, 1.33, undefined, 2.42]);
+    });
+    it("maps the infinite index 0 to 1000 and rejects indices below 1", async () => {
+        const [infinite] = await build([{ extensions: { KHR_materials_ior: { ior: 0 } } }]);
+        expect(infinite!.header?.ior).toBe(1000);
+        await expect(build([{ extensions: { KHR_materials_ior: { ior: 0.5 } } }])).rejects.toThrow("at least 1");
+    });
+});

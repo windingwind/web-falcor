@@ -37,6 +37,7 @@ export interface GltfMaterialInput {
     readonly extensions?: {
         KHR_materials_emissive_strength?: { emissiveStrength?: number };
         KHR_materials_unlit?: Record<string, never>;
+        KHR_materials_ior?: { ior?: number };
         KHR_materials_transmission?: { transmissionFactor?: number; transmissionTexture?: GltfMaterialTextureInfo };
         KHR_materials_volume?: {
             thicknessFactor?: number;
@@ -228,6 +229,7 @@ export async function buildGltfMaterials(
             name: material.name,
             header: {
                 thinSurface: transmission?.thin,
+                ior: getGltfIor(material),
                 doubleSided: material.doubleSided ?? false,
                 emissive: emissive.some((value) => value > 0) && strength > 0,
                 alphaMode: material.alphaMode === "MASK" ? AlphaMode.Mask : opaque ? AlphaMode.Opaque : undefined,
@@ -350,4 +352,18 @@ export function getGltfTransmission(material: GltfMaterialInput, metallic: numbe
     // The Khronos Sample Renderer clamps the colour to 1e-4 before the logarithm; so does this.
     const coefficient = (channel: number) => (thin || distance === Infinity ? 0 : -Math.log(Math.max(colour[channel]!, 1e-4)) / distance);
     return { weight: factor * (1 - metallic), thin, absorption: new float3(coefficient(0), coefficient(1), coefficient(2)) };
+}
+
+/**
+ * KHR_materials_ior: the dielectric's index of refraction, which sets both its Fresnel F0 = ((ior - 1) / (ior + 1))^2
+ * (as the standard material computes it from the header IoR) and the refraction of transmission. Undefined without
+ * the extension, which keeps the header default 1.5, the glTF default. An ior of 0 is the specification's
+ * "infinite" index (F0 = 1, from spec-gloss conversions); it becomes 1000 as in three.js.
+ */
+export function getGltfIor(material: GltfMaterialInput): number | undefined {
+    const extension = material.extensions?.KHR_materials_ior;
+    if (!extension) return undefined;
+    const ior = extension.ior ?? 1.5;
+    if (!Number.isFinite(ior) || (ior !== 0 && ior < 1)) throw new Error("glTF KHR_materials_ior must be 0 or at least 1");
+    return ior === 0 ? 1000 : ior;
 }
