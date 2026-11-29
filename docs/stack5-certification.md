@@ -21,6 +21,8 @@ uni push /tmp/nemo-runtime.txt "nemo:$STAGE/"
 uni submit nemo v2r/validation/stack5-nemo.sbatch "$STAGE" --single
 ```
 
+The bundle carries the committed wasm modules (`packages/falcor/wasm/`: MikkTSpace, Assimp, NRD, OpenSubdiv) as their own input, `wasm.tar.gz`, pinned in `identity.json` next to `source.tar.gz`, whose definition is unchanged. The fixture's normal-mapped panel makes every capture generate MikkTSpace tangents, so the gate covers imported-scene loading. Bundles staged for `aaa13c12` before this change lack `wasm.tar.gz`; add it with `python3 v2r/validation/release-stack5-wasm.py --add STAGE RELEASE`, where RELEASE comes from `release-stack5-wasm.py ENGINE aaa13c12 RELEASE --certified-source-sha256 825f9d9f…`. The release regenerates `source.tar.gz`, stops unless it equals the certified sha, and records per-file sha256 and git blob ids in `wasm-manifest.json`. The pin is unchanged.
+
 Put `renderer` on the second line of `nemo-runtime.txt` for a dry run. The batch writes to `receipts-$SLURM_JOB_ID/620`.
 
 The collector starts two independent browser processes per worker with separate cache directories. Each captures a sequential replay and its exact repeat, nonzero history with ordinary camera motion, exact zero motion after a cut, a direct skip, and a rewind followed by a second skip. It stores the commands, frame times, observed history epochs, raw channel sizes and SHA-256 hashes. All readbacks are from the graph before previews or encoding. Bring the two worker directories (`615/` and `620/`) into one evidence directory on the NAS.

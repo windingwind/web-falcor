@@ -16,9 +16,12 @@ import sys
 from pathlib import Path
 
 stage = Path(sys.argv[1])
-for name, expected in json.loads((stage / "identity.json").read_text())["inputs"].items():
+inputs = json.loads((stage / "identity.json").read_text())["inputs"]
+for name, expected in inputs.items():
     if hashlib.sha256((stage / name).read_bytes()).hexdigest() != expected:
         raise SystemExit(f"Staged file changed: {name}")
+if (stage / "wasm.tar.gz").exists() and "wasm.tar.gz" not in inputs:
+    raise SystemExit("wasm.tar.gz is staged but not pinned in identity.json")
 PY
 if [[ -f "$runtime" ]]; then
     # Select only the runtime from the existing NEMO archive.
@@ -34,6 +37,11 @@ for dependency in tools node_modules Falcor/Source Falcor/external; do
     ln -s "$(realpath -e "$runtime/$dependency")" "$engine/$dependency"
 done
 tar -xzf "$stage/source.tar.gz" -C "$engine"
+# Bundles staged before wasm.tar.gz existed lack it; imported scenes then fail at loadMikkTSpace. Add it with
+# add-stack5-wasm.sh (verified against the release manifest). It is extracted only when identity.json pins it.
+if [[ -f "$stage/wasm.tar.gz" ]]; then
+    tar -xzf "$stage/wasm.tar.gz" -C "$engine"
+fi
 cp "$stage/stack5-joint-replay.mjs" "$engine/v2r/validation/"
 mkdir -p "$evidence"
 evidence=$(realpath "$evidence")
