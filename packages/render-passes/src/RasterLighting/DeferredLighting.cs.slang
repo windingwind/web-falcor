@@ -352,6 +352,10 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 #if USE_EMISSIVE
         other += props.emission;
 #endif
+        // glTF and the material's own flipShadingNormal reverse the normal on back faces of double-sided materials;
+        // sd.frame.N is the interpolated normal, which points away from the viewer there (no direct light, ambient
+        // from the wrong hemisphere). Front faces and single-sided materials keep sd.frame.N unchanged.
+        const float3 shadingN = (!sd.frontFacing && sd.mtl.isDoubleSided()) ? -sd.frame.N : sd.frame.N;
 
 #if USE_ANALYTIC_LIGHTS
         const uint lobeTypes = mi.getLobeTypes(sd);
@@ -407,7 +411,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
                 diffuse += mi.eval(sd, ls.dir, sg) * ls.Li * (vis / float(sampleCount));
 #else
                 float3 fd, fs;
-                evalLambertGGX(props, sd.frame.N, sd.V, ls.dir, fd, fs);
+                evalLambertGGX(props, shadingN, sd.V, ls.dir, fd, fs);
                 diffuse += fd * ls.Li * (vis / float(sampleCount));
                 specular += fs * ls.Li * (vis / float(sampleCount));
 #endif
@@ -417,7 +421,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 
 #if USE_ENV_LIGHT
         // Unshadowed sky: diffuse irradiance (SH) and specular from the reflected direction.
-        const float3 N = sd.frame.N;
+        const float3 N = shadingN;
         const float NoV = saturate(dot(N, sd.V));
         diffuse += props.diffuseReflectionAlbedo * shIrradiance(N) * M_1_PI;
         const float3 R = reflect(-sd.V, N);

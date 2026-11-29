@@ -159,6 +159,28 @@ async function renderLitSide(device: Device, materials: SceneMaterialDesc[], man
     return [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
 }
 
+gpuTest("GltfKhrMaterials.doubleSidedBackFaceIsLitLikeFront", async ({ device }) => {
+    // Temple lead (f7ce grass cards): a double-sided lit surface seen from behind must shade like its mirrored front.
+    const texture = await decodeGltfTextureImage(
+        new Blob([new Uint8Array(encode({ width: 1, height: 1, channels: 4, depth: 8, data: new Uint8Array([120, 200, 90, 255]) }))]),
+    );
+    const cases: [string, GltfMaterialInput][] = [
+        ["opaque", { pbrMetallicRoughness: { baseColorFactor: [0.8, 0.6, 0.4, 1], metallicFactor: 0, roughnessFactor: 0.6 }, doubleSided: true }],
+        [
+            "textured MASK",
+            { pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0, roughnessFactor: 0.8 }, alphaMode: "MASK", doubleSided: true },
+        ],
+    ];
+    for (const [label, material] of cases) {
+        const manager = new TextureManager();
+        const materials = await buildGltfMaterials([material], [texture], manager);
+        const front = await renderLitSide(device, materials, manager, false);
+        const back = await renderLitSide(device, materials, manager, true);
+        expectEq(front[1]! > 0.05, true, `${label}: the lit front ${front} is not dark`);
+        expectEq(close(back, front, 1e-3 + 1e-3 * Math.max(...front)), true, `${label}: back face ${back} shades like the mirrored front ${front}`);
+    }
+});
+
 gpuTest("GltfKhrMaterials.transmissionInterimLook", async ({ device }) => {
     // Measurement, not a golden: the production-graph glass pixel of TransmissionTest's factor-only YellowTrans, logged
     // so the look between A2a (importer) and A2b (GlassRefraction in the graph) is on record.

@@ -71,3 +71,17 @@ models (`packages/falcor/tests/fixtures/khronos/`).
 - Impact: materials that carry KHR_materials_ior change F0 even when they are opaque (correct per the
   specification); scenes with them are an expected change in the stack/6 retest. The header stores the IoR as
   fp16; 1000 round-trips exactly.
+
+## Double-sided back faces in DeferredLighting (A1c)
+
+glTF reverses the normal on back faces of double-sided materials, and the standard material does the same
+(`flipShadingNormal`). DeferredLighting's LambertGGX lights and its env/SH terms used the interpolated normal
+`sd.frame.N`, which points away from the viewer there: every light returned 0 (`NoV <= 0`) and ambient came from the
+wrong hemisphere, so double-sided cards seen from behind went dark (the f7ce Temple grass cards). It now uses the
+reversed normal on back faces of double-sided materials only; front faces and single-sided materials are unchanged.
+
+- Fixture: a double-sided opaque panel and a textured MASK panel under sun + sky in the production graph, front and
+  back views mirrored, must shade alike. vp11 (A6000, 615.71.10): with `aaa13c12` DeferredLighting the back pixel is
+  0.356 against a front of 1.079 (lead confirmed); with the fix they match. Receipts as above.
+- Impact: every double-sided surface seen from behind renders brighter; an expected change in the stack/6 retest.
+- Not changed (found on the way): this path shades with the interpolated normal, so LambertGGX ignores normal maps.
