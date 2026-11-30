@@ -150,6 +150,7 @@ export class GltfImporter {
             await builder.prepareImportedMeshTangents(parsed.meshes);
         }
         const scene = new Scene(device, parsed.meshes, parsed.materials, [...lights, ...parsed.lights], textureManager, [], parsed.nodes, parsed.animations, parsed.cameraNodeID, parsed.weightTracks);
+        scene.importNotes = parsed.importNotes;
         if (parsed.camera) {
             scene.camera.setPosition(parsed.camera.position);
             scene.camera.setTarget(parsed.camera.target);
@@ -166,7 +167,7 @@ export class GltfImporter {
         baseUrl = "",
         textureManager = new TextureManager(),
         options: GltfImportOptions = {},
-    ): Promise<{ meshes: SceneMeshDesc[]; materials: SceneMaterialDesc[]; nodes: SceneNode[]; animations: AnimationChannel[]; lights: AnalyticLight[]; cameraNodeID?: number; camera?: GltfCameraPose; weightTracks: WeightTrack[] }> {
+    ): Promise<{ meshes: SceneMeshDesc[]; materials: SceneMaterialDesc[]; nodes: SceneNode[]; animations: AnimationChannel[]; lights: AnalyticLight[]; cameraNodeID?: number; camera?: GltfCameraPose; weightTracks: WeightTrack[]; importNotes: Record<string, number> }> {
         let json: GltfJson;
         let binChunk: Uint8Array | null = null;
 
@@ -288,7 +289,8 @@ export class GltfImporter {
             return decodeGltfTextureImage(blob);
         };
         const decoded = await Promise.all(Array.from({ length: (json.textures ?? []).length }, (_v, t) => decodeTexture(t)));
-        const materials = await buildGltfMaterials(json.materials ?? [], decoded, textureManager, options.assumeLinearSpaceTextures);
+        const importNotes: Record<string, number> = {};
+        const materials = await buildGltfMaterials(json.materials ?? [], decoded, textureManager, options.assumeLinearSpaceTextures, importNotes);
         if (materials.length === 0) materials.push({ basic: { baseColor: new float4(1, 1, 1, 1) } });
 
         // Retained node graph (indexed by glTF node index) for animation: parent
@@ -509,7 +511,7 @@ export class GltfImporter {
         for (const rootNode of sceneDef?.nodes ?? []) await visit(rootNode, float4x4.identity());
         if (meshDescs.length === 0) throw new RuntimeError("GltfImporter: no triangle meshes found");
 
-        return { meshes: meshDescs, materials, nodes: sceneNodes, animations, lights, cameraNodeID, camera: cameraPose, weightTracks };
+        return { meshes: meshDescs, materials, nodes: sceneNodes, animations, lights, cameraNodeID, camera: cameraPose, weightTracks, importNotes };
     }
 }
 

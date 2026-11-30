@@ -2231,6 +2231,8 @@ export class Scene {
     }
     /** Mirrors Scene::getMetadata (camera and render settings from the imported asset). */
     metadata: SceneMetadata = {};
+    /** Counts of approximations the importer made (e.g. glTF droppedTransmissionTextures); empty when none. */
+    importNotes: Record<string, number> = {};
 
     /** Mirrors Scene::getScript: render settings, animation state, camera selection and pose, camera speed. */
     getScript(sceneVar: string): string {

@@ -133,6 +133,18 @@ describe("KHR_materials_transmission texture (TransmissionTest textured cases)",
         const sameTransform = { pbrMetallicRoughness: { baseColorTexture: { ...scaled, index: 1 } }, extensions: { KHR_materials_transmission: { transmissionFactor: 1, transmissionTexture: scaled } } };
         expect(getGltfTransmission(sameTransform, 0)!.texture).toBe(scaled);
     });
+    it("bakes the transform of a transmissionTexture that is the only textured slot", () => {
+        const scaled = { index: 0, extensions: { KHR_texture_transform: { scale: [2, 3] } } };
+        const sole = { extensions: { KHR_materials_transmission: { transmissionFactor: 1, transmissionTexture: scaled } } };
+        expect(getGltfMaterialUvTransform(sole).scale).toEqual([2, 3]);
+        expect(getGltfTransmission(sole, 0)!.texture).toBe(scaled);
+    });
+    it("counts dropped transmissionTextures in the import notes", async () => {
+        const notes: Record<string, number> = {};
+        const dropped = { extensions: { KHR_materials_transmission: { transmissionFactor: 1, transmissionTexture: { index: 0, texCoord: 1 } } } };
+        await buildGltfMaterials([dropped, dropped, { pbrMetallicRoughness: { metallicFactor: 0 } }], [], new TextureManager(), false, notes);
+        expect(notes).toEqual({ droppedTransmissionTextures: 2 });
+    });
     it("packs the weight handle into the former padding without moving any field", () => {
         const plain = packBasicMaterialBlob({ materialType: MaterialType.Standard }, { specularTransmission: 1 });
         const textured = packBasicMaterialBlob({ materialType: MaterialType.Standard }, { specularTransmission: 1, texSpecularTransmission: 0x20000005 });

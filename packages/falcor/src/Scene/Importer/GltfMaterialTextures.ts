@@ -72,14 +72,24 @@ const kSrgbLinearBreakpoint = 0.0031308;
 
 /** Reject UV mappings the current single-UV material ABI cannot represent. */
 export function getGltfMaterialUvTransform(material: GltfMaterialInput): GltfMaterialUvTransform {
-    // transmissionTexture is not listed: it is optional to the look, so a mismatch drops it (see
-    // getGltfTransmissionTexture) instead of failing the import.
-    return getCommonUvTransform([
+    const core = [
         material.pbrMetallicRoughness?.baseColorTexture,
         material.pbrMetallicRoughness?.metallicRoughnessTexture,
         material.normalTexture,
         material.emissiveTexture,
-    ]);
+    ];
+    if (core.some((reference) => reference)) return getCommonUvTransform(core);
+    // transmissionTexture decides the baked transform only when it is the sole textured slot; otherwise a mismatch
+    // drops it (getGltfTransmissionTexture) instead of failing the import.
+    const transmission = material.extensions?.KHR_materials_transmission?.transmissionTexture;
+    if (transmission) {
+        try {
+            return getCommonUvTransform([transmission]);
+        } catch {
+            // Another UV set or an invalid transform: getGltfTransmissionTexture drops it.
+        }
+    }
+    return getCommonUvTransform([]);
 }
 
 /**
@@ -191,12 +201,14 @@ export function convertGltfTexturePixels(
 /**
  * Build material descriptors in declaration order. Shared encoded/data images
  * get distinct role handles; identical role/factor variants reuse an allocation.
+ * `notes` counts approximations made on the way (droppedTransmissionTextures), for the scene's importNotes.
  */
 export async function buildGltfMaterials(
     materials: readonly GltfMaterialInput[],
     textures: readonly (GltfDecodedTexture | null)[],
     manager: TextureManager,
     assumeLinearSpaceTextures = false,
+    notes: Record<string, number> = {},
 ): Promise<SceneMaterialDesc[]> {
     const cache = new Map<string, number>();
     const results: SceneMaterialDesc[] = [];
@@ -252,6 +264,9 @@ export async function buildGltfMaterials(
             continue;
         }
         const transmission = getGltfTransmission(material, metallic);
+        if (transmission && material.extensions?.KHR_materials_transmission?.transmissionTexture && !transmission.texture) {
+            notes.droppedTransmissionTextures = (notes.droppedTransmissionTextures ?? 0) + 1;
+        }
         const texBaseColor = await texture(pbr.baseColorTexture, GltfTextureRole.BaseColor, baseColor, opaque);
         results.push({
             name: material.name,

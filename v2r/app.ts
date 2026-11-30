@@ -294,7 +294,7 @@ const V2R = {
             "textureMemoryInBytes", "geometryMemoryInBytes", "indexMemoryInBytes", "vertexMemoryInBytes", "envMapMemoryInBytes", "emissiveMemoryInBytes", "totalLightCount"];
         return { instances: s.getGeometryInstanceCount(), bounds: { min: v(b.minPoint), max: v(b.maxPoint) },
             camera: { origin: v(c.getPosition()), target: v(c.getTarget()), up: v(c.getUpVector()), focalLength: c.getFocalLength(), frameHeight: c.getFrameHeight() },
-            lights: s.getLightCount(), animatedLights: countAnimatedLights(s), lightAnimation: getLightAnimationMode(s), env: !!s.getEnvMap(), cameras: s.getCameras().length, viewpoints: s.getViewpointCount(), stats: Object.fromEntries(keep.map((k) => [k, st[k]])) };
+            lights: s.getLightCount(), animatedLights: countAnimatedLights(s), lightAnimation: getLightAnimationMode(s), env: !!s.getEnvMap(), cameras: s.getCameras().length, viewpoints: s.getViewpointCount(), stats: Object.fromEntries(keep.map((k) => [k, st[k]])), importNotes: { ...s.importNotes } };
     },
     /** SCN spike: camera with a vertical fov in degrees (no Mitsuba x-fov conversion), keeps the scene's lens. */
     setCameraY(c: Cam, aspect: number) {
