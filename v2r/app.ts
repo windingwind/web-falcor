@@ -33,7 +33,11 @@ import { buildGraph, checkPhysicsGraph, PhysicsGeometry, scheduleAction, type Gr
 
 import { setItemAreaLights, type ItemAreaLight } from "./area-light-controls.js";
 
-import { listItemMaterials, setItemMaterials, type ItemMaterialEdit } from "./material-controls.js";
+import {
+    MaterialInputError, listItemMaterials, listObjectMaterials, materialNames, rememberObjectMaterials, resetMaterials, setMaterial,
+    setMaterialList, type ItemMaterialEdit, type MaterialFactors, type MaterialTarget,
+} from "./material-controls.js";
+import { gltfObjectMaterials } from "./material-objects.js";
 import { LightingInputError, type EvaluatedLighting } from "./scene-light-program.js";
 import { installSceneLighting, rememberSceneLighting, resolveSceneLighting, type LightingScope } from "./scene-light-rig.js";
 
@@ -190,7 +194,11 @@ const V2R = {
         if (seq?.physics || seq?.lighting) V2R.endSeq();
         const lightAnimation = parseLightAnimationMode(options.lightAnimation);
         const t0 = performance.now();
-        scene = await GltfImporter.importFromUrl(device, url);
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`loadScene: failed to fetch '${url}' (${response.status})`);
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        scene = await GltfImporter.importFromBytes(device, bytes, url);
+        rememberObjectMaterials(scene, gltfObjectMaterials(bytes));
         if (sky) scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([sky[0]!, sky[1]!, sky[2]!, 1]) } as never));
         applyAnimationPolicy(scene, lightAnimation);
         snapshotLighting(scene);
@@ -223,7 +231,29 @@ const V2R = {
     /** Replace the item material edits between sequences. */
     setMaterials(edits: readonly ItemMaterialEdit[]) {
         if (!scene || seq) throw new Error("Load a scene and end any active sequence before editing materials.");
-        return setItemMaterials(scene, edits);
+        return setMaterialList(scene, edits);
+    },
+    /** Named glTF objects with their materials, current factors and whether a material is shared with other objects. */
+    listObjectMaterials() {
+        if (!scene) throw new Error("Load a scene before listing materials.");
+        return listObjectMaterials(scene);
+    },
+    /** Edit one material by object name and/or material name or index, on top of the current edits.
+     *  Input errors return one closed code (plus the object's material names for ambiguous_material). */
+    setMaterial(target: MaterialTarget, factors: MaterialFactors) {
+        if (!scene || seq) throw new Error("Load a scene and end any active sequence before editing materials.");
+        try {
+            return { ok: true as const, ...setMaterial(scene, target, factors) };
+        } catch (error) {
+            if (!(error instanceof MaterialInputError)) throw error;
+            return { ok: false as const, code: error.code, ...(error.materials ? { materials: error.materials } : {}) };
+        }
+    },
+    /** Restore every imported material factor. */
+    resetMaterials() {
+        if (!scene || seq) throw new Error("Load a scene and end any active sequence before editing materials.");
+        resetMaterials(scene);
+        return true;
     },
     setCamera(c: Cam, aspect: number) {
         // Mitsuba fov is horizontal (fov_axis x); Falcor focal length is w.r.t. the vertical frame height.
@@ -294,7 +324,7 @@ const V2R = {
             "textureMemoryInBytes", "geometryMemoryInBytes", "indexMemoryInBytes", "vertexMemoryInBytes", "envMapMemoryInBytes", "emissiveMemoryInBytes", "totalLightCount"];
         return { instances: s.getGeometryInstanceCount(), bounds: { min: v(b.minPoint), max: v(b.maxPoint) },
             camera: { origin: v(c.getPosition()), target: v(c.getTarget()), up: v(c.getUpVector()), focalLength: c.getFocalLength(), frameHeight: c.getFrameHeight() },
-            lights: s.getLightCount(), animatedLights: countAnimatedLights(s), lightAnimation: getLightAnimationMode(s), env: !!s.getEnvMap(), cameras: s.getCameras().length, viewpoints: s.getViewpointCount(), stats: Object.fromEntries(keep.map((k) => [k, st[k]])), importNotes: { ...s.importNotes } };
+            lights: s.getLightCount(), animatedLights: countAnimatedLights(s), lightAnimation: getLightAnimationMode(s), env: !!s.getEnvMap(), cameras: s.getCameras().length, viewpoints: s.getViewpointCount(), stats: Object.fromEntries(keep.map((k) => [k, st[k]])), importNotes: { ...s.importNotes }, materialNames: materialNames(s) };
     },
     /** SCN spike: camera with a vertical fov in degrees (no Mitsuba x-fov conversion), keeps the scene's lens. */
     setCameraY(c: Cam, aspect: number) {

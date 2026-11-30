@@ -1,6 +1,7 @@
 /** Edits existing glTF metal-rough factors, preserving textures and material identity. */
 
 import { MaterialType, ShadingModel, float4, type Scene, type SceneMaterialDesc } from "@web-falcor/falcor";
+import type { ObjectMaterials } from "./material-objects.js";
 
 type Color = readonly [number, number, number, number];
 
@@ -75,4 +76,128 @@ export function setItemMaterials(scene: Scene, edits: readonly ItemMaterialEdit[
     }
     kOriginals.set(scene, originals);
     return [...prepared.keys()];
+}
+
+/** Closed rejection codes of the name-based material call (6.1 material transfer). */
+export type MaterialErrorCode =
+    | "unknown_object" | "unknown_material" | "ambiguous_material" | "unsupported_material"
+    | "unsupported_param" | "param_out_of_range";
+
+export class MaterialInputError extends Error {
+    constructor(readonly code: MaterialErrorCode, readonly materials?: readonly string[]) {
+        super(code);
+    }
+}
+
+/** A material addressed by its object (glTF node name) and/or its own name or scene index. */
+export interface MaterialTarget {
+    readonly object?: string;
+    readonly material?: string | number;
+}
+
+/** Factor edit of one material; baseColor is RGB, alpha keeps the imported value. */
+export interface MaterialFactors {
+    readonly baseColor?: readonly [number, number, number];
+    readonly roughness?: number;
+    readonly metallic?: number;
+}
+
+const kObjects = new WeakMap<Scene, ObjectMaterials>();
+const kCurrent = new WeakMap<Scene, Map<number, ItemMaterialEdit>>();
+
+/** Record the named objects of a freshly loaded glTF scene and forget earlier edits. */
+export function rememberObjectMaterials(scene: Scene, objects: ObjectMaterials): void {
+    kObjects.set(scene, objects);
+    kCurrent.delete(scene);
+}
+
+/** Scene material names in index order (an unnamed material is ""). */
+export function materialNames(scene: Scene): string[] {
+    return scene.materials.map((material) => material.name ?? "");
+}
+
+/** Model-facing view: named objects, their materials and current factors, and whether a material is shared. */
+export function listObjectMaterials(scene: Scene) {
+    const objects = kObjects.get(scene);
+    const factors = listItemMaterials(scene);
+    return [...(objects?.objects ?? new Map<string, readonly number[]>())].map(([object, ids]) => ({
+        object,
+        materials: ids.map((index) => {
+            const { name, metalRough, baseColor, roughness, metallic } = factors[index]!;
+            return { name, editable: metalRough, shared: (objects!.users.get(index) ?? 0) > 1,
+                baseColor: baseColor.slice(0, 3), roughness, metallic };
+        }),
+    }));
+}
+
+function resolveTarget(scene: Scene, target: MaterialTarget): number {
+    if (!target || typeof target !== "object" || Array.isArray(target)) throw new MaterialInputError("unknown_material");
+    const names = materialNames(scene);
+    const byRef = (pool: readonly number[], ref: string | number): number => {
+        const hits = typeof ref === "number" ? pool.filter((i) => i === ref) : pool.filter((i) => names[i] === ref);
+        if (hits.length === 0) throw new MaterialInputError("unknown_material");
+        if (hits.length > 1) throw new MaterialInputError("ambiguous_material", hits.map((i) => names[i]!));
+        return hits[0]!;
+    };
+    if (target.object !== undefined) {
+        const ids = kObjects.get(scene)?.objects.get(String(target.object));
+        if (!ids) throw new MaterialInputError("unknown_object");
+        if (target.material !== undefined) return byRef(ids, target.material);
+        if (ids.length > 1) throw new MaterialInputError("ambiguous_material", ids.map((i) => names[i]!));
+        return ids[0]!;
+    }
+    if (target.material === undefined) throw new MaterialInputError("unknown_material");
+    return byRef([...names.keys()], target.material);
+}
+
+function factor(value: unknown): number {
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
+        throw new MaterialInputError("param_out_of_range");
+    }
+    return value;
+}
+
+/** Edit one material's factors on top of the current edits; returns the factors before and after. */
+export function setMaterial(scene: Scene, target: MaterialTarget, factors: MaterialFactors) {
+    const index = resolveTarget(scene, target);
+    if (!factors || typeof factors !== "object" || Array.isArray(factors)) throw new MaterialInputError("unsupported_param");
+    const keys = Object.keys(factors);
+    if (!keys.length || keys.some((key) => !["baseColor", "roughness", "metallic"].includes(key))) {
+        throw new MaterialInputError("unsupported_param");
+    }
+    const before = listItemMaterials(scene)[index]!;
+    if (!before.metalRough) throw new MaterialInputError("unsupported_material");
+    const current = new Map(kCurrent.get(scene) ?? []);
+    const previous = current.get(index) ?? { index };
+    let baseColor = previous.baseColor;
+    if (factors.baseColor !== undefined) {
+        if (!Array.isArray(factors.baseColor) || factors.baseColor.length !== 3) throw new MaterialInputError("param_out_of_range");
+        const original = scene.getMaterial(index).basic.baseColor;
+        baseColor = [factor(factors.baseColor[0]), factor(factors.baseColor[1]), factor(factors.baseColor[2]), previous.baseColor?.[3] ?? original?.w ?? 1];
+    }
+    const edit: ItemMaterialEdit = {
+        index,
+        ...(baseColor !== undefined ? { baseColor } : {}),
+        ...(factors.roughness !== undefined ? { roughness: factor(factors.roughness) } : previous.roughness !== undefined ? { roughness: previous.roughness } : {}),
+        ...(factors.metallic !== undefined ? { metallic: factor(factors.metallic) } : previous.metallic !== undefined ? { metallic: previous.metallic } : {}),
+    };
+    current.set(index, edit);
+    setItemMaterials(scene, [...current.values()]);
+    kCurrent.set(scene, current);
+    const after = listItemMaterials(scene)[index]!;
+    const view = (m: typeof before) => ({ baseColor: m.baseColor.slice(0, 3), roughness: m.roughness, metallic: m.metallic });
+    return { index, name: before.name, before: view(before), after: view(after) };
+}
+
+/** Restore every imported factor (the start state of an episode). */
+export function resetMaterials(scene: Scene): void {
+    setItemMaterials(scene, []);
+    kCurrent.delete(scene);
+}
+
+/** The index-based whole-list call; keeps the name-based call's current edits in step with it. */
+export function setMaterialList(scene: Scene, edits: readonly ItemMaterialEdit[]): number[] {
+    const indices = setItemMaterials(scene, edits);
+    kCurrent.set(scene, new Map(edits.map((edit) => [edit.index, edit])));
+    return indices;
 }
