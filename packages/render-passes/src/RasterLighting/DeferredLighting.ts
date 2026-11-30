@@ -67,6 +67,8 @@ type ShadowMode = (typeof kShadowModes)[number];
  */
 const kEnvOcclusionModes = ["Auto", "On", "Off"] as const;
 type EnvOcclusionMode = (typeof kEnvOcclusionModes)[number];
+/** Default max roughness of the env-specular mirror ray; mirrors kDefaultEnvSpecOcclusionMaxRoughness (EnvSpecOcclusion.slangh). */
+export const kDefaultEnvOcclusionMaxRoughness = 0.6;
 
 const kOptionalOutputs = [
     { name: "visibility", texname: "gVisibility", format: ResourceFormat.R32Float, desc: "Visibility of the shadowed light (1 = lit)" },
@@ -91,6 +93,7 @@ export class DeferredLighting extends RenderPass {
     private envBackground = true;
     private envSpecularOcclusion: EnvOcclusionMode = "Auto";
     private envSpecularOcclusionMaxRoughness: number;
+    private envSpecularOcclusionFade = true;
     /** Constant shadow depth bias in world units. */
     private depthBias = 0.002;
     /** Normal offset in shadow texels. */
@@ -123,10 +126,13 @@ export class DeferredLighting extends RenderPass {
         const eo = props.get<string>("envSpecularOcclusion", "Auto");
         if (!(kEnvOcclusionModes as readonly string[]).includes(eo)) throw new Error(`DeferredLighting: unknown envSpecularOcclusion '${eo}' (${kEnvOcclusionModes.join(", ")})`);
         this.envSpecularOcclusion = eo as EnvOcclusionMode;
-        const maxRoughness = props.get("envSpecularOcclusionMaxRoughness", 1);
+        // Default 0.6 with fade (EnvSpecOcclusion.slangh: UE4's SSR max roughness and roughness fade); 1 without fade is
+        // the pre-stack/6 rule.
+        const maxRoughness = props.get("envSpecularOcclusionMaxRoughness", kDefaultEnvOcclusionMaxRoughness);
         if (!(maxRoughness >= 0 && maxRoughness <= 1))
             throw new Error("DeferredLighting: envSpecularOcclusionMaxRoughness must be in [0, 1].");
         this.envSpecularOcclusionMaxRoughness = maxRoughness;
+        this.envSpecularOcclusionFade = props.get("envSpecularOcclusionFade", true);
         this.depthBias = props.get("depthBias", 0.002);
         this.normalBias = props.get("normalBias", 1.5);
         this.pcfRadius = props.get("pcfRadius", 1);
@@ -147,9 +153,10 @@ export class DeferredLighting extends RenderPass {
             emissive: this.emissive,
             envBackground: this.envBackground,
             envSpecularOcclusion: this.envSpecularOcclusion,
-            ...(this.envSpecularOcclusionMaxRoughness < 1 && {
+            ...(this.envSpecularOcclusionMaxRoughness !== kDefaultEnvOcclusionMaxRoughness && {
                 envSpecularOcclusionMaxRoughness: this.envSpecularOcclusionMaxRoughness,
             }),
+            ...(!this.envSpecularOcclusionFade && { envSpecularOcclusionFade: false }),
             depthBias: this.depthBias,
             normalBias: this.normalBias,
             pcfRadius: this.pcfRadius,
@@ -296,7 +303,10 @@ export class DeferredLighting extends RenderPass {
         cb["gCamForward"] = fwd.map((x) => x / len);
         const env = scene.getEnvMap();
         cb["gEnvSpecLodScale"] = env ? Math.max(0, env.texture.mipCount - 1) : 0;
-        if (envOcclusion) cb["gEnvSpecOcclusionMaxRoughness"] = this.envSpecularOcclusionMaxRoughness;
+        if (envOcclusion) {
+            cb["gEnvSpecOcclusionMaxRoughness"] = this.envSpecularOcclusionMaxRoughness;
+            cb["gEnvSpecOcclusionFade"] = this.envSpecularOcclusionFade ? 1 : 0;
+        }
         if (useShadowMap) {
             const mats: float4x4[] = [];
             for (let c = 0; c < kMaxCascades; c++) mats.push(csm!.viewProj[Math.min(c, csm!.cascadeCount - 1)]!);

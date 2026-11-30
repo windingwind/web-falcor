@@ -63,6 +63,7 @@ import {
     type Texture,
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
+import { kDefaultEnvOcclusionMaxRoughness } from "../RasterLighting/DeferredLighting.js";
 
 const kPassName = "GlassRefraction";
 const kShaderFile = "RenderPasses/Glass/GlassRefraction.cs.slang";
@@ -155,6 +156,9 @@ export class GlassRefraction extends RenderPass {
     private mSkyVisibility = true;
     /** Scales every material's transmission weight; 0 bypasses the pass (dst = color bit for bit). */
     private mStrength = 1;
+    /** Env-specular mirror-occlusion rule of traced hits; the same defaults and meaning as DeferredLighting's. */
+    private mEnvSpecularOcclusionMaxRoughness = kDefaultEnvOcclusionMaxRoughness;
+    private mEnvSpecularOcclusionFade = true;
 
     private mPass: ComputePass | null = null;
     private mPassKey = "";
@@ -194,6 +198,8 @@ export class GlassRefraction extends RenderPass {
         const shadowsThroughGlass = reader.boolean("shadowsThroughGlass", this.mShadowsThroughGlass);
         const skyVisibility = reader.boolean("skyVisibility", this.mSkyVisibility);
         const strength = reader.number("strength", this.mStrength, 0, 1);
+        const envSpecularOcclusionMaxRoughness = reader.number("envSpecularOcclusionMaxRoughness", this.mEnvSpecularOcclusionMaxRoughness, 0, 1);
+        const envSpecularOcclusionFade = reader.boolean("envSpecularOcclusionFade", this.mEnvSpecularOcclusionFade);
         reader.rejectUnknown();
         this.mBackgroundSource = backgroundSource;
         this.mReflectionSource = reflectionSource;
@@ -207,6 +213,8 @@ export class GlassRefraction extends RenderPass {
         this.mShadowsThroughGlass = shadowsThroughGlass;
         this.mSkyVisibility = skyVisibility;
         this.mStrength = strength;
+        this.mEnvSpecularOcclusionMaxRoughness = envSpecularOcclusionMaxRoughness;
+        this.mEnvSpecularOcclusionFade = envSpecularOcclusionFade;
     }
 
     /** Every property, enums by name; feeding it back to setProperties is a no-op. */
@@ -224,6 +232,8 @@ export class GlassRefraction extends RenderPass {
             shadowsThroughGlass: this.mShadowsThroughGlass,
             skyVisibility: this.mSkyVisibility,
             strength: this.mStrength,
+            envSpecularOcclusionMaxRoughness: this.mEnvSpecularOcclusionMaxRoughness,
+            envSpecularOcclusionFade: this.mEnvSpecularOcclusionFade,
         });
     }
 
@@ -322,6 +332,8 @@ export class GlassRefraction extends RenderPass {
         constants["gEnvReflection"] = this.mEnvReflection ? 1 : 0;
         constants["gShadowsThroughGlass"] = this.mShadowsThroughGlass ? 1 : 0;
         constants["gSkyVisibility"] = this.mSkyVisibility ? 1 : 0;
+        constants["gEnvSpecOcclusionMaxRoughness"] = this.mEnvSpecularOcclusionMaxRoughness;
+        constants["gEnvSpecOcclusionFade"] = this.mEnvSpecularOcclusionFade ? 1 : 0;
         // As DeferredLighting: roughness 1 reads the env map's coarsest mip.
         constants["gEnvLodScale"] = environmentMap ? Math.max(0, environmentMap.texture.mipCount - 1) : 0;
         root["gVBuffer"] = vbuffer;

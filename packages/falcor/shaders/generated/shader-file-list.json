@@ -918,6 +918,10 @@
       "url": "/packages/render-passes/src/RasterLighting/EnvSH.cs.slang"
     },
     {
+      "path": "RenderPasses/RasterLighting/EnvSpecOcclusion.slangh",
+      "url": "/packages/render-passes/src/RasterLighting/EnvSpecOcclusion.slangh"
+    },
+    {
       "path": "RenderPasses/RasterLighting/InstanceClip.slangh",
       "url": "/packages/render-passes/src/RasterLighting/InstanceClip.slangh"
     },

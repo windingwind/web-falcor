@@ -27,6 +27,7 @@
  *  USE_LIGHT_COOKIE    defined only when a cookie texture is bound: one light's radiance is multiplied by the
  *                      projected cookie (see LightCookie below). Not defined = the shader is unchanged.
  */
+#include "RenderPasses/RasterLighting/EnvSpecOcclusion.slangh"
 #include "Scene/SceneDefines.slangh"
 #include "Utils/Math/MathConstants.slangh"
 
@@ -91,6 +92,7 @@ cbuffer CB
     float3 gCamForward;       ///< Camera forward (normalized) for cascade selection.
     float gEnvSpecLodScale;   ///< Env map lod = roughness * scale.
     float gEnvSpecOcclusionMaxRoughness; ///< Single mirror ray omits broad reflection lobes above this roughness.
+    uint gEnvSpecOcclusionFade;          ///< 1 = fade the mirror-ray occlusion out toward the max roughness (EnvSpecOcclusion.slangh).
 #ifdef USE_LIGHT_COOKIE
     int gCookieLightIndex;    ///< Light whose radiance the cookie modulates.
     float gCookieWorldSize;   ///< Directional lights: world size of one cookie tile.
@@ -348,20 +350,22 @@ ShadingData loadShadingData(const HitInfo hit, const float3 rayDir)
 }
 
 #if ENV_SPEC_OCCLUSION
-/** Env-specular occlusion: one mirror ray towards R, for reflections no rougher than gEnvSpecOcclusionMaxRoughness
-    (one mirror ray cannot describe window-sized occlusion for a broad, matte reflection). Shared by the base and the
-    clearcoat reflection so both follow the same rule. */
-bool isEnvReflectionOccluded(const ShadingData sd, const float3 R, const float roughness)
+/** Env-specular occlusion: the visible share of the env reflection towards R. One mirror ray, weighted by
+    envSpecOcclusionWeight (EnvSpecOcclusion.slangh: UE4's max roughness and roughness fade). Shared by the base and the
+    clearcoat reflection, and the same rule as GlassSceneRadiance's hits behind glass. */
+float envReflectionVisibility(const ShadingData sd, const float3 R, const float roughness)
 {
-    if (roughness > gEnvSpecOcclusionMaxRoughness) return false;
+    const float weight = envSpecOcclusionWeight(roughness, gEnvSpecOcclusionMaxRoughness, gEnvSpecOcclusionFade != 0);
+    if (!(weight > 0.f)) return 1.f;
     const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, R) >= 0.f ? sd.faceN : -sd.faceN);
     const Ray ray = Ray(origin, R, 0.f, FLT_MAX);
 #ifdef INSTANCE_CLIP
-    return !traceClippedVisibilityRay(ray);
+    const bool open = traceClippedVisibilityRay(ray);
 #else
     SceneRayQuery<1> query;
-    return !query.traceVisibilityRay(ray, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xff);
+    const bool open = query.traceVisibilityRay(ray, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xff);
 #endif
+    return open ? 1.f : 1.f - weight;
 }
 #endif
 
@@ -484,7 +488,11 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         const float3 R = reflect(-sd.V, N);
         float3 Lspec = gScene.envMap.eval(R, props.roughness * gEnvSpecLodScale);
 #if ENV_SPEC_OCCLUSION
-        if (isEnvReflectionOccluded(sd, R, props.roughness)) Lspec = float3(0.f);
+        {
+            // Multiply only when occluded, so an open mirror ray leaves the term's arithmetic as before.
+            const float visible = envReflectionVisibility(sd, R, props.roughness);
+            if (visible < 1.f) Lspec *= visible;
+        }
 #endif
 #if BRDF_MODEL == 0
         specular += Lspec * props.specularReflectionAlbedo;
@@ -503,7 +511,10 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
             const float3 coatR = reflect(-sd.V, shadingN);
             coatEnv = gScene.envMap.eval(coatR, coatRoughness * gEnvSpecLodScale) * envBRDFApprox(float3(0.04f), coatRoughness, coatNoV).x;
 #if ENV_SPEC_OCCLUSION
-            if (isEnvReflectionOccluded(sd, coatR, coatRoughness)) coatEnv = float3(0.f);
+            {
+                const float visible = envReflectionVisibility(sd, coatR, coatRoughness);
+                if (visible < 1.f) coatEnv *= visible;
+            }
 #endif
 #endif
             const float attenuation = 1.f - coatWeight * coatFresnel;
