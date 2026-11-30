@@ -61,16 +61,6 @@ struct StandardMaterial : MaterialBase, IMaterial
     // Specify that the associated `BSDF` type is `StandardMaterialInstance`.
     typedef StandardMaterialInstance MaterialInstance;
 
-    /** WebFalcor: a normal-map texel through the inverse of its slot transform (identity without a record). */
-    float3 mapNormalSlot(const MaterialSystem ms, const ShadingData sd, const float3 encodedNormal)
-    {
-        if (!ms.hasTextureSlotMapping(data)) return encodedNormal;
-        float footprint;
-        float2x2 linear;
-        ms.getTextureSlotUV(data, 2 /* TextureSlot.Normal */, sd.uv, sd.uv1, footprint, linear);
-        return ms.mapTextureSlotNormal(data, encodedNormal, linear);
-    }
-
     StandardMaterialInstance setupMaterialInstance(const MaterialSystem ms, const ShadingData sd, const ITextureSampler lod, const uint hints)
     {
         SamplerState s = ms.getTextureSampler(header.getDefaultTextureSamplerID());
@@ -136,7 +126,6 @@ struct StandardMaterial : MaterialBase, IMaterial
         if (isNormalMappingEnabled(hints))
         {
             float3 encodedNormal = ms.sampleTextureSlot(data, 2 /* TextureSlot.Normal */, data.texNormalMap, s, sd.uv, sd.uv1, float4(0.f), lod).rgb;
-            encodedNormal = mapNormalSlot(ms, sd, encodedNormal);
             sf = computeShadingFrameFromNormalMap(sd, data.getNormalMapType(), encodedNormal);
         }
         flipShadingNormal(sd, sf);
@@ -236,7 +225,6 @@ struct StandardMaterial : MaterialBase, IMaterial
         if (isNormalMappingEnabled(hints))
         {
             float3 encodedNormal = ms.sampleTextureSlot(data, 2 /* TextureSlot.Normal */, data.texNormalMap, s, sd.uv, sd.uv1, float4(0.f), lod).rgb;
-            encodedNormal = no_diff mapNormalSlot(ms, sd, encodedNormal);
             // TODO: Allow differentiation here.
             // We don't support it because differentiating normal maps is harder due to additional discontinuities.
             sf = no_diff computeShadingFrameFromNormalMap(sd, data.getNormalMapType(), encodedNormal);

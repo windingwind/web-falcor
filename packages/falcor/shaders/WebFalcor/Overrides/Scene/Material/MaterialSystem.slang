@@ -414,14 +414,16 @@ struct MaterialSystem
     }
 
     /** UV of a texture slot: the slot's UV set (TEXCOORD_0 or _1) through its 2x3 affine. `footprint` returns the
-        largest column length of the affine's linear part, the factor by which the slot's texture footprint grows. */
-    float2 getTextureSlotUV(const BasicMaterialData data, const uint slot, const float2 uv, const float2 uv1, out float footprint, out float2x2 linear)
+        largest column length of the affine's linear part, the factor by which the slot's texture footprint grows.
+        Normal maps are sampled at this UV in the mesh tangent frame without correction, as three.js, the Khronos
+        Sample Renderer and Blender's importer do. */
+    float2 getTextureSlotUV(const BasicMaterialData data, const uint slot, const float2 uv, const float2 uv1, out float footprint)
     {
         const uint at = (data.extensionIndex - 1) * 16 + kMaterialExtensionHeaderBytes + slot * kTextureSlotBytes;
         const float4 row0 = asfloat(materialBuffer0.Load4(at));      // m00 m01 m02 m10
         const float4 row1 = asfloat(materialBuffer0.Load4(at + 16)); // m11 m12 uvSet reserved
         const float2 source = asuint(row1.z) == 1 ? uv1 : uv;
-        linear = float2x2(row0.x, row0.y, row0.w, row1.x);
+        const float2x2 linear = float2x2(row0.x, row0.y, row0.w, row1.x);
         footprint = sqrt(max(dot(float2(row0.x, row0.w), float2(row0.x, row0.w)), dot(float2(row0.y, row1.x), float2(row0.y, row1.x))));
         return mul(linear, source) + float2(row0.z, row1.y);
     }
@@ -433,22 +435,8 @@ struct MaterialSystem
     {
         if (!hasTextureSlotMapping(data)) return sampleTexture(handle, s, uv, uniformValue, lod);
         float footprint;
-        float2x2 linear;
-        const float2 slotUV = getTextureSlotUV(data, slot, uv, uv1, footprint, linear);
+        const float2 slotUV = getTextureSlotUV(data, slot, uv, uv1, footprint);
         return sampleTexture(handle, s, slotUV, uniformValue, lod, footprint);
-    }
-
-    /** Tangent-space normal of a normal-map texel in the mesh tangent frame: the slot's transform rotates (and
-        scales) its texture axes, so the texel's xy goes through the inverse of the affine's linear part
-        (KHR_texture_transform implementation note). `encoded` and the result are [0,1]-encoded RGB. */
-    float3 mapTextureSlotNormal(const BasicMaterialData data, const float3 encoded, const float2x2 linear)
-    {
-        const float determinant = linear[0][0] * linear[1][1] - linear[0][1] * linear[1][0];
-        if (abs(determinant) < 1e-12f) return encoded;
-        const float2x2 inverse = float2x2(linear[1][1], -linear[0][1], -linear[1][0], linear[0][0]) / determinant;
-        float3 n = encoded * 2.f - 1.f;
-        n.xy = mul(inverse, n.xy);
-        return normalize(n) * 0.5f + 0.5f;
     }
 
     /** WebFalcor: the specular transmission weight of a basic material at uv. The R channel of its transmission-weight

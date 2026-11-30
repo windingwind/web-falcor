@@ -118,8 +118,8 @@ reversed normal on back faces of double-sided materials only; front faces and si
   StandardMaterial (all slots), the alpha test (G-buffer, V-buffer, shadow map, inverted hull, point cloud, ray
   queries all go through `MaterialSystem.alphaTest`), `getSpecularTransmission` and StyleAovs. The texture footprint
   scales with the slot's transform for ray-cone, ray-differential and gradient samplers (implicit derivatives follow
-  the transformed UV by themselves). Normal maps: the texel's xy goes through the inverse of the slot's linear part
-  (KHR_texture_transform note), so rotations and non-uniform scales stay consistent with the tangent frame.
+  the transformed UV by themselves). Normal-map texture transform: no tangent-frame correction; the normal map
+  is sampled at the slot UV in the mesh tangent frame, as three.js, the Sample Renderer and Blender's importer do.
 - Emissive lights: the light collection stores triangle UVs already mapped through the emissive slot, so
   `evalEmissive` samples them unchanged.
 - Limits: StyleAovs and GlassRefraction see only TEXCOORD_0 (G-buffer); a UV1 slot there uses TEXCOORD_0.
@@ -127,7 +127,6 @@ reversed normal on back faces of double-sided materials only; front faces and si
   `getSpecularTransmission`. Ray-cone LOD for a TEXCOORD_1 slot uses the TEXCOORD_0 triangle density.
 - GPU tests (vp11, A6000, 615.71.10, `tests/gpu/suites/gltf-texture-slots.gpu.test.ts`, through the importer):
   a 7x tiled base colour through the record matches the baked material in G-buffer albedo and lit colour at
-  magnified and ~9x/~24x minified distances; a 90-degree rotated normal map matches the baked one (and differs from
-  the unrotated one); an emissive on TEXCOORD_1 matches a mirrored TEXCOORD_0 reference; MASK cutouts on a scaled
-  slot match the baked coverage in the G-buffer and shadow-mapped shading. With the record path disabled all four
+  magnified and ~9x/~24x minified distances; an emissive on TEXCOORD_1 matches a mirrored TEXCOORD_0 reference; MASK cutouts on a scaled
+  slot match the baked coverage in the G-buffer and shadow-mapped shading. With the record path disabled all
   fail (receipt records-013438).

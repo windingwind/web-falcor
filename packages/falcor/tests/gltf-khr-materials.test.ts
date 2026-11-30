@@ -182,15 +182,15 @@ describe("Per-slot UV sets and transforms (A3)", () => {
         textureSlotAffine({ uvSet: 0, offset: [-3, 3], scale: [7, 7], rotation: 0 }).forEach((value, i) => expect(base[i]).toBeCloseTo(value, 6));
         // An absent slot packs the identity on TEXCOORD_0.
         const specular = Array.from({ length: 7 }, (_v, i) => view.getFloat32(16 + 32 + i * 4, true));
-        expect(specular.slice(0, 6)).toEqual([1, -0, 0, 0, 1, 0]);
+        expect(specular.slice(0, 6).map((value) => value + 0)).toEqual([1, 0, 0, 0, 1, 0]);
         expect(packMaterialExtension(undefined)).toBeUndefined();
     });
     it("applies KHR_texture_transform in scale, rotation, offset order like the baked path", () => {
         const mapping = { uvSet: 0 as const, offset: [1, 2] as const, scale: [2, 3] as const, rotation: Math.PI / 2 };
         const m = textureSlotAffine(mapping);
-        // Same expectation as the baked transform test: (1, 1) -> (-2, 4).
-        expect(m[0] * 1 + m[1] * 1 + m[2]).toBeCloseTo(-2, 6);
-        expect(m[3] * 1 + m[4] * 1 + m[5]).toBeCloseTo(4, 6);
+        // Same expectation as the baked transform test: (1, 1) -> (4, 0).
+        expect(m[0] * 1 + m[1] * 1 + m[2]).toBeCloseTo(4, 6);
+        expect(m[3] * 1 + m[4] * 1 + m[5]).toBeCloseTo(0, 6);
     });
     it("leaves the 128-byte blob of a material without a record unchanged, with 8 spare bytes", () => {
         const blob = packBasicMaterialBlob({ materialType: MaterialType.Standard }, { specularTransmission: 0.5 });

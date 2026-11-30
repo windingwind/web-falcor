@@ -47,13 +47,14 @@ export interface MaterialExtensionDesc {
 
 /**
  * The 2x3 affine of a KHR_texture_transform in its specified scale, rotation, offset order, the same convention as
- * applyGltfMaterialUvTransform: (m00, m01, m02, m10, m11, m12).
+ * applyGltfMaterialUvTransform, three.js and the Khronos Sample Renderer (u' = cos u + sin v, v' = -sin u + cos v
+ * before the offset): (m00, m01, m02, m10, m11, m12).
  */
 export function textureSlotAffine(mapping: TextureSlotMapping): [number, number, number, number, number, number] {
     const cosine = Math.cos(mapping.rotation),
         sine = Math.sin(mapping.rotation);
     const [sx, sy] = mapping.scale;
-    return [cosine * sx, -sine * sy, mapping.offset[0], sine * sx, cosine * sy, mapping.offset[1]];
+    return [cosine * sx, sine * sy, mapping.offset[0], -sine * sx, cosine * sy, mapping.offset[1]];
 }
 
 /** Packs a record, or returns undefined when it would carry nothing (the material then keeps extensionIndex 0). */

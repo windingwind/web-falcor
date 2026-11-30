@@ -36,8 +36,8 @@ describe("glTF material texture roles", () => {
         });
         const uv = new Float32Array([1, 1]);
         applyGltfMaterialUvTransform(uv, transform);
-        expect(uv[0]).toBeCloseTo(-2, 6);
-        expect(uv[1]).toBeCloseTo(4, 6);
+        expect(uv[0]).toBeCloseTo(4, 6);
+        expect(uv[1]).toBeCloseTo(0, 6);
         // Slots that disagree (another UV set or transform) are no longer baked: the vertices stay raw (identity).
         expect(getGltfMaterialUvTransform({ normalTexture: { index: 0, texCoord: 1 } })).toEqual({ offset: [0, 0], scale: [1, 1], rotation: 0 });
         expect(

@@ -157,8 +157,10 @@ export function applyGltfMaterialUvTransform(uvs: Float32Array, transform: GltfM
     for (let index = 0; index < uvs.length; index += 2) {
         const u = uvs[index]! * transform.scale[0],
             v = uvs[index + 1]! * transform.scale[1];
-        uvs[index] = transform.offset[0] + cosine * u - sine * v;
-        uvs[index + 1] = transform.offset[1] + sine * u + cosine * v;
+        // The rotation matrix of three.js and the Khronos Sample Renderer, which the TextureTransformTest model checks:
+        // u' = cos u + sin v, v' = -sin u + cos v (glTF's UV origin is the top-left corner).
+        uvs[index] = transform.offset[0] + cosine * u + sine * v;
+        uvs[index + 1] = transform.offset[1] - sine * u + cosine * v;
     }
 }
 

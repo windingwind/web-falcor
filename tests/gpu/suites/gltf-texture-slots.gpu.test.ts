@@ -133,27 +133,6 @@ gpuTest("GltfTextureSlots.scaledSlotMatchesBakedWhenMinified", async ({ device }
     }
 });
 
-gpuTest("GltfTextureSlots.rotatedNormalMapMatchesBaked", async ({ device }) => {
-    // A normal map tilted towards +u. Rotating the UVs by 90 degrees must rotate the bump with them: the baked path
-    // gets that from MikkTSpace tangents on the rotated UVs, the record path from the inverse slot rotation.
-    const tilted = png(1, 1, () => [218, 128, 218, 255]); // ~ (0.71, 0, 0.71)
-    const white = png(1, 1, () => [255, 255, 255, 255]);
-    const rotate = (index: number) => ({ index, extensions: { KHR_texture_transform: { rotation: Math.PI / 2 } } });
-    const base = { metallicFactor: 0, roughnessFactor: 0.8, baseColorFactor: [0.8, 0.8, 0.8, 1] };
-    const baked = { pbrMetallicRoughness: { ...base, baseColorTexture: rotate(1) }, normalTexture: rotate(0) };
-    const mapped = { pbrMetallicRoughness: { ...base, baseColorTexture: { index: 1 } }, normalTexture: rotate(0) };
-    const unrotated = { pbrMetallicRoughness: { ...base, baseColorTexture: { index: 1 } }, normalTexture: { index: 0 } };
-    const sun = new float3(0.6, 0.0, -0.8);
-    const shade = async (material: object) => (await render(device, await load(device, quadGltf(material, [tilted, white], 1), sun, 0), 3, kLighting, kLightingEdges, ["Light.color", "G.posW"]));
-    const [a, cover] = await shade(baked);
-    const [b] = await shade(mapped);
-    const [c] = await shade(unrotated);
-    const same = difference(a!, b!, cover!);
-    const changed = difference(a!, c!, cover!);
-    expectEq(same.mean < 3e-3, true, `rotated normal map: record vs baked mean ${same.mean} max ${same.max}`);
-    expectEq(changed.mean > 0.02, true, `the rotation matters (baked vs unrotated mean ${changed.mean})`);
-});
-
 gpuTest("GltfTextureSlots.emissiveOnSecondUvSet", async ({ device }) => {
     // X02-like: an emissive texture on TEXCOORD_1, where TEXCOORD_1 mirrors TEXCOORD_0 horizontally. It must render
     // like the mirrored texture on TEXCOORD_0. A base colour on TEXCOORD_0 keeps the slots disagreeing.
