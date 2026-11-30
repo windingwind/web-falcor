@@ -130,7 +130,7 @@ gpuTest("GltfKhrMaterials.unlitInProductionGraph", async ({ device }) => {
 });
 
 /** Production-graph linear radiance at the panel centre, camera and sun mirrored to the front (+Z) or back (-Z). */
-async function renderLitSide(device: Device, materials: SceneMaterialDesc[], manager: TextureManager, back: boolean, backFaceShadingNormal = true): Promise<number[]> {
+async function renderLitSide(device: Device, materials: SceneMaterialDesc[], manager: TextureManager, back: boolean, backFaceShadingNormal?: boolean): Promise<number[]> {
     const side = back ? -1 : 1;
     const sun = { type: LightType.Directional, dirW: new float3(0.2, -0.3, -side), intensity: new float3(3, 3, 3) };
     const scene = new Scene(device, [panel()], materials, [sun], manager);
@@ -143,7 +143,7 @@ async function renderLitSide(device: Device, materials: SceneMaterialDesc[], man
         scene,
         [
             ["CascadedShadowMap", "CSM"],
-            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto", backFaceShadingNormal }],
+            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto", ...(backFaceShadingNormal !== undefined && { backFaceShadingNormal }) }],
         ],
         [
             ["G.vbuffer", "Light.vbuffer"],
@@ -175,11 +175,24 @@ gpuTest("GltfKhrMaterials.doubleSidedBackFaceIsLitLikeFront", async ({ device })
     for (const [label, material] of cases) {
         const manager = new TextureManager();
         const materials = await buildGltfMaterials([material], [texture], manager);
-        const front = await renderLitSide(device, materials, manager, false);
-        const back = await renderLitSide(device, materials, manager, true);
+        const front = await renderLitSide(device, materials, manager, false, true);
+        const back = await renderLitSide(device, materials, manager, true, true);
         expectEq(front[1]! > 0.05, true, `${label}: the lit front ${front} is not dark`);
         expectEq(close(back, front, 1e-3 + 1e-3 * Math.max(...front)), true, `${label}: back face ${back} shades like the mirrored front ${front}`);
     }
+});
+
+gpuTest("GltfKhrMaterials.backFaceShadingNormalIsOffByDefault", async ({ device }) => {
+    // Stack/6 gate (conductor ruling on the rc4 Blender COMPAT): without the backFaceShadingNormal property DeferredLighting
+    // shades as before A1c (d9598322), so a double-sided panel lit from behind keeps the interpolated normal and stays
+    // darker than its mirrored front (no direct light). Fails on rc4 b8e17e0f, where A1c was always on.
+    const manager = new TextureManager();
+    const material: GltfMaterialInput = { pbrMetallicRoughness: { baseColorFactor: [0.8, 0.6, 0.4, 1], metallicFactor: 0, roughnessFactor: 0.6 }, doubleSided: true };
+    const materials = await buildGltfMaterials([material], [], manager);
+    const front = await renderLitSide(device, materials, manager, false);
+    const back = await renderLitSide(device, materials, manager, true);
+    expectEq(front[1]! > 0.05, true, `the lit front ${front} is not dark`);
+    expectEq(back[1]! < 0.5 * front[1]!, true, `default (flag off): back face ${back} stays darker than the mirrored front ${front}`);
 });
 
 gpuTest("GltfKhrMaterials.glassRendersAsTodayWhileGated", async ({ device }) => {
