@@ -489,8 +489,8 @@ struct MaterialSystem
         return factor > 0.f;
     }
 
-    /** WebFalcor: F90 of a standard material's specular reflection, lerp(specularWeight, 1, metallic) with
-        KHR_materials_specular (the dielectric's grazing reflectance is the specular weight), else 1. */
+    /** WebFalcor: F90 of a standard material's specular reflection. With KHR_materials_specular it is 1 for a
+        weight > 0 (Cycles keeps F90 = 1 and only rescales F0) and metallic for weight 0 (no dielectric lobe), else 1. */
     float getSpecularF90<L:ITextureSampler>(const uint materialID, const float2 uv, const float2 uv1, L lod)
     {
         if (!isBasicMaterial(materialID) || materialData[materialID].header.getMaterialType() != MaterialType::Standard) return 1.f;
@@ -502,7 +502,7 @@ struct MaterialSystem
         if (!getSpecularExtension(data, s, uv, uv1, lod, weight, color)) return 1.f;
         float4 spec = sampleTextureSlot(data, 1 /* TextureSlot.Specular */, data.texSpecular, s, uv, uv1, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
         if (data.usesMetalRoughFactors()) spec.b *= data.specular.b;
-        return lerp(weight, 1.f, spec.b);
+        return weight > 0.f ? 1.f : spec.b;
     }
 
     /** WebFalcor: the specular transmission weight of a basic material at uv. The R channel of its transmission-weight

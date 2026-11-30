@@ -312,6 +312,10 @@ gpuTest("GltfKhrMaterials.specularFactorZeroHasNoGrazingReflection", async ({ de
         const none = await shadePanel(device, { pbrMetallicRoughness: black, extensions: { KHR_materials_specular: { specularFactor: 0 } } }, { brdf, ...grazing });
         expectEq(plain[0]! > 0.05, true, `${brdf}: a black dielectric shows a grazing reflection without the extension (${plain})`);
         expectEq(Math.max(...none) < 2e-3, true, `${brdf}: specularFactor 0 leaves no grazing reflection (${none})`);
+        // Blender/Cycles semantics: a weight above 0 only rescales F0 and keeps F90 = 1, so the grazing reflection of
+        // specularFactor 0.25 stays close to the unweighted one (the Khronos F90 = w scaling would leave a quarter).
+        const quarter = await shadePanel(device, { pbrMetallicRoughness: black, extensions: { KHR_materials_specular: { specularFactor: 0.25 } } }, { brdf, ...grazing });
+        expectEq(quarter[0]! > 0.6 * plain[0]! && quarter[0]! <= plain[0]! + 1e-4, true, `${brdf}: specularFactor 0.25 keeps F90 = 1 (${quarter} vs ${plain})`);
     }
 });
 

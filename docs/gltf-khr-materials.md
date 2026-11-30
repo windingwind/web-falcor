@@ -150,14 +150,16 @@ reversed normal on back faces of double-sided materials only; front faces and si
   Sample Renderer: dielectric `f0 = min(f0_ior * specularColor, 1)` with `specularWeight = specularFactor`.
 - Importer/engine: a specular section in the material's extension record (factor, colour and the two textures, baked
   with their factors; both textures follow the per-slot UV rules). StandardMaterial's dielectric F0 becomes
-  `min(F0(ior) * specularColor, 1) * specularFactor` (metal-rough model); the raster LambertGGX/env terms read the
+  `saturate(F0(ior) * specularFactor * specularColor)` (metal-rough model; see F0/F90 below); the raster LambertGGX/env terms read the
   same specular reflectance. A material whose extension only has defaults gets no record (unchanged). The record's
   texture-slot section is present in every record (7 slots), the specular section follows at byte 240.
-- F90: the specular weight w (factor x texture alpha) scales F0 and F90 together (dielectric F = w F0' + (w - w F0')
-  (1 - cos)^5). The StandardMaterialInstance override scales the specular reflection lobes by s = lerp(w, 1, metallic)
-  (F0 itself stays the tinted, unweighted value); DeferredLighting's LambertGGX uses F = F0 + (F90 - F0)(1 - VoH)^5
-  and the env term F0 A + F90 B with F90 = s, F0 = s F0' (MaterialSystem.getSpecularF90). specularFactor 0 therefore
-  gives no reflection at grazing angles (GPU check).
+- F0/F90 (stack/6 fix, Blender COMPAT cert): Blender 4.4.3 imports the extension as Principled `Specular IOR Level =
+  specularFactor / 2` and `Specular Tint = specularColorFactor`, and Cycles renders that as F0 = saturate(F0(ior) x w x
+  colour) with F90 = 1, and no dielectric specular lobe at all for w = 0 (the effective ior becomes 1). The engine now
+  does the same: StandardMaterial's dielectric F0 is `saturate(F0(ior) * w * specularColor)`, the
+  StandardMaterialInstance specular scale is 1 for w > 0 and metallic for w = 0, and MaterialSystem.getSpecularF90
+  returns 1 for w > 0 and metallic for w = 0. (The Khronos Sample Renderer instead scales F90 by w; on the DEV repro,
+  NEMO 8969632, that left specularFactor 0.05-0.5 panels 1.9-5.4 stops darker than Cycles.)
 - Limits: glTF also scales the dielectric's Fresnel weight on the diffuse lobe by specularFactor; the standard
   BSDF's diffuse/specular split is not Fresnel-weighted, so only the specular lobes change. The differentiable
   material path keeps F0 x w without the F90 scale. specularColorFactor above 1 is kept for

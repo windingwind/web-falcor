@@ -1,8 +1,8 @@
 /**
  * WebFalcor override of Rendering/Materials/StandardMaterialInstance.slang. Diff vs upstream (glTF importer A5):
- *  - specularScale: the dielectric specular weight of KHR_materials_specular. The glTF dielectric uses
- *    F = w F0' + (w - w F0') (1 - cos)^5, i.e. w times the Schlick lobe with F90 = 1, so the specular reflection lobes
- *    are scaled by s = lerp(w, 1, metallic) (exact for metallic 0 or 1).
+ *  - specularScale: scale of the specular reflection lobes for KHR_materials_specular. As in Blender/Cycles the weight
+ *    w rescales F0 (StandardMaterial) and keeps F90 = 1, so s = 1 for w > 0; w = 0 removes the dielectric lobe
+ *    (s = metallic, exact for metallic 0 or 1).
  *  - a KHR_materials_clearcoat layer: a GGX coat with F0 0.04 and its own roughness and normal over the base, which it
  *    attenuates by 1 - c Fc(n_coat . v) (the Khronos Sample Renderer's layering).
  * Without either (scale 1, coat weight 0) every method runs the upstream code unchanged.
@@ -267,7 +267,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         // Pass on our specular reflectance field unmodified.
         p.specularReflectance = data.specular;
 
-        // WebFalcor: the specular weight scales the reflection (effective F0 = s F0, F90 = s for the dielectric),
+        // WebFalcor: the specular scale (0 only for a zero KHR_materials_specular weight) scales the reflection,
         // the coat attenuates the base and adds its own Fresnel reflectance.
         if (specularScale != 1.f)
         {

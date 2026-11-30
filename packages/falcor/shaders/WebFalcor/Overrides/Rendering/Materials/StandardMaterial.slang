@@ -100,14 +100,15 @@ struct StandardMaterial : MaterialBase, IMaterial
         {
             // G - Roughness; B - Metallic
             d.diffuse = lerp(baseColor, float3(0), spec.b);
-            // KHR_materials_specular: F0 tinted by the specular colour; its weight scales F0 and F90 together, which
-            // the material instance applies as a scale of the specular lobes (specularScale).
+            // KHR_materials_specular as Blender imports it into the Principled BSDF (IOR Level = weight / 2, Specular
+            // Tint = colour) and Cycles renders it: F0 = saturate(F0(ior) * weight * colour) with F90 = 1, and no
+            // dielectric specular lobe at all for weight 0 (the material instance's specularScale).
             float specularWeight;
             float3 specularColor;
             if (ms.getSpecularExtension(data, s, sd.uv, sd.uv1, lod, specularWeight, specularColor))
             {
-                d.specular = lerp(min(float3(F0) * specularColor, float3(1.f)), baseColor, spec.b);
-                specularScale = lerp(specularWeight, 1.f, spec.b);
+                d.specular = lerp(saturate(float3(F0) * specularWeight * specularColor), baseColor, spec.b);
+                specularScale = specularWeight > 0.f ? 1.f : spec.b;
             }
             else
             {
@@ -223,12 +224,13 @@ struct StandardMaterial : MaterialBase, IMaterial
             float roughness = gradIO.getFloat(_spec.g, StandardMaterialParamLayout.roughness);
             float metallic = gradIO.getFloat(_spec.b, StandardMaterialParamLayout.metallic);
             d.diffuse = lerp(baseColor, float3(0), metallic);
-            // KHR_materials_specular scales the IoR-derived F0; without it F0 (and its IoR gradient) is unchanged.
+            // KHR_materials_specular scales the IoR-derived F0 (Cycles: saturate(F0 * weight * colour)); without it F0
+            // (and its IoR gradient) is unchanged.
             float3 dielectric = float3(F0);
             float specularFactor;
             float3 specularColor;
             if (no_diff ms.getSpecularExtension(data, s, sd.uv, sd.uv1, lod, specularFactor, specularColor))
-                dielectric = min(dielectric * specularColor, float3(1.f)) * specularFactor;
+                dielectric = saturate(dielectric * specularFactor * specularColor);
             d.specular = lerp(dielectric, baseColor, metallic);
             d.roughness = roughness;
             d.metallic = metallic;
