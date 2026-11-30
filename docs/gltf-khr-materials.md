@@ -47,7 +47,10 @@ models (`packages/falcor/tests/fixtures/khronos/`).
 > option `importTransmission` overrides it (tests).
 > "Glass as today" strictly means no transmission/volume/ior: a glass material that also carries KHR_materials_specular,
 > KHR_materials_clearcoat or a per-slot texture transform still gets those stack/6 fixes. The stack/6 retest lists such
-> materials (counted by scenes-hq-c from the inventory) so their change is not mistaken for a gate leak.
+> materials so their change is not mistaken for a gate leak. scenes-hq-c's static scan (simtech 521074,
+> `~/Research/reports/v2r/2026-11-29-render-health/STACK6-glass-plus-spec-clearcoat-transform-20261130.json`):
+> TEST 33 materials in 8 scenes (specular 30, clearcoat 6), DEV 3 materials in 2 scenes (HSSD-01, HSSD-02); none uses a
+> per-slot transform or TEXCOORD_1, so only the specular/clearcoat changes apply to gated glass.
 
 - three.js: `MeshPhysicalMaterial` with `transmission` (and `transmissionMap`), `thickness` (default 0),
   `attenuationColor` and `attenuationDistance` (default infinity); the transmission pass refracts a
