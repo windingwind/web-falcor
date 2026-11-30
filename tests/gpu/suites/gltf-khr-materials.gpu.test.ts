@@ -6,7 +6,7 @@ import { buildGltfMaterials, type GltfMaterialInput } from "../../../packages/fa
 import samples from "../../../packages/falcor/tests/fixtures/khronos/materials.json" with { type: "json" };
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { buildGraph, type PassDecl } from "./fx-helpers.js";
-import { read } from "./stylize-helpers.js";
+import { read } from "./gltf-finite-read.js";
 
 const kSize = 64;
 const kCenter = ((kSize / 2) * kSize + kSize / 2) * 4;

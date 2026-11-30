@@ -6,7 +6,7 @@ import { encode } from "fast-png";
 import { EnvMap, GltfImporter, LightType, float3, type Device, type Scene } from "@web-falcor/falcor";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { buildGraph, type PassDecl } from "./fx-helpers.js";
-import { read } from "./stylize-helpers.js";
+import { read } from "./gltf-finite-read.js";
 
 const kSize = 96;
 

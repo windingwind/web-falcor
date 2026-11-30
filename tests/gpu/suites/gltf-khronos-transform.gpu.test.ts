@@ -7,7 +7,7 @@
 import { EnvMap, GltfImporter, LightType, float3 } from "@web-falcor/falcor";
 import { gpuTest, saveArtifact, SkipError, expectEq } from "../harness/registry.js";
 import { buildGraph } from "./fx-helpers.js";
-import { read } from "./stylize-helpers.js";
+import { read } from "./gltf-finite-read.js";
 
 const kSize = 512;
 

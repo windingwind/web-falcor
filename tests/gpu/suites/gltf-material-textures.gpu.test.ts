@@ -5,7 +5,7 @@ import { LightType, Scene, TextureManager, float2, float3, float4 } from "@web-f
 import { buildGltfMaterials } from "../../../packages/falcor/src/Scene/Importer/GltfMaterialTextures.js";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { buildGraph } from "./fx-helpers.js";
-import { read } from "./stylize-helpers.js";
+import { read } from "./gltf-finite-read.js";
 
 // The packed handle reserves its low 29 bits for the texture-manager index.
 const kTextureIDMask = 0x1fffffff;
