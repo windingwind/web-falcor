@@ -484,7 +484,11 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         const float3 R = reflect(-sd.V, N);
         float3 Lspec = gScene.envMap.eval(R, props.roughness * gEnvSpecLodScale);
 #if ENV_SPEC_OCCLUSION
-        Lspec *= envReflectionVisibility(sd, R, props.roughness);
+        {
+            // Multiply only when occluded, so an open mirror ray leaves the term's arithmetic as before.
+            const float visible = envReflectionVisibility(sd, R, props.roughness);
+            if (visible < 1.f) Lspec *= visible;
+        }
 #endif
 #if BRDF_MODEL == 0
         specular += Lspec * props.specularReflectionAlbedo;
@@ -503,7 +507,10 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
             const float3 coatR = reflect(-sd.V, shadingN);
             coatEnv = gScene.envMap.eval(coatR, coatRoughness * gEnvSpecLodScale) * envBRDFApprox(float3(0.04f), coatRoughness, coatNoV).x;
 #if ENV_SPEC_OCCLUSION
-            coatEnv *= envReflectionVisibility(sd, coatR, coatRoughness);
+            {
+                const float visible = envReflectionVisibility(sd, coatR, coatRoughness);
+                if (visible < 1.f) coatEnv *= visible;
+            }
 #endif
 #endif
             const float attenuation = 1.f - coatWeight * coatFresnel;
