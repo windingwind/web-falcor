@@ -34,7 +34,7 @@ import { buildGraph, checkPhysicsGraph, PhysicsGeometry, scheduleAction, type Gr
 import { setItemAreaLights, type ItemAreaLight } from "./area-light-controls.js";
 
 import {
-    MaterialInputError, listItemMaterials, listObjectMaterials, materialNames, rememberObjectMaterials, resetMaterials, setMaterial,
+    MaterialInputError, MaterialProgramError, applyMaterialPlan, listItemMaterials, listMaterialProgram, resolveMaterialProgram, listObjectMaterials, materialNames, rememberObjectMaterials, resetMaterials, setMaterial,
     setMaterialList, type ItemMaterialEdit, type MaterialFactors, type MaterialTarget,
 } from "./material-controls.js";
 import { gltfObjectMaterials } from "./material-objects.js";
@@ -60,7 +60,7 @@ type SeqFrame = {
     deformation?: ItemDeformation;
 };
 type SceneLoadOptions = { lightAnimation?: string };
-type IR = GraphSpec & { lighting?: unknown };
+type IR = GraphSpec & { lighting?: unknown; materials?: unknown };
 
 let device: Device;
 let profiler: Profiler;
@@ -165,8 +165,17 @@ async function readGraphOutputs(graph: RenderGraph, names: readonly string[]): P
 }
 
 function lightingError(error: unknown): { ok: false; errors: string[] } {
-    if (!(error instanceof LightingInputError)) throw error;
+    if (!(error instanceof LightingInputError) && !(error instanceof MaterialProgramError)) throw error;
     return { ok: false, errors: [error.message] };
+}
+
+/** The material plan of a render: item edits plus ir.materials (validated before anything is written). */
+function renderMaterials(ir: IR, withScene: boolean): Map<number, ItemMaterialEdit> | undefined {
+    if (!scene || !withScene) {
+        if (ir.materials === undefined || (Array.isArray(ir.materials) && !ir.materials.length)) return undefined;
+        throw new MaterialProgramError("materials: edits need a loaded scene");
+    }
+    return resolveMaterialProgram(scene, ir.materials);
 }
 
 function renderLighting(ir: IR, withScene: boolean, isolateExisting: boolean): EvaluatedLighting | undefined {
@@ -212,6 +221,18 @@ const V2R = {
                 throw new LightingInputError("listLights: expected an options object");
             }
             return { lights: resolveSceneLighting(scene, options?.lighting).lights };
+        } catch (error) {
+            return lightingError(error);
+        }
+    },
+    /** Resolve a material program (ir.materials) without changing a render or its scene. */
+    listMaterialEdits(options?: { materials?: unknown }) {
+        try {
+            if (!scene) throw new MaterialProgramError("materials: load a scene first");
+            if (options !== undefined && (!options || typeof options !== "object" || Array.isArray(options))) {
+                throw new MaterialProgramError("listMaterialEdits: expected an options object");
+            }
+            return { materials: listMaterialProgram(scene, options?.materials) };
         } catch (error) {
             return lightingError(error);
         }
@@ -352,8 +373,10 @@ const V2R = {
     beginSeq(ir: IR, o: { width: number; height: number; withScene?: boolean; fps?: number; physics?: PhysicsGeometrySpec }) {
         if (physicsBusy) throw new Error("Physics is executing.");
         let lightingPlan: EvaluatedLighting | undefined;
+        let materialPlan: Map<number, ItemMaterialEdit> | undefined;
         try {
             lightingPlan = renderLighting(ir, o.withScene !== false, false);
+            materialPlan = renderMaterials(ir, o.withScene !== false);
         } catch (error) {
             return lightingError(error);
         }
@@ -371,6 +394,7 @@ const V2R = {
             scene.setVertexPoses([]);
             restoreLighting(scene);
             if (lightingPlan) lighting = installSceneLighting(scene, lightingPlan);
+            if (materialPlan) applyMaterialPlan(scene, materialPlan);
             try {
                 if (o.withScene !== false) g.setScene(scene);
             } catch (error) {
@@ -496,8 +520,10 @@ const V2R = {
     async run(ir: IR, o: { width: number; height: number; frames?: number; warmup?: number; readback?: string[]; withScene?: boolean; time?: number; deformation?: ItemDeformation; physicsStep?: number }) {
         if (physicsBusy) throw new Error("Physics is executing.");
         let lightingPlan: EvaluatedLighting | undefined;
+        let materialPlan: Map<number, ItemMaterialEdit> | undefined;
         try {
             lightingPlan = renderLighting(ir, o.withScene !== false, !!seq?.lighting);
+            materialPlan = renderMaterials(ir, o.withScene !== false);
         } catch (error) {
             return lightingError(error);
         }
@@ -514,6 +540,7 @@ const V2R = {
                 scene.setVertexPoses([]);
                 if (!seq?.lighting) restoreLighting(scene);
                 if (lightingPlan) lighting = installSceneLighting(scene, lightingPlan);
+                if (materialPlan) applyMaterialPlan(scene, materialPlan);
             }
             applyFrameDeformation(res, o.deformation, o.time ?? 0, o.withScene !== false);
             if (scene && o.withScene !== false) res.posed = poseScene(scene, o.time ?? 0, true);

@@ -201,3 +201,83 @@ export function setMaterialList(scene: Scene, edits: readonly ItemMaterialEdit[]
     kCurrent.set(scene, new Map(edits.map((edit) => [edit.index, edit])));
     return indices;
 }
+
+// ---- Program edits (ir.materials): a replayable list applied on top of the item edits at every render ----
+
+/** A rejected material program; the driver answers { ok: false, errors: [message] } like a rejected lighting program. */
+export class MaterialProgramError extends Error {}
+
+const kMaterialId = /^material:(0|[1-9][0-9]*)$/;
+const kPatchKeys = ["baseColor", "roughness", "metallic"];
+
+function programFactor(value: unknown, label: string): number {
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
+        throw new MaterialProgramError(`${label} must be a number in [0, 1].`);
+    }
+    return value;
+}
+
+/** Item edits plus the program's ops, in order; validates everything and writes nothing. */
+export function resolveMaterialProgram(scene: Scene, ops: unknown): Map<number, ItemMaterialEdit> {
+    const merged = new Map(kCurrent.get(scene) ?? []);
+    if (ops === undefined) return merged;
+    if (!Array.isArray(ops)) throw new MaterialProgramError("materials: expected an ordered array.");
+    const editable = listItemMaterials(scene);
+    for (const op of ops) {
+        if (!op || typeof op !== "object" || Array.isArray(op) || (op as { op?: unknown }).op !== "set_material") {
+            throw new MaterialProgramError("materials: unknown operation.");
+        }
+        const { material_id: id, patch } = op as { material_id?: unknown; patch?: unknown };
+        const match = typeof id === "string" ? kMaterialId.exec(id) : null;
+        const index = match ? Number(match[1]) : -1;
+        if (!match || index >= editable.length) throw new MaterialProgramError(`materials: unknown material id ${JSON.stringify(id)}.`);
+        if (!editable[index]!.metalRough) throw new MaterialProgramError(`materials: ${id} is not a standard metal-rough material.`);
+        if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new MaterialProgramError("materials: patch must be an object.");
+        const keys = Object.keys(patch);
+        if (!keys.length || keys.some((key) => !kPatchKeys.includes(key))) {
+            throw new MaterialProgramError("materials: patch takes baseColor, roughness and/or metallic.");
+        }
+        const p = patch as { baseColor?: unknown; roughness?: unknown; metallic?: unknown };
+        const previous = merged.get(index) ?? { index };
+        let baseColor = previous.baseColor;
+        if (p.baseColor !== undefined) {
+            if (!Array.isArray(p.baseColor) || p.baseColor.length !== 3) throw new MaterialProgramError("baseColor must be RGB.");
+            const alpha = previous.baseColor?.[3] ?? editable[index]!.baseColor[3]!;
+            baseColor = [programFactor(p.baseColor[0], "red"), programFactor(p.baseColor[1], "green"), programFactor(p.baseColor[2], "blue"), alpha];
+        }
+        merged.set(index, {
+            index,
+            ...(baseColor !== undefined ? { baseColor } : {}),
+            ...(p.roughness !== undefined ? { roughness: programFactor(p.roughness, "roughness") } : previous.roughness !== undefined ? { roughness: previous.roughness } : {}),
+            ...(p.metallic !== undefined ? { metallic: programFactor(p.metallic, "metallic") } : previous.metallic !== undefined ? { metallic: previous.metallic } : {}),
+        });
+    }
+    return merged;
+}
+
+/** Write a resolved plan: materials outside it go back to their imported factors. No write when nothing was ever edited. */
+export function applyMaterialPlan(scene: Scene, plan: ReadonlyMap<number, ItemMaterialEdit>): void {
+    if (!plan.size && !kOriginals.has(scene)) return;
+    setItemMaterials(scene, [...plan.values()]);
+}
+
+/** Read-only listing after a program (the material tools' query): one entry per scene material. */
+export function listMaterialProgram(scene: Scene, ops: unknown) {
+    const plan = resolveMaterialProgram(scene, ops);
+    const originals = kOriginals.get(scene);
+    const objects = kObjects.get(scene);
+    const owners = new Map<number, string[]>();
+    for (const [object, ids] of objects?.objects ?? []) for (const id of ids) owners.set(id, [...(owners.get(id) ?? []), object]);
+    return scene.materials.map((material, index) => {
+        const imported = originals?.get(index) ?? material.basic;
+        const edit = plan.get(index);
+        const color = edit?.baseColor ?? (imported.baseColor ? [imported.baseColor.x, imported.baseColor.y, imported.baseColor.z, imported.baseColor.w] : [1, 1, 1, 1]);
+        return {
+            id: `material:${index}`, name: material.name ?? "", objects: owners.get(index) ?? [],
+            shared: (objects?.users.get(index) ?? 0) > 1, editable: isMetalRough(material),
+            baseColor: color.slice(0, 3),
+            roughness: edit?.roughness ?? imported.specular?.y ?? 0.5,
+            metallic: edit?.metallic ?? imported.specular?.z ?? 0,
+        };
+    });
+}

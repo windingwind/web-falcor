@@ -9,7 +9,7 @@ import { gpuTest, expectEq } from "../harness/registry.js";
 import { bitwiseEqual, read } from "./stylize-helpers.js";
 import { gltfObjectMaterials } from "../../../v2r/material-objects.js";
 import {
-    MaterialInputError, listObjectMaterials, materialNames, rememberObjectMaterials, resetMaterials, setMaterial,
+    MaterialInputError, MaterialProgramError, applyMaterialPlan, listMaterialProgram, resolveMaterialProgram, listObjectMaterials, materialNames, rememberObjectMaterials, resetMaterials, setMaterial,
 } from "../../../v2r/material-controls.js";
 
 const kSize = 64;
@@ -162,4 +162,35 @@ gpuTest("V2RMaterialEdit.closedRejectionCodes", async ({ device }) => {
     const start = await render(device, scene);
     code(() => setMaterial(scene, { object: "Left" }, { roughness: 0.2, metallic: 7 }));
     expectEq(bitwiseEqual(start, await render(device, scene)), true, "a rejected edit writes nothing");
+});
+
+gpuTest("V2RMaterialEdit.programOverlay", async ({ device }) => {
+    const scene = await loadScene(device);
+    const start = await render(device, scene);
+    const program = [
+        { op: "set_material", material_id: "material:1", patch: { baseColor: [0.1, 0.3, 0.9] } },
+        { op: "set_material", material_id: "material:1", patch: { roughness: 0.15 } },
+    ];
+    // The read-only query resolves the program in order and writes nothing.
+    const listed = listMaterialProgram(scene, program);
+    expectEq(listed.length, 4, "one entry per scene material");
+    expectEq(JSON.stringify(listed.map((m) => [m.id, m.name, m.objects])),
+        JSON.stringify([["material:0", "MatL", ["Left"]], ["material:1", "MatR", ["Right"]], ["material:2", "TwinA", ["Twin"]], ["material:3", "TwinB", ["Twin"]]]), "ids, names, owners");
+    expectEq(near(listed[1]!.baseColor, [0.1, 0.3, 0.9]) && near([listed[1]!.roughness], [0.15]), true, "both ops resolved in order");
+    expectEq(bitwiseEqual(start, await render(device, scene)), true, "listing writes nothing");
+    // A render with the program: only the Right quad changes.
+    applyMaterialPlan(scene, resolveMaterialProgram(scene, program));
+    const edited = await render(device, scene);
+    const [left, right] = changedHalves(start, edited);
+    expectEq(left, 0, "Left untouched");
+    expectEq(right > 0, true, "Right changes");
+    // The next render without a program is the load-time render again.
+    applyMaterialPlan(scene, resolveMaterialProgram(scene, undefined));
+    expectEq(bitwiseEqual(start, await render(device, scene)), true, "no program restores the imported factors");
+    const rejected = (ops: unknown) => { try { resolveMaterialProgram(scene, ops); return false; } catch (e) { return e instanceof MaterialProgramError; } };
+    expectEq(rejected([{ op: "set_material", material_id: "material:9", patch: { roughness: 0.5 } }]), true, "unknown id");
+    expectEq(rejected([{ op: "set_material", material_id: "material:0", patch: { roughness: 2 } }]), true, "out of range");
+    expectEq(rejected([{ op: "set_material", material_id: "material:0", patch: {} }]), true, "empty patch");
+    expectEq(rejected([{ op: "set_light", material_id: "material:0", patch: { roughness: 0.5 } }]), true, "unknown op");
+    expectEq(rejected({}), true, "not an array");
 });
