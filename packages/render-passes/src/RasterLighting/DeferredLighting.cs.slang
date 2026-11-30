@@ -24,6 +24,8 @@
  *                      ignore the clipped parts of clipped instances (InstanceClip.slangh, same clip as GBufferRaster;
  *                      dither mode at the receiving pixel), so clipped geometry casts no ray-traced shadow
  *  is_valid_gViewW, is_valid_gVisibility, is_valid_gDiffuse, is_valid_gSpecular  (optional I/O)
+ *  BACKFACE_SHADING_NORMAL  defined only when the backFaceShadingNormal property is on (A1c, stack/6.1 flag): back
+ *                      faces of double-sided materials facing away get the reversed normal. Not defined = pre-A1c.
  *  USE_LIGHT_COOKIE    defined only when a cookie texture is bound: one light's radiance is multiplied by the
  *                      projected cookie (see LightCookie below). Not defined = the shader is unchanged.
  */
@@ -397,12 +399,17 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 #if USE_EMISSIVE
         other += props.emission;
 #endif
-        // glTF and the material's own flipShadingNormal reverse the normal on back faces of double-sided materials;
-        // sd.frame.N is the interpolated normal, which points away from the viewer there (no direct light, ambient
-        // from the wrong hemisphere). Front faces and single-sided materials keep sd.frame.N unchanged.
+#ifdef BACKFACE_SHADING_NORMAL
+        // A1c (stack/6.1 flag backFaceShadingNormal, off in stack/6: it moved Blender COMPAT views 04-v0/09-v0/15-v0 away
+        // by a mechanism not yet found). glTF and the material's own flipShadingNormal reverse the normal on back faces
+        // of double-sided materials; sd.frame.N is the interpolated normal, which points away from the viewer there (no
+        // direct light, ambient from the wrong hemisphere). Front faces and single-sided materials keep sd.frame.N.
         // Only when that normal really faces away: faces whose winding is reversed but whose vertex normals already face
         // the viewer (the f8b673c5 DEV gable, Blender COMPAT cert) keep them, as Blender/Cycles shades them.
         const float3 shadingN = (!sd.frontFacing && sd.mtl.isDoubleSided() && dot(sd.frame.N, sd.V) < 0.f) ? -sd.frame.N : sd.frame.N;
+#else
+        const float3 shadingN = sd.frame.N; // flag off: shaded as before A1c (d9598322)
+#endif
 #if BRDF_MODEL != 0
         // WebFalcor: glTF KHR_materials_specular F90 and KHR_materials_clearcoat for the LambertGGX model (the material
         // BRDF gets both from the material instance). The coat uses the shading normal, as LambertGGX does.

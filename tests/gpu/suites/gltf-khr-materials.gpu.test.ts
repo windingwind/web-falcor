@@ -130,7 +130,7 @@ gpuTest("GltfKhrMaterials.unlitInProductionGraph", async ({ device }) => {
 });
 
 /** Production-graph linear radiance at the panel centre, camera and sun mirrored to the front (+Z) or back (-Z). */
-async function renderLitSide(device: Device, materials: SceneMaterialDesc[], manager: TextureManager, back: boolean): Promise<number[]> {
+async function renderLitSide(device: Device, materials: SceneMaterialDesc[], manager: TextureManager, back: boolean, backFaceShadingNormal = true): Promise<number[]> {
     const side = back ? -1 : 1;
     const sun = { type: LightType.Directional, dirW: new float3(0.2, -0.3, -side), intensity: new float3(3, 3, 3) };
     const scene = new Scene(device, [panel()], materials, [sun], manager);
@@ -143,7 +143,7 @@ async function renderLitSide(device: Device, materials: SceneMaterialDesc[], man
         scene,
         [
             ["CascadedShadowMap", "CSM"],
-            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto" }],
+            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto", backFaceShadingNormal }],
         ],
         [
             ["G.vbuffer", "Light.vbuffer"],
@@ -161,6 +161,7 @@ async function renderLitSide(device: Device, materials: SceneMaterialDesc[], man
 
 gpuTest("GltfKhrMaterials.doubleSidedBackFaceIsLitLikeFront", async ({ device }) => {
     // Temple lead (f7ce grass cards): a double-sided lit surface seen from behind must shade like its mirrored front.
+    // A1c is behind the DeferredLighting flag backFaceShadingNormal (off in stack/6, on in stack/6.1); this runs it on.
     const texture = await decodeGltfTextureImage(
         new Blob([new Uint8Array(encode({ width: 1, height: 1, channels: 4, depth: 8, data: new Uint8Array([120, 200, 90, 255]) }))]),
     );
@@ -269,7 +270,7 @@ gpuTest("GltfKhrMaterials.specularScalesDielectricF0", async ({ device }) => {
     const base = { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: 0.5 };
     const shade = async (material: GltfMaterialInput, textures: (typeof halfAlpha)[] = []) => {
         const manager = new TextureManager();
-        const materials = await buildGltfMaterials([material], textures, manager);
+        const materials = await buildGltfMaterials([material], textures, manager, false, {}, undefined, true); // specular gate open
         const scene = new Scene(device, [panel()], materials, [], manager);
         scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]) } as never));
         scene.camera.setPosition(new float3(0, 0, 3));
@@ -291,7 +292,7 @@ gpuTest("GltfKhrMaterials.specularScalesDielectricF0", async ({ device }) => {
 /** Centre pixel of a panel material in DeferredLighting under a sun and a uniform sky, camera at `eye`. */
 async function shadePanel(device: Device, material: GltfMaterialInput, o: { brdf: "LambertGGX" | "Material"; eye: float3; sunDir: float3; sun: number; sky: number }): Promise<number[]> {
     const manager = new TextureManager();
-    const materials = await buildGltfMaterials([material], [], manager);
+    const materials = await buildGltfMaterials([material], [], manager, false, {}, undefined, true); // specular gate open
     const scene = new Scene(device, [panel()], materials, [{ type: LightType.Directional, dirW: o.sunDir, intensity: new float3(o.sun, o.sun, o.sun) }], manager);
     scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([o.sky, o.sky, o.sky, 1]) } as never));
     scene.camera.setPosition(o.eye);

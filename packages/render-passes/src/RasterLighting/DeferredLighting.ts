@@ -71,6 +71,11 @@ type EnvOcclusionMode = (typeof kEnvOcclusionModes)[number];
 export const kDefaultEnvOcclusionMaxRoughness = 1;
 /** Default fade of the mirror-ray occlusion; off (#44 rule: a blocked mirror ray occludes at every roughness). */
 export const kDefaultEnvOcclusionFade = false;
+/**
+ * A1c back-face shading normal (d9598322 + 85b7ac20): default off in stack/6 (conductor ruling on the rc4 Blender COMPAT,
+ * 2026-11-30); stack/6.1 turns it on once its Blender mismatch is understood and a regression test guards it.
+ */
+export const kDefaultBackFaceShadingNormal = false;
 
 const kOptionalOutputs = [
     { name: "visibility", texname: "gVisibility", format: ResourceFormat.R32Float, desc: "Visibility of the shadowed light (1 = lit)" },
@@ -96,6 +101,7 @@ export class DeferredLighting extends RenderPass {
     private envSpecularOcclusion: EnvOcclusionMode = "Auto";
     private envSpecularOcclusionMaxRoughness: number;
     private envSpecularOcclusionFade = kDefaultEnvOcclusionFade;
+    private backFaceShadingNormal = kDefaultBackFaceShadingNormal;
     /** Constant shadow depth bias in world units. */
     private depthBias = 0.002;
     /** Normal offset in shadow texels. */
@@ -136,6 +142,7 @@ export class DeferredLighting extends RenderPass {
             throw new Error("DeferredLighting: envSpecularOcclusionMaxRoughness must be in [0, 1].");
         this.envSpecularOcclusionMaxRoughness = maxRoughness;
         this.envSpecularOcclusionFade = props.get("envSpecularOcclusionFade", kDefaultEnvOcclusionFade);
+        this.backFaceShadingNormal = props.get("backFaceShadingNormal", kDefaultBackFaceShadingNormal);
         this.depthBias = props.get("depthBias", 0.002);
         this.normalBias = props.get("normalBias", 1.5);
         this.pcfRadius = props.get("pcfRadius", 1);
@@ -160,6 +167,7 @@ export class DeferredLighting extends RenderPass {
                 envSpecularOcclusionMaxRoughness: this.envSpecularOcclusionMaxRoughness,
             }),
             ...(this.envSpecularOcclusionFade !== kDefaultEnvOcclusionFade && { envSpecularOcclusionFade: this.envSpecularOcclusionFade }),
+            ...(this.backFaceShadingNormal !== kDefaultBackFaceShadingNormal && { backFaceShadingNormal: this.backFaceShadingNormal }),
             depthBias: this.depthBias,
             normalBias: this.normalBias,
             pcfRadius: this.pcfRadius,
@@ -287,6 +295,8 @@ export class DeferredLighting extends RenderPass {
         const clipCount = clipBuffer ? Math.floor(clipBuffer.size / kClipStride) : 0;
         const clip = clipBuffer !== undefined && clipCount > 0 && (shadowMode === 2 || envOcclusion);
         if (clip) defines.add("INSTANCE_CLIP", 1);
+        // A1c flag: only defined when on, so the default shader (and its program key) is the pre-A1c one.
+        if (this.backFaceShadingNormal) defines.add("BACKFACE_SHADING_NORMAL", 1);
         defines.addAll(this.sampleGenerator.getDefines());
         const key = defines.key();
         if (!this.pass || key !== this.passKey) {
