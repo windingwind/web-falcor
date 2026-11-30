@@ -13,6 +13,7 @@ import {
     buildGltfMaterials,
     planGltfMaterialUv,
     gateGltfMaterial,
+    kImportGltfSpecular,
     kImportGltfTransmission,
     applyGltfMaterialUvTransform,
     type GltfMaterialInput,
@@ -124,6 +125,8 @@ export interface GltfImportOptions {
     readonly animationClip?: GltfAnimationSelection;
     /** Map KHR_materials_transmission/volume (default kImportGltfTransmission: off until stack/6.1). */
     readonly importTransmission?: boolean;
+    /** Map KHR_materials_specular (default kImportGltfSpecular: off in stack/6, see GltfMaterialTextures). */
+    readonly importSpecular?: boolean;
 }
 
 export class GltfImporter {
@@ -295,7 +298,16 @@ export class GltfImporter {
         const decoded = await Promise.all(Array.from({ length: (json.textures ?? []).length }, (_v, t) => decodeTexture(t)));
         const importNotes: Record<string, number> = {};
         const importTransmission = options.importTransmission ?? kImportGltfTransmission;
-        const materials = await buildGltfMaterials(json.materials ?? [], decoded, textureManager, options.assumeLinearSpaceTextures, importNotes, importTransmission);
+        const importSpecular = options.importSpecular ?? kImportGltfSpecular;
+        const materials = await buildGltfMaterials(
+            json.materials ?? [],
+            decoded,
+            textureManager,
+            options.assumeLinearSpaceTextures,
+            importNotes,
+            importTransmission,
+            importSpecular,
+        );
         if (materials.length === 0) materials.push({ basic: { baseColor: new float4(1, 1, 1, 1) } });
 
         // Retained node graph (indexed by glTF node index) for animation: parent
@@ -441,7 +453,7 @@ export class GltfImporter {
                         : prim.indices !== undefined ? new Uint32Array(readAccessor(prim.indices))
                         : Uint32Array.from({ length: rawPos.length / 3 }, (_v, i) => i);
                     const material = prim.material !== undefined ? json.materials?.[prim.material] : undefined;
-                    const uvPlan = material ? planGltfMaterialUv(gateGltfMaterial(material, importTransmission)) : undefined;
+                    const uvPlan = material ? planGltfMaterialUv(gateGltfMaterial(material, importTransmission, importSpecular)) : undefined;
                     // TEXCOORD_1 only for materials whose slots read it (glTF requires the attribute then; a missing one
                     // falls back to TEXCOORD_0 in the Scene).
                     const rawUv1 = uvPlan?.needsUv1 ? attribute("TEXCOORD_1") : null;

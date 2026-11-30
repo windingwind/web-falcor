@@ -4,6 +4,7 @@ import samples from "./fixtures/khronos/materials.json" with { type: "json" };
 import {
     buildGltfMaterials,
     gateGltfMaterial,
+    kImportGltfSpecular,
     kImportGltfTransmission,
     convertGltfTexturePixels,
     getGltfMaterialUvTransform,
@@ -23,6 +24,8 @@ const build = (materials: readonly GltfMaterialInput[]) => buildGltfMaterials(ma
 /** With the stack/6 glass gate open (kImportGltfTransmission is false until stack/6.1). */
 const buildWithTransmission = (materials: readonly GltfMaterialInput[], notes: Record<string, number> = {}) =>
     buildGltfMaterials(materials, [], new TextureManager(), false, notes, true);
+/** With the stack/6 KHR_materials_specular gate open (kImportGltfSpecular is false until stack/6.1). */
+const buildWithSpecular = (materials: readonly GltfMaterialInput[]) => buildGltfMaterials(materials, [], new TextureManager(), false, {}, undefined, true);
 
 describe("KHR_materials_unlit (UnlitTest)", () => {
     it("emits the base colour over a black, non-light BSDF", async () => {
@@ -233,8 +236,20 @@ describe("SceneMaterial keeps the extension (A3)", () => {
 });
 
 describe("KHR_materials_specular (A5)", () => {
+    it("is gated off by default in stack/6: no specular record, as before ca29ffc3", async () => {
+        expect(kImportGltfSpecular).toBe(false);
+        const material: GltfMaterialInput = {
+            pbrMetallicRoughness: { metallicFactor: 0 },
+            extensions: { KHR_materials_specular: { specularFactor: 0.5, specularColorFactor: [1, 0.5, 0.25], specularColorTexture: { index: 0, texCoord: 1 } } },
+        };
+        const [gated] = await build([material]);
+        const [plain] = await build([{ pbrMetallicRoughness: { metallicFactor: 0 } }]);
+        expect(gated).toEqual(plain);
+        expect(planGltfMaterialUv(gateGltfMaterial(material)).needsUv1).toBe(false);
+        expect(gateGltfMaterial(material, undefined, true)).toBe(material);
+    });
     it("records factor and colour, and leaves default specular without a record", async () => {
-        const [tinted, neutral] = await build([
+        const [tinted, neutral] = await buildWithSpecular([
             { pbrMetallicRoughness: { metallicFactor: 0 }, extensions: { KHR_materials_specular: { specularFactor: 0.5, specularColorFactor: [1, 0.5, 0.25] } } },
             { pbrMetallicRoughness: { metallicFactor: 0 }, extensions: { KHR_materials_specular: {} } },
         ]);

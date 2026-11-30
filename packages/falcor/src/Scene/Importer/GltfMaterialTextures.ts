@@ -105,12 +105,34 @@ const kSrgbLinearBreakpoint = 0.0031308;
  */
 export const kImportGltfTransmission = false;
 
-/** The material as the importer maps it: without transmission, volume and (on those materials) ior while gated off. */
-export function gateGltfMaterial(material: GltfMaterialInput, importTransmission = kImportGltfTransmission): GltfMaterialInput {
-    if (importTransmission || !material.extensions?.KHR_materials_transmission) return material;
+/**
+ * Stack/6 KHR_materials_specular gate (conductor ruling on the rc4 Blender COMPAT, 2026-11-30): the import (ca29ffc3,
+ * with its Cycles F90 and colour-texture fixes e86adfb4/3ae15d9e) moves views away from Blender (08-v1, 10-v1) by a
+ * mechanism not yet found, so stack/6 ships without it and stack/6.1 flips this to true once the cause is fixed. While
+ * false the extension is not mapped at all: no specular record and no specular texture slots, so materials pack and
+ * render as before ca29ffc3 (the shader's no-record path).
+ */
+export const kImportGltfSpecular = false;
+
+/**
+ * The material as the importer maps it: without transmission, volume and (on those materials) ior while transmission
+ * is gated off, and without KHR_materials_specular while that is gated off.
+ */
+export function gateGltfMaterial(
+    material: GltfMaterialInput,
+    importTransmission = kImportGltfTransmission,
+    importSpecular = kImportGltfSpecular,
+): GltfMaterialInput {
+    const gateTransmission = !importTransmission && !!material.extensions?.KHR_materials_transmission;
+    const gateSpecular = !importSpecular && !!material.extensions?.KHR_materials_specular;
+    if (!gateTransmission && !gateSpecular) return material;
     return {
         ...material,
-        extensions: { ...material.extensions, KHR_materials_transmission: undefined, KHR_materials_volume: undefined, KHR_materials_ior: undefined },
+        extensions: {
+            ...material.extensions,
+            ...(gateTransmission && { KHR_materials_transmission: undefined, KHR_materials_volume: undefined, KHR_materials_ior: undefined }),
+            ...(gateSpecular && { KHR_materials_specular: undefined }),
+        },
     };
 }
 
@@ -277,6 +299,7 @@ export async function buildGltfMaterials(
     assumeLinearSpaceTextures = false,
     notes: Record<string, number> = {},
     importTransmission = kImportGltfTransmission,
+    importSpecular = kImportGltfSpecular,
 ): Promise<SceneMaterialDesc[]> {
     const cache = new Map<string, number>();
     const results: SceneMaterialDesc[] = [];
@@ -310,7 +333,7 @@ export async function buildGltfMaterials(
         return handle;
     };
     for (const raw of materials) {
-        const source = gateGltfMaterial(raw, importTransmission);
+        const source = gateGltfMaterial(raw, importTransmission, importSpecular);
         const plan = planGltfMaterialUv(source);
         if (plan.droppedSlots.length > 0) {
             notes.droppedTextureSlots = (notes.droppedTextureSlots ?? 0) + plan.droppedSlots.length;

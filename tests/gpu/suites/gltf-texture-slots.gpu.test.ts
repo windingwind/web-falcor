@@ -72,8 +72,8 @@ function quadGltf(material: object, images: Uint8Array[], size: number, uv1?: (u
     return new TextEncoder().encode(JSON.stringify(json));
 }
 
-async function load(device: Device, gltf: Uint8Array, sun: float3, sky: number): Promise<Scene> {
-    const scene = await GltfImporter.importFromBytes(device, gltf, "", [{ type: LightType.Directional, dirW: sun, intensity: new float3(3, 3, 3) }]);
+async function load(device: Device, gltf: Uint8Array, sun: float3, sky: number, importSpecular?: boolean): Promise<Scene> {
+    const scene = await GltfImporter.importFromBytes(device, gltf, "", [{ type: LightType.Directional, dirW: sun, intensity: new float3(3, 3, 3) }], { importSpecular });
     scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([sky, sky, sky, 1]) } as never));
     return scene;
 }
@@ -184,6 +184,6 @@ gpuTest("GltfTextureSlots.envSpecularIsNeverNegative", async ({ device }) => {
     const passes: PassDecl[] = [["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }]];
     for (const roughness of [0.5, 0.85, 1]) {
         const material = { pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: roughness }, extensions: { KHR_materials_specular: { specularFactor: 1, specularColorFactor: [0, 0, 0] } } };
-        for (const distance of [1.5, 4]) await render(device, await load(device, quadGltf(material, [], 1), new float3(0, 0, -1), 20), distance, passes, kLightingEdges, ["Light.color", "Light.specular"]);
+        for (const distance of [1.5, 4]) await render(device, await load(device, quadGltf(material, [], 1), new float3(0, 0, -1), 20, true), distance, passes, kLightingEdges, ["Light.color", "Light.specular"]);
     }
 });
