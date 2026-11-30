@@ -82,7 +82,7 @@ bool isTransmissiveHit(const TriangleHit hit)
     const VertexData v = gScene.getVertexData(hit);
     SamplerState s = gScene.materials.getTextureSampler(header.getDefaultTextureSamplerID());
     let lod = ExplicitLodTextureSampler(0.f);
-    return gScene.materials.getSpecularTransmission(data, s, v.texC, lod) > 0.f;
+    return gScene.materials.getSpecularTransmission(data, s, v.texC, v.getTexC1(), lod) > 0.f;
 }
 
 /** Candidate filter: glass is skipped when skipGlass, alpha-tested cut-outs are skipped where they discard. */

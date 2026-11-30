@@ -134,7 +134,7 @@ bool loadGlassSurface(const HitInfo hit, inout GlassSurface glass)
     let lod = ExplicitLodTextureSampler(0.f);
     SamplerState s = gScene.materials.getTextureSampler(header.getDefaultTextureSamplerID());
     // Per texel (A2c): a transmissionTexture's opaque texels are not glass; without one this is the constant.
-    const float weight = gScene.materials.getSpecularTransmission(data, s, v.texC, lod) * gStrength;
+    const float weight = gScene.materials.getSpecularTransmission(data, s, v.texC, v.getTexC1(), lod) * gStrength;
     if (!(weight > 0.f)) return false;
     const float3 viewDir = normalize(gScene.camera.getPosition() - v.posW);
     const ShadingData sd = gScene.materials.prepareShadingData(v, materialID, viewDir);
@@ -152,7 +152,9 @@ bool loadGlassSurface(const HitInfo hit, inout GlassSurface glass)
     glass.faceNormal = dot(sd.faceN, viewDir) >= 0.f ? sd.faceN : -sd.faceN;
     glass.thin = gThicknessModel == kThicknessThin || (gThicknessModel == kThicknessFromMaterial && header.isThinSurface());
     glass.body = gThicknessModel == kThicknessFromMaterial && !glass.thin;
-    glass.transmissionColor = gScene.materials.sampleTexture(data.texTransmission, s, sd.uv, float4(float3(data.transmission), 0.f), lod).rgb;
+    // Per slot (A3): the transmission colour is the base colour, so it uses the BaseColor slot's UV set and transform.
+    glass.transmissionColor = gScene.materials.sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texTransmission, s, v.texC, v.getTexC1(),
+        float4(float3(data.transmission), 0.f), lod).rgb;
     glass.absorption = float3(data.volumeAbsorption);
     return true;
 #else
