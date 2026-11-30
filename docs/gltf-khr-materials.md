@@ -247,7 +247,7 @@ the switch is deleted once D90 is adopted. Off, the shader, its program key and 
   fallback 1 and ignored the factor, so a MASK material with factor alpha below the cutoff stayed fully visible.
 - Importer: a MASK material without a base colour texture sets `applyBaseColorFactor`, so `MaterialSystem.alphaTest`
   multiplies in baseColor.a; with no texture the shaded colour is the same factor either way. OPAQUE and BLEND are
-  unchanged; no shader change.
+  unchanged; no shader change. BLEND (factor-only or textured) still renders opaque: the engine has no blend path.
 - Retest (conductor ruling): merged only after scenes-hq-c's converter fix C3 (alpha 0 on materials without cutout
   intent becomes 1) has re-converted a81f and 1c44; renders the 5 TEST scenes (a81f, 1c44, 28f6, f770, c543) and the
   DEV Infinigen I02-I09 and expects change only where alpha is intended.
