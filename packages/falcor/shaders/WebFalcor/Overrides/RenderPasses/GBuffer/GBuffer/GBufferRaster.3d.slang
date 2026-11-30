@@ -188,6 +188,9 @@ struct PullVSOut
     float3 normalW : NORMAL;
     float4 tangentW : TANGENT;
     float2 texC : TEXCRD;
+#if SCENE_HAS_UV1
+    float2 texC1 : TEXCRD1; ///< WebFalcor: TEXCOORD_1 for material texture slots.
+#endif
     float3 posW : POSW;
     float4 prevPosH : PREVPOSH;
     float3 bary : BARYWEIGHTS;
@@ -219,6 +222,9 @@ PullVSOut vsMain(PullVSIn vsIn)
     vsOut.instanceIdx = vsIn.instanceID;
     vsOut.materialID = gScene.getMaterialID(instanceID);
     vsOut.texC = v.texCrd;
+#if SCENE_HAS_UV1
+    vsOut.texC1 = gScene.getTexCrd1(instance.vbOffset + localIndices[corner], v.texCrd);
+#endif
     vsOut.normalW = mul(gScene.getInverseTransposeWorldMatrix(instanceID), v.normal);
     vsOut.tangentW = float4(mul((float3x3)worldMat, v.tangent.xyz), v.tangent.w);
     vsOut.bary = float3(corner == 0 ? 1.f : 0.f, corner == 1 ? 1.f : 0.f, corner == 2 ? 1.f : 0.f);
@@ -399,6 +405,9 @@ GBufferPSOut psMain(PullVSOut pIn)
     VertexData v;
     v.posW = pIn.posW;
     v.texC = pIn.texC;
+#if SCENE_HAS_UV1
+    v.texC1 = pIn.texC1;
+#endif
     v.normalW = normalize(pIn.normalW);
     v.faceNormalW = gScene.getFaceNormalW(instanceID, pIn.triangleIndex, pIn.normalW);
     v.tangentW.xyz = normalize(pIn.tangentW.xyz);

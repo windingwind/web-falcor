@@ -51,6 +51,7 @@ import {
 import { packBasicMaterialBlob, packMERLMaterialBlob, packMERLMixMaterialBlob, packRGLMaterialBlob, writeDiffuseSpecularData, kDiffuseSpecularDataSize, AlphaMode, MaterialType, ShadingModel, TextureHandleMode, NormalMapType, type BasicMaterialDesc, type MaterialHeaderDesc } from "./Material/MaterialData.js";
 import { kMERLAlbedoLUTSize, type MERLBRDF, type MERLMixData } from "./Material/MERLFile.js";
 import { kRGLAlbedoLUTSize, type RGLMeasurement } from "./Material/RGLFile.js";
+import { TextureSlot, packMaterialExtension, textureSlotAffine, usesSecondUvSet, type MaterialExtensionDesc } from "./Material/MaterialExtension.js";
 import type { LightProfile } from "./Lights/LightProfile.js";
 import type { RenderContext } from "../Core/API/RenderContext.js";
 import { assert, RuntimeError } from "../Core/Error.js";
@@ -311,6 +312,8 @@ export interface SceneMeshDesc {
     polytubeCache?: { times: number[]; curvePoints: Float32Array[]; strandLast: Uint8Array };
     /** Tangents SceneBuilder.resolve still has to generate (MikkTSpace + vertex merge); unset keeps them. */
     tangentSpace?: import("./TangentSpace.js").TangentSpaceMode;
+    /** WebFalcor: TEXCOORD_1 per vertex (2 floats each), for materials whose texture slots read the second UV set. */
+    texCrd1?: Float32Array;
 }
 
 /** Tessellated curve geometry (linear swept spheres; CurveTessellation). */
@@ -418,6 +421,8 @@ export interface SceneMaterialDesc {
     basic: BasicMaterialDesc;
     /** Measured MERL BRDF; its table and albedo LUT live in the shared material buffer. */
     merl?: MERLBRDF;
+    /** WebFalcor: data beyond the 128-byte blob (per-slot UV set/transform, ...); see MaterialExtension.ts. */
+    extension?: MaterialExtensionDesc;
     /** Measured RGL BSDF; its tables, CDFs and albedo LUT live in the shared material buffer. */
     rgl?: RGLMeasurement;
     /** Several MERL BRDFs selected per texel by an index map (MERLMixMaterial). */
@@ -1308,6 +1313,21 @@ export class Scene {
         };
 
         make("vertices", packStaticVertices(allVertices), 48, ResourceBindFlags.Vertex);
+        // TEXCOORD_1 lives in its own buffer, parallel to the vertex buffer, only when some material reads it; meshes
+        // without the attribute repeat TEXCOORD_0. Every other scene keeps its buffers and programs unchanged.
+        this.hasUv1 = materials.some((m) => usesSecondUvSet(m.extension));
+        if (this.hasUv1) {
+            const uv1 = new Float32Array(Math.max(allVertices.length, 1) * 2);
+            meshDescs.forEach((desc, meshID) => {
+                const mesh = meshes[meshID]!;
+                for (let i = 0; i < desc.vertexCount; i++) {
+                    const at = (desc.vbOffset + i) * 2;
+                    if (mesh.texCrd1) [uv1[at], uv1[at + 1]] = [mesh.texCrd1[i * 2]!, mesh.texCrd1[i * 2 + 1]!];
+                    else [uv1[at], uv1[at + 1]] = [mesh.vertices[i]!.texCrd.x, mesh.vertices[i]!.texCrd.y];
+                }
+            });
+            make("texCrd1", uv1, 8);
+        }
         make("indices", new Uint32Array(allIndices), 4, ResourceBindFlags.Index);
         make("drawIDs", new Uint32Array(instances.map((inst) => inst.instanceIndex)), 4, ResourceBindFlags.Vertex);
         make("meshes", packMeshDescs(meshDescs), 32);
@@ -1537,6 +1557,14 @@ export class Scene {
                     lut: reserve(kMERLAlbedoLUTSize * 4 * mix.brdfs.length),
                 });
             }
+        });
+        // Extension records go last, 16-byte aligned, so scenes without any keep this buffer byte for byte.
+        this.extensionIndices.clear();
+        materials.forEach((m, i) => {
+            const record = packMaterialExtension(m.extension);
+            if (!record) return;
+            bufferSize = (bufferSize + 15) & ~15;
+            this.extensionIndices.set(i, append(record) / 16 + 1);
         });
         const materialBuffer = new Uint8Array(Math.max(bufferSize, 16));
         for (const r of regions) materialBuffer.set(new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength), r.at);
@@ -1935,6 +1963,10 @@ export class Scene {
         if (m.header?.emissive) this.emissiveMaterialIDs.add(index);
         else this.emissiveMaterialIDs.delete(index);
     }
+    /** Extension record index (byte offset / 16 + 1 in materialBuffer0) per material that has one. */
+    private readonly extensionIndices = new Map<number, number>();
+    /** A material reads TEXCOORD_1, so the scene binds the texCrd1 buffer and defines SCENE_HAS_UV1. */
+    private hasUv1 = false;
     /** Materials emissive at their last update (an edit turning emission off must rebuild too). */
     private emissiveMaterialIDs = new Set<number>();
 
@@ -1985,7 +2017,11 @@ export class Scene {
         if (header.alphaMode === undefined) header.alphaMode = this.deriveAlphaMode(header, m.basic);
         if (header.deltaSpecular === undefined) header.deltaSpecular = isDeltaSpecularStandard(header, m.basic);
         header.doubleSided = isEffectivelyDoubleSided(header, m.basic);
-        return packBasicMaterialBlob(header, { ...m.basic, normalMapType: this.normalMapTypeOf(m.basic.texNormalMap) });
+        return packBasicMaterialBlob(header, {
+            ...m.basic,
+            normalMapType: this.normalMapTypeOf(m.basic.texNormalMap),
+            extensionIndex: this.extensionIndices.get(index) ?? 0,
+        });
     }
 
     /**
@@ -2071,11 +2107,13 @@ export class Scene {
                 const texEmissive = m.basic.texEmissive;
                 const emissiveTexture =
                     texEmissive !== undefined ? (this.lcTextureManager.readLinearPixels(texEmissive & 0x1fffffff) ?? undefined) : undefined;
+                const emissiveSlot = m.extension?.textureSlots?.[TextureSlot.Emissive];
                 return {
                     emissive: m.header?.emissive ?? false,
                     radiance: [(em?.x ?? 0) * factor, (em?.y ?? 0) * factor, (em?.z ?? 0) * factor] as [number, number, number],
                     emissiveTexture,
                     emissiveFactor: factor,
+                    emissiveUv: emissiveSlot && { uvSet: emissiveSlot.uvSet, affine: textureSlotAffine(emissiveSlot) },
                 };
             }),
         );
@@ -3298,6 +3336,7 @@ export class Scene {
             WEBFALCOR_MTL_RGL: this.materialTypes.has(MaterialType.RGL) ? 1 : 0,
             WEBFALCOR_MTL_HAIR: this.materialTypes.has(MaterialType.Hair) ? 1 : 0,
             WEBFALCOR_MTL_PBRT_DIFFUSE: this.materialTypes.has(MaterialType.PBRTDiffuse) ? 1 : 0,
+            SCENE_HAS_UV1: this.hasUv1 ? 1 : 0,
             WEBFALCOR_MTL_PBRT_DIFFUSE_TRANSMISSION: this.materialTypes.has(MaterialType.PBRTDiffuseTransmission) ? 1 : 0,
             WEBFALCOR_MTL_PBRT_CONDUCTOR: this.materialTypes.has(MaterialType.PBRTConductor) ? 1 : 0,
             WEBFALCOR_MTL_PBRT_DIELECTRIC: this.materialTypes.has(MaterialType.PBRTDielectric) ? 1 : 0,
@@ -3538,6 +3577,7 @@ export class Scene {
         scene["geometryInstances"] = this.buffers["geometryInstances"]!;
         scene["meshes"] = this.buffers["meshes"]!;
         scene["vertices"]["data0"] = this.buffers["vertices"]!;
+        if (this.hasUv1) scene["texCrd1"] = this.buffers["texCrd1"]!;
         scene["webfalcorBvhNodes"] = this.buffers["bvhNodes"]!;
         scene["webfalcorBvhTrisOffset"] = this.bvhTrisOffset;
         scene["lights"] = this.buffers["lights"]!;

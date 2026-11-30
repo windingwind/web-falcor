@@ -71,6 +71,9 @@ struct VSOut
     INTERPOLATION_MODE float3 normalW    : NORMAL;      ///< Shading normal in world space (not normalized!).
     INTERPOLATION_MODE float4 tangentW   : TANGENT;     ///< Shading tangent in world space (not normalized!).
     INTERPOLATION_MODE float2 texC       : TEXCRD;      ///< Texture coordinate.
+#if SCENE_HAS_UV1
+    INTERPOLATION_MODE float2 texC1      : TEXCRD1;     ///< WebFalcor: TEXCOORD_1 for material texture slots.
+#endif
     INTERPOLATION_MODE float3 posW       : POSW;        ///< Position in world space.
     INTERPOLATION_MODE float4 prevPosH   : PREVPOSH;    ///< Position in clip space for the previous frame.
 
@@ -97,6 +100,9 @@ VSOut defaultVS(VSIn vIn)
     vOut.materialID = gScene.getMaterialID(instanceID);
 
     vOut.texC = vIn.texC;
+#if SCENE_HAS_UV1
+    vOut.texC1 = gScene.getTexCrd1(vIn.vertexID, vIn.texC); // SV_VertexID is the global vertex index here.
+#endif
     vOut.normalW = mul(gScene.getInverseTransposeWorldMatrix(instanceID), vIn.unpack().normal);
     float4 tangent = vIn.unpack().tangent;
     vOut.tangentW = float4(mul((float3x3)gScene.getWorldMatrix(instanceID), tangent.xyz), tangent.w);
@@ -126,6 +132,9 @@ VertexData prepareVertexData(VSOut vsOut, float3 faceNormalW)
     VertexData v;
     v.posW = vsOut.posW;
     v.texC = vsOut.texC;
+#if SCENE_HAS_UV1
+    v.texC1 = vsOut.texC1;
+#endif
     v.normalW = normalize(vsOut.normalW);
     v.faceNormalW = faceNormalW;
     v.tangentW.xyz = normalize(vsOut.tangentW.xyz);

@@ -295,6 +295,8 @@ export interface BasicMaterialDesc {
     texDisplacement?: number;
     /** WebFalcor: per-texel specular transmission weight in R (glTF transmissionTexture); unset = the constant. */
     texSpecularTransmission?: number;
+    /** WebFalcor: extension record index (MaterialExtension.ts); 0 = none. Set by the Scene when it places records. */
+    extensionIndex?: number;
 }
 
 /**
@@ -303,6 +305,9 @@ export interface BasicMaterialDesc {
  */
 /** BasicMaterial's kMaxVolumeAnisotropy. */
 export const kMaxVolumeAnisotropy = 0.99;
+/** Bytes of the 128-byte blob that carry data (header + payload); the last kBasicMaterialSpareBytes are padding. */
+export const kBasicMaterialPackedBytes = 120;
+export const kBasicMaterialSpareBytes = 128 - kBasicMaterialPackedBytes;
 
 export function packBasicMaterialBlob(header: MaterialHeaderDesc, mat: BasicMaterialDesc): Uint8Array {
     const blob = new ArrayBuffer(128);
@@ -356,6 +361,9 @@ export function packBasicMaterialBlob(header: MaterialHeaderDesc, mat: BasicMate
     dv.setUint32(off, mat.texTransmission ?? 0, true); off += 4; // texTransmission
     dv.setUint32(off, mat.texDisplacement ?? 0, true); off += 4; // texDisplacementMap
     dv.setUint32(off, mat.texSpecularTransmission ?? 0, true); off += 4; // texSpecularTransmission (WebFalcor, former padding)
+    dv.setUint32(off, mat.extensionIndex ?? 0, true); off += 4; // extensionIndex (WebFalcor, former padding)
+    // The remaining payload bytes stay zero padding.
+    if (off !== kBasicMaterialPackedBytes) throw new Error(`BasicMaterialData packing ended at ${off}, expected ${kBasicMaterialPackedBytes}`);
 
     return new Uint8Array(blob);
 }

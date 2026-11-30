@@ -95,3 +95,39 @@ reversed normal on back faces of double-sided materials only; front faces and si
   0.356 against a front of 1.079 (lead confirmed); with the fix they match. Receipts as above.
 - Impact: every double-sided surface seen from behind renders brighter; an expected change in the stack/6 retest.
 - Not changed (found on the way): this path shades with the interpolated normal, so LambertGGX ignores normal maps.
+
+## Per-slot UV sets and KHR_texture_transform (A3)
+
+- three.js: each texture keeps its own `channel` (UV set) and transform matrix, applied in the shader to the
+  shared UV attributes. Sample Renderer: per-texture `texCoord` and `u_*UVTransform` matrices.
+- Importer: when every textured slot of a material reads TEXCOORD_0 with one common transform, that transform is
+  baked into the vertices exactly as before (no record; such materials and scenes stay byte-identical, checked
+  against `aaa13c12` blobs in the CPU tests). Otherwise the vertices keep raw TEXCOORD_0, TEXCOORD_1 is read if a
+  slot uses it, and the material gets an extension record with each slot's UV set and 2x3 affine (scale, rotation,
+  offset, the baked convention). Textures on TEXCOORD_2+ are dropped and counted in
+  `Scene.importNotes.droppedTextureSlots`.
+- Record (`MaterialExtension.ts`): appended last in `materialBuffer0`, 16-byte aligned; header u16 version, u16
+  section flags, u32 length; texture-slot section of 5 x 32 B (base colour incl. alpha and transmission colour,
+  metal-rough, normal, emissive, transmission weight). `BasicMaterialData.extensionIndex` (payload offset 100) holds
+  offset / 16 + 1, 0 = none; 8 payload bytes stay spare (asserted). Later sections (sheen, specular/clearcoat,
+  anisotropy) append to the same record.
+- TEXCOORD_1: a separate `texCrd1` buffer parallel to the vertex buffer, only when some material reads it
+  (`SCENE_HAS_UV1`); the main vertex buffer is unchanged. `VertexData.texC1`/`getTexC1()` and `ShadingData.uv1`
+  (new overrides) carry it; vertex joining and the MikkTSpace merge keep vertices that differ in it apart.
+- Sampling: `MaterialSystem.sampleTextureSlot` (identical to `sampleTexture` without a record) is used by
+  StandardMaterial (all slots), the alpha test (G-buffer, V-buffer, shadow map, inverted hull, point cloud, ray
+  queries all go through `MaterialSystem.alphaTest`), `getSpecularTransmission` and StyleAovs. The texture footprint
+  scales with the slot's transform for ray-cone, ray-differential and gradient samplers (implicit derivatives follow
+  the transformed UV by themselves). Normal maps: the texel's xy goes through the inverse of the slot's linear part
+  (KHR_texture_transform note), so rotations and non-uniform scales stay consistent with the tangent frame.
+- Emissive lights: the light collection stores triangle UVs already mapped through the emissive slot, so
+  `evalEmissive` samples them unchanged.
+- Limits: StyleAovs and GlassRefraction see only TEXCOORD_0 (G-buffer); a UV1 slot there uses TEXCOORD_0.
+  GlassRefraction (A2b, photo-light-build) should call `sampleTextureSlot` / the uv1 overload of
+  `getSpecularTransmission`. Ray-cone LOD for a TEXCOORD_1 slot uses the TEXCOORD_0 triangle density.
+- GPU tests (vp11, A6000, 615.71.10, `tests/gpu/suites/gltf-texture-slots.gpu.test.ts`, through the importer):
+  a 7x tiled base colour through the record matches the baked material in G-buffer albedo and lit colour at
+  magnified and ~9x/~24x minified distances; a 90-degree rotated normal map matches the baked one (and differs from
+  the unrotated one); an emissive on TEXCOORD_1 matches a mirrored TEXCOORD_0 reference; MASK cutouts on a scaled
+  slot match the baked coverage in the G-buffer and shadow-mapped shading. With the record path disabled all four
+  fail (receipt records-013438).

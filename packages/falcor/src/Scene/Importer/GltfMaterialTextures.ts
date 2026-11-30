@@ -6,6 +6,12 @@
 import type { GltfDecodedTexture } from "./GltfTextureImage.js";
 import { float3, float4 } from "../../Utils/Math/Vector.js";
 import { Logger } from "../../Utils/Logger.js";
+import {
+    TextureSlot,
+    kTextureSlotCount,
+    type MaterialExtensionDesc,
+    type TextureSlotMapping,
+} from "../Material/MaterialExtension.js";
 import { AlphaMode, TextureHandleMode, packTextureHandle } from "../Material/MaterialData.js";
 import type { TextureManager } from "../Material/TextureManager.js";
 import type { SceneMaterialDesc } from "../Scene.js";
@@ -70,68 +76,78 @@ const kByteMaximum = 255;
 const kSrgbEncodedBreakpoint = 0.04045;
 const kSrgbLinearBreakpoint = 0.0031308;
 
-/** Reject UV mappings the current single-UV material ABI cannot represent. */
-export function getGltfMaterialUvTransform(material: GltfMaterialInput): GltfMaterialUvTransform {
-    const core = [
-        material.pbrMetallicRoughness?.baseColorTexture,
-        material.pbrMetallicRoughness?.metallicRoughnessTexture,
-        material.normalTexture,
-        material.emissiveTexture,
+/** How a material's texture slots map onto the mesh UVs. */
+export interface GltfMaterialUvPlan {
+    /** Transform baked into the vertices' TEXCOORD_0 (identity when the slots disagree). */
+    readonly bake: GltfMaterialUvTransform;
+    /** Per-slot UV set and transform when the slots disagree; undefined when baking alone represents them. */
+    readonly extension?: MaterialExtensionDesc;
+    /** Some slot reads TEXCOORD_1, so the mesh must carry it. */
+    readonly needsUv1: boolean;
+    /** Slots on a UV set the engine does not carry (TEXCOORD_2+); their textures are dropped. */
+    readonly droppedSlots: readonly TextureSlot[];
+}
+
+const kIdentityUvTransform: GltfMaterialUvTransform = { offset: [0, 0], scale: [1, 1], rotation: 0 };
+
+/** The material's texture references by engine slot. */
+function gltfTextureSlots(material: GltfMaterialInput): [TextureSlot, GltfMaterialTextureInfo | undefined][] {
+    return [
+        [TextureSlot.BaseColor, material.pbrMetallicRoughness?.baseColorTexture],
+        [TextureSlot.Specular, material.pbrMetallicRoughness?.metallicRoughnessTexture],
+        [TextureSlot.Normal, material.normalTexture],
+        [TextureSlot.Emissive, material.emissiveTexture],
+        [TextureSlot.TransmissionWeight, material.extensions?.KHR_materials_transmission?.transmissionTexture],
     ];
-    if (core.some((reference) => reference)) return getCommonUvTransform(core);
-    // transmissionTexture decides the baked transform only when it is the sole textured slot; otherwise a mismatch
-    // drops it (getGltfTransmissionTexture) instead of failing the import.
-    const transmission = material.extensions?.KHR_materials_transmission?.transmissionTexture;
-    if (transmission) {
-        try {
-            return getCommonUvTransform([transmission]);
-        } catch {
-            // Another UV set or an invalid transform: getGltfTransmissionTexture drops it.
-        }
+}
+
+/** A reference's UV set and KHR_texture_transform (the extension's texCoord overrides the reference's). */
+function gltfSlotMapping(reference: GltfMaterialTextureInfo): { uvSet: number; transform: GltfMaterialUvTransform } {
+    const transform = reference.extensions?.KHR_texture_transform;
+    const uvSet = transform?.texCoord ?? reference.texCoord ?? 0;
+    const offset = transform?.offset ?? [0, 0];
+    const scale = transform?.scale ?? [1, 1];
+    const rotation = transform?.rotation ?? 0;
+    if (!Number.isInteger(uvSet) || uvSet < 0) throw new Error("glTF texCoord must be a nonnegative integer");
+    if (offset.length !== 2 || scale.length !== 2 || ![...offset, ...scale, rotation].every(Number.isFinite)) {
+        throw new Error("glTF texture transform must contain finite offset, scale and rotation");
     }
-    return getCommonUvTransform([]);
+    return { uvSet, transform: { offset: [offset[0]!, offset[1]!], scale: [scale[0]!, scale[1]!], rotation } };
 }
 
 /**
- * The transmissionTexture if it uses TEXCOORD_0 and the same UV transform as the material's other slots (the one
- * baked into the vertices), else undefined with a warning: the factor then applies everywhere until per-slot UV sets
- * exist (A3b).
+ * Plan a material's UV mapping. When every textured slot reads TEXCOORD_0 with one common KHR_texture_transform, that
+ * transform is baked into the vertices exactly as before (no extension record, byte-identical). Otherwise the vertices
+ * keep raw TEXCOORD_0 (and TEXCOORD_1 if read) and each slot gets its own UV set and transform in the material's
+ * extension record, applied in the shader (three.js does the same with a per-texture matrix). Slots on TEXCOORD_2 or
+ * higher have no engine stream and are dropped.
  */
-export function getGltfTransmissionTexture(material: GltfMaterialInput): GltfMaterialTextureInfo | undefined {
-    const reference = material.extensions?.KHR_materials_transmission?.transmissionTexture;
-    if (!reference) return undefined;
-    try {
-        const common = getGltfMaterialUvTransform(material);
-        const own = getCommonUvTransform([reference]);
-        if (JSON.stringify(own) === JSON.stringify(common)) return reference;
-    } catch {
-        // texCoord != 0 or an invalid transform: handled as a mismatch below.
+export function planGltfMaterialUv(material: GltfMaterialInput): GltfMaterialUvPlan {
+    const slots: { slot: TextureSlot; uvSet: number; transform: GltfMaterialUvTransform }[] = [];
+    const droppedSlots: TextureSlot[] = [];
+    for (const [slot, reference] of gltfTextureSlots(material)) {
+        if (!reference) continue;
+        const mapping = gltfSlotMapping(reference);
+        if (mapping.uvSet > 1) droppedSlots.push(slot);
+        else slots.push({ slot, ...mapping });
     }
-    Logger.warning(
-        `GltfImporter: material '${material.name ?? ""}' transmissionTexture needs another UV set or transform; transmissionFactor applies everywhere`,
-    );
-    return undefined;
+    const first = slots[0];
+    const agree = slots.every((entry) => entry.uvSet === 0 && JSON.stringify(entry.transform) === JSON.stringify(first!.transform));
+    if (agree) return { bake: first?.transform ?? kIdentityUvTransform, needsUv1: false, droppedSlots };
+    const textureSlots: (TextureSlotMapping | undefined)[] = new Array(kTextureSlotCount).fill(undefined);
+    for (const entry of slots) textureSlots[entry.slot] = { uvSet: entry.uvSet as 0 | 1, ...entry.transform };
+    return { bake: kIdentityUvTransform, extension: { textureSlots }, needsUv1: slots.some((entry) => entry.uvSet === 1), droppedSlots };
 }
 
-function getCommonUvTransform(references: readonly (GltfMaterialTextureInfo | undefined)[]): GltfMaterialUvTransform {
-    let common: GltfMaterialUvTransform | undefined;
-    for (const reference of references) {
-        if (!reference) continue;
-        const transform = reference.extensions?.KHR_texture_transform;
-        if ((transform?.texCoord ?? reference.texCoord ?? 0) !== 0) throw new Error("glTF material textures currently require TEXCOORD_0");
-        const offset = transform?.offset ?? [0, 0];
-        const scale = transform?.scale ?? [1, 1];
-        const rotation = transform?.rotation ?? 0;
-        if (offset.length !== 2 || scale.length !== 2 || ![...offset, ...scale, rotation].every(Number.isFinite)) {
-            throw new Error("glTF texture transform must contain finite offset, scale and rotation");
-        }
-        const current: GltfMaterialUvTransform = { offset: [offset[0]!, offset[1]!], scale: [scale[0]!, scale[1]!], rotation };
-        if (common && JSON.stringify(current) !== JSON.stringify(common)) {
-            throw new Error("glTF material texture slots need the same UV transform with the current single-UV renderer");
-        }
-        common = current;
-    }
-    return common ?? { offset: [0, 0], scale: [1, 1], rotation: 0 };
+/** The transform baked into the vertices' TEXCOORD_0 for this material (see planGltfMaterialUv). */
+export function getGltfMaterialUvTransform(material: GltfMaterialInput): GltfMaterialUvTransform {
+    return planGltfMaterialUv(material).bake;
+}
+
+/** The transmissionTexture, unless it reads a UV set the engine does not carry (TEXCOORD_2+). */
+export function getGltfTransmissionTexture(material: GltfMaterialInput): GltfMaterialTextureInfo | undefined {
+    const reference = material.extensions?.KHR_materials_transmission?.transmissionTexture;
+    return reference && !planGltfMaterialUv(material).droppedSlots.includes(TextureSlot.TransmissionWeight) ? reference : undefined;
 }
 
 /** Apply KHR_texture_transform in its specified scale, rotation, offset order. */
@@ -201,7 +217,8 @@ export function convertGltfTexturePixels(
 /**
  * Build material descriptors in declaration order. Shared encoded/data images
  * get distinct role handles; identical role/factor variants reuse an allocation.
- * `notes` counts approximations made on the way (droppedTransmissionTextures), for the scene's importNotes.
+ * `notes` counts approximations made on the way (droppedTextureSlots: textures on TEXCOORD_2+), for the scene's
+ * importNotes.
  */
 export async function buildGltfMaterials(
     materials: readonly GltfMaterialInput[],
@@ -239,8 +256,13 @@ export async function buildGltfMaterials(
         cache.set(key, handle);
         return handle;
     };
-    for (const material of materials) {
-        getGltfMaterialUvTransform(material);
+    for (const source of materials) {
+        const plan = planGltfMaterialUv(source);
+        if (plan.droppedSlots.length > 0) {
+            notes.droppedTextureSlots = (notes.droppedTextureSlots ?? 0) + plan.droppedSlots.length;
+            Logger.warning(`GltfImporter: material '${source.name ?? ""}' has textures on TEXCOORD_2 or higher; they are not used`);
+        }
+        const material = withoutTextureSlots(source, plan.droppedSlots);
         const pbr = material.pbrMetallicRoughness ?? {};
         const baseColor = material.pbrMetallicRoughness?.baseColorFactor ?? [1, 1, 1, 1];
         const emissive = material.emissiveFactor ?? [0, 0, 0];
@@ -260,16 +282,17 @@ export async function buildGltfMaterials(
             throw new Error("glTF material factors must be finite and in their specification ranges");
         const opaque = material.alphaMode === undefined || material.alphaMode === "OPAQUE";
         if (material.extensions?.KHR_materials_unlit) {
-            results.push(await buildUnlitMaterial(material, baseColor, opaque, cutoff, texture));
+            // Unlit emission is the base colour texture, so its emissive slot follows the base colour slot.
+            const slots = plan.extension?.textureSlots;
+            const extension = slots && { textureSlots: slots.map((slot, index) => (index === TextureSlot.Emissive ? slots[TextureSlot.BaseColor] : slot)) };
+            results.push({ ...(await buildUnlitMaterial(material, baseColor, opaque, cutoff, texture)), extension });
             continue;
         }
         const transmission = getGltfTransmission(material, metallic);
-        if (transmission && material.extensions?.KHR_materials_transmission?.transmissionTexture && !transmission.texture) {
-            notes.droppedTransmissionTextures = (notes.droppedTransmissionTextures ?? 0) + 1;
-        }
         const texBaseColor = await texture(pbr.baseColorTexture, GltfTextureRole.BaseColor, baseColor, opaque);
         results.push({
             name: material.name,
+            extension: plan.extension,
             header: {
                 thinSurface: transmission?.thin,
                 ior: getGltfIor(material),
@@ -416,4 +439,29 @@ export function getGltfIor(material: GltfMaterialInput): number | undefined {
     const ior = extension.ior ?? 1.5;
     if (!Number.isFinite(ior) || (ior !== 0 && ior < 1)) throw new Error("glTF KHR_materials_ior must be 0 or at least 1");
     return ior === 0 ? 1000 : ior;
+}
+
+/** The material with the textures of the given slots removed (their factors still apply). */
+function withoutTextureSlots(material: GltfMaterialInput, slots: readonly TextureSlot[]): GltfMaterialInput {
+    if (slots.length === 0) return material;
+    const drop = (slot: TextureSlot, reference: GltfMaterialTextureInfo | undefined) => (slots.includes(slot) ? undefined : reference);
+    const pbr = material.pbrMetallicRoughness;
+    const transmission = material.extensions?.KHR_materials_transmission;
+    return {
+        ...material,
+        pbrMetallicRoughness: pbr && {
+            ...pbr,
+            baseColorTexture: drop(TextureSlot.BaseColor, pbr.baseColorTexture),
+            metallicRoughnessTexture: drop(TextureSlot.Specular, pbr.metallicRoughnessTexture),
+        },
+        normalTexture: drop(TextureSlot.Normal, material.normalTexture),
+        emissiveTexture: drop(TextureSlot.Emissive, material.emissiveTexture),
+        extensions: material.extensions && {
+            ...material.extensions,
+            KHR_materials_transmission: transmission && {
+                ...transmission,
+                transmissionTexture: drop(TextureSlot.TransmissionWeight, transmission.transmissionTexture),
+            },
+        },
+    };
 }

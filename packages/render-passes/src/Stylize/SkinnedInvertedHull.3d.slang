@@ -52,6 +52,9 @@ StructuredBuffer<uint> gHullMaterials;
 struct HullVSOut
 {
     float2 texC : TEXCRD;
+#if SCENE_HAS_UV1
+    float2 texC1 : TEXCRD1; ///< WebFalcor: TEXCOORD_1 for alpha-tested texture slots.
+#endif
     nointerpolation float3 outlineColor : OUTLINE_COLOR;
     nointerpolation uint materialID : MATERIAL_ID;
     float4 posH : SV_POSITION;
@@ -80,6 +83,9 @@ HullVSOut vsMain(VSIn vIn)
     const uint materialID = gScene.getMaterialID(instanceID);
     const CharacterMaterialStyle style = loadCharacterStyle(gStyles, gStyleCount, materialID);
     vOut.texC = vIn.texC;
+#if SCENE_HAS_UV1
+    vOut.texC1 = gScene.getTexCrd1(vIn.vertexID, vIn.texC);
+#endif
     vOut.outlineColor = style.outlineColor;
     vOut.materialID = materialID;
 
@@ -105,6 +111,9 @@ float4 psMain(HullVSOut vsOut) : SV_Target0
     // Cut-out materials (hair cards, lace) keep their holes in the shell too.
     VertexData v = {};
     v.texC = vsOut.texC;
+#if SCENE_HAS_UV1
+    v.texC1 = vsOut.texC1;
+#endif
     let lod = ExplicitLodTextureSampler(0.f);
     if (gScene.materials.alphaTest(v, vsOut.materialID, lod))
         discard;

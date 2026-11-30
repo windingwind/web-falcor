@@ -398,13 +398,72 @@ struct MaterialSystem
         return sampleTexture(handle, s, uv, float4(0.f), explicitLOD);
     }
 
+    // ---- WebFalcor: per-slot UV set and KHR_texture_transform (MaterialExtension.ts) ----
+
+    /** Section flag and layout constants of the extension record (mirrors MaterialExtension.ts). */
+    static const uint kMaterialExtensionHeaderBytes = 16;
+    static const uint kMaterialExtensionTextureSlots = 0x1;
+    static const uint kTextureSlotBytes = 32;
+
+    /** True when the basic material has an extension record with a texture-slot section. */
+    bool hasTextureSlotMapping(const BasicMaterialData data)
+    {
+        if (data.extensionIndex == 0) return false;
+        const uint base = (data.extensionIndex - 1) * 16;
+        return ((materialBuffer0.Load(base) >> 16) & kMaterialExtensionTextureSlots) != 0;
+    }
+
+    /** UV of a texture slot: the slot's UV set (TEXCOORD_0 or _1) through its 2x3 affine. `footprint` returns the
+        largest column length of the affine's linear part, the factor by which the slot's texture footprint grows. */
+    float2 getTextureSlotUV(const BasicMaterialData data, const uint slot, const float2 uv, const float2 uv1, out float footprint, out float2x2 linear)
+    {
+        const uint at = (data.extensionIndex - 1) * 16 + kMaterialExtensionHeaderBytes + slot * kTextureSlotBytes;
+        const float4 row0 = asfloat(materialBuffer0.Load4(at));      // m00 m01 m02 m10
+        const float4 row1 = asfloat(materialBuffer0.Load4(at + 16)); // m11 m12 uvSet reserved
+        const float2 source = asuint(row1.z) == 1 ? uv1 : uv;
+        linear = float2x2(row0.x, row0.y, row0.w, row1.x);
+        footprint = sqrt(max(dot(float2(row0.x, row0.w), float2(row0.x, row0.w)), dot(float2(row0.y, row1.x), float2(row0.y, row1.x))));
+        return mul(linear, source) + float2(row0.z, row1.y);
+    }
+
+    /** Sample a material texture slot. Without a texture-slot record this is exactly sampleTexture(handle, s, uv, ...),
+        so materials without one sample as before. With one, the slot's UV set and transform apply and its LOD
+        footprint scales with the transform (implicit-derivative samplers follow the transformed UV by themselves). */
+    float4 sampleTextureSlot<L:ITextureSampler>(const BasicMaterialData data, const uint slot, TextureHandle handle, SamplerState s, const float2 uv, const float2 uv1, const float4 uniformValue, L lod)
+    {
+        if (!hasTextureSlotMapping(data)) return sampleTexture(handle, s, uv, uniformValue, lod);
+        float footprint;
+        float2x2 linear;
+        const float2 slotUV = getTextureSlotUV(data, slot, uv, uv1, footprint, linear);
+        return sampleTexture(handle, s, slotUV, uniformValue, lod, footprint);
+    }
+
+    /** Tangent-space normal of a normal-map texel in the mesh tangent frame: the slot's transform rotates (and
+        scales) its texture axes, so the texel's xy goes through the inverse of the affine's linear part
+        (KHR_texture_transform implementation note). `encoded` and the result are [0,1]-encoded RGB. */
+    float3 mapTextureSlotNormal(const BasicMaterialData data, const float3 encoded, const float2x2 linear)
+    {
+        const float determinant = linear[0][0] * linear[1][1] - linear[0][1] * linear[1][0];
+        if (abs(determinant) < 1e-12f) return encoded;
+        const float2x2 inverse = float2x2(linear[1][1], -linear[0][1], -linear[1][0], linear[0][0]) / determinant;
+        float3 n = encoded * 2.f - 1.f;
+        n.xy = mul(inverse, n.xy);
+        return normalize(n) * 0.5f + 0.5f;
+    }
+
     /** WebFalcor: the specular transmission weight of a basic material at uv. The R channel of its transmission-weight
         texture (glTF transmissionTexture times the factor) when it has one, else the constant specularTransmission.
         StandardMaterial and GlassRefraction share this so a masked frame is opaque everywhere it is shaded.
     */
     float getSpecularTransmission<L:ITextureSampler>(const BasicMaterialData data, SamplerState s, const float2 uv, L lod)
     {
-        return sampleTexture(data.texSpecularTransmission, s, uv, float4(data.specularTransmission), lod).r;
+        return getSpecularTransmission(data, s, uv, uv, lod);
+    }
+
+    /// Same, with the second UV set for a transmission-weight slot mapped onto TEXCOORD_1.
+    float getSpecularTransmission<L:ITextureSampler>(const BasicMaterialData data, SamplerState s, const float2 uv, const float2 uv1, L lod)
+    {
+        return sampleTextureSlot(data, 4 /* TextureSlot.TransmissionWeight */, data.texSpecularTransmission, s, uv, uv1, float4(data.specularTransmission), lod).r;
     }
 
     /** Sample data from a texture.
@@ -416,6 +475,13 @@ struct MaterialSystem
         \return Sampled color.
     */
     float4 sampleTexture<L:ITextureSampler>(TextureHandle handle, SamplerState s, float2 uv, const float4 uniformValue, L lod)
+    {
+        return sampleTexture(handle, s, uv, uniformValue, lod, 1.f);
+    }
+
+    /** WebFalcor: as above, with the texture footprint scaled by `footprint` for samplers with an explicit footprint
+        (ray cones, ray differentials, explicit gradients), used by per-slot UV transforms. */
+    float4 sampleTexture<L:ITextureSampler>(TextureHandle handle, SamplerState s, float2 uv, const float4 uniformValue, L lod, const float footprint)
     {
         handle = getResolvedTextureHandle(handle, uv);
         switch (handle.getMode())
@@ -436,7 +502,7 @@ struct MaterialSystem
                 if ((code & 1) == 0 && any(texInfo.xy < float2(1.f)))
                     wrappedUV = frac(uv);
                 const float2 scaledUV = wrappedUV * texInfo.xy;
-                return sampleBucket(code >> 1, lod, s, float3(scaledUV, texInfo.w), texInfo.xy);
+                return sampleBucket(code >> 1, lod, s, float3(scaledUV, texInfo.w), texInfo.xy * footprint);
             }
         default:
             return float4(0.f);
@@ -495,11 +561,18 @@ struct MaterialSystem
         if (header.getAlphaMode() != AlphaMode::Mask) return false;
 
         SamplerState s = getTextureSampler(header.getDefaultTextureSamplerID());
-        float alpha = sampleTexture(header.getAlphaTextureHandle(), s, v.texC, float4(1.f), lod).a;
+        float alpha;
         if (isBasicMaterial(materialID))
         {
+            // The alpha texture is the base colour texture: sample it through the base colour slot's UV set and
+            // transform, so cutouts line up with the shaded colour.
             const BasicMaterialData basic = getBasicMaterialData(materialID);
+            alpha = sampleTextureSlot(basic, 0 /* TextureSlot.BaseColor */, header.getAlphaTextureHandle(), s, v.texC, v.getTexC1(), float4(1.f), lod).a;
             if (basic.usesBaseColorFactor()) alpha *= basic.baseColor.a;
+        }
+        else
+        {
+            alpha = sampleTexture(header.getAlphaTextureHandle(), s, v.texC, float4(1.f), lod).a;
         }
         float alphaThreshold = header.getAlphaThreshold();
 

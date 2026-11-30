@@ -37,6 +37,9 @@ struct VBufferVSIn
 struct VBufferVSOut
 {
     float2 texC : TEXCRD;
+#if SCENE_HAS_UV1
+    float2 texC1 : TEXCRD1; ///< WebFalcor: TEXCOORD_1 for alpha-tested texture slots.
+#endif
     float3 bary : BARYWEIGHTS; ///< Rasterizer-interpolated barycentrics.
 
     // Per-triangle data
@@ -67,6 +70,9 @@ VBufferVSOut vsMain(VBufferVSIn vsIn)
     vsOut.posH = mul(gScene.camera.getViewProj(), float4(posW, 1.f));
 
     vsOut.texC = v.texCrd;
+#if SCENE_HAS_UV1
+    vsOut.texC1 = gScene.getTexCrd1(vtxIndices[corner], v.texCrd);
+#endif
     vsOut.bary = float3(corner == 0 ? 1.f : 0.f, corner == 1 ? 1.f : 0.f, corner == 2 ? 1.f : 0.f);
     vsOut.instanceIdx = vsIn.instanceID;
     vsOut.triangleIndex = triangleIndex;
@@ -96,6 +102,9 @@ VBufferPSOut psMain(VBufferVSOut vsOut)
     // Alpha textures sampled at lod=0 to match the ray-traced V-buffer.
     VertexData v = {};
     v.texC = vsOut.texC;
+#if SCENE_HAS_UV1
+    v.texC1 = vsOut.texC1;
+#endif
     if (gScene.materials.alphaTest(v, vsOut.materialID, 0.f))
         discard;
 #endif

@@ -85,6 +85,8 @@ export function generateCornerTangents(vertices: StaticVertex[], indices: Uint32
 export interface VertexExtras {
     boneIDs?: Uint32Array;
     boneWeights?: Float32Array;
+    /** WebFalcor: TEXCOORD_1, two floats per vertex; vertices that differ in it are not merged. */
+    texCrd1?: Float32Array;
 }
 
 /**
@@ -106,6 +108,7 @@ export function generateTangentsAndMerge(vertices: StaticVertex[], indices: Uint
         if (!near(a.tangent.x, b.tangent.x) || !near(a.tangent.y, b.tangent.y) || !near(a.tangent.z, b.tangent.z)) return false;
         if (!near(a.texCrd.x, b.texCrd.x) || !near(a.texCrd.y, b.texCrd.y)) return false;
         if (extras.boneWeights) for (let k = 0; k < 4; k++) if (!near(extras.boneWeights[ia * 4 + k]!, extras.boneWeights[ib * 4 + k]!)) return false;
+        if (extras.texCrd1 && (extras.texCrd1[ia * 2] !== extras.texCrd1[ib * 2] || extras.texCrd1[ia * 2 + 1] !== extras.texCrd1[ib * 2 + 1])) return false;
         return true;
     };
     const out: StaticVertex[] = [];
@@ -150,6 +153,7 @@ function mergePacked(vertices: StaticVertex[], indices: Uint32Array, tangents: F
         if (extras.boneIDs) for (let k = 0; k < 4; k++) if (extras.boneIDs[ia * 4 + k] !== extras.boneIDs[ib * 4 + k]) return false;
         for (const k of [3, 4, 5, 6, 7, 8, 10, 11]) if (!near(cand[k]!, out[o + k]!)) return false;
         if (extras.boneWeights) for (let k = 0; k < 4; k++) if (!near(extras.boneWeights[ia * 4 + k]!, extras.boneWeights[ib * 4 + k]!)) return false;
+        if (extras.texCrd1 && (extras.texCrd1[ia * 2] !== extras.texCrd1[ib * 2] || extras.texCrd1[ia * 2 + 1] !== extras.texCrd1[ib * 2 + 1])) return false;
         return true;
     };
     const source: number[] = [];

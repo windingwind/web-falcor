@@ -51,9 +51,9 @@ export const kTasks = {
         return { value: order, transfer: [order.buffer] };
     },
     /** generateTangentsAndMerge on one packed vertex store (MikkTSpace; the worker loads its wasm first). */
-    tangentsAndMerge(args: { data: Float32Array; indices: Uint32Array; boneIDs?: Uint32Array; boneWeights?: Float32Array }): TaskResult<{ data: Float32Array; indices: Uint32Array; source: Uint32Array } | null> {
+    tangentsAndMerge(args: { data: Float32Array; indices: Uint32Array; boneIDs?: Uint32Array; boneWeights?: Float32Array; texCrd1?: Float32Array }): TaskResult<{ data: Float32Array; indices: Uint32Array; source: Uint32Array } | null> {
         const vertices = createPackedVertices(args.data.length / kPackedVertexFloats, args.data as Float32Array<ArrayBuffer>);
-        const r = generateTangentsAndMerge(vertices, args.indices, { boneIDs: args.boneIDs, boneWeights: args.boneWeights });
+        const r = generateTangentsAndMerge(vertices, args.indices, { boneIDs: args.boneIDs, boneWeights: args.boneWeights, texCrd1: args.texCrd1 });
         if (!r) return { value: null };
         const data = (r.vertices[0] as PackedVertex | undefined)?.data ?? new Float32Array(0);
         return { value: { data, indices: r.indices, source: r.source }, transfer: [data.buffer, r.indices.buffer, r.source.buffer] };

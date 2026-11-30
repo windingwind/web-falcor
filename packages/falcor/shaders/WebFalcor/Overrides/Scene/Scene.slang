@@ -207,6 +207,9 @@ struct Scene
 
     /// Vertex data for this frame.
     SplitVertexBuffer vertices;
+#if SCENE_HAS_UV1
+    StructuredBuffer<float2> texCrd1;                               ///< WebFalcor: TEXCOORD_1 per global vertex (glTF material slots).
+#endif
 
     StructuredBuffer<PrevVertexData> prevVertices;                  ///< Vertex data for the previous frame, for dynamic meshes only.
 #if SCENE_HAS_INDEXED_VERTICES
@@ -492,6 +495,27 @@ struct Scene
         return vertices[index].unpack();
     }
 
+    /** WebFalcor: TEXCOORD_1 of a vertex when the scene carries it (SCENE_HAS_UV1), else the given TEXCOORD_0.
+        \param[in] index Global vertex index.
+        \param[in] texCrd0 The vertex's TEXCOORD_0 (the fallback).
+    */
+    float2 getTexCrd1(const uint index, const float2 texCrd0)
+    {
+#if SCENE_HAS_UV1
+        return texCrd1[index];
+#else
+        return texCrd0;
+#endif
+    }
+
+    /** WebFalcor: fills v.texC1 for a triangle (SCENE_HAS_UV1 only). */
+    void interpolateTexCrd1(inout VertexData v, const uint3 vtxIndices, const float3 barycentrics)
+    {
+#if SCENE_HAS_UV1
+        v.texC1 = texCrd1[vtxIndices[0]] * barycentrics[0] + texCrd1[vtxIndices[1]] * barycentrics[1] + texCrd1[vtxIndices[2]] * barycentrics[2];
+#endif
+    }
+
     /** Returns a triangle's face normal in object space.
         \param[in] vertices Unpacked fetched vertices which can be used for further computations involving individual vertices.
         \param[in] isFrontFaceCW True if front-facing side has clockwise winding in object space.
@@ -676,7 +700,9 @@ struct Scene
         const float4x4 worldMat = gScene.getWorldMatrix(instanceID);
         const float3x3 worldInvTransposeMat = getInverseTransposeWorldMatrix(instanceID);
         const bool isFrontFaceCW = isObjectFrontFaceCW(instanceID);
-        return computeVertexData(vertices, worldMat, worldInvTransposeMat, isFrontFaceCW, barycentrics);
+        VertexData v = computeVertexData(vertices, worldMat, worldInvTransposeMat, isFrontFaceCW, barycentrics);
+        interpolateTexCrd1(v, vtxIndices, barycentrics);
+        return v;
     }
 
     /** Returns the interpolated vertex attributes for a given triangle.
@@ -723,6 +749,7 @@ struct Scene
         const float3x3 worldInvTransposeMat = getInverseTransposeWorldMatrix(hit.instanceID);
         const bool isFrontFaceCW = isObjectFrontFaceCW(hit.instanceID);
         VertexData v = computeVertexData(vertices, worldMat, worldInvTransposeMat, isFrontFaceCW, barycentrics);
+        interpolateTexCrd1(v, vtxIndices, barycentrics);
 
         // Offset surface along the displaced direction to avoid self-intersections because of precision.
         v.posW += v.normalW * (hit.displacement * DisplacementData::kSurfaceSafetyScaleBias.x + DisplacementData::kSurfaceSafetyScaleBias.y);

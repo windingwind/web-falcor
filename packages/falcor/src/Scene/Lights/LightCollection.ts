@@ -25,6 +25,11 @@ export interface EmissiveMaterialInfo {
     /** Emissive texture (linear RGB texels) for per-triangle integration. */
     emissiveTexture?: { width: number; height: number; rgb: Float32Array };
     emissiveFactor?: number;
+    /**
+     * WebFalcor: the emissive slot's UV set and 2x3 affine (MaterialExtension.ts) when the material maps it on its own.
+     * Triangle UVs are stored already mapped, so the shader's evalEmissive samples them unchanged.
+     */
+    emissiveUv?: { uvSet: 0 | 1; affine: readonly number[] };
 }
 
 /**
@@ -180,8 +185,13 @@ export function buildLightCollection(meshes: SceneMeshDesc[], materials: Emissiv
         for (let t = 0; t + 2 < mesh.indices.length; t += 3) {
             const p = [0, 1, 2].map((k) => transformPoint(world, mesh.vertices[mesh.indices[t + k]!]!.position));
             const uv = [0, 1, 2].map((k) => {
-                const c = mesh.vertices[mesh.indices[t + k]!]!.texCrd;
-                return [c.x, c.y] as [number, number];
+                const vertex = mesh.indices[t + k]!;
+                const c = mesh.vertices[vertex]!.texCrd;
+                const mapping = mat.emissiveUv;
+                if (!mapping) return [c.x, c.y] as [number, number];
+                const [u, v] = mapping.uvSet === 1 && mesh.texCrd1 ? [mesh.texCrd1[vertex * 2]!, mesh.texCrd1[vertex * 2 + 1]!] : [c.x, c.y];
+                const m = mapping.affine;
+                return [m[0]! * u + m[1]! * v + m[2]!, m[3]! * u + m[4]! * v + m[5]!] as [number, number];
             });
             // computeFaceNormalAndAreaW: N = cross(p1-p0, p2-p0), area = |N|/2.
             const e0 = new float3(p[1]!.x - p[0]!.x, p[1]!.y - p[0]!.y, p[1]!.z - p[0]!.z);
@@ -192,7 +202,7 @@ export function buildLightCollection(meshes: SceneMeshDesc[], materials: Emissiv
             const normal = len > 0 ? new float3((flip * n.x) / len, (flip * n.y) / len, (flip * n.z) / len) : new float3(0, 0, 1);
             let average: Tri["average"];
             const texels = mat.emissiveTexture?.rgb;
-            if (texels) {
+            if (texels && !mat.emissiveUv) {
                 let perTexture = averageCache.get(mesh.indices);
                 if (!perTexture) averageCache.set(mesh.indices, (perTexture = new WeakMap()));
                 let cache = perTexture.get(texels);

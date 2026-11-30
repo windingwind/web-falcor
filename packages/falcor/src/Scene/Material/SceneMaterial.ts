@@ -4,6 +4,7 @@
  * and repacks the material, as MaterialSystem::update does for BasicMaterial::markUpdates.
  */
 
+import type { MaterialExtensionDesc } from "./MaterialExtension.js";
 import { float2, float3, float4 } from "../../Utils/Math/Vector.js";
 import type { SceneMaterialDesc } from "../Scene.js";
 import { AlphaMode, MaterialType, ShadingModel, type BasicMaterialDesc, type MaterialHeaderDesc } from "./MaterialData.js";
@@ -21,6 +22,8 @@ export class SceneMaterial implements SceneMaterialDesc {
     merl?: MERLBRDF;
     rgl?: RGLMeasurement;
     merlMix?: MERLMixData;
+    /** WebFalcor: per-material extension record data (MaterialExtension.ts). */
+    extension?: MaterialExtensionDesc;
 
     constructor(
         desc: SceneMaterialDesc,
@@ -33,6 +36,7 @@ export class SceneMaterial implements SceneMaterialDesc {
         if (desc.merl) this.merl = desc.merl;
         if (desc.rgl) this.rgl = desc.rgl;
         if (desc.merlMix) this.merlMix = desc.merlMix;
+        if (desc.extension) this.extension = desc.extension;
     }
 
     private setHeader(patch: Partial<MaterialHeaderDesc>): void {

@@ -11,7 +11,7 @@ import { selectGltfAnimationIndices, type GltfAnimationSelection } from "./GltfA
 import { decodeGltfTextureImage, type GltfDecodedTexture } from "./GltfTextureImage.js";
 import {
     buildGltfMaterials,
-    getGltfMaterialUvTransform,
+    planGltfMaterialUv,
     applyGltfMaterialUvTransform,
     type GltfMaterialInput,
 } from "./GltfMaterialTextures.js";
@@ -435,8 +435,13 @@ export class GltfImporter {
                         draco ? draco.indices
                         : prim.indices !== undefined ? new Uint32Array(readAccessor(prim.indices))
                         : Uint32Array.from({ length: rawPos.length / 3 }, (_v, i) => i);
+                    const material = prim.material !== undefined ? json.materials?.[prim.material] : undefined;
+                    const uvPlan = material ? planGltfMaterialUv(material) : undefined;
+                    // TEXCOORD_1 only for materials whose slots read it (glTF requires the attribute then; a missing one
+                    // falls back to TEXCOORD_0 in the Scene).
+                    const rawUv1 = uvPlan?.needsUv1 ? attribute("TEXCOORD_1") : null;
                     // Native imports glTF with Assimp's JoinIdenticalVertices (tangents only compared when kept).
-                    const join = joinIdenticalVertices(rawIndices, rawPos, attribute("NORMAL"), attribute("TEXCOORD_0"), options.useOriginalTangentSpace ? attribute("TANGENT") : null);
+                    const join = joinIdenticalVertices(rawIndices, rawPos, attribute("NORMAL"), attribute("TEXCOORD_0"), options.useOriginalTangentSpace ? attribute("TANGENT") : null, rawUv1);
                     const pick = (a: Float32Array | null, n: number) => a && gather(a, join.source, n);
                     const pos = pick(rawPos, 3)!;
                     const count = pos.length / 3;
@@ -445,11 +450,12 @@ export class GltfImporter {
                     const normals = pick(attribute("NORMAL"), 3) ?? generateSmoothNormals(join.indices, pos);
                     const tangents = pick(attribute("TANGENT"), 4);
                     const uvs = pick(attribute("TEXCOORD_0"), 2);
-                    // KHR_texture_transform: bake the material's uv transform into the
-                    // vertices. Quantized assets rely on it to rescale integer uvs, and
-                    // a primitive has exactly one material, so baking is exact.
-                    const material = prim.material !== undefined ? json.materials?.[prim.material] : undefined;
-                    if (uvs && material) applyGltfMaterialUvTransform(uvs, getGltfMaterialUvTransform(material));
+                    // KHR_texture_transform: when all of the material's slots share one transform on TEXCOORD_0 it is
+                    // baked into the vertices (quantized assets rely on it to rescale integer uvs; a primitive has
+                    // exactly one material, so baking is exact). Otherwise the vertices stay raw and the material's
+                    // extension record maps each slot in the shader.
+                    if (uvs && uvPlan) applyGltfMaterialUvTransform(uvs, uvPlan.bake);
+                    const texCrd1 = pick(rawUv1, 2) ?? undefined;
 
                     // Packed f32 vertices (glTF's data is f32): large scenes stay within the JS heap.
                     const data = new Float32Array(count * kPackedVertexFloats);
@@ -501,7 +507,7 @@ export class GltfImporter {
                         morph = { targets, nodeID: nodeIndex, baseWeights };
                     }
                     // SceneBuilder generates MikkTSpace tangents unless UseOriginalTangentSpace keeps the asset's.
-                    meshDescs.push({ vertices, indices, materialID: prim.material ?? 0, transform: world, nodeID: nodeIndex, skin, morph, tangentSpace: tangents ? "asset" : uvs ? "generate" : "noTexCrds" });
+                    meshDescs.push({ vertices, indices, materialID: prim.material ?? 0, transform: world, nodeID: nodeIndex, skin, morph, tangentSpace: tangents ? "asset" : uvs ? "generate" : "noTexCrds", texCrd1 });
                 }
             }
             for (const child of node.children ?? []) await visit(child, world);
@@ -594,7 +600,14 @@ export function generateSmoothNormals(indices: Uint32Array, pos: Float32Array): 
  * Mirrors Assimp 5.2.5's JoinVerticesProcess: used vertices in order, one per exact position whose normal, uv and
  * tangent lie within 1e-5 of an earlier one's (bone weights are not compared; the first vertex's are kept).
  */
-export function joinIdenticalVertices(indices: Uint32Array, pos: Float32Array, normals: Float32Array | null, uvs: Float32Array | null, tangents: Float32Array | null): { indices: Uint32Array; source: Uint32Array } {
+export function joinIdenticalVertices(
+    indices: Uint32Array,
+    pos: Float32Array,
+    normals: Float32Array | null,
+    uvs: Float32Array | null,
+    tangents: Float32Array | null,
+    uvs1: Float32Array | null = null,
+): { indices: Uint32Array; source: Uint32Array } {
     const count = pos.length / 3;
     const used = new Uint8Array(count);
     for (const i of indices) used[i] = 1;
@@ -614,7 +627,7 @@ export function joinIdenticalVertices(indices: Uint32Array, pos: Float32Array, n
         const key = `${pos[v * 3]},${pos[v * 3 + 1]},${pos[v * 3 + 2]}`;
         const bucket = buckets.get(key) ?? [];
         buckets.set(key, bucket);
-        const hit = bucket.find((u) => !far(pos, 3, v, source[u]!) && !far(normals, 3, v, source[u]!) && !far(uvs, 2, v, source[u]!) && !far(tangents, 4, v, source[u]!));
+        const hit = bucket.find((u) => !far(pos, 3, v, source[u]!) && !far(normals, 3, v, source[u]!) && !far(uvs, 2, v, source[u]!) && !far(tangents, 4, v, source[u]!) && !far(uvs1, 2, v, source[u]!));
         if (hit !== undefined) remap[v] = hit;
         else {
             remap[v] = source.length;

@@ -206,6 +206,7 @@ extension MaterialSystem
 
         sd.posW = v.posW;
         sd.uv = v.texC;
+        sd.uv1 = v.getTexC1(); // WebFalcor: second UV set for material texture slots
         sd.V = viewDir;
 
         // Compute shading frame based on the interpolated normal and given tangent (xyz) and sign (w).

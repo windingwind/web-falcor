@@ -438,6 +438,8 @@
     "WebFalcor/Overrides/Scene/SDFs/SparseVoxelSet/SDFSVS.slang",
     "WebFalcor/Overrides/Scene/Scene.slang",
     "WebFalcor/Overrides/Scene/SceneTypes.slang",
+    "WebFalcor/Overrides/Scene/ShadingData.slang",
+    "WebFalcor/Overrides/Scene/VertexData.slang",
     "WebFalcor/Overrides/Scene/Volume/Grid.slang",
     "WebFalcor/Overrides/Tests/Core/BufferTests.cs.slang",
     "WebFalcor/Overrides/Tests/Core/ParamBlockDefinition.slang",

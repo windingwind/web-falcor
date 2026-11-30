@@ -30,7 +30,7 @@ describe("glTF material texture roles", () => {
         const flat = convertGltfTexturePixels(source, GltfTextureRole.Normal, factors, false, 0);
         expect(Array.from(flat)).toEqual([128, 128, 255, 255, 128, 128, 255, 255]);
     });
-    it("uses one shared transformed UV set and rejects unrepresentable mappings", () => {
+    it("bakes one shared transformed UV set and leaves disagreeing slots raw", () => {
         const transform = getGltfMaterialUvTransform({
             normalTexture: { index: 0, extensions: { KHR_texture_transform: { scale: [2, 3], rotation: Math.PI / 2, offset: [1, 2] } } },
         });
@@ -38,12 +38,13 @@ describe("glTF material texture roles", () => {
         applyGltfMaterialUvTransform(uv, transform);
         expect(uv[0]).toBeCloseTo(-2, 6);
         expect(uv[1]).toBeCloseTo(4, 6);
-        expect(() => getGltfMaterialUvTransform({ normalTexture: { index: 0, texCoord: 1 } })).toThrow("TEXCOORD_0");
-        expect(() =>
+        // Slots that disagree (another UV set or transform) are no longer baked: the vertices stay raw (identity).
+        expect(getGltfMaterialUvTransform({ normalTexture: { index: 0, texCoord: 1 } })).toEqual({ offset: [0, 0], scale: [1, 1], rotation: 0 });
+        expect(
             getGltfMaterialUvTransform({
                 pbrMetallicRoughness: { baseColorTexture: { index: 0 } },
                 normalTexture: { index: 1, extensions: { KHR_texture_transform: { scale: [2, 2] } } },
             }),
-        ).toThrow("same UV");
+        ).toEqual({ offset: [0, 0], scale: [1, 1], rotation: 0 });
     });
 });

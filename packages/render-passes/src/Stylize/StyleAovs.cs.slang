@@ -124,7 +124,9 @@ void main(uint3 tid: SV_DispatchThreadID)
         const SamplerState s = gScene.materials.getDefaultTextureSampler(materialId);
         const float2 uv = gHasTexC != 0 ? gTexC[p].xy : float2(0.5f);
         ExplicitLodTextureSampler lod = { gFlatLod };
-        albedo = gScene.materials.sampleTexture(md.texBaseColor, s, uv, float4(md.baseColor), lod);
+        // Base colour slot UV set/transform (glTF per-slot mapping); the G-buffer carries TEXCOORD_0 only, so a base
+        // colour on TEXCOORD_1 is approximated with TEXCOORD_0 here.
+        albedo = gScene.materials.sampleTextureSlot(md, 0 /* TextureSlot.BaseColor */, md.texBaseColor, s, uv, uv, float4(md.baseColor), lod);
         albedo.a = 1.f;
     }
     gFlatAlbedo[p] = albedo;

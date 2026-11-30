@@ -1379,7 +1379,7 @@ export class SceneBuilderBridge {
                 const data = store!.slice();
                 const indices = m.indices.slice();
                 jobs.push(
-                    pool.run("tangentsAndMerge", { data, indices, boneIDs: m.skin?.boneIDs, boneWeights: m.skin?.weights }, [data.buffer, indices.buffer]).then((r) => {
+                    pool.run("tangentsAndMerge", { data, indices, boneIDs: m.skin?.boneIDs, boneWeights: m.skin?.weights, texCrd1: m.texCrd1 }, [data.buffer, indices.buffer]).then((r) => {
                         entry.result = r ? { vertices: createPackedVertices(r.data.length / kPackedVertexFloats, r.data as Float32Array<ArrayBuffer>), indices: r.indices, source: r.source } : null;
                         if (!r) generateTangents(m.vertices, m.indices); // no wasm in the worker: approximate, in place
                     }),
@@ -1405,7 +1405,7 @@ export class SceneBuilderBridge {
             done.set(m.vertices, list);
             let entry = list.find((e) => e.indices === m.indices);
             if (!entry) {
-                entry = { indices: m.indices, result: generateTangentsAndMerge(m.vertices, m.indices, { boneIDs: m.skin?.boneIDs, boneWeights: m.skin?.weights }) };
+                entry = { indices: m.indices, result: generateTangentsAndMerge(m.vertices, m.indices, { boneIDs: m.skin?.boneIDs, boneWeights: m.skin?.weights, texCrd1: m.texCrd1 }) };
                 if (!entry.result) generateTangents(m.vertices, m.indices); // no wasm: approximate, in place
                 list.push(entry);
             }
@@ -1423,6 +1423,7 @@ export class SceneBuilderBridge {
                 skin: m.skin ? { ...m.skin, boneIDs: remap(m.skin.boneIDs, 4), weights: remap(m.skin.weights, 4) } : undefined,
                 morph: m.morph ? { ...m.morph, targets: m.morph.targets.map((t) => ({ position: remap(t.position, 3), normal: t.normal ? remap(t.normal, 3) : undefined, tangent: t.tangent ? remap(t.tangent, 3) : undefined })) } : undefined,
                 vertexCache: m.vertexCache ? { ...m.vertexCache, frames: m.vertexCache.frames.map((f) => Array.from(r.source, (src) => f[src]!)) } : undefined,
+                texCrd1: m.texCrd1 ? remap(m.texCrd1, 2) : undefined,
             };
         });
     }

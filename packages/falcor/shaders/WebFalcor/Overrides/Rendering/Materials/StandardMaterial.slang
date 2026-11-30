@@ -61,6 +61,16 @@ struct StandardMaterial : MaterialBase, IMaterial
     // Specify that the associated `BSDF` type is `StandardMaterialInstance`.
     typedef StandardMaterialInstance MaterialInstance;
 
+    /** WebFalcor: a normal-map texel through the inverse of its slot transform (identity without a record). */
+    float3 mapNormalSlot(const MaterialSystem ms, const ShadingData sd, const float3 encodedNormal)
+    {
+        if (!ms.hasTextureSlotMapping(data)) return encodedNormal;
+        float footprint;
+        float2x2 linear;
+        ms.getTextureSlotUV(data, 2 /* TextureSlot.Normal */, sd.uv, sd.uv1, footprint, linear);
+        return ms.mapTextureSlotNormal(data, encodedNormal, linear);
+    }
+
     StandardMaterialInstance setupMaterialInstance(const MaterialSystem ms, const ShadingData sd, const ITextureSampler lod, const uint hints)
     {
         SamplerState s = ms.getTextureSampler(header.getDefaultTextureSamplerID());
@@ -72,10 +82,10 @@ struct StandardMaterial : MaterialBase, IMaterial
         d.diffuseTransmission = data.diffuseTransmission;
         // WebFalcor: a transmission-weight texture (glTF transmissionTexture) replaces the constant; without one the
         // sample returns the constant unchanged.
-        d.specularTransmission = ms.getSpecularTransmission(data, s, sd.uv, lod);
+        d.specularTransmission = ms.getSpecularTransmission(data, s, sd.uv, sd.uv1, lod);
         if (d.diffuseTransmission > 0.f || d.specularTransmission > 0.f)
         {
-            d.transmission = ms.sampleTexture(data.texTransmission, s, sd.uv, float4(data.transmission, 0.f), lod).rgb;
+            d.transmission = ms.sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texTransmission, s, sd.uv, sd.uv1, float4(data.transmission, 0.f), lod).rgb;
         }
 
         // Calculate the specular reflectance for dielectrics from the IoR, as in the Disney BSDF [Burley 2015].
@@ -85,12 +95,12 @@ struct StandardMaterial : MaterialBase, IMaterial
 
         // Sample base color.
         const float3 baseColor = data.usesBaseColorFactor()
-            ? ms.sampleTexture(data.texBaseColor, s, sd.uv, float4(1.f), lod).rgb * data.baseColor.rgb
-            : ms.sampleTexture(data.texBaseColor, s, sd.uv, data.baseColor, lod).rgb;
+            ? ms.sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texBaseColor, s, sd.uv, sd.uv1, float4(1.f), lod).rgb * data.baseColor.rgb
+            : ms.sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texBaseColor, s, sd.uv, sd.uv1, data.baseColor, lod).rgb;
 
         // Sample the specular texture.
         // Depending on the shading model this encodes the material parameters differently.
-        float4 spec = ms.sampleTexture(data.texSpecular, s, sd.uv, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
+        float4 spec = ms.sampleTextureSlot(data, 1 /* TextureSlot.Specular */, data.texSpecular, s, sd.uv, sd.uv1, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
         if (data.usesMetalRoughFactors()) spec.gb *= data.specular.gb;
 
 #if MATERIAL_SYSTEM_HAS_SPEC_GLOSS_MATERIALS
@@ -125,7 +135,8 @@ struct StandardMaterial : MaterialBase, IMaterial
         ShadingFrame sf = sd.frame;
         if (isNormalMappingEnabled(hints))
         {
-            float3 encodedNormal = ms.sampleTexture(data.texNormalMap, s, sd.uv, float4(0.f), lod).rgb;
+            float3 encodedNormal = ms.sampleTextureSlot(data, 2 /* TextureSlot.Normal */, data.texNormalMap, s, sd.uv, sd.uv1, float4(0.f), lod).rgb;
+            encodedNormal = mapNormalSlot(ms, sd, encodedNormal);
             sf = computeShadingFrameFromNormalMap(sd, data.getNormalMapType(), encodedNormal);
         }
         flipShadingNormal(sd, sf);
@@ -140,7 +151,7 @@ struct StandardMaterial : MaterialBase, IMaterial
         float3 emission = {};
         if (emitsTowardViewer(sd))
         {
-            emission = ms.sampleTexture(data.texEmissive, s, sd.uv, float4(data.emissive, 1), lod).rgb * data.emissiveFactor;
+            emission = ms.sampleTextureSlot(data, 3 /* TextureSlot.Emissive */, data.texEmissive, s, sd.uv, sd.uv1, float4(data.emissive, 1), lod).rgb * data.emissiveFactor;
         }
 
         d.volumeAnsiotropy = data.volumeAnisotropy;
@@ -165,13 +176,13 @@ struct StandardMaterial : MaterialBase, IMaterial
         float IoR = gradIO.getFloat(float(_IoR), StandardMaterialParamLayout.ior);
         d.eta = sd.frontFacing ? (sd.IoR / IoR) : (IoR / sd.IoR);
         d.diffuseTransmission = gradIO.getFloat(data.diffuseTransmission, StandardMaterialParamLayout.diffuseTransmission);
-        float _specularTransmission = no_diff ms.getSpecularTransmission(data, s, sd.uv, lod);
+        float _specularTransmission = no_diff ms.getSpecularTransmission(data, s, sd.uv, sd.uv1, lod);
         d.specularTransmission = gradIO.getFloat(_specularTransmission, StandardMaterialParamLayout.specularTransmission);
 
         // TODO: Handle texture gradients.
         if (d.diffuseTransmission > 0.f || d.specularTransmission > 0.f)
         {
-            float4 _transmission = no_diff ms.sampleTexture(data.texTransmission, s, sd.uv, float4(data.transmission, 0.f), lod);
+            float4 _transmission = no_diff ms.sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texTransmission, s, sd.uv, sd.uv1, float4(data.transmission, 0.f), lod);
             d.transmission = gradIO.getFloat(_transmission.rgb, StandardMaterialParamLayout.transmissionColor);
         }
 
@@ -181,13 +192,13 @@ struct StandardMaterial : MaterialBase, IMaterial
         float F0 = f * f;
 
         // Sample base color.
-        const float4 _baseColor = no_diff ms.sampleTexture(data.texBaseColor, s, sd.uv, data.usesBaseColorFactor() ? float4(1.f) : float4(data.baseColor), lod);
+        const float4 _baseColor = no_diff ms.sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texBaseColor, s, sd.uv, sd.uv1, data.usesBaseColorFactor() ? float4(1.f) : float4(data.baseColor), lod);
         const float3 _tintedBase = data.usesBaseColorFactor() ? _baseColor.rgb * data.baseColor.rgb : _baseColor.rgb;
         float3 baseColor = gradIO.getFloat(_tintedBase, StandardMaterialParamLayout.baseColor);
 
         // Sample the specular texture.
         // Depending on the shading model this encodes the material parameters differently.
-        float4 _spec = no_diff ms.sampleTexture(data.texSpecular, s, sd.uv, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
+        float4 _spec = no_diff ms.sampleTextureSlot(data, 1 /* TextureSlot.Specular */, data.texSpecular, s, sd.uv, sd.uv1, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
         if (data.usesMetalRoughFactors()) _spec.gb *= data.specular.gb;
 
 #if MATERIAL_SYSTEM_HAS_SPEC_GLOSS_MATERIALS
@@ -224,7 +235,8 @@ struct StandardMaterial : MaterialBase, IMaterial
         ShadingFrame sf = sd.frame;
         if (isNormalMappingEnabled(hints))
         {
-            float3 encodedNormal = ms.sampleTexture(data.texNormalMap, s, sd.uv, float4(0.f), lod).rgb;
+            float3 encodedNormal = ms.sampleTextureSlot(data, 2 /* TextureSlot.Normal */, data.texNormalMap, s, sd.uv, sd.uv1, float4(0.f), lod).rgb;
+            encodedNormal = no_diff mapNormalSlot(ms, sd, encodedNormal);
             // TODO: Allow differentiation here.
             // We don't support it because differentiating normal maps is harder due to additional discontinuities.
             sf = no_diff computeShadingFrameFromNormalMap(sd, data.getNormalMapType(), encodedNormal);
@@ -241,7 +253,7 @@ struct StandardMaterial : MaterialBase, IMaterial
         float3 emission = {};
         if (emitsTowardViewer(sd))
         {
-            float4 _emission = no_diff ms.sampleTexture(data.texEmissive, s, sd.uv, float4(data.emissive, 1), lod);
+            float4 _emission = no_diff ms.sampleTextureSlot(data, 3 /* TextureSlot.Emissive */, data.texEmissive, s, sd.uv, sd.uv1, float4(data.emissive, 1), lod);
             emission = gradIO.getFloat(_emission.rgb, StandardMaterialParamLayout.emissiveColor);
             emission *= gradIO.getFloat(data.emissiveFactor, StandardMaterialParamLayout.emissiveFactor);
         }

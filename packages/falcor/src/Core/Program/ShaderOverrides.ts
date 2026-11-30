@@ -47,6 +47,9 @@ export const kShaderOverrides: Readonly<Record<string, string>> = {
     "Scene/Scene.slang": "WebFalcor/Overrides/Scene/Scene.slang",
     "Scene/Displacement/DisplacementMapping.slang": "WebFalcor/Overrides/Scene/Displacement/DisplacementMapping.slang",
     "Scene/SceneTypes.slang": "WebFalcor/Overrides/Scene/SceneTypes.slang",
+    // glTF TEXCOORD_1 for material texture slots: VertexData.texC1/getTexC1() and ShadingData.uv1.
+    "Scene/VertexData.slang": "WebFalcor/Overrides/Scene/VertexData.slang",
+    "Scene/ShadingData.slang": "WebFalcor/Overrides/Scene/ShadingData.slang",
     // Newer-Slang '= {}' / brace-init fixes + WGSL raster-path gaps.
     "Scene/Material/MaterialFactory.slang": "WebFalcor/Overrides/Scene/Material/MaterialFactory.slang",
     "Scene/Raster.slang": "WebFalcor/Overrides/Scene/Raster.slang",

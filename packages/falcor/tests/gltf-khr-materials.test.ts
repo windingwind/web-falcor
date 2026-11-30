@@ -7,10 +7,14 @@ import {
     getGltfMaterialUvTransform,
     getGltfTransmission,
     GltfTextureRole,
+    planGltfMaterialUv,
     type GltfMaterialInput,
 } from "../src/Scene/Importer/GltfMaterialTextures.js";
 import { AlphaMode, MaterialType, packBasicMaterialBlob, packMaterialHeader } from "../src/Scene/Material/MaterialData.js";
 import { float16ToFloat32 } from "../src/Utils/Math/Float16.js";
+import { float3, float4 } from "../src/Utils/Math/Vector.js";
+import { TextureSlot, kTextureSlotCount, packMaterialExtension, textureSlotAffine } from "../src/Scene/Material/MaterialExtension.js";
+import { kBasicMaterialPackedBytes, kBasicMaterialSpareBytes } from "../src/Scene/Material/MaterialData.js";
 import { TextureManager } from "../src/Scene/Material/TextureManager.js";
 
 const build = (materials: readonly GltfMaterialInput[]) => buildGltfMaterials(materials, [], new TextureManager());
@@ -123,27 +127,20 @@ describe("KHR_materials_transmission texture (TransmissionTest textured cases)",
         const pixels = convertGltfTexturePixels(new Uint8Array([255, 9, 9, 7, 0, 200, 200, 255, 128, 0, 0, 0]), GltfTextureRole.TransmissionWeight, [0.5, 0, 0, 1], false);
         expect(Array.from(pixels)).toEqual([128, 0, 0, 255, 0, 0, 0, 255, 64, 0, 0, 255]);
     });
-    it("drops a texture on another UV set or transform instead of failing the import", () => {
+    it("keeps a transmissionTexture on another UV set or transform, mapped per slot", () => {
         const onSecondSet = { extensions: { KHR_materials_transmission: { transmissionFactor: 1, transmissionTexture: { index: 0, texCoord: 1 } } } };
-        expect(() => getGltfMaterialUvTransform(onSecondSet)).not.toThrow();
-        expect(getGltfTransmission(onSecondSet, 0)!.texture).toBeUndefined();
-        const scaled = { index: 0, extensions: { KHR_texture_transform: { scale: [2, 2] } } };
-        const otherTransform = { pbrMetallicRoughness: { baseColorTexture: { index: 1 } }, extensions: { KHR_materials_transmission: { transmissionFactor: 1, transmissionTexture: scaled } } };
-        expect(getGltfTransmission(otherTransform, 0)!.texture).toBeUndefined();
-        const sameTransform = { pbrMetallicRoughness: { baseColorTexture: { ...scaled, index: 1 } }, extensions: { KHR_materials_transmission: { transmissionFactor: 1, transmissionTexture: scaled } } };
-        expect(getGltfTransmission(sameTransform, 0)!.texture).toBe(scaled);
-    });
-    it("bakes the transform of a transmissionTexture that is the only textured slot", () => {
+        expect(getGltfTransmission(onSecondSet, 0)!.texture).toEqual({ index: 0, texCoord: 1 });
+        expect(planGltfMaterialUv(onSecondSet).extension!.textureSlots![TextureSlot.TransmissionWeight]!.uvSet).toBe(1);
         const scaled = { index: 0, extensions: { KHR_texture_transform: { scale: [2, 3] } } };
         const sole = { extensions: { KHR_materials_transmission: { transmissionFactor: 1, transmissionTexture: scaled } } };
         expect(getGltfMaterialUvTransform(sole).scale).toEqual([2, 3]);
-        expect(getGltfTransmission(sole, 0)!.texture).toBe(scaled);
     });
-    it("counts dropped transmissionTextures in the import notes", async () => {
+    it("drops and counts only textures on TEXCOORD_2 or higher", async () => {
         const notes: Record<string, number> = {};
-        const dropped = { extensions: { KHR_materials_transmission: { transmissionFactor: 1, transmissionTexture: { index: 0, texCoord: 1 } } } };
-        await buildGltfMaterials([dropped, dropped, { pbrMetallicRoughness: { metallicFactor: 0 } }], [], new TextureManager(), false, notes);
-        expect(notes).toEqual({ droppedTransmissionTextures: 2 });
+        const third = { extensions: { KHR_materials_transmission: { transmissionFactor: 1, transmissionTexture: { index: 0, texCoord: 2 } } } };
+        expect(getGltfTransmission(third, 0)!.texture).toBeUndefined();
+        await buildGltfMaterials([third, third, { pbrMetallicRoughness: { metallicFactor: 0 } }], [], new TextureManager(), false, notes);
+        expect(notes).toEqual({ droppedTextureSlots: 2 });
     });
     it("packs the weight handle into the former padding without moving any field", () => {
         const plain = packBasicMaterialBlob({ materialType: MaterialType.Standard }, { specularTransmission: 1 });
@@ -151,5 +148,81 @@ describe("KHR_materials_transmission texture (TransmissionTest textured cases)",
         expect(Array.from(textured.subarray(0, 112))).toEqual(Array.from(plain.subarray(0, 112)));
         expect(new DataView(textured.buffer).getUint32(112, true)).toBe(0x20000005);
         expect(Array.from(plain.subarray(112))).toEqual(new Array(16).fill(0));
+    });
+});
+
+describe("Per-slot UV sets and transforms (A3)", () => {
+    const sheenChair = { name: "fabric", pbrMetallicRoughness: { baseColorTexture: { index: 0, extensions: { KHR_texture_transform: { offset: [-3, 3], scale: [7, 7] } } } }, normalTexture: { index: 1, extensions: { KHR_texture_transform: { offset: [-0.5, 0.5], scale: [2, 2] } } } };
+    it("maps SheenChair's fabric slots to their own transforms instead of failing", () => {
+        const plan = planGltfMaterialUv(sheenChair as GltfMaterialInput);
+        expect(plan.bake).toEqual({ offset: [0, 0], scale: [1, 1], rotation: 0 });
+        expect(plan.needsUv1).toBe(false);
+        const slots = plan.extension!.textureSlots!;
+        expect(slots[TextureSlot.BaseColor]).toEqual({ uvSet: 0, offset: [-3, 3], scale: [7, 7], rotation: 0 });
+        expect(slots[TextureSlot.Normal]).toEqual({ uvSet: 0, offset: [-0.5, 0.5], scale: [2, 2], rotation: 0 });
+        expect(slots[TextureSlot.Specular]).toBeUndefined();
+    });
+    it("keeps agreeing materials on the baked path without a record", () => {
+        const same = { pbrMetallicRoughness: { baseColorTexture: { index: 0, extensions: { KHR_texture_transform: { scale: [3, 3] } } }, metallicRoughnessTexture: { index: 1, extensions: { KHR_texture_transform: { scale: [3, 3] } } } } };
+        const plan = planGltfMaterialUv(same as GltfMaterialInput);
+        expect(plan.extension).toBeUndefined();
+        expect(plan.bake.scale).toEqual([3, 3]);
+    });
+    it("reads TEXCOORD_1 for an X02-like emissive", () => {
+        const plan = planGltfMaterialUv({ pbrMetallicRoughness: { baseColorTexture: { index: 0 } }, emissiveTexture: { index: 1, texCoord: 1 } });
+        expect(plan.needsUv1).toBe(true);
+        expect(plan.extension!.textureSlots![TextureSlot.Emissive]!.uvSet).toBe(1);
+        expect(plan.extension!.textureSlots![TextureSlot.BaseColor]!.uvSet).toBe(0);
+    });
+    it("packs the record header and slots in the documented layout", () => {
+        const record = packMaterialExtension(planGltfMaterialUv(sheenChair as GltfMaterialInput).extension)!;
+        const view = new DataView(record.buffer);
+        expect([view.getUint16(0, true), view.getUint16(2, true), view.getUint32(4, true)]).toEqual([1, 1, 16 + kTextureSlotCount * 32]);
+        const base = Array.from({ length: 6 }, (_v, i) => view.getFloat32(16 + i * 4, true));
+        textureSlotAffine({ uvSet: 0, offset: [-3, 3], scale: [7, 7], rotation: 0 }).forEach((value, i) => expect(base[i]).toBeCloseTo(value, 6));
+        // An absent slot packs the identity on TEXCOORD_0.
+        const specular = Array.from({ length: 7 }, (_v, i) => view.getFloat32(16 + 32 + i * 4, true));
+        expect(specular.slice(0, 6)).toEqual([1, -0, 0, 0, 1, 0]);
+        expect(packMaterialExtension(undefined)).toBeUndefined();
+    });
+    it("applies KHR_texture_transform in scale, rotation, offset order like the baked path", () => {
+        const mapping = { uvSet: 0 as const, offset: [1, 2] as const, scale: [2, 3] as const, rotation: Math.PI / 2 };
+        const m = textureSlotAffine(mapping);
+        // Same expectation as the baked transform test: (1, 1) -> (-2, 4).
+        expect(m[0] * 1 + m[1] * 1 + m[2]).toBeCloseTo(-2, 6);
+        expect(m[3] * 1 + m[4] * 1 + m[5]).toBeCloseTo(4, 6);
+    });
+    it("leaves the 128-byte blob of a material without a record unchanged, with 8 spare bytes", () => {
+        const blob = packBasicMaterialBlob({ materialType: MaterialType.Standard }, { specularTransmission: 0.5 });
+        expect(kBasicMaterialPackedBytes).toBe(120);
+        expect(kBasicMaterialSpareBytes).toBe(8);
+        expect(Array.from(blob.subarray(112))).toEqual(new Array(16).fill(0));
+    });
+});
+
+describe("Material blob byte-identity against aaa13c12 (no extension record)", () => {
+    // Blobs packed by aaa13c12's packBasicMaterialBlob for the same descriptions (generated once, pinned here).
+    const kAaa13c12 = ["0100f09f66360100523d0000030000200200000000008040333b00380034003a0000cd38663200000000803f00000040000040400038662e6632cd3400000000000000000000003c0038003400000000000000000000000003000020040000200600002005000020030000200000000000000000000000000000000000000000", "0100f08f00380000003e000000000000000000000000803f003c003c003c003c00000038000000000000000000000000000000000000003c003c003c0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"];
+    const cases: [Parameters<typeof packBasicMaterialBlob>[0], Parameters<typeof packBasicMaterialBlob>[1]][] = [
+        [
+            { materialType: MaterialType.Standard, doubleSided: true, alphaMode: AlphaMode.Mask, alphaThreshold: 0.4, ior: 1.33 },
+            {
+                baseColor: new float4(0.9, 0.5, 0.25, 0.75), specular: new float4(0, 0.6, 0.2, 0), emissive: new float3(1, 2, 3), emissiveFactor: 4,
+                texBaseColor: 0x20000003, texSpecular: 0x20000004, texNormalMap: 0x20000005, texEmissive: 0x20000006,
+                specularTransmission: 0.5, transmission: new float3(0.1, 0.2, 0.3), volumeAbsorption: new float3(1, 0.5, 0.25), texTransmission: 0x20000003,
+            },
+        ],
+        [{ materialType: MaterialType.Standard }, {}],
+    ];
+    it("packs exactly as before", () => {
+        cases.forEach(([header, basic], index) => expect(Buffer.from(packBasicMaterialBlob(header, basic)).toString("hex")).toBe(kAaa13c12[index]));
+    });
+});
+
+describe("SceneMaterial keeps the extension (A3)", () => {
+    it("carries the per-slot record data through the Scene's material wrapper", async () => {
+        const { SceneMaterial } = await import("../src/Scene/Material/SceneMaterial.js");
+        const extension = { textureSlots: [{ uvSet: 1 as const, offset: [0, 0] as const, scale: [2, 2] as const, rotation: 0 }] };
+        expect(new SceneMaterial({ basic: {}, extension }).extension).toBe(extension);
     });
 });
