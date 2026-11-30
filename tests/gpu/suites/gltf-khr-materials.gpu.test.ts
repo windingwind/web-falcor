@@ -181,15 +181,21 @@ gpuTest("GltfKhrMaterials.doubleSidedBackFaceIsLitLikeFront", async ({ device })
     }
 });
 
-gpuTest("GltfKhrMaterials.transmissionInterimLook", async ({ device }) => {
-    // Measurement, not a golden: the production-graph glass pixel of TransmissionTest's factor-only YellowTrans, logged
-    // so the look between A2a (importer) and A2b (GlassRefraction in the graph) is on record.
+gpuTest("GltfKhrMaterials.glassRendersAsTodayWhileGated", async ({ device }) => {
+    // Stack/6 glass fallback: with kImportGltfTransmission false, TransmissionTest's factor-only YellowTrans renders the
+    // pre-A2a glass pixel (1.118, 1.242, 0.181, measured on the aaa13c12-era importer, records run1); with the gate open
+    // it is the near-black reflection-only look until the A2b composite (stack/6.1).
     const yellow = (samples.TransmissionTest as GltfMaterialInput[]).find((material) => material.name === "YellowTrans")!;
-    const manager = new TextureManager();
-    const materials = await buildGltfMaterials([{ ...yellow, doubleSided: true }], [], manager);
-    const pixel = await renderLitSide(device, materials, manager, false);
-    console.log(`[transmissionInterimLook] specularTransmission=${materials[0]!.basic.specularTransmission ?? "unset"} L.color=${pixel.join(",")}`);
-    expectEq(pixel.every(Number.isFinite), true, "glass pixel is finite");
+    const shade = async (importTransmission: boolean) => {
+        const manager = new TextureManager();
+        const materials = await buildGltfMaterials([{ ...yellow, doubleSided: true }], [], manager, false, {}, importTransmission);
+        return renderLitSide(device, materials, manager, false);
+    };
+    const gated = await shade(false);
+    const open = await shade(true);
+    console.log(`[glassGate] gated=${gated.join(",")} open=${open.join(",")}`);
+    expectEq(close(gated, [1.117858648300171, 1.241997241973877, 0.1812944859266281], 1e-5), true, `gated glass ${gated} matches the pre-A2a render`);
+    expectEq(open[0]! < 0.1, true, `open gate gives the reflection-only interim look (${open})`);
 });
 
 /** Production-graph linear radiance at the panel points nearest (x, 0, 0) for each x, viewed from +Z. */
@@ -241,7 +247,7 @@ gpuTest("GltfKhrMaterials.transmissionTextureMasksPerTexel", async ({ device }) 
     const base = { baseColorFactor: [0.9, 0.8, 0.7, 1], metallicFactor: 0, roughnessFactor: 0.5 };
     const render = async (material: GltfMaterialInput, textures: (typeof mask)[]) => {
         const manager = new TextureManager();
-        return renderPanelPoints(device, await buildGltfMaterials([material], textures, manager), manager, [-0.5, 0.5]);
+        return renderPanelPoints(device, await buildGltfMaterials([material], textures, manager, false, {}, true), manager, [-0.5, 0.5]);
     };
     const [maskedLeft, maskedRight] = await render(
         { pbrMetallicRoughness: base, extensions: { KHR_materials_transmission: { transmissionFactor: 1, transmissionTexture: { index: 0 } } } },

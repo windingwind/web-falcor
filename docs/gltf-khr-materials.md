@@ -39,6 +39,13 @@ models (`packages/falcor/tests/fixtures/khronos/`).
 
 ## KHR_materials_transmission and KHR_materials_volume
 
+> **Stack/6 glass fallback (conductor ruling):** `kImportGltfTransmission` is `false` in stack/6. While false, materials
+> carrying KHR_materials_transmission are imported without it, without KHR_materials_volume and without
+> KHR_materials_ior (glass packs and renders exactly as on aaa13c12; GPU check: the TransmissionTest glass pixel matches
+> the pre-A2a render bit for bit). KHR_materials_ior still applies to every other material. Stack/6.1 sets it to
+> `true` together with the A2b composite (DeferredLighting transmission Auto), under a new tolerance bar. The importer
+> option `importTransmission` overrides it (tests).
+
 - three.js: `MeshPhysicalMaterial` with `transmission` (and `transmissionMap`), `thickness` (default 0),
   `attenuationColor` and `attenuationDistance` (default infinity); the transmission pass refracts a
   screen-space copy of the opaque scene.

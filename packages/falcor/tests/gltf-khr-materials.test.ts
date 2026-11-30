@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import samples from "./fixtures/khronos/materials.json" with { type: "json" };
 import {
     buildGltfMaterials,
+    gateGltfMaterial,
+    kImportGltfTransmission,
     convertGltfTexturePixels,
     getGltfMaterialUvTransform,
     getGltfTransmission,
@@ -18,6 +20,9 @@ import { kBasicMaterialPackedBytes, kBasicMaterialSpareBytes } from "../src/Scen
 import { TextureManager } from "../src/Scene/Material/TextureManager.js";
 
 const build = (materials: readonly GltfMaterialInput[]) => buildGltfMaterials(materials, [], new TextureManager());
+/** With the stack/6 glass gate open (kImportGltfTransmission is false until stack/6.1). */
+const buildWithTransmission = (materials: readonly GltfMaterialInput[], notes: Record<string, number> = {}) =>
+    buildGltfMaterials(materials, [], new TextureManager(), false, notes, true);
 
 describe("KHR_materials_unlit (UnlitTest)", () => {
     it("emits the base colour over a black, non-light BSDF", async () => {
@@ -63,14 +68,14 @@ describe("KHR_materials_transmission (TransmissionTest)", () => {
     const sample = samples.TransmissionTest as GltfMaterialInput[];
     it("makes a thin, base-colour-tinted specular transmitter", async () => {
         const yellow = byName(sample, "YellowTrans");
-        const [material] = await build([yellow]);
+        const [material] = await buildWithTransmission([yellow]);
         expect(material!.basic.specularTransmission).toBe(1);
         expect(material!.header?.thinSurface).toBe(true);
         expect(xyz(material!.basic.transmission)).toEqual(yellow.pbrMetallicRoughness!.baseColorFactor!.slice(0, 3));
         expect(xyz(material!.basic.volumeAbsorption)).toEqual([0, 0, 0]);
     });
     it("leaves metals opaque and opaque materials untouched", async () => {
-        const [metal, backdrop] = await build([byName(sample, "YellowTransMetal"), byName(sample, "LabelMaterial")]);
+        const [metal, backdrop] = await buildWithTransmission([byName(sample, "YellowTransMetal"), byName(sample, "LabelMaterial")]);
         // metallicFactor defaults to 1: glTF transmission only replaces the dielectric's diffuse lobe.
         expect(metal!.basic.specularTransmission).toBe(0);
         expect(backdrop!.basic.specularTransmission).toBeUndefined();
@@ -81,7 +86,7 @@ describe("KHR_materials_transmission (TransmissionTest)", () => {
 describe("KHR_materials_volume (AttenuationTest)", () => {
     const sample = samples.AttenuationTest as GltfMaterialInput[];
     it("turns thickness into a medium with Beer-Lambert absorption", async () => {
-        const [thick, halfDistance] = await build([byName(sample, "R2_and_R4_ThicknessFac_1.0"), byName(sample, "R5_Attenuation_2.0")]);
+        const [thick, halfDistance] = await buildWithTransmission([byName(sample, "R2_and_R4_ThicknessFac_1.0"), byName(sample, "R5_Attenuation_2.0")]);
         expect(thick!.header?.thinSurface).toBe(false);
         const expected = [0.1, 0.5, 0.9].map((colour) => -Math.log(colour));
         xyz(thick!.basic.volumeAbsorption)!.forEach((value, index) => expect(value).toBeCloseTo(expected[index]!, 6));
@@ -89,7 +94,7 @@ describe("KHR_materials_volume (AttenuationTest)", () => {
         xyz(halfDistance!.basic.volumeAbsorption)!.forEach((value, index) => expect(value).toBeCloseTo(2 * expected[index]!, 6));
     });
     it("keeps transmission without a volume thin and unabsorbed", async () => {
-        const [sampleOne] = await build([byName(sample, "R1_Sample_1.0")]);
+        const [sampleOne] = await buildWithTransmission([byName(sample, "R1_Sample_1.0")]);
         expect(sampleOne!.header?.thinSurface).toBe(true);
         expect(xyz(sampleOne!.basic.volumeAbsorption)).toEqual([0, 0, 0]);
         expect(xyz(sampleOne!.basic.transmission)).toEqual([0.1, 0.5, 0.9]);
@@ -100,17 +105,17 @@ describe("KHR_materials_ior (IORTestGrid)", () => {
     const sample = samples.IORTestGrid as GltfMaterialInput[];
     it("sets the header IoR, and leaves the default when the extension is absent", async () => {
         const names = ["IOR1.0_Black_R0_M0_T0_S0.25", "IOR1.33_Black_R0_M0_T0_S0.25", "IOR1.5_Black_R0_M0_T0_S0.25", "IOR2.42_Black_R0_M0_T0_S1"];
-        const materials = await build(names.map((name) => byName(sample, name)));
+        const materials = await buildWithTransmission(names.map((name) => byName(sample, name)));
         expect(materials.map((material) => material.header?.ior)).toEqual([1, 1.33, undefined, 2.42]);
     });
     it("maps the infinite index 0 to 1000 and rejects indices below 1", async () => {
-        const [infinite] = await build([{ extensions: { KHR_materials_ior: { ior: 0 } } }]);
+        const [infinite] = await buildWithTransmission([{ extensions: { KHR_materials_ior: { ior: 0 } } }]);
         expect(infinite!.header?.ior).toBe(1000);
         // The header stores the IoR as fp16 (packedData.z); 1000 survives exactly, so F0 = (999/1001)^2 ~ 0.996.
         const stored = float16ToFloat32(packMaterialHeader({ materialType: MaterialType.Standard, ior: 1000 })[2]! & 0xffff);
         expect(stored).toBe(1000);
         expect(((stored - 1) / (stored + 1)) ** 2).toBeCloseTo(0.996, 3);
-        await expect(build([{ extensions: { KHR_materials_ior: { ior: 0.5 } } }])).rejects.toThrow("at least 1");
+        await expect(buildWithTransmission([{ extensions: { KHR_materials_ior: { ior: 0.5 } } }])).rejects.toThrow("at least 1");
     });
 });
 
@@ -139,7 +144,7 @@ describe("KHR_materials_transmission texture (TransmissionTest textured cases)",
         const notes: Record<string, number> = {};
         const third = { extensions: { KHR_materials_transmission: { transmissionFactor: 1, transmissionTexture: { index: 0, texCoord: 2 } } } };
         expect(getGltfTransmission(third, 0)!.texture).toBeUndefined();
-        await buildGltfMaterials([third, third, { pbrMetallicRoughness: { metallicFactor: 0 } }], [], new TextureManager(), false, notes);
+        await buildWithTransmission([third, third, { pbrMetallicRoughness: { metallicFactor: 0 } }], notes);
         expect(notes).toEqual({ droppedTextureSlots: 2 });
     });
     it("packs the weight handle into the former padding without moving any field", () => {
@@ -277,5 +282,35 @@ describe("KHR_materials_clearcoat (A5)", () => {
         const texel = new Uint8Array([200, 100, 50, 255]);
         expect(Array.from(convertGltfTexturePixels(texel, GltfTextureRole.ClearcoatFactor, [0.5, 1, 1, 1], false))).toEqual([100, 100, 100, 255]);
         expect(Array.from(convertGltfTexturePixels(texel, GltfTextureRole.ClearcoatRoughness, [0.5, 1, 1, 1], false))).toEqual([50, 50, 50, 255]);
+    });
+});
+
+describe("Stack/6 glass fallback: transmission gated off (conductor ruling)", () => {
+    const transmission = samples.TransmissionTest as GltfMaterialInput[];
+    const grid = samples.IORTestGrid as GltfMaterialInput[];
+    const strip = (material: GltfMaterialInput): GltfMaterialInput => ({
+        ...material,
+        extensions: { ...material.extensions, KHR_materials_transmission: undefined, KHR_materials_volume: undefined, KHR_materials_ior: undefined },
+    });
+    it("is off by default in stack/6", () => {
+        expect(kImportGltfTransmission).toBe(false);
+    });
+    it("packs transmissive glass exactly as without the transmission, volume and ior extensions (as on aaa13c12)", async () => {
+        const glass = [byName(transmission, "YellowTrans"), byName(samples.AttenuationTest as GltfMaterialInput[], "R2_and_R4_ThicknessFac_1.0"), byName(grid, "IOR2.42_Black_R0_M0_T0_S1")];
+        const gated = await build(glass);
+        const reference = await build(glass.map(strip));
+        gated.forEach((material, index) => {
+            expect(material.basic.specularTransmission).toBeUndefined();
+            expect(material.header?.ior).toBeUndefined();
+            expect(material.header?.thinSurface).toBeUndefined();
+            expect(Buffer.from(packBasicMaterialBlob({ materialType: MaterialType.Standard, ...material.header }, material.basic)).toString("hex")).toBe(
+                Buffer.from(packBasicMaterialBlob({ materialType: MaterialType.Standard, ...reference[index]!.header }, reference[index]!.basic)).toString("hex"),
+            );
+        });
+    });
+    it("keeps KHR_materials_ior on non-transmissive materials", async () => {
+        const [opaque] = await build([{ pbrMetallicRoughness: { metallicFactor: 0 }, extensions: { KHR_materials_ior: { ior: 1.33 } } }]);
+        expect(opaque!.header?.ior).toBe(1.33);
+        expect(gateGltfMaterial({ extensions: { KHR_materials_ior: { ior: 1.33 } } })).toEqual({ extensions: { KHR_materials_ior: { ior: 1.33 } } });
     });
 });

@@ -97,6 +97,23 @@ const kByteMaximum = 255;
 const kSrgbEncodedBreakpoint = 0.04045;
 const kSrgbLinearBreakpoint = 0.0031308;
 
+/**
+ * Stack/6 glass fallback (conductor ruling): transmissive glass renders as before A2a until the transmission composite
+ * (A2b) ships with stack/6.1, which flips this to true. While false, KHR_materials_transmission/volume (and the A2c
+ * weight texture) are not mapped, and KHR_materials_ior is skipped on transmissive materials, so they pack exactly as on
+ * aaa13c12; KHR_materials_ior still applies to every other material.
+ */
+export const kImportGltfTransmission = false;
+
+/** The material as the importer maps it: without transmission, volume and (on those materials) ior while gated off. */
+export function gateGltfMaterial(material: GltfMaterialInput, importTransmission = kImportGltfTransmission): GltfMaterialInput {
+    if (importTransmission || !material.extensions?.KHR_materials_transmission) return material;
+    return {
+        ...material,
+        extensions: { ...material.extensions, KHR_materials_transmission: undefined, KHR_materials_volume: undefined, KHR_materials_ior: undefined },
+    };
+}
+
 /** How a material's texture slots map onto the mesh UVs. */
 export interface GltfMaterialUvPlan {
     /** Transform baked into the vertices' TEXCOORD_0 (identity when the slots disagree). */
@@ -259,6 +276,7 @@ export async function buildGltfMaterials(
     manager: TextureManager,
     assumeLinearSpaceTextures = false,
     notes: Record<string, number> = {},
+    importTransmission = kImportGltfTransmission,
 ): Promise<SceneMaterialDesc[]> {
     const cache = new Map<string, number>();
     const results: SceneMaterialDesc[] = [];
@@ -291,7 +309,8 @@ export async function buildGltfMaterials(
         cache.set(key, handle);
         return handle;
     };
-    for (const source of materials) {
+    for (const raw of materials) {
+        const source = gateGltfMaterial(raw, importTransmission);
         const plan = planGltfMaterialUv(source);
         if (plan.droppedSlots.length > 0) {
             notes.droppedTextureSlots = (notes.droppedTextureSlots ?? 0) + plan.droppedSlots.length;
