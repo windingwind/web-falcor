@@ -68,7 +68,9 @@ type ShadowMode = (typeof kShadowModes)[number];
 const kEnvOcclusionModes = ["Auto", "On", "Off"] as const;
 type EnvOcclusionMode = (typeof kEnvOcclusionModes)[number];
 /** Default max roughness of the env-specular mirror ray; mirrors kDefaultEnvSpecOcclusionMaxRoughness (EnvSpecOcclusion.slangh). */
-export const kDefaultEnvOcclusionMaxRoughness = 0.6;
+export const kDefaultEnvOcclusionMaxRoughness = 1;
+/** Default fade of the mirror-ray occlusion; off (#44 rule: a blocked mirror ray occludes at every roughness). */
+export const kDefaultEnvOcclusionFade = false;
 
 const kOptionalOutputs = [
     { name: "visibility", texname: "gVisibility", format: ResourceFormat.R32Float, desc: "Visibility of the shadowed light (1 = lit)" },
@@ -93,7 +95,7 @@ export class DeferredLighting extends RenderPass {
     private envBackground = true;
     private envSpecularOcclusion: EnvOcclusionMode = "Auto";
     private envSpecularOcclusionMaxRoughness: number;
-    private envSpecularOcclusionFade = true;
+    private envSpecularOcclusionFade = kDefaultEnvOcclusionFade;
     /** Constant shadow depth bias in world units. */
     private depthBias = 0.002;
     /** Normal offset in shadow texels. */
@@ -126,13 +128,14 @@ export class DeferredLighting extends RenderPass {
         const eo = props.get<string>("envSpecularOcclusion", "Auto");
         if (!(kEnvOcclusionModes as readonly string[]).includes(eo)) throw new Error(`DeferredLighting: unknown envSpecularOcclusion '${eo}' (${kEnvOcclusionModes.join(", ")})`);
         this.envSpecularOcclusion = eo as EnvOcclusionMode;
-        // Default 0.6 with fade (EnvSpecOcclusion.slangh: UE4's SSR max roughness and roughness fade); 1 without fade is
-        // the pre-stack/6 rule.
+        // Default max roughness 1 without fade: the #44 rule (a blocked mirror ray occludes at every roughness). 0.6 with
+        // fade is UE4's SSR rule (EnvSpecOcclusion.slangh); as a default it let rough walls leak the sky (env_spec_gate,
+        // stack/6-rc2), so it is opt-in only.
         const maxRoughness = props.get("envSpecularOcclusionMaxRoughness", kDefaultEnvOcclusionMaxRoughness);
         if (!(maxRoughness >= 0 && maxRoughness <= 1))
             throw new Error("DeferredLighting: envSpecularOcclusionMaxRoughness must be in [0, 1].");
         this.envSpecularOcclusionMaxRoughness = maxRoughness;
-        this.envSpecularOcclusionFade = props.get("envSpecularOcclusionFade", true);
+        this.envSpecularOcclusionFade = props.get("envSpecularOcclusionFade", kDefaultEnvOcclusionFade);
         this.depthBias = props.get("depthBias", 0.002);
         this.normalBias = props.get("normalBias", 1.5);
         this.pcfRadius = props.get("pcfRadius", 1);
@@ -156,7 +159,7 @@ export class DeferredLighting extends RenderPass {
             ...(this.envSpecularOcclusionMaxRoughness !== kDefaultEnvOcclusionMaxRoughness && {
                 envSpecularOcclusionMaxRoughness: this.envSpecularOcclusionMaxRoughness,
             }),
-            ...(!this.envSpecularOcclusionFade && { envSpecularOcclusionFade: false }),
+            ...(this.envSpecularOcclusionFade !== kDefaultEnvOcclusionFade && { envSpecularOcclusionFade: this.envSpecularOcclusionFade }),
             depthBias: this.depthBias,
             normalBias: this.normalBias,
             pcfRadius: this.pcfRadius,

@@ -6,12 +6,13 @@
  *  - max roughness 0.6 (PostProcessSettings ScreenSpaceReflectionMaxRoughness default);
  *  - faded with ScreenSpaceReflections' GetRoughnessFade, min(roughness * (-2 / max) + 2, 1): full occlusion up to
  *    max / 2, linearly none at max.
- * fade = false is a hard cut at max; max 1 without fade is the pre-stack/6 rule. Per pixel and deterministic.
+ * fade = false is a hard cut at max; max 1 without fade is the pre-stack/6 (#44) rule and the default (stack/6-rc3:
+ * 0.6 with fade leaked the sky through rough walls, env_spec_gate). Per pixel and deterministic.
  */
 #pragma once
 
 /** Mirrors kDefaultEnvOcclusionMaxRoughness in DeferredLighting.ts and GlassRefraction.ts. */
-static const float kDefaultEnvSpecOcclusionMaxRoughness = 0.6f;
+static const float kDefaultEnvSpecOcclusionMaxRoughness = 1.f;
 
 /** Share of the env reflection removed when the mirror ray is blocked, in [0, 1]. */
 float envSpecOcclusionWeight(const float roughness, const float maxRoughness, const bool fade)

@@ -8,6 +8,9 @@
  *  4. Env specular occlusion: Auto is on in every shadow mode when the scene has an env map; the occluded ground
  *     pixels match a CPU mirror-ray / occluder-quad intersection.
  *  5. Without an env map, envSpecularOcclusion changes nothing (bitwise, every shadow mode).
+ *  6. Rough walls (ground roughness 0.9 and 1.0, default occlusion properties): the mirror-blocked ground pixels are
+ *     darkened and the open ones are unchanged. #44's test (4.) uses roughness 0.5 only, below the 0.6 cutoff that
+ *     let rough walls leak the sky on stack/6-rc2 (env_spec_gate GHOST2), so it missed that leak.
  */
 
 import {
@@ -42,7 +45,7 @@ function quad(cx: number, y: number, cz: number, half: number): { vertices: Stat
     return { vertices, indices };
 }
 
-function makeScene(device: Device, sky: number[] | null): Scene {
+function makeScene(device: Device, sky: number[] | null, groundRoughness = 0.5): Scene {
     const scene = new Scene(
         device,
         [
@@ -50,7 +53,7 @@ function makeScene(device: Device, sky: number[] | null): Scene {
             { ...quad(0.2, 0.6, 0.1, 0.4), materialID: 1 },
         ],
         [
-            { basic: { baseColor: new float4(0.8, 0.8, 0.8, 1), specular: new float4(0, 0.5, 0, 0) } },
+            { basic: { baseColor: new float4(0.8, 0.8, 0.8, 1), specular: new float4(0, groundRoughness, 0, 0) } },
             { basic: { baseColor: new float4(0.7, 0.3, 0.2, 1), specular: new float4(0, 0.3, 0, 0) } },
         ],
         [{ type: LightType.Directional, dirW: new float3(0.3, -1, 0.2), intensity: new float3(3, 3, 3) }],
@@ -218,4 +221,57 @@ gpuTest("DeferredLighting.roughSurfaceDoesNotUseASingleMirrorRay", async ({ devi
     }, requested);
     expectEq(bitwiseDiff(on["specular"]!, off["specular"]!) > 0, true);
     expectEq(bitwiseDiff(limited["specular"]!, off["specular"]!), 0);
+});
+
+/** CPU mirror-ray test on the ground plane (y = 0, N = +y): blocked iff the ray crosses the occluder quad
+    (y = 0.6, x in [-0.2, 0.6], z in [-0.3, 0.5]); edge = distance of the hit to the quad border. */
+function groundMirrorBlocked(p: number[]): { blocked: boolean; edge: number } {
+    const eye = [0.8, 2.2, 2.4];
+    const v = [eye[0]! - p[0]!, eye[1]! - p[1]!, eye[2]! - p[2]!];
+    const l = Math.hypot(v[0]!, v[1]!, v[2]!);
+    const rd = [-v[0]! / l, v[1]! / l, -v[2]! / l];
+    const t = 0.6 / rd[1]!;
+    const hx = p[0]! + t * rd[0]!, hz = p[2]! + t * rd[2]!;
+    const edge = Math.min(Math.abs(hx + 0.2), Math.abs(hx - 0.6), Math.abs(hz + 0.3), Math.abs(hz - 0.5));
+    return { blocked: hx > -0.2 && hx < 0.6 && hz > -0.3 && hz < 0.5, edge };
+}
+
+gpuTest("DeferredLighting.envSpecOcclusionDarkensRoughWalls", async ({ device }) => {
+    // Default occlusion properties (no envSpecularOcclusionMaxRoughness / envSpecularOcclusionFade given): a blocked
+    // mirror ray must darken the env specular on rough surfaces too. Fails on stack/6-rc2 (default max roughness 0.6:
+    // weight 0 at roughness >= 0.6, so the blocked pixels keep the full sky reflection).
+    for (const roughness of [0.9, 1.0]) {
+        const scene = makeScene(device, [0.4, 0.5, 0.6], roughness);
+        for (const mode of ["ShadowMap", "None", "RayTraced"]) {
+            const common = { brdf: "LambertGGX", analyticLights: false, shadowMode: mode };
+            const on = await renderLighting(device, scene, { ...common, envSpecularOcclusion: "Auto" }, ["specular"], false, true);
+            const off = await renderLighting(device, scene, { ...common, envSpecularOcclusion: "Off" }, ["specular"]);
+            const s = on["specular"]!, o = off["specular"]!, posW = on["posW"]!, mask = on["mask"]!;
+            let ground = 0, blocked = 0, darkened = 0, leaked = 0, openChanged = 0, raised = 0;
+            for (let i = 0; i < size * size; i++) {
+                if (mask[i] !== 1) continue;
+                const p = [posW[i * 4]!, posW[i * 4 + 1]!, posW[i * 4 + 2]!];
+                if (Math.abs(p[1]!) > 1e-4) continue;
+                ground++;
+                let raisedPx = false;
+                for (let c = 0; c < 3; c++) if (s[i * 4 + c]! > o[i * 4 + c]!) raisedPx = true;
+                if (raisedPx) raised++;
+                const { blocked: cpuBlocked, edge } = groundMirrorBlocked(p);
+                if (edge <= 0.01) continue;
+                if (cpuBlocked) {
+                    blocked++;
+                    if (o[i * 4 + 1]! > 0 && s[i * 4 + 1]! < o[i * 4 + 1]!) darkened++;
+                    else leaked++;
+                } else if (s[i * 4] !== o[i * 4] || s[i * 4 + 1] !== o[i * 4 + 1] || s[i * 4 + 2] !== o[i * 4 + 2]) {
+                    openChanged++;
+                }
+            }
+            const tag = `roughness ${roughness}, ${mode}`;
+            console.error(`# env-spec-rough-wall: ${tag} ground=${ground} blocked=${blocked} darkened=${darkened} leaked=${leaked} openChanged=${openChanged} raised=${raised}`);
+            expectEq(ground > 1000 && blocked > 200, true, `${tag}: ground ${ground}, mirror-blocked ${blocked}`);
+            expectEq(leaked, 0, `${tag}: every mirror-blocked ground pixel is darkened by the default occlusion`);
+            expectEq(openChanged, 0, `${tag}: open-ray ground pixels are unchanged`);
+            expectEq(raised, 0, `${tag}: occlusion never raises the specular term`);
+        }
+    }
 });

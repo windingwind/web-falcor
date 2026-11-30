@@ -63,7 +63,7 @@ import {
     type Texture,
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
-import { kDefaultEnvOcclusionMaxRoughness } from "../RasterLighting/DeferredLighting.js";
+import { kDefaultEnvOcclusionFade, kDefaultEnvOcclusionMaxRoughness } from "../RasterLighting/DeferredLighting.js";
 
 const kPassName = "GlassRefraction";
 const kShaderFile = "RenderPasses/Glass/GlassRefraction.cs.slang";
@@ -158,7 +158,7 @@ export class GlassRefraction extends RenderPass {
     private mStrength = 1;
     /** Env-specular mirror-occlusion rule of traced hits; the same defaults and meaning as DeferredLighting's. */
     private mEnvSpecularOcclusionMaxRoughness = kDefaultEnvOcclusionMaxRoughness;
-    private mEnvSpecularOcclusionFade = true;
+    private mEnvSpecularOcclusionFade = kDefaultEnvOcclusionFade;
 
     private mPass: ComputePass | null = null;
     private mPassKey = "";
