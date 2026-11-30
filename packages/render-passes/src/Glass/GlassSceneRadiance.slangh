@@ -67,12 +67,22 @@ float3 envIrradiance(const float3 n)
 }
 #endif
 
-/** True for glass: a StandardMaterial with specularTransmission > 0 (the test GlassRefraction uses for its pixels). */
-bool isTransmissiveMaterial(const uint materialID)
+/**
+ * True for glass at a triangle hit: a StandardMaterial whose specular transmission weight at the hit's uv is > 0 (the test
+ * GlassRefraction uses for its pixels). The weight is MaterialSystem::getSpecularTransmission, so the opaque texels of a
+ * transmissionTexture are not glass; materials without one never sample (the constant decides).
+ */
+bool isTransmissiveHit(const TriangleHit hit)
 {
+    const uint materialID = gScene.getMaterialID(hit.instanceID);
     const MaterialHeader header = gScene.materials.getMaterialHeader(materialID);
     if (header.getMaterialType() != MaterialType::Standard) return false;
-    return float(gScene.materials.getBasicMaterialData(materialID).specularTransmission) > 0.f;
+    const BasicMaterialData data = gScene.materials.getBasicMaterialData(materialID);
+    if (!(float(data.specularTransmission) > 0.f)) return false;
+    const VertexData v = gScene.getVertexData(hit);
+    SamplerState s = gScene.materials.getTextureSampler(header.getDefaultTextureSamplerID());
+    let lod = ExplicitLodTextureSampler(0.f);
+    return gScene.materials.getSpecularTransmission(data, s, v.texC, lod) > 0.f;
 }
 
 /** Candidate filter: glass is skipped when skipGlass, alpha-tested cut-outs are skipped where they discard. */
@@ -82,9 +92,11 @@ struct GlassAwareHitFilter : ITriangleHitFilter
 
     bool accept(const uint instance, const uint primitive, const float2 barycentrics, const float t)
     {
-        GeometryInstanceID instanceID;
-        instanceID.index = instance;
-        if (skipGlass && isTransmissiveMaterial(gScene.getMaterialID(instanceID))) return false;
+        TriangleHit candidate;
+        candidate.instanceID.index = instance;
+        candidate.primitiveIndex = primitive;
+        candidate.barycentrics = barycentrics;
+        if (skipGlass && isTransmissiveHit(candidate)) return false;
         AlphaTestHitFilter alphaTest = { true };
         return alphaTest.accept(instance, primitive, barycentrics, t);
     }

@@ -128,13 +128,16 @@ bool loadGlassSurface(const HitInfo hit, inout GlassSurface glass)
     const MaterialHeader header = gScene.materials.getMaterialHeader(materialID);
     if (header.getMaterialType() != MaterialType::Standard) return false;
     const BasicMaterialData data = gScene.materials.getBasicMaterialData(materialID);
-    const float weight = float(data.specularTransmission) * gStrength;
-    if (!(weight > 0.f)) return false;
+    if (!(float(data.specularTransmission) * gStrength > 0.f)) return false;
 
     const VertexData v = gScene.getVertexData(triangleHit);
+    let lod = ExplicitLodTextureSampler(0.f);
+    SamplerState s = gScene.materials.getTextureSampler(header.getDefaultTextureSamplerID());
+    // Per texel (A2c): a transmissionTexture's opaque texels are not glass; without one this is the constant.
+    const float weight = gScene.materials.getSpecularTransmission(data, s, v.texC, lod) * gStrength;
+    if (!(weight > 0.f)) return false;
     const float3 viewDir = normalize(gScene.camera.getPosition() - v.posW);
     const ShadingData sd = gScene.materials.prepareShadingData(v, materialID, viewDir);
-    let lod = ExplicitLodTextureSampler(0.f);
     let mi = gScene.materials.getMaterialInstance(sd, lod);
     const BSDFProperties properties = mi.getProperties(sd);
 
@@ -149,7 +152,6 @@ bool loadGlassSurface(const HitInfo hit, inout GlassSurface glass)
     glass.faceNormal = dot(sd.faceN, viewDir) >= 0.f ? sd.faceN : -sd.faceN;
     glass.thin = gThicknessModel == kThicknessThin || (gThicknessModel == kThicknessFromMaterial && header.isThinSurface());
     glass.body = gThicknessModel == kThicknessFromMaterial && !glass.thin;
-    SamplerState s = gScene.materials.getTextureSampler(header.getDefaultTextureSamplerID());
     glass.transmissionColor = gScene.materials.sampleTexture(data.texTransmission, s, sd.uv, float4(float3(data.transmission), 0.f), lod).rgb;
     glass.absorption = float3(data.volumeAbsorption);
     return true;
@@ -254,7 +256,7 @@ uint traceGlassBody(const GlassSurface glass, const float3 transmitted, out floa
         if (!traceAnyRay(Ray(origin, direction, 0.f, FLT_MAX), hit, hitT)) return segment == 0 ? kBodyOpen : kBodyExit;
         pathLength += hitT;
         position = origin + direction * hitT;
-        if (!isTransmissiveMaterial(gScene.getMaterialID(hit.instanceID)))
+        if (!isTransmissiveHit(hit))
         {
             opaqueHit = hit;
             return kBodyOpaque;
