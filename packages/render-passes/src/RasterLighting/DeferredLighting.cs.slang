@@ -312,7 +312,11 @@ float3 envBRDFApprox(float3 F0, float roughness, float NoV, float f90 = 1.f)
     const float4 r = roughness * c0 + c1;
     const float a004 = min(r.x * r.x, exp2(-9.28f * NoV)) * r.x + r.y;
     const float2 AB = float2(-1.04f, 1.04f) * a004 + r.zw;
-    return F0 * AB.x + f90 * AB.y;
+    // WebFalcor: the fit's bias term AB.y is slightly negative for roughness >= ~0.71 (-0.0024 at roughness 1), so with
+    // F0 below ~0.005 (black metal, KHR_materials_specular F0 = 0) the env specular went negative (X02). Clamp this
+    // term at zero. A select, not max(): -0 < 0 is false, so -0 keeps its bits and unaffected pixels stay byte-identical.
+    const float3 e = F0 * AB.x + f90 * AB.y;
+    return float3(e.x < 0.f ? 0.f : e.x, e.y < 0.f ? 0.f : e.y, e.z < 0.f ? 0.f : e.z);
 }
 
 float3 shIrradiance(float3 n)
