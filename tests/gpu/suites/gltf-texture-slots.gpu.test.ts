@@ -175,3 +175,15 @@ gpuTest("GltfTextureSlots.maskCutoutFollowsSlotTransform", async ({ device }) =>
     expectEq(mismatched <= 2, true, `record vs baked coverage differs in ${mismatched} pixels`);
     expectEq(difference(colorA!, colorB!, posA!).mean < 3e-3, true, "record vs baked shading with the shadow map matches");
 });
+
+gpuTest("GltfTextureSlots.envSpecularIsNeverNegative", async ({ device }) => {
+    // X02 (negative L.specular): the LambertGGX env term is Lspec * (F0 * A + F90 * B) from Karis' analytic fit, whose B
+    // goes slightly negative at high roughness. A material with F0 = 0 and F90 = 1 (KHR_materials_specular with a black
+    // specularColorFactor) and black base colour isolates it under a bright sky; every radiance output must be >= 0
+    // (readOutput's invalid-pixel assert), for a range of roughness and view angles.
+    const passes: PassDecl[] = [["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }]];
+    for (const roughness of [0.5, 0.85, 1]) {
+        const material = { pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: roughness }, extensions: { KHR_materials_specular: { specularFactor: 1, specularColorFactor: [0, 0, 0] } } };
+        for (const distance of [1.5, 4]) await render(device, await load(device, quadGltf(material, [], 1), new float3(0, 0, -1), 20), distance, passes, kLightingEdges, ["Light.color", "Light.specular"]);
+    }
+});
