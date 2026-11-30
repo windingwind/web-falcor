@@ -293,6 +293,8 @@ export interface BasicMaterialDesc {
     /** StandardMaterial only: how `specular` is interpreted. */
     shadingModel?: ShadingModel;
     texDisplacement?: number;
+    /** WebFalcor: per-texel specular transmission weight in R (glTF transmissionTexture); unset = the constant. */
+    texSpecularTransmission?: number;
 }
 
 /**
@@ -353,6 +355,7 @@ export function packBasicMaterialBlob(header: MaterialHeaderDesc, mat: BasicMate
     dv.setUint32(off, mat.texNormalMap ?? 0, true); off += 4;
     dv.setUint32(off, mat.texTransmission ?? 0, true); off += 4; // texTransmission
     dv.setUint32(off, mat.texDisplacement ?? 0, true); off += 4; // texDisplacementMap
+    dv.setUint32(off, mat.texSpecularTransmission ?? 0, true); off += 4; // texSpecularTransmission (WebFalcor, former padding)
 
     return new Uint8Array(blob);
 }

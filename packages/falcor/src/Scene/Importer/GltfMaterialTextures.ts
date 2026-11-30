@@ -5,7 +5,6 @@
  */
 import type { GltfDecodedTexture } from "./GltfTextureImage.js";
 import { float3, float4 } from "../../Utils/Math/Vector.js";
-import { Logger } from "../../Utils/Logger.js";
 import { AlphaMode, TextureHandleMode, packTextureHandle } from "../Material/MaterialData.js";
 import type { TextureManager } from "../Material/TextureManager.js";
 import type { SceneMaterialDesc } from "../Scene.js";
@@ -54,6 +53,8 @@ export enum GltfTextureRole {
     MetalRough,
     Emissive,
     Normal,
+    /** KHR_materials_transmission weight: linear R times the factor. */
+    TransmissionWeight,
 }
 
 /** A common UV transform can be baked into the renderer's one retained UV set. */
@@ -75,6 +76,7 @@ export function getGltfMaterialUvTransform(material: GltfMaterialInput): GltfMat
         material.pbrMetallicRoughness?.metallicRoughnessTexture,
         material.normalTexture,
         material.emissiveTexture,
+        material.extensions?.KHR_materials_transmission?.transmissionTexture,
     ];
     let common: GltfMaterialUvTransform | undefined;
     for (const reference of references) {
@@ -253,6 +255,9 @@ export async function buildGltfMaterials(
                 unfactoredMetalRough: await texture(pbr.metallicRoughnessTexture, GltfTextureRole.MetalRough, [0, 1, 1, 1]),
                 texEmissive: await texture(material.emissiveTexture, GltfTextureRole.Emissive, emissive),
                 texNormalMap: await texture(material.normalTexture, GltfTextureRole.Normal, [1, 1, 1, 1]),
+                // Last, so materials without it allocate textures exactly as before.
+                texSpecularTransmission:
+                    transmission && (await texture(transmission.texture, GltfTextureRole.TransmissionWeight, [transmission.weight, 0, 0, 1])),
             },
         });
     }
@@ -315,6 +320,8 @@ export interface GltfTransmission {
     readonly thin: boolean;
     /** Beer-Lambert absorption coefficient per world unit inside the volume. */
     readonly absorption: float3;
+    /** transmissionTexture, whose R channel times `weight` is the per-texel weight. */
+    readonly texture?: GltfMaterialTextureInfo;
 }
 
 /**
@@ -322,20 +329,17 @@ export interface GltfTransmission {
  *
  * glTF mixes the dielectric's diffuse lobe into specular transmission by transmissionFactor and leaves the metal
  * lobe alone; the standard material's specularTransmission instead replaces metal and dielectric alike, so the weight
- * is transmissionFactor * (1 - metallicFactor), exact for metallic 0 or 1. A volume with thicknessFactor > 0 makes the
+ * is transmissionFactor * (1 - metallicFactor), exact for metallic 0 or 1; a transmissionTexture multiplies it per texel
+ * by its R channel (the constant keeps the factor product for code that reads only the constant). A volume with thicknessFactor > 0 makes the
  * surface the boundary of a medium (not thin) with absorption -ln(attenuationColor) / attenuationDistance, as both
- * reference viewers compute it; without one the material is thin-walled. Per-texel transmission and thickness maps have
- * no engine slot: the factors apply, with a warning for transmissionTexture. thicknessTexture only steers the
- * rasterizers' refraction offset, which the engine's ray-traced glass does not need.
+ * reference viewers compute it; without one the material is thin-walled. thicknessTexture is ignored: it only steers
+ * the rasterizers' refraction offset, which the engine's ray-traced glass does not need.
  */
 export function getGltfTransmission(material: GltfMaterialInput, metallic: number): GltfTransmission | undefined {
     const extension = material.extensions?.KHR_materials_transmission;
     const factor = extension?.transmissionFactor ?? 0;
     if (!Number.isFinite(factor) || factor < 0 || factor > 1) throw new Error("glTF transmissionFactor must be in [0, 1]");
     if (factor === 0) return undefined;
-    if (extension?.transmissionTexture) {
-        Logger.warning(`GltfImporter: material '${material.name ?? ""}' transmissionTexture is not supported; transmissionFactor applies everywhere`);
-    }
     const volume = material.extensions?.KHR_materials_volume;
     const thickness = volume?.thicknessFactor ?? 0;
     const distance = volume?.attenuationDistance ?? Infinity;
@@ -351,7 +355,12 @@ export function getGltfTransmission(material: GltfMaterialInput, metallic: numbe
     const thin = thickness === 0;
     // The Khronos Sample Renderer clamps the colour to 1e-4 before the logarithm; so does this.
     const coefficient = (channel: number) => (thin || distance === Infinity ? 0 : -Math.log(Math.max(colour[channel]!, 1e-4)) / distance);
-    return { weight: factor * (1 - metallic), thin, absorption: new float3(coefficient(0), coefficient(1), coefficient(2)) };
+    return {
+        weight: factor * (1 - metallic),
+        thin,
+        absorption: new float3(coefficient(0), coefficient(1), coefficient(2)),
+        texture: extension?.transmissionTexture,
+    };
 }
 
 /**

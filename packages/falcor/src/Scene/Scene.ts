@@ -435,7 +435,8 @@ function isDeltaSpecularStandard(header: MaterialHeaderDesc, basic: BasicMateria
     const hasTexture = (handle: number | undefined) => handle !== undefined && ((handle >>> 29) & 0x3) === TextureHandleMode.Texture;
     const base = basic.baseColor;
     let isNonDiffuse = !hasTexture(basic.texBaseColor) && (base ? base.x === 0 && base.y === 0 && base.z === 0 : false) && (basic.diffuseTransmission ?? 0) === 0;
-    const isFullyTransmissive = (basic.specularTransmission ?? 0) >= 1;
+    // A transmission-weight texture can make parts of the surface opaque, so only an untextured weight of 1 counts.
+    const isFullyTransmissive = (basic.specularTransmission ?? 0) >= 1 && !hasTexture(basic.texSpecularTransmission);
     let isDelta = false;
     if ((basic.shadingModel ?? ShadingModel.MetalRough) === ShadingModel.MetalRough && !hasTexture(basic.texSpecular)) {
         // Specular green is roughness and blue is metallic in metal-rough mode.

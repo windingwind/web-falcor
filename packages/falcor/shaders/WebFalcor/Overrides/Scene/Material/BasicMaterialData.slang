@@ -27,7 +27,7 @@ BEGIN_NAMESPACE_FALCOR
      24..35 emissive float3 | 36 specularTransmission f16 + 38..43 transmission f16x3
      44 diffuseTransmission f16 + 46..51 volumeScattering f16x3
      52 _pad f16 + 54..59 volumeAbsorption f16x3 | 60 volumeAnisotropy f16 + 62 pad
-     64 displacementScale | 68 displacementOffset | 72..95 six TextureHandles
+     64 displacementScale | 68 displacementOffset | 72..95 six TextureHandles | 96 texSpecularTransmission (WebFalcor)
 */
 struct BasicMaterialData
 {
@@ -59,6 +59,9 @@ struct BasicMaterialData
     TextureHandle texNormalMap;
     TextureHandle texTransmission;
     TextureHandle texDisplacementMap;
+    /// WebFalcor: per-texel specular transmission weight in R (glTF transmissionTexture); Uniform (0) = use the
+    /// constant specularTransmission. Lives in the payload's former tail padding, so no other field moves.
+    TextureHandle texSpecularTransmission;
 
     bool usesBaseColorFactor() { return (flags & 0x40000000u) != 0u; }
     bool usesMetalRoughFactors() { return (flags & 0x80000000u) != 0u; }

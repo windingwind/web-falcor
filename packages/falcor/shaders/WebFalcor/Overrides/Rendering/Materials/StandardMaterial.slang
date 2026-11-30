@@ -70,7 +70,9 @@ struct StandardMaterial : MaterialBase, IMaterial
         float16_t IoR = header.getIoR();
         d.eta = sd.frontFacing ? (sd.IoR / IoR) : (IoR / sd.IoR);
         d.diffuseTransmission = data.diffuseTransmission;
-        d.specularTransmission = data.specularTransmission;
+        // WebFalcor: a transmission-weight texture (glTF transmissionTexture) replaces the constant; without one the
+        // sample returns the constant unchanged.
+        d.specularTransmission = ms.getSpecularTransmission(data, s, sd.uv, lod);
         if (d.diffuseTransmission > 0.f || d.specularTransmission > 0.f)
         {
             d.transmission = ms.sampleTexture(data.texTransmission, s, sd.uv, float4(data.transmission, 0.f), lod).rgb;
@@ -163,7 +165,8 @@ struct StandardMaterial : MaterialBase, IMaterial
         float IoR = gradIO.getFloat(float(_IoR), StandardMaterialParamLayout.ior);
         d.eta = sd.frontFacing ? (sd.IoR / IoR) : (IoR / sd.IoR);
         d.diffuseTransmission = gradIO.getFloat(data.diffuseTransmission, StandardMaterialParamLayout.diffuseTransmission);
-        d.specularTransmission = gradIO.getFloat(data.specularTransmission, StandardMaterialParamLayout.specularTransmission);
+        float _specularTransmission = no_diff ms.getSpecularTransmission(data, s, sd.uv, lod);
+        d.specularTransmission = gradIO.getFloat(_specularTransmission, StandardMaterialParamLayout.specularTransmission);
 
         // TODO: Handle texture gradients.
         if (d.diffuseTransmission > 0.f || d.specularTransmission > 0.f)

@@ -398,6 +398,15 @@ struct MaterialSystem
         return sampleTexture(handle, s, uv, float4(0.f), explicitLOD);
     }
 
+    /** WebFalcor: the specular transmission weight of a basic material at uv. The R channel of its transmission-weight
+        texture (glTF transmissionTexture times the factor) when it has one, else the constant specularTransmission.
+        StandardMaterial and GlassRefraction share this so a masked frame is opaque everywhere it is shaded.
+    */
+    float getSpecularTransmission<L:ITextureSampler>(const BasicMaterialData data, SamplerState s, const float2 uv, L lod)
+    {
+        return sampleTexture(data.texSpecularTransmission, s, uv, float4(data.specularTransmission), lod).r;
+    }
+
     /** Sample data from a texture.
         \param[in] handle Texture handle.
         \param[in] s Sampler state.

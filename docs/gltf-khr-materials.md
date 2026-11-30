@@ -56,9 +56,16 @@ models (`packages/falcor/tests/fixtures/khronos/`).
   as reflection only, so A2a ships to a stack only together with A2b. Measured on the production graph
   (TransmissionTest YellowTrans, sun 3, sky 0.4/0.5/0.7, vp11 615.71.10): before A2a the glass pixel is
   1.118, 1.242, 0.181 (opaque yellow); after A2a, without A2b, 0.019, 0.023, 0.033 (near black).
-- Limits: `transmissionTexture` has no engine slot (the factor applies everywhere, with a warning);
-  `thicknessTexture` is ignored, since it only steers rasterizers' refraction offset; a metallic texture does not
-  modulate the transmission weight. Raster frames without GlassRefraction show glass as reflection only.
+- Per-texel weight (A2c): `transmissionTexture` R times `transmissionFactor * (1 - metallicFactor)` is baked into
+  a linear texture in the new `texSpecularTransmission` slot (BasicMaterialData's former tail padding, so no field
+  moves and other materials stay byte-identical). `MaterialSystem.getSpecularTransmission` returns that texel, or
+  the constant without a texture; StandardMaterial uses it, and so must GlassRefraction. Weight 0 is opaque (the
+  frame of a masked window), not black glass. The texture follows the same TEXCOORD_0 / common-transform rules as
+  the other slots. Used by 4 TEST scenes and 1 DEV scene (G05) at registration.
+- GPU test (vp11, A6000, 615.71.10): a panel whose transmissionTexture is half 0 and half 255 must shade like the
+  opaque material on one half and like the untextured transmitter on the other, in the production graph.
+- Limits: `thicknessTexture` is ignored, since it only steers rasterizers' refraction offset; a metallic texture
+  does not modulate the transmission weight. Raster frames without GlassRefraction show glass as reflection only.
 
 ## KHR_materials_ior
 

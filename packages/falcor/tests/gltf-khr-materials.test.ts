@@ -1,8 +1,15 @@
 /** glTF material extensions, checked against the material definitions of the Khronos sample models. */
 import { describe, expect, it } from "vitest";
 import samples from "./fixtures/khronos/materials.json" with { type: "json" };
-import { buildGltfMaterials, convertGltfTexturePixels, GltfTextureRole, type GltfMaterialInput } from "../src/Scene/Importer/GltfMaterialTextures.js";
-import { AlphaMode, MaterialType, packMaterialHeader } from "../src/Scene/Material/MaterialData.js";
+import {
+    buildGltfMaterials,
+    convertGltfTexturePixels,
+    getGltfMaterialUvTransform,
+    getGltfTransmission,
+    GltfTextureRole,
+    type GltfMaterialInput,
+} from "../src/Scene/Importer/GltfMaterialTextures.js";
+import { AlphaMode, MaterialType, packBasicMaterialBlob, packMaterialHeader } from "../src/Scene/Material/MaterialData.js";
 import { float16ToFloat32 } from "../src/Utils/Math/Float16.js";
 import { TextureManager } from "../src/Scene/Material/TextureManager.js";
 
@@ -100,5 +107,31 @@ describe("KHR_materials_ior (IORTestGrid)", () => {
         expect(stored).toBe(1000);
         expect(((stored - 1) / (stored + 1)) ** 2).toBeCloseTo(0.996, 3);
         await expect(build([{ extensions: { KHR_materials_ior: { ior: 0.5 } } }])).rejects.toThrow("at least 1");
+    });
+});
+
+describe("KHR_materials_transmission texture (TransmissionTest textured cases)", () => {
+    const sample = samples.TransmissionTest as GltfMaterialInput[];
+    const red = sample.find((material) => material.name === "RedTransTexture")!;
+    it("keeps the transmissionTexture for a per-texel weight on top of the factor product", () => {
+        const transmission = getGltfTransmission(red, red.pbrMetallicRoughness?.metallicFactor ?? 1)!;
+        expect(transmission.weight).toBe(1);
+        expect(transmission.texture).toEqual(red.extensions!.KHR_materials_transmission!.transmissionTexture);
+    });
+    it("bakes R times the weight, linearly, and drops the other channels", () => {
+        // An opaque frame (R 0) stays weight 0, i.e. opaque, not black glass.
+        const pixels = convertGltfTexturePixels(new Uint8Array([255, 9, 9, 7, 0, 200, 200, 255, 128, 0, 0, 0]), GltfTextureRole.TransmissionWeight, [0.5, 0, 0, 1], false);
+        expect(Array.from(pixels)).toEqual([128, 0, 0, 255, 0, 0, 0, 255, 64, 0, 0, 255]);
+    });
+    it("holds the texture to the same UV set and transform rules as the other slots", () => {
+        const onSecondSet = { extensions: { KHR_materials_transmission: { transmissionFactor: 1, transmissionTexture: { index: 0, texCoord: 1 } } } };
+        expect(() => getGltfMaterialUvTransform(onSecondSet)).toThrow("TEXCOORD_0");
+    });
+    it("packs the weight handle into the former padding without moving any field", () => {
+        const plain = packBasicMaterialBlob({ materialType: MaterialType.Standard }, { specularTransmission: 1 });
+        const textured = packBasicMaterialBlob({ materialType: MaterialType.Standard }, { specularTransmission: 1, texSpecularTransmission: 0x20000005 });
+        expect(Array.from(textured.subarray(0, 112))).toEqual(Array.from(plain.subarray(0, 112)));
+        expect(new DataView(textured.buffer).getUint32(112, true)).toBe(0x20000005);
+        expect(Array.from(plain.subarray(112))).toEqual(new Array(16).fill(0));
     });
 });

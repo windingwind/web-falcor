@@ -191,3 +191,65 @@ gpuTest("GltfKhrMaterials.transmissionInterimLook", async ({ device }) => {
     console.log(`[transmissionInterimLook] specularTransmission=${materials[0]!.basic.specularTransmission ?? "unset"} L.color=${pixel.join(",")}`);
     expectEq(pixel.every(Number.isFinite), true, "glass pixel is finite");
 });
+
+/** Production-graph linear radiance at the panel points nearest (x, 0, 0) for each x, viewed from +Z. */
+async function renderPanelPoints(device: Device, materials: SceneMaterialDesc[], manager: TextureManager, xs: number[]): Promise<number[][]> {
+    const sun = { type: LightType.Directional, dirW: new float3(0.2, -0.3, -1), intensity: new float3(3, 3, 3) };
+    const scene = new Scene(device, [panel()], materials, [sun], manager);
+    scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([0.4, 0.5, 0.7, 1]) } as never));
+    scene.camera.setPosition(new float3(0, 0, 3));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    const graph = buildGraph(
+        device,
+        scene,
+        [
+            ["CascadedShadowMap", "CSM"],
+            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto" }],
+        ],
+        [
+            ["G.vbuffer", "Light.vbuffer"],
+            ["G.viewW", "Light.viewW"],
+            ["CSM.shadowMap", "Light.shadowMap"],
+        ],
+        ["Light.color"],
+        kSize,
+        kSize,
+    );
+    graph.execute(device.renderContext);
+    const color = await read(device, graph.getOutput("Light.color")!);
+    const position = await read(device, graph.getOutput("G.posW")!);
+    return xs.map((x) => {
+        let best = -1,
+            bestDistance = Infinity;
+        for (let pixel = 0; pixel < kSize * kSize; pixel++) {
+            if (position[pixel * 4 + 3] === 0) continue;
+            const distance = Math.hypot(position[pixel * 4]! - x, position[pixel * 4 + 1]!);
+            if (distance < bestDistance) [best, bestDistance] = [pixel, distance];
+        }
+        return [color[best * 4]!, color[best * 4 + 1]!, color[best * 4 + 2]!];
+    });
+}
+
+gpuTest("GltfKhrMaterials.transmissionTextureMasksPerTexel", async ({ device }) => {
+    // A2c: transmissionTexture R is a per-texel weight. Left texel R 0 must shade exactly like the opaque material,
+    // right texel R 255 exactly like the untextured transmitter (TransmissionTest's masked cases in miniature).
+    // 8 texels, left half R 0 and right half R 255, so bilinear filtering (wrapping) at u = 0.25 and 0.75 only meets
+    // texels of the same value.
+    const maskTexels = new Uint8Array(8 * 4).map((_value, index) => (index % 4 === 3 || index >= 16 ? 255 : 0));
+    const mask = await decodeGltfTextureImage(new Blob([new Uint8Array(encode({ width: 8, height: 1, channels: 4, depth: 8, data: maskTexels }))]));
+    const base = { baseColorFactor: [0.9, 0.8, 0.7, 1], metallicFactor: 0, roughnessFactor: 0.5 };
+    const render = async (material: GltfMaterialInput, textures: (typeof mask)[]) => {
+        const manager = new TextureManager();
+        return renderPanelPoints(device, await buildGltfMaterials([material], textures, manager), manager, [-0.5, 0.5]);
+    };
+    const [maskedLeft, maskedRight] = await render(
+        { pbrMetallicRoughness: base, extensions: { KHR_materials_transmission: { transmissionFactor: 1, transmissionTexture: { index: 0 } } } },
+        [mask],
+    );
+    const [opaqueLeft] = await render({ pbrMetallicRoughness: base, doubleSided: true }, []);
+    const [, glassRight] = await render({ pbrMetallicRoughness: base, extensions: { KHR_materials_transmission: { transmissionFactor: 1 } } }, []);
+    expectEq(close(maskedLeft!, opaqueLeft!, 2e-3), true, `weight-0 texel ${maskedLeft} shades like the opaque material ${opaqueLeft}`);
+    expectEq(close(maskedRight!, glassRight!, 2e-3), true, `weight-1 texel ${maskedRight} shades like the untextured transmitter ${glassRight}`);
+    expectEq(maskedLeft![0]! > maskedRight![0]! + 0.05, true, `the opaque half ${maskedLeft} is brighter than the transmitting half ${maskedRight}`);
+});
