@@ -238,3 +238,17 @@ the switch is deleted once D90 is adopted. Off, the shader, its program key and 
 - DEV check (NEMO 8964390, on the stack/6.1 line with sheen/anisotropy and A1c on): better than stack/6.1 and
   normal-maps-only on every view and metric; the pre-written "speckle halves" bar failed on 4 of 6 views and was
   accepted as a recorded exception (conductor, 2026-11-30). Ported onto main without the anisotropy tangent part.
+
+## Factor-only alpha MASK (A7)
+
+- glTF: alpha = baseColorFactor.a x baseColorTexture.a; MASK discards below alphaCutoff. three.js and the Sample
+  Renderer apply the factor with or without a texture.
+- Before: with a texture the factor was baked into its alpha (correct); without one the alpha test sampled the uniform
+  fallback 1 and ignored the factor, so a MASK material with factor alpha below the cutoff stayed fully visible.
+- Importer: a MASK material without a base colour texture sets `applyBaseColorFactor`, so `MaterialSystem.alphaTest`
+  multiplies in baseColor.a; with no texture the shaded colour is the same factor either way. OPAQUE and BLEND are
+  unchanged; no shader change.
+- Retest (conductor ruling): merged only after scenes-hq-c's converter fix C3 (alpha 0 on materials without cutout
+  intent becomes 1) has re-converted a81f and 1c44; renders the 5 TEST scenes (a81f, 1c44, 28f6, f770, c543) and the
+  DEV Infinigen I02-I09 and expects change only where alpha is intended.
+- GPU test (vp11, A6000, 615.71.10): factor alpha 0.7 against cutoff 0.5 keeps the panel, 0.3 removes it entirely.

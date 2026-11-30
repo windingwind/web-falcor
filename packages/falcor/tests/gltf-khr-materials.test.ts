@@ -329,3 +329,17 @@ describe("Stack/6 glass fallback: transmission gated off (conductor ruling)", ()
         expect(gateGltfMaterial({ extensions: { KHR_materials_ior: { ior: 1.33 } } })).toEqual({ extensions: { KHR_materials_ior: { ior: 1.33 } } });
     });
 });
+
+describe("Factor-only alpha MASK (A7)", () => {
+    it("lets the alpha test use baseColorFactor.a when there is no base colour texture", async () => {
+        const [masked, opaque, blended] = await build([
+            { pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 0.3] }, alphaMode: "MASK", alphaCutoff: 0.5 },
+            { pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 0.3] } },
+            { pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 0.3] }, alphaMode: "BLEND" },
+        ]);
+        expect(masked!.basic.applyBaseColorFactor).toBe(true);
+        expect(masked!.basic.baseColor!.w).toBeCloseTo(0.3, 6);
+        expect(opaque!.basic.applyBaseColorFactor).toBeUndefined();
+        expect(blended!.basic.applyBaseColorFactor).toBeUndefined();
+    });
+});

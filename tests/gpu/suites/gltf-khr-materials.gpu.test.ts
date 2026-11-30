@@ -362,3 +362,25 @@ gpuTest("GltfKhrMaterials.clearcoatAddsWhiteReflection", async ({ device }) => {
         expectEq(coated[0]! < plain[0]! + coated[2]! - plain[2]!, true, `${brdf}: the coat attenuates the base (red ${plain[0]} -> ${coated[0]})`);
     }
 });
+
+gpuTest("GltfKhrMaterials.factorOnlyMaskCutsOut", async ({ device }) => {
+    // A7: a MASK material without a base colour texture is cut out by baseColorFactor.a against alphaCutoff.
+    const coverage = async (alpha: number) => {
+        const manager = new TextureManager();
+        const materials = await buildGltfMaterials([{ pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, alpha], metallicFactor: 0 }, alphaMode: "MASK", alphaCutoff: 0.5 }], [], manager);
+        const scene = new Scene(device, [panel()], materials, [], manager);
+        scene.camera.setPosition(new float3(0, 0, 3));
+        scene.camera.setTarget(new float3(0, 0, 0));
+        scene.camera.setAspectRatio(1);
+        const graph = buildGraph(device, scene, [], [], ["G.posW"], kSize, kSize);
+        graph.execute(device.renderContext);
+        const position = await readOutput(device, graph, "G.posW");
+        let covered = 0;
+        for (let p = 0; p < kSize * kSize; p++) if (position[p * 4 + 3] !== 0) covered++;
+        return covered;
+    };
+    const kept = await coverage(0.7);
+    const cut = await coverage(0.3);
+    expectEq(kept > 100, true, `factor alpha 0.7 >= cutoff keeps the panel (${kept} px)`);
+    expectEq(cut, 0, "factor alpha 0.3 < cutoff cuts the whole panel out");
+});

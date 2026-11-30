@@ -387,6 +387,9 @@ export async function buildGltfMaterials(
                 emissive: new float3(emissive[0]!, emissive[1]!, emissive[2]!),
                 emissiveFactor: strength,
                 texBaseColor,
+                // MASK without a base colour texture: alpha is baseColorFactor.a alone (glTF), so the alpha test must use
+                // the factor. The flag makes it multiply the factor's alpha in; the shaded colour is the same factor.
+                ...(material.alphaMode === "MASK" && !pbr.baseColorTexture && { applyBaseColorFactor: true }),
                 ...(transmission && {
                     specularTransmission: transmission.weight,
                     // glTF tints transmitted light by the base colour (factor times texture).
