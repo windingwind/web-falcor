@@ -211,7 +211,10 @@ Material thickness model.
 shadow rays (stopped by glass) and the SH sky light scaled by GlassRefraction's four-ray sky visibility (its default).
 Directly seen surfaces in DeferredLighting still get the unshadowed sky (G3). This difference is deliberate: through a
 window one mostly sees an interior the sky does not reach. With the unshadowed sky there, X03's windows were 14x too
-bright against Blender COMPAT; with sky visibility they read 3.2 vs Blender's 3.1 (NEMO 8963861). A future
+bright against Blender COMPAT; with sky visibility they read 3.2 vs Blender's 3.1 (NEMO 8963861). Consequence of
+this deliberate asymmetry: an interior seen THROUGH a window gets sky visibility, but the same interior seen
+directly (through an open doorway, or with the camera inside) gets the unshadowed sky. The view through glass can
+therefore be darker than the view through the doorway until G3 adds sky visibility to directly seen surfaces. A future
 sky-visibility option for DeferredLighting (G3, stack/7) should use the same estimate so both paths agree.
 
 Glass casts opaque shadows (shadow rays stop at glass), as before.
