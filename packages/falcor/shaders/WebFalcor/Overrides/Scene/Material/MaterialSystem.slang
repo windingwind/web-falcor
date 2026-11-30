@@ -404,6 +404,9 @@ struct MaterialSystem
     static const uint kMaterialExtensionHeaderBytes = 16;
     static const uint kMaterialExtensionTextureSlots = 0x1;
     static const uint kTextureSlotBytes = 32;
+    static const uint kTextureSlotCount = 7;
+    static const uint kMaterialExtensionSpecular = 0x2;
+    static const uint kSpecularSectionOffset = kMaterialExtensionHeaderBytes + kTextureSlotCount * kTextureSlotBytes;
 
     /** True when the basic material has an extension record with a texture-slot section. */
     bool hasTextureSlotMapping(const BasicMaterialData data)
@@ -437,6 +440,26 @@ struct MaterialSystem
         float footprint;
         const float2 slotUV = getTextureSlotUV(data, slot, uv, uv1, footprint);
         return sampleTexture(handle, s, slotUV, uniformValue, lod, footprint);
+    }
+
+    /** WebFalcor: KHR_materials_specular of a basic material at uv, when its extension record has the section.
+        \param[out] factor specularFactor (times the specularTexture A channel).
+        \param[out] color specularColorFactor (times the specularColorTexture).
+        \return False without the section (F0 stays the IoR-derived value).
+    */
+    bool getSpecularExtension<L:ITextureSampler>(const BasicMaterialData data, SamplerState s, const float2 uv, const float2 uv1, L lod, out float factor, out float3 color)
+    {
+        factor = 1.f;
+        color = float3(1.f);
+        if (data.extensionIndex == 0) return false;
+        const uint base = (data.extensionIndex - 1) * 16;
+        if (((materialBuffer0.Load(base) >> 16) & kMaterialExtensionSpecular) == 0) return false;
+        const uint at = base + kSpecularSectionOffset;
+        const float4 constants = asfloat(materialBuffer0.Load4(at)); // factor, colour rgb
+        const uint2 handles = materialBuffer0.Load2(at + 16);
+        factor = sampleTextureSlot(data, 5 /* TextureSlot.SpecularFactor */, TextureHandle(handles.x), s, uv, uv1, float4(constants.x), lod).r;
+        color = sampleTextureSlot(data, 6 /* TextureSlot.SpecularColor */, TextureHandle(handles.y), s, uv, uv1, float4(constants.yzw, 1.f), lod).rgb;
+        return true;
     }
 
     /** WebFalcor: the specular transmission weight of a basic material at uv. The R channel of its transmission-weight

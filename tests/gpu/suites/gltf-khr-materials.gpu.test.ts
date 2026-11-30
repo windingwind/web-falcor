@@ -253,3 +253,31 @@ gpuTest("GltfKhrMaterials.transmissionTextureMasksPerTexel", async ({ device }) 
     expectEq(close(maskedRight!, glassRight!, 2e-3), true, `weight-1 texel ${maskedRight} shades like the untextured transmitter ${glassRight}`);
     expectEq(maskedLeft![0]! > maskedRight![0]! + 0.05, true, `the opaque half ${maskedLeft} is brighter than the transmitting half ${maskedRight}`);
 });
+
+gpuTest("GltfKhrMaterials.specularScalesDielectricF0", async ({ device }) => {
+    // KHR_materials_specular: F0 = min(F0(ior) * specularColor, 1) * specularFactor. With a black base colour, no lights
+    // and a white sky, DeferredLighting's material BRDF shows exactly sky * specular reflectance = F0.
+    const halfAlpha = await decodeGltfTextureImage(
+        new Blob([new Uint8Array(encode({ width: 1, height: 1, channels: 4, depth: 8, data: new Uint8Array([0, 0, 0, 128]) }))]),
+    );
+    const base = { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: 0.5 };
+    const shade = async (material: GltfMaterialInput, textures: (typeof halfAlpha)[] = []) => {
+        const manager = new TextureManager();
+        const materials = await buildGltfMaterials([material], textures, manager);
+        const scene = new Scene(device, [panel()], materials, [], manager);
+        scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]) } as never));
+        scene.camera.setPosition(new float3(0, 0, 3));
+        scene.camera.setTarget(new float3(0, 0, 0));
+        scene.camera.setAspectRatio(1);
+        const graph = buildGraph(device, scene, [["DeferredLighting", "Light", { brdf: "Material", shadowMode: "None", analyticLights: false }]], [["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.color"], kSize, kSize);
+        graph.execute(device.renderContext);
+        const color = await read(device, graph.getOutput("Light.color")!);
+        return [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
+    };
+    const plain = await shade({ pbrMetallicRoughness: base });
+    const tinted = await shade({ pbrMetallicRoughness: base, extensions: { KHR_materials_specular: { specularFactor: 0.5, specularColorFactor: [1, 0.5, 0.25] } } });
+    const textured = await shade({ pbrMetallicRoughness: base, extensions: { KHR_materials_specular: { specularTexture: { index: 0 } } } }, [halfAlpha]);
+    expectEq(close(plain, [0.04, 0.04, 0.04], 2e-3), true, `no extension keeps F0 0.04: ${plain}`);
+    expectEq(close(tinted, [0.02, 0.01, 0.005], 1e-3), true, `factor 0.5, colour (1, 0.5, 0.25): ${tinted}`);
+    expectEq(close(textured, [0.04 * (128 / 255), 0.04 * (128 / 255), 0.04 * (128 / 255)], 1e-3), true, `specularTexture alpha 128: ${textured}`);
+});

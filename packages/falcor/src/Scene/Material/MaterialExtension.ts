@@ -5,11 +5,14 @@
  *
  * Record layout, all little endian, mirrored by MaterialSystem.slang (kMaterialExtension*):
  *   header (16 B): u16 version | u16 section flags | u32 byte length | 8 B reserved
- *   [flag 0x1] texture-slot section (kTextureSlotCount x 32 B), slot order of {@link TextureSlot}:
+ *   texture-slot section (flag 0x1, present in every record; kTextureSlotCount x 32 B), slot order of {@link TextureSlot}:
  *       f32 m00, m01, m02, m10, m11, m12   uv' = (m00 u + m01 v + m02, m10 u + m11 v + m12)
  *       u32 uvSet                          0 = TEXCOORD_0, 1 = TEXCOORD_1
  *       u32 reserved
- * Later sections (sheen, specular/clearcoat, anisotropy) append after it, each 16-byte aligned.
+ *   [flag 0x2] specular section at kSpecularSectionOffset (32 B), KHR_materials_specular:
+ *       f32 specularFactor, f32 specularColor r, g, b, u32 specularTexture handle, u32 specularColorTexture handle,
+ *       8 B reserved (handles 0 = the factors alone)
+ * Later sections (clearcoat, sheen, anisotropy) append after it, each 16-byte aligned.
  */
 
 /** Material texture slots that can carry their own UV set and transform. */
@@ -20,14 +23,22 @@ export enum TextureSlot {
     Normal = 2,
     Emissive = 3,
     TransmissionWeight = 4,
+    /** KHR_materials_specular specularTexture (its A channel times specularFactor). */
+    SpecularFactor = 5,
+    /** KHR_materials_specular specularColorTexture (RGB times specularColorFactor). */
+    SpecularColor = 6,
 }
-export const kTextureSlotCount = 5;
+export const kTextureSlotCount = 7;
 
 export const kMaterialExtensionVersion = 1;
 export const kMaterialExtensionHeaderBytes = 16;
 export const kTextureSlotBytes = 32;
 /** Section flag: the record carries the texture-slot section. */
 export const kMaterialExtensionTextureSlots = 0x1;
+/** Section flag: the record carries the specular section. */
+export const kMaterialExtensionSpecular = 0x2;
+export const kSpecularSectionOffset = kMaterialExtensionHeaderBytes + kTextureSlotCount * kTextureSlotBytes;
+export const kSpecularSectionBytes = 32;
 
 /** KHR_texture_transform of one slot plus the UV set it reads. */
 export interface TextureSlotMapping {
@@ -43,6 +54,14 @@ export const kIdentitySlotMapping: TextureSlotMapping = { uvSet: 0, offset: [0, 
 export interface MaterialExtensionDesc {
     /** Per-slot UV set and transform, indexed by {@link TextureSlot}; absent slots use the identity on TEXCOORD_0. */
     readonly textureSlots?: readonly (TextureSlotMapping | undefined)[];
+    /** KHR_materials_specular; the dielectric F0 becomes min(F0(ior) * color, 1) * factor. */
+    readonly specular?: {
+        readonly factor: number;
+        readonly color: readonly [number, number, number];
+        /** Packed texture handles (factor baked in); undefined = the factor alone. */
+        readonly texFactor?: number;
+        readonly texColor?: number;
+    };
 }
 
 /**
@@ -60,18 +79,26 @@ export function textureSlotAffine(mapping: TextureSlotMapping): [number, number,
 /** Packs a record, or returns undefined when it would carry nothing (the material then keeps extensionIndex 0). */
 export function packMaterialExtension(desc: MaterialExtensionDesc | undefined): Uint8Array | undefined {
     const slots = desc?.textureSlots;
-    if (!slots || slots.every((slot) => slot === undefined)) return undefined;
-    const length = kMaterialExtensionHeaderBytes + kTextureSlotCount * kTextureSlotBytes;
+    const hasSlots = slots?.some((slot) => slot !== undefined) ?? false;
+    const specular = desc?.specular;
+    if (!hasSlots && !specular) return undefined;
+    const length = specular ? kSpecularSectionOffset + kSpecularSectionBytes : kSpecularSectionOffset;
     const bytes = new Uint8Array(length);
     const view = new DataView(bytes.buffer);
     view.setUint16(0, kMaterialExtensionVersion, true);
-    view.setUint16(2, kMaterialExtensionTextureSlots, true);
+    view.setUint16(2, kMaterialExtensionTextureSlots | (specular ? kMaterialExtensionSpecular : 0), true);
     view.setUint32(4, length, true);
     for (let slot = 0; slot < kTextureSlotCount; slot++) {
-        const mapping = slots[slot] ?? kIdentitySlotMapping;
+        const mapping = slots?.[slot] ?? kIdentitySlotMapping;
         const at = kMaterialExtensionHeaderBytes + slot * kTextureSlotBytes;
         textureSlotAffine(mapping).forEach((value, index) => view.setFloat32(at + index * 4, value, true));
         view.setUint32(at + 24, mapping.uvSet, true);
+    }
+    if (specular) {
+        const at = kSpecularSectionOffset;
+        [specular.factor, ...specular.color].forEach((value, index) => view.setFloat32(at + index * 4, value, true));
+        view.setUint32(at + 16, specular.texFactor ?? 0, true);
+        view.setUint32(at + 20, specular.texColor ?? 0, true);
     }
     return bytes;
 }

@@ -226,3 +226,30 @@ describe("SceneMaterial keeps the extension (A3)", () => {
         expect(new SceneMaterial({ basic: {}, extension }).extension).toBe(extension);
     });
 });
+
+describe("KHR_materials_specular (A5)", () => {
+    it("records factor and colour, and leaves default specular without a record", async () => {
+        const [tinted, neutral] = await build([
+            { pbrMetallicRoughness: { metallicFactor: 0 }, extensions: { KHR_materials_specular: { specularFactor: 0.5, specularColorFactor: [1, 0.5, 0.25] } } },
+            { pbrMetallicRoughness: { metallicFactor: 0 }, extensions: { KHR_materials_specular: {} } },
+        ]);
+        expect(tinted!.extension!.specular).toEqual({ factor: 0.5, color: [1, 0.5, 0.25], texFactor: undefined, texColor: undefined });
+        expect(neutral!.extension).toBeUndefined();
+    });
+    it("packs the specular section after the texture slots", () => {
+        const record = packMaterialExtension({ specular: { factor: 0.5, color: [1, 0.5, 0.25], texColor: 0x20000007 } })!;
+        const view = new DataView(record.buffer);
+        expect(view.getUint16(2, true)).toBe(0x3);
+        expect(record.byteLength).toBe(16 + kTextureSlotCount * 32 + 32);
+        const at = 16 + kTextureSlotCount * 32;
+        expect([0, 1, 2, 3].map((i) => view.getFloat32(at + i * 4, true))).toEqual([0.5, 1, 0.5, 0.25]);
+        expect([view.getUint32(at + 16, true), view.getUint32(at + 20, true)]).toEqual([0, 0x20000007]);
+    });
+    it("puts the specular textures under the per-slot UV rules", () => {
+        const plan = planGltfMaterialUv({ pbrMetallicRoughness: { baseColorTexture: { index: 0 } }, extensions: { KHR_materials_specular: { specularColorTexture: { index: 1, texCoord: 1 } } } });
+        expect(plan.extension!.textureSlots![TextureSlot.SpecularColor]!.uvSet).toBe(1);
+    });
+    it("bakes the specularTexture alpha times the factor into RGB", () => {
+        expect(Array.from(convertGltfTexturePixels(new Uint8Array([9, 9, 9, 255]), GltfTextureRole.SpecularFactor, [0.5, 1, 1, 1], false))).toEqual([128, 128, 128, 255]);
+    });
+});

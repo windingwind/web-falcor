@@ -130,3 +130,19 @@ reversed normal on back faces of double-sided materials only; front faces and si
   magnified and ~9x/~24x minified distances; an emissive on TEXCOORD_1 matches a mirrored TEXCOORD_0 reference; MASK cutouts on a scaled
   slot match the baked coverage in the G-buffer and shadow-mapped shading. With the record path disabled all
   fail (receipt records-013438).
+
+## KHR_materials_specular (A5)
+
+- three.js: `MeshPhysicalMaterial.specularIntensity` (+ map, A channel) and `specularColor` (+ map, sRGB).
+  Sample Renderer: dielectric `f0 = min(f0_ior * specularColor, 1)` with `specularWeight = specularFactor`.
+- Importer/engine: a specular section in the material's extension record (factor, colour and the two textures, baked
+  with their factors; both textures follow the per-slot UV rules). StandardMaterial's dielectric F0 becomes
+  `min(F0(ior) * specularColor, 1) * specularFactor` (metal-rough model); the raster LambertGGX/env terms read the
+  same specular reflectance. A material whose extension only has defaults gets no record (unchanged). The record's
+  texture-slot section is present in every record (7 slots), the specular section follows at byte 240.
+- Limits: glTF also scales the dielectric's Fresnel weight on the diffuse lobe by specularFactor; the standard
+  BSDF's diffuse/specular split is not Fresnel-weighted, so only F0 changes. specularColorFactor above 1 is kept for
+  the constant but clamps in a baked texture.
+- GPU test (vp11, A6000, 615.71.10): black base colour under a white sky shows F0 directly: 0.04 without the
+  extension, (0.02, 0.01, 0.005) for factor 0.5 and colour (1, 0.5, 0.25), 0.04 x 128/255 for a specularTexture with
+  alpha 128.

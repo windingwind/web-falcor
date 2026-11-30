@@ -44,6 +44,12 @@ export interface GltfMaterialInput {
         KHR_materials_emissive_strength?: { emissiveStrength?: number };
         KHR_materials_unlit?: Record<string, never>;
         KHR_materials_ior?: { ior?: number };
+        KHR_materials_specular?: {
+            specularFactor?: number;
+            specularTexture?: GltfMaterialTextureInfo;
+            specularColorFactor?: number[];
+            specularColorTexture?: GltfMaterialTextureInfo;
+        };
         KHR_materials_transmission?: { transmissionFactor?: number; transmissionTexture?: GltfMaterialTextureInfo };
         KHR_materials_volume?: {
             thicknessFactor?: number;
@@ -62,6 +68,10 @@ export enum GltfTextureRole {
     Normal,
     /** KHR_materials_transmission weight: linear R times the factor. */
     TransmissionWeight,
+    /** KHR_materials_specular specularTexture: linear A times the factor, written to RGB. */
+    SpecularFactor,
+    /** KHR_materials_specular specularColorTexture: sRGB colour times the factor. */
+    SpecularColor,
 }
 
 /** A common UV transform can be baked into the renderer's one retained UV set. */
@@ -98,6 +108,8 @@ function gltfTextureSlots(material: GltfMaterialInput): [TextureSlot, GltfMateri
         [TextureSlot.Normal, material.normalTexture],
         [TextureSlot.Emissive, material.emissiveTexture],
         [TextureSlot.TransmissionWeight, material.extensions?.KHR_materials_transmission?.transmissionTexture],
+        [TextureSlot.SpecularFactor, material.extensions?.KHR_materials_specular?.specularTexture],
+        [TextureSlot.SpecularColor, material.extensions?.KHR_materials_specular?.specularColorTexture],
     ];
 }
 
@@ -197,6 +209,9 @@ export function convertGltfTexturePixels(
             output[pixel] = Math.round((x * 0.5 + 0.5) * kByteMaximum);
             output[pixel + 1] = Math.round((y * 0.5 + 0.5) * kByteMaximum);
             output[pixel + 2] = Math.round((z * 0.5 + 0.5) * kByteMaximum);
+        } else if (role === GltfTextureRole.SpecularFactor) {
+            const value = Math.round((source[pixel + 3]! / kByteMaximum) * (factors[0] ?? 1) * kByteMaximum);
+            output[pixel] = output[pixel + 1] = output[pixel + 2] = value;
         } else {
             for (let channel = 0; channel < 3; channel++) {
                 const encoded = source[pixel + channel]! / kByteMaximum;
@@ -242,7 +257,9 @@ export async function buildGltfMaterials(
         if (!source) throw new Error(`glTF material references missing texture ${reference.index}`);
         const normalScale = role === GltfTextureRole.Normal ? (reference.scale ?? 1) : 1;
         if (!Number.isFinite(normalScale) || normalScale < 0) throw new Error("glTF normal texture scale must be finite and nonnegative");
-        const srgb = !assumeLinearSpaceTextures && (role === GltfTextureRole.BaseColor || role === GltfTextureRole.Emissive);
+        const srgb =
+            !assumeLinearSpaceTextures &&
+            (role === GltfTextureRole.BaseColor || role === GltfTextureRole.Emissive || role === GltfTextureRole.SpecularColor);
         const key = JSON.stringify([reference.index, role, factors, normalScale, srgb, opaque]);
         const cached = cache.get(key);
         if (cached !== undefined) return cached;
@@ -292,9 +309,11 @@ export async function buildGltfMaterials(
         }
         const transmission = getGltfTransmission(material, metallic);
         const texBaseColor = await texture(pbr.baseColorTexture, GltfTextureRole.BaseColor, baseColor, opaque);
+        const specular = await buildGltfSpecular(material, texture);
+        const extension = specular ? { ...plan.extension, specular } : plan.extension;
         results.push({
             name: material.name,
-            extension: plan.extension,
+            extension,
             header: {
                 thinSurface: transmission?.thin,
                 ior: getGltfIor(material),
@@ -460,10 +479,36 @@ function withoutTextureSlots(material: GltfMaterialInput, slots: readonly Textur
         emissiveTexture: drop(TextureSlot.Emissive, material.emissiveTexture),
         extensions: material.extensions && {
             ...material.extensions,
+            KHR_materials_specular: material.extensions.KHR_materials_specular && {
+                ...material.extensions.KHR_materials_specular,
+                specularTexture: drop(TextureSlot.SpecularFactor, material.extensions.KHR_materials_specular.specularTexture),
+                specularColorTexture: drop(TextureSlot.SpecularColor, material.extensions.KHR_materials_specular.specularColorTexture),
+            },
             KHR_materials_transmission: transmission && {
                 ...transmission,
                 transmissionTexture: drop(TextureSlot.TransmissionWeight, transmission.transmissionTexture),
             },
         },
+    };
+}
+
+/**
+ * KHR_materials_specular for the extension record, or undefined when it leaves F0 unchanged (factor 1, white, no
+ * textures; such materials keep no record). The textures are baked with their factors, like the other slots.
+ */
+async function buildGltfSpecular(material: GltfMaterialInput, texture: GltfTextureLoader): Promise<MaterialExtensionDesc["specular"]> {
+    const extension = material.extensions?.KHR_materials_specular;
+    if (!extension) return undefined;
+    const factor = extension.specularFactor ?? 1;
+    const color = extension.specularColorFactor ?? [1, 1, 1];
+    if (!Number.isFinite(factor) || factor < 0 || factor > 1 || color.length !== 3 || !color.every((value) => Number.isFinite(value) && value >= 0)) {
+        throw new Error("glTF KHR_materials_specular factors must be in their specification ranges");
+    }
+    if (factor === 1 && color.every((value) => value === 1) && !extension.specularTexture && !extension.specularColorTexture) return undefined;
+    return {
+        factor,
+        color: [color[0]!, color[1]!, color[2]!],
+        texFactor: await texture(extension.specularTexture, GltfTextureRole.SpecularFactor, [factor, 1, 1, 1]),
+        texColor: await texture(extension.specularColorTexture, GltfTextureRole.SpecularColor, [color[0]!, color[1]!, color[2]!, 1]),
     };
 }

@@ -61,6 +61,16 @@ struct StandardMaterial : MaterialBase, IMaterial
     // Specify that the associated `BSDF` type is `StandardMaterialInstance`.
     typedef StandardMaterialInstance MaterialInstance;
 
+    /** WebFalcor: the dielectric F0, min(F0(ior) * specularColor, 1) * specularFactor with KHR_materials_specular
+        (Khronos Sample Renderer, three.js), else the IoR-derived F0 unchanged. */
+    float3 dielectricF0(const MaterialSystem ms, const SamplerState s, const ShadingData sd, const ITextureSampler lod, const float F0)
+    {
+        float factor;
+        float3 color;
+        if (!ms.getSpecularExtension(data, s, sd.uv, sd.uv1, lod, factor, color)) return float3(F0);
+        return min(float3(F0) * color, float3(1.f)) * factor;
+    }
+
     StandardMaterialInstance setupMaterialInstance(const MaterialSystem ms, const ShadingData sd, const ITextureSampler lod, const uint hints)
     {
         SamplerState s = ms.getTextureSampler(header.getDefaultTextureSamplerID());
@@ -99,7 +109,7 @@ struct StandardMaterial : MaterialBase, IMaterial
         {
             // G - Roughness; B - Metallic
             d.diffuse = lerp(baseColor, float3(0), spec.b);
-            d.specular = lerp(float3(F0), baseColor, spec.b);
+            d.specular = lerp(dielectricF0(ms, s, sd, lod, F0), baseColor, spec.b);
             d.roughness = spec.g;
             d.metallic = spec.b;
         }
@@ -198,7 +208,13 @@ struct StandardMaterial : MaterialBase, IMaterial
             float roughness = gradIO.getFloat(_spec.g, StandardMaterialParamLayout.roughness);
             float metallic = gradIO.getFloat(_spec.b, StandardMaterialParamLayout.metallic);
             d.diffuse = lerp(baseColor, float3(0), metallic);
-            d.specular = lerp(float3(F0), baseColor, metallic);
+            // KHR_materials_specular scales the IoR-derived F0; without it F0 (and its IoR gradient) is unchanged.
+            float3 dielectric = float3(F0);
+            float specularFactor;
+            float3 specularColor;
+            if (no_diff ms.getSpecularExtension(data, s, sd.uv, sd.uv1, lod, specularFactor, specularColor))
+                dielectric = min(dielectric * specularColor, float3(1.f)) * specularFactor;
+            d.specular = lerp(dielectric, baseColor, metallic);
             d.roughness = roughness;
             d.metallic = metallic;
         }
