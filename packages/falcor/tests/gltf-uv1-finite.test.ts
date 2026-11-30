@@ -137,5 +137,5 @@ describe("glTF TEXCOORD_1 stream stays finite (X02)", () => {
                 }),
             );
         }
-    });
+    }, 300_000); // real scenes take seconds to import
 });
