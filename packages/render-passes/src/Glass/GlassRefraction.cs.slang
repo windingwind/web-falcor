@@ -81,6 +81,8 @@ cbuffer CB
     float gStrength;          ///< Multiplies the transmission weight; 0 = bypass.
     uint gEnvReflection;      ///< 1 = reflect the env map when no reflection input is bound.
     float gEnvLodScale;       ///< Env map lod = roughness * scale (as DeferredLighting).
+    float gEnvSpecOcclusionMaxRoughness; ///< Env-specular mirror-occlusion rule of traced hits (as DeferredLighting).
+    uint gEnvSpecOcclusionFade;
     uint gShadowsThroughGlass;///< 1 = shadow rays of traced hits pass glass; 0 = glass blocks analytic light.
     uint gSkyVisibility;      ///< 1 = traced hits scale their SH sky light by the share of escaping rays.
 };
@@ -215,6 +217,8 @@ GlassTraceSettings traceSettings()
     settings.envLodScale = gEnvLodScale;
     settings.shadowsThroughGlass = gShadowsThroughGlass != 0;
     settings.skyVisibility = gSkyVisibility != 0;
+    settings.envSpecOcclusionMaxRoughness = gEnvSpecOcclusionMaxRoughness;
+    settings.envSpecOcclusionFade = gEnvSpecOcclusionFade != 0;
     return settings;
 }
 

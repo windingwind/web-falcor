@@ -26,6 +26,7 @@
  */
 #pragma once
 
+#include "RenderPasses/RasterLighting/EnvSpecOcclusion.slangh"
 #include "Utils/Math/MathConstants.slangh"
 
 import Scene.RaytracingInline;
@@ -42,6 +43,8 @@ struct GlassTraceSettings
     float envLodScale;        ///< Env map lod = roughness * scale for the hit's specular term (DeferredLighting's gEnvSpecLodScale).
     bool shadowsThroughGlass; ///< true = shadow rays pass transmissive triangles; false = glass blocks analytic light.
     bool skyVisibility;       ///< true = the SH sky light is scaled by the share of kSkyVisibilityRays that escape.
+    float envSpecOcclusionMaxRoughness; ///< Mirror-ray occlusion rule of the hit's env reflection (EnvSpecOcclusion.slangh),
+    bool envSpecOcclusionFade;          ///< as DeferredLighting's envSpecularOcclusionMaxRoughness / envSpecularOcclusionFade.
 };
 
 // Sky-visibility rays per traced hit: four cosine-distributed directions (a 2 x 2 stratified pattern) tell a room's
@@ -183,10 +186,9 @@ float3 shadeOpaqueHit(const TriangleHit hit, const float3 rayDirection, const Gl
     radiance += properties.diffuseReflectionAlbedo * envIrradiance(normal) * M_1_PI * skyVisibility(sd, settings);
     // As DeferredLighting's ENV_SPEC_OCCLUSION: indoors the env map only reaches a surface if its mirror ray escapes.
     const float3 mirror = reflect(-sd.V, normal);
-    if (isPathOpen(sd.posW, sd.faceN, mirror, FLT_MAX, true))
-    {
-        radiance += gScene.envMap.eval(mirror, properties.roughness * settings.envLodScale) * properties.specularReflectionAlbedo;
-    }
+    const float occlusionWeight = envSpecOcclusionWeight(properties.roughness, settings.envSpecOcclusionMaxRoughness, settings.envSpecOcclusionFade);
+    const float visible = occlusionWeight > 0.f && !isPathOpen(sd.posW, sd.faceN, mirror, FLT_MAX, true) ? 1.f - occlusionWeight : 1.f;
+    radiance += gScene.envMap.eval(mirror, properties.roughness * settings.envLodScale) * properties.specularReflectionAlbedo * visible;
 #endif
     return radiance;
 }
