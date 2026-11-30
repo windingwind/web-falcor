@@ -14,8 +14,9 @@ import { read as readUnchecked } from "./stylize-helpers.js";
 /** Output channels that carry radiance, colour or albedo. */
 export const kRadianceChannels: ReadonlySet<string> = new Set(["color", "diffuse", "specular", "emissive", "emission", "dst", "diffuseOpacity", "visibility"]);
 
-/** Reads a texture and fails on any non-finite value, and on any negative value when `radiance` is set. */
-export async function read(device: Device, texture: Texture, radiance = false): Promise<Float32Array> {
+/** Reads a texture and fails on any non-finite value, and on any negative value when `radiance` is set (required, so
+ *  no caller skips the radiance check by default). */
+export async function read(device: Device, texture: Texture, radiance: boolean): Promise<Float32Array> {
     const data = await readUnchecked(device, texture);
     let nonFinite = 0,
         negative = 0,
