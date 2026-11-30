@@ -44,6 +44,13 @@ export interface GltfMaterialInput {
         KHR_materials_emissive_strength?: { emissiveStrength?: number };
         KHR_materials_unlit?: Record<string, never>;
         KHR_materials_ior?: { ior?: number };
+        KHR_materials_clearcoat?: {
+            clearcoatFactor?: number;
+            clearcoatTexture?: GltfMaterialTextureInfo;
+            clearcoatRoughnessFactor?: number;
+            clearcoatRoughnessTexture?: GltfMaterialTextureInfo;
+            clearcoatNormalTexture?: GltfMaterialTextureInfo;
+        };
         KHR_materials_specular?: {
             specularFactor?: number;
             specularTexture?: GltfMaterialTextureInfo;
@@ -72,6 +79,10 @@ export enum GltfTextureRole {
     SpecularFactor,
     /** KHR_materials_specular specularColorTexture: sRGB colour times the factor. */
     SpecularColor,
+    /** KHR_materials_clearcoat clearcoatTexture: linear R times the factor, written to RGB. */
+    ClearcoatFactor,
+    /** KHR_materials_clearcoat clearcoatRoughnessTexture: linear G times the factor, written to RGB. */
+    ClearcoatRoughness,
 }
 
 /** A common UV transform can be baked into the renderer's one retained UV set. */
@@ -110,6 +121,9 @@ function gltfTextureSlots(material: GltfMaterialInput): [TextureSlot, GltfMateri
         [TextureSlot.TransmissionWeight, material.extensions?.KHR_materials_transmission?.transmissionTexture],
         [TextureSlot.SpecularFactor, material.extensions?.KHR_materials_specular?.specularTexture],
         [TextureSlot.SpecularColor, material.extensions?.KHR_materials_specular?.specularColorTexture],
+        [TextureSlot.ClearcoatFactor, material.extensions?.KHR_materials_clearcoat?.clearcoatTexture],
+        [TextureSlot.ClearcoatRoughness, material.extensions?.KHR_materials_clearcoat?.clearcoatRoughnessTexture],
+        [TextureSlot.ClearcoatNormal, material.extensions?.KHR_materials_clearcoat?.clearcoatNormalTexture],
     ];
 }
 
@@ -209,8 +223,10 @@ export function convertGltfTexturePixels(
             output[pixel] = Math.round((x * 0.5 + 0.5) * kByteMaximum);
             output[pixel + 1] = Math.round((y * 0.5 + 0.5) * kByteMaximum);
             output[pixel + 2] = Math.round((z * 0.5 + 0.5) * kByteMaximum);
-        } else if (role === GltfTextureRole.SpecularFactor) {
-            const value = Math.round((source[pixel + 3]! / kByteMaximum) * (factors[0] ?? 1) * kByteMaximum);
+        } else if (role === GltfTextureRole.SpecularFactor || role === GltfTextureRole.ClearcoatFactor || role === GltfTextureRole.ClearcoatRoughness) {
+            // One data channel (specular A, clearcoat R, clearcoat roughness G) times the factor, written to RGB.
+            const channel = role === GltfTextureRole.SpecularFactor ? 3 : role === GltfTextureRole.ClearcoatFactor ? 0 : 1;
+            const value = Math.round((source[pixel + channel]! / kByteMaximum) * (factors[0] ?? 1) * kByteMaximum);
             output[pixel] = output[pixel + 1] = output[pixel + 2] = value;
         } else {
             for (let channel = 0; channel < 3; channel++) {
@@ -310,7 +326,8 @@ export async function buildGltfMaterials(
         const transmission = getGltfTransmission(material, metallic);
         const texBaseColor = await texture(pbr.baseColorTexture, GltfTextureRole.BaseColor, baseColor, opaque);
         const specular = await buildGltfSpecular(material, texture);
-        const extension = specular ? { ...plan.extension, specular } : plan.extension;
+        const clearcoat = await buildGltfClearcoat(material, texture);
+        const extension = specular || clearcoat ? { ...plan.extension, specular, clearcoat } : plan.extension;
         results.push({
             name: material.name,
             extension,
@@ -479,6 +496,12 @@ function withoutTextureSlots(material: GltfMaterialInput, slots: readonly Textur
         emissiveTexture: drop(TextureSlot.Emissive, material.emissiveTexture),
         extensions: material.extensions && {
             ...material.extensions,
+            KHR_materials_clearcoat: material.extensions.KHR_materials_clearcoat && {
+                ...material.extensions.KHR_materials_clearcoat,
+                clearcoatTexture: drop(TextureSlot.ClearcoatFactor, material.extensions.KHR_materials_clearcoat.clearcoatTexture),
+                clearcoatRoughnessTexture: drop(TextureSlot.ClearcoatRoughness, material.extensions.KHR_materials_clearcoat.clearcoatRoughnessTexture),
+                clearcoatNormalTexture: drop(TextureSlot.ClearcoatNormal, material.extensions.KHR_materials_clearcoat.clearcoatNormalTexture),
+            },
             KHR_materials_specular: material.extensions.KHR_materials_specular && {
                 ...material.extensions.KHR_materials_specular,
                 specularTexture: drop(TextureSlot.SpecularFactor, material.extensions.KHR_materials_specular.specularTexture),
@@ -510,5 +533,27 @@ async function buildGltfSpecular(material: GltfMaterialInput, texture: GltfTextu
         color: [color[0]!, color[1]!, color[2]!],
         texFactor: await texture(extension.specularTexture, GltfTextureRole.SpecularFactor, [factor, 1, 1, 1]),
         texColor: await texture(extension.specularColorTexture, GltfTextureRole.SpecularColor, [color[0]!, color[1]!, color[2]!, 1]),
+    };
+}
+
+/**
+ * KHR_materials_clearcoat for the extension record, or undefined without a coat (factor 0 and no texture). The factor
+ * and roughness textures are baked with their factors; the normal texture keeps its scale, like normalTexture.
+ */
+async function buildGltfClearcoat(material: GltfMaterialInput, texture: GltfTextureLoader): Promise<MaterialExtensionDesc["clearcoat"]> {
+    const extension = material.extensions?.KHR_materials_clearcoat;
+    if (!extension) return undefined;
+    const factor = extension.clearcoatFactor ?? 0;
+    const roughness = extension.clearcoatRoughnessFactor ?? 0;
+    if (![factor, roughness].every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) {
+        throw new Error("glTF KHR_materials_clearcoat factors must be in [0, 1]");
+    }
+    if (factor === 0) return undefined;
+    return {
+        factor,
+        roughness,
+        texFactor: await texture(extension.clearcoatTexture, GltfTextureRole.ClearcoatFactor, [factor, 1, 1, 1]),
+        texRoughness: await texture(extension.clearcoatRoughnessTexture, GltfTextureRole.ClearcoatRoughness, [roughness, 1, 1, 1]),
+        texNormal: await texture(extension.clearcoatNormalTexture, GltfTextureRole.Normal, [1, 1, 1, 1]),
     };
 }

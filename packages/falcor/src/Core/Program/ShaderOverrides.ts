@@ -50,6 +50,8 @@ export const kShaderOverrides: Readonly<Record<string, string>> = {
     // glTF TEXCOORD_1 for material texture slots: VertexData.texC1/getTexC1() and ShadingData.uv1.
     "Scene/VertexData.slang": "WebFalcor/Overrides/Scene/VertexData.slang",
     "Scene/ShadingData.slang": "WebFalcor/Overrides/Scene/ShadingData.slang",
+    // glTF KHR_materials_specular weight (F90) and KHR_materials_clearcoat layer on the standard material.
+    "Rendering/Materials/StandardMaterialInstance.slang": "WebFalcor/Overrides/Rendering/Materials/StandardMaterialInstance.slang",
     // Newer-Slang '= {}' / brace-init fixes + WGSL raster-path gaps.
     "Scene/Material/MaterialFactory.slang": "WebFalcor/Overrides/Scene/Material/MaterialFactory.slang",
     "Scene/Raster.slang": "WebFalcor/Overrides/Scene/Raster.slang",

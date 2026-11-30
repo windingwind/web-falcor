@@ -412,6 +412,7 @@
     "WebFalcor/Overrides/Rendering/Materials/RGLCommon.slang",
     "WebFalcor/Overrides/Rendering/Materials/RGLMaterial.slang",
     "WebFalcor/Overrides/Rendering/Materials/StandardMaterial.slang",
+    "WebFalcor/Overrides/Rendering/Materials/StandardMaterialInstance.slang",
     "WebFalcor/Overrides/Rendering/RTXDI/LightUpdater.cs.slang",
     "WebFalcor/Overrides/Rendering/RTXDI/RTXDI.slang",
     "WebFalcor/Overrides/Rendering/RTXDI/RTXDIApplicationBridge.slangh",

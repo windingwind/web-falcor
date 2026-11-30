@@ -61,20 +61,11 @@ struct StandardMaterial : MaterialBase, IMaterial
     // Specify that the associated `BSDF` type is `StandardMaterialInstance`.
     typedef StandardMaterialInstance MaterialInstance;
 
-    /** WebFalcor: the dielectric F0, min(F0(ior) * specularColor, 1) * specularFactor with KHR_materials_specular
-        (Khronos Sample Renderer, three.js), else the IoR-derived F0 unchanged. */
-    float3 dielectricF0(const MaterialSystem ms, const SamplerState s, const ShadingData sd, const ITextureSampler lod, const float F0)
-    {
-        float factor;
-        float3 color;
-        if (!ms.getSpecularExtension(data, s, sd.uv, sd.uv1, lod, factor, color)) return float3(F0);
-        return min(float3(F0) * color, float3(1.f)) * factor;
-    }
-
     StandardMaterialInstance setupMaterialInstance(const MaterialSystem ms, const ShadingData sd, const ITextureSampler lod, const uint hints)
     {
         SamplerState s = ms.getTextureSampler(header.getDefaultTextureSamplerID());
 
+        float specularScale = 1.f; // WebFalcor: KHR_materials_specular weight
         StandardBSDFData d; // WebFalcor: '= {}' rejected by newer Slang
 
         float16_t IoR = header.getIoR();
@@ -109,7 +100,19 @@ struct StandardMaterial : MaterialBase, IMaterial
         {
             // G - Roughness; B - Metallic
             d.diffuse = lerp(baseColor, float3(0), spec.b);
-            d.specular = lerp(dielectricF0(ms, s, sd, lod, F0), baseColor, spec.b);
+            // KHR_materials_specular: F0 tinted by the specular colour; its weight scales F0 and F90 together, which
+            // the material instance applies as a scale of the specular lobes (specularScale).
+            float specularWeight;
+            float3 specularColor;
+            if (ms.getSpecularExtension(data, s, sd.uv, sd.uv1, lod, specularWeight, specularColor))
+            {
+                d.specular = lerp(min(float3(F0) * specularColor, float3(1.f)), baseColor, spec.b);
+                specularScale = lerp(specularWeight, 1.f, spec.b);
+            }
+            else
+            {
+                d.specular = lerp(float3(F0), baseColor, spec.b);
+            }
             d.roughness = spec.g;
             d.metallic = spec.b;
         }
@@ -158,6 +161,18 @@ struct StandardMaterial : MaterialBase, IMaterial
         d.hasEntryPointVolumeProperties = data.getHasEntryPointVolumeProperties();
         d.hasSigmaSGreaterZero = (any(data.volumeScattering) > 0.f);
 
+        // WebFalcor: KHR_materials_clearcoat layer (coat normal from its own map, else the geometric shading frame).
+        float coatWeight, coatRoughness;
+        bool coatHasNormal;
+        float3 coatEncodedNormal;
+        const bool hasCoat = ms.getClearcoatExtension(data, s, sd.uv, sd.uv1, lod, coatWeight, coatRoughness, coatHasNormal, coatEncodedNormal);
+        if (specularScale != 1.f || hasCoat)
+        {
+            if (!hasCoat) { coatWeight = 0.f; coatRoughness = 0.f; coatHasNormal = false; }
+            ShadingFrame coatFrame = coatHasNormal ? computeShadingFrameFromNormalMap(sd, NormalMapType::RGB, coatEncodedNormal) : sd.frame;
+            flipShadingNormal(sd, coatFrame);
+            return StandardMaterialInstance(sf, d, emission, specularScale, coatWeight, coatRoughness, coatFrame);
+        }
         return StandardMaterialInstance(sf, d, emission);
     }
 

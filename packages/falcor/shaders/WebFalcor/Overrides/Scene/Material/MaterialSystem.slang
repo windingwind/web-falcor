@@ -404,9 +404,11 @@ struct MaterialSystem
     static const uint kMaterialExtensionHeaderBytes = 16;
     static const uint kMaterialExtensionTextureSlots = 0x1;
     static const uint kTextureSlotBytes = 32;
-    static const uint kTextureSlotCount = 7;
+    static const uint kTextureSlotCount = 10;
     static const uint kMaterialExtensionSpecular = 0x2;
     static const uint kSpecularSectionOffset = kMaterialExtensionHeaderBytes + kTextureSlotCount * kTextureSlotBytes;
+    static const uint kMaterialExtensionClearcoat = 0x4;
+    static const uint kClearcoatSectionOffset = kSpecularSectionOffset + 32;
 
     /** True when the basic material has an extension record with a texture-slot section. */
     bool hasTextureSlotMapping(const BasicMaterialData data)
@@ -460,6 +462,47 @@ struct MaterialSystem
         factor = sampleTextureSlot(data, 5 /* TextureSlot.SpecularFactor */, TextureHandle(handles.x), s, uv, uv1, float4(constants.x), lod).r;
         color = sampleTextureSlot(data, 6 /* TextureSlot.SpecularColor */, TextureHandle(handles.y), s, uv, uv1, float4(constants.yzw, 1.f), lod).rgb;
         return true;
+    }
+
+    /** WebFalcor: KHR_materials_clearcoat of a basic material at uv, when its extension record has the section.
+        \param[out] factor clearcoatFactor (times clearcoatTexture R).
+        \param[out] roughness clearcoatRoughnessFactor (times clearcoatRoughnessTexture G).
+        \param[out] encodedNormal clearcoatNormalTexture texel ([0,1]-encoded RGB) when hasNormal.
+        \return False without a coat.
+    */
+    bool getClearcoatExtension<L:ITextureSampler>(const BasicMaterialData data, SamplerState s, const float2 uv, const float2 uv1, L lod, out float factor, out float roughness, out bool hasNormal, out float3 encodedNormal)
+    {
+        factor = 0.f;
+        roughness = 0.f;
+        hasNormal = false;
+        encodedNormal = float3(0.5f, 0.5f, 1.f);
+        if (data.extensionIndex == 0) return false;
+        const uint base = (data.extensionIndex - 1) * 16;
+        if (((materialBuffer0.Load(base) >> 16) & kMaterialExtensionClearcoat) == 0) return false;
+        const uint at = base + kClearcoatSectionOffset;
+        const float2 constants = asfloat(materialBuffer0.Load2(at));
+        const uint3 handles = materialBuffer0.Load3(at + 16);
+        factor = sampleTextureSlot(data, 7 /* TextureSlot.ClearcoatFactor */, TextureHandle(handles.x), s, uv, uv1, float4(constants.x), lod).r;
+        roughness = sampleTextureSlot(data, 8 /* TextureSlot.ClearcoatRoughness */, TextureHandle(handles.y), s, uv, uv1, float4(constants.y), lod).r;
+        hasNormal = getResolvedTextureHandle(TextureHandle(handles.z)).getMode() == TextureHandle::Mode::Texture;
+        if (hasNormal) encodedNormal = sampleTextureSlot(data, 9 /* TextureSlot.ClearcoatNormal */, TextureHandle(handles.z), s, uv, uv1, float4(0.f), lod).rgb;
+        return factor > 0.f;
+    }
+
+    /** WebFalcor: F90 of a standard material's specular reflection, lerp(specularWeight, 1, metallic) with
+        KHR_materials_specular (the dielectric's grazing reflectance is the specular weight), else 1. */
+    float getSpecularF90<L:ITextureSampler>(const uint materialID, const float2 uv, const float2 uv1, L lod)
+    {
+        if (!isBasicMaterial(materialID) || materialData[materialID].header.getMaterialType() != MaterialType::Standard) return 1.f;
+        const BasicMaterialData data = getBasicMaterialData(materialID);
+        if (data.extensionIndex == 0) return 1.f;
+        SamplerState s = getTextureSampler(materialData[materialID].header.getDefaultTextureSamplerID());
+        float weight;
+        float3 color;
+        if (!getSpecularExtension(data, s, uv, uv1, lod, weight, color)) return 1.f;
+        float4 spec = sampleTextureSlot(data, 1 /* TextureSlot.Specular */, data.texSpecular, s, uv, uv1, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
+        if (data.usesMetalRoughFactors()) spec.b *= data.specular.b;
+        return lerp(weight, 1.f, spec.b);
     }
 
     /** WebFalcor: the specular transmission weight of a basic material at uv. The R channel of its transmission-weight

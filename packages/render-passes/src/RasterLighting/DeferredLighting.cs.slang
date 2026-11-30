@@ -244,7 +244,7 @@ float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint li
 // BRDFs
 
 /// Lambert + GGX (height-correlated Smith, Schlick Fresnel), times cos(theta_l). Split into diffuse / specular.
-void evalLambertGGX(const BSDFProperties p, const float3 N, const float3 V, const float3 L, out float3 diff, out float3 spec)
+void evalLambertGGX(const BSDFProperties p, const float3 N, const float3 V, const float3 L, const float f90, out float3 diff, out float3 spec)
 {
     diff = float3(0.f);
     spec = float3(0.f);
@@ -261,8 +261,27 @@ void evalLambertGGX(const BSDFProperties p, const float3 N, const float3 V, cons
     const float dd = NoH * NoH * (a2 - 1.f) + 1.f;
     const float D = a2 / (M_PI * dd * dd);
     const float vis = 0.5f / (NoL * sqrt(NoV * NoV * (1.f - a2) + a2) + NoV * sqrt(NoL * NoL * (1.f - a2) + a2));
-    const float3 F = p.specularReflectance + (1.f - p.specularReflectance) * pow(1.f - VoH, 5.f);
+    // WebFalcor: F90 is 1 except for KHR_materials_specular, whose weight is the dielectric's grazing reflectance.
+    const float3 F = p.specularReflectance + (f90 - p.specularReflectance) * pow(1.f - VoH, 5.f);
     spec = F * (D * vis * NoL);
+}
+
+/// WebFalcor: the KHR_materials_clearcoat GGX reflection (F0 0.04, ior 1.5), times cos(theta_l).
+float evalCoatGGX(const float3 N, const float3 V, const float3 L, const float roughness)
+{
+    const float NoL = dot(N, L);
+    const float NoV = dot(N, V);
+    if (NoL <= kMinCosTheta || NoV <= kMinCosTheta) return 0.f;
+    const float3 H = normalize(V + L);
+    const float NoH = saturate(dot(N, H));
+    const float VoH = saturate(dot(V, H));
+    const float a = max(roughness * roughness, 0.0064f);
+    const float a2 = a * a;
+    const float dd = NoH * NoH * (a2 - 1.f) + 1.f;
+    const float D = a2 / (M_PI * dd * dd);
+    const float vis = 0.5f / (NoL * sqrt(NoV * NoV * (1.f - a2) + a2) + NoV * sqrt(NoL * NoL * (1.f - a2) + a2));
+    const float F = 0.04f + 0.96f * pow(1.f - VoH, 5.f);
+    return F * D * vis * NoL;
 }
 
 #if HAS_FINITE_EMITTERS
@@ -286,14 +305,14 @@ float2 areaSamplePosition(uint2 pixel, uint lightIndex, uint sampleIndex)
 #endif
 
 /// Karis' analytic fit of the split-sum environment BRDF (mobile).
-float3 envBRDFApprox(float3 F0, float roughness, float NoV)
+float3 envBRDFApprox(float3 F0, float roughness, float NoV, float f90 = 1.f)
 {
     const float4 c0 = float4(-1.f, -0.0275f, -0.572f, 0.022f);
     const float4 c1 = float4(1.f, 0.0425f, 1.04f, -0.04f);
     const float4 r = roughness * c0 + c1;
     const float a004 = min(r.x * r.x, exp2(-9.28f * NoV)) * r.x + r.y;
     const float2 AB = float2(-1.04f, 1.04f) * a004 + r.zw;
-    return F0 * AB.x + AB.y;
+    return F0 * AB.x + f90 * AB.y;
 }
 
 float3 shIrradiance(float3 n)
@@ -356,6 +375,21 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         // sd.frame.N is the interpolated normal, which points away from the viewer there (no direct light, ambient
         // from the wrong hemisphere). Front faces and single-sided materials keep sd.frame.N unchanged.
         const float3 shadingN = (!sd.frontFacing && sd.mtl.isDoubleSided()) ? -sd.frame.N : sd.frame.N;
+#if BRDF_MODEL != 0
+        // WebFalcor: glTF KHR_materials_specular F90 and KHR_materials_clearcoat for the LambertGGX model (the material
+        // BRDF gets both from the material instance). The coat uses the shading normal, as LambertGGX does.
+        const float specularF90 = gScene.materials.getSpecularF90(sd.materialID, sd.uv, sd.uv1, lod);
+        float coatWeight = 0.f, coatRoughness = 0.f;
+        bool hasCoat = false;
+        if (gScene.materials.isBasicMaterial(sd.materialID))
+        {
+            bool coatHasNormal;
+            float3 coatEncodedNormal;
+            const BasicMaterialData md = gScene.materials.getBasicMaterialData(sd.materialID);
+            hasCoat = gScene.materials.getClearcoatExtension(md, gScene.materials.getDefaultTextureSampler(sd.materialID), sd.uv, sd.uv1, lod, coatWeight, coatRoughness, coatHasNormal, coatEncodedNormal);
+        }
+        float3 coatSpecular = float3(0.f);
+#endif
 
 #if USE_ANALYTIC_LIGHTS
         const uint lobeTypes = mi.getLobeTypes(sd);
@@ -411,7 +445,8 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
                 diffuse += mi.eval(sd, ls.dir, sg) * ls.Li * (vis / float(sampleCount));
 #else
                 float3 fd, fs;
-                evalLambertGGX(props, shadingN, sd.V, ls.dir, fd, fs);
+                evalLambertGGX(props, shadingN, sd.V, ls.dir, specularF90, fd, fs);
+                if (hasCoat) coatSpecular += evalCoatGGX(shadingN, sd.V, ls.dir, coatRoughness) * ls.Li * (vis / float(sampleCount));
                 diffuse += fd * ls.Li * (vis / float(sampleCount));
                 specular += fs * ls.Li * (vis / float(sampleCount));
 #endif
@@ -443,8 +478,23 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 #if BRDF_MODEL == 0
         specular += Lspec * props.specularReflectionAlbedo;
 #else
-        specular += Lspec * envBRDFApprox(props.specularReflectance, props.roughness, NoV);
+        specular += Lspec * envBRDFApprox(props.specularReflectance, props.roughness, NoV, specularF90);
 #endif
+#endif
+#if BRDF_MODEL != 0
+        // WebFalcor: the clearcoat layer over everything above, attenuating it by 1 - c Fc (Sample Renderer layering).
+        if (hasCoat)
+        {
+            const float coatNoV = saturate(dot(shadingN, sd.V));
+            const float coatFresnel = 0.04f + 0.96f * pow(1.f - coatNoV, 5.f);
+            float3 coatEnv = float3(0.f);
+#if USE_ENV_LIGHT
+            coatEnv = gScene.envMap.eval(reflect(-sd.V, shadingN), coatRoughness * gEnvSpecLodScale) * envBRDFApprox(float3(0.04f), coatRoughness, coatNoV).x;
+#endif
+            const float attenuation = 1.f - coatWeight * coatFresnel;
+            diffuse *= attenuation;
+            specular = specular * attenuation + coatWeight * (coatSpecular + coatEnv);
+        }
 #endif
         // A material without active lobes (the glTF importer's KHR_materials_unlit) reflects nothing. The material
         // eval honours that, but the LambertGGX model and envBRDFApprox (its bias term) do not, so drop both terms;

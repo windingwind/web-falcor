@@ -281,3 +281,45 @@ gpuTest("GltfKhrMaterials.specularScalesDielectricF0", async ({ device }) => {
     expectEq(close(tinted, [0.02, 0.01, 0.005], 1e-3), true, `factor 0.5, colour (1, 0.5, 0.25): ${tinted}`);
     expectEq(close(textured, [0.04 * (128 / 255), 0.04 * (128 / 255), 0.04 * (128 / 255)], 1e-3), true, `specularTexture alpha 128: ${textured}`);
 });
+
+/** Centre pixel of a panel material in DeferredLighting under a sun and a uniform sky, camera at `eye`. */
+async function shadePanel(device: Device, material: GltfMaterialInput, o: { brdf: "LambertGGX" | "Material"; eye: float3; sunDir: float3; sun: number; sky: number }): Promise<number[]> {
+    const manager = new TextureManager();
+    const materials = await buildGltfMaterials([material], [], manager);
+    const scene = new Scene(device, [panel()], materials, [{ type: LightType.Directional, dirW: o.sunDir, intensity: new float3(o.sun, o.sun, o.sun) }], manager);
+    scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([o.sky, o.sky, o.sky, 1]) } as never));
+    scene.camera.setPosition(o.eye);
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    const graph = buildGraph(device, scene, [["DeferredLighting", "Light", { brdf: o.brdf, shadowMode: "None" }]], [["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.color"], kSize, kSize);
+    graph.execute(device.renderContext);
+    const color = await read(device, graph.getOutput("Light.color")!);
+    return [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
+}
+
+gpuTest("GltfKhrMaterials.specularFactorZeroHasNoGrazingReflection", async ({ device }) => {
+    // The specular weight scales F90 too: specularFactor 0 means no specular, even at grazing angles.
+    const grazing = { eye: new float3(0, 4, 0.8), sunDir: new float3(0, 0.98, -0.196), sun: 3, sky: 1 };
+    const black = { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: 0.4 };
+    for (const brdf of ["LambertGGX", "Material"] as const) {
+        const plain = await shadePanel(device, { pbrMetallicRoughness: black }, { brdf, ...grazing });
+        const none = await shadePanel(device, { pbrMetallicRoughness: black, extensions: { KHR_materials_specular: { specularFactor: 0 } } }, { brdf, ...grazing });
+        expectEq(plain[0]! > 0.05, true, `${brdf}: a black dielectric shows a grazing reflection without the extension (${plain})`);
+        expectEq(Math.max(...none) < 2e-3, true, `${brdf}: specularFactor 0 leaves no grazing reflection (${none})`);
+    }
+});
+
+gpuTest("GltfKhrMaterials.clearcoatAddsWhiteReflection", async ({ device }) => {
+    // A red diffuse material under a white sky and sun: the coat attenuates the base (red drops) and adds an
+    // uncoloured reflection (blue rises), in both raster BRDF models. A zero coat factor changes nothing.
+    const red = { baseColorFactor: [1, 0, 0, 1], metallicFactor: 0, roughnessFactor: 1 };
+    const view = { eye: new float3(0, 2.5, 1.2), sunDir: new float3(0, 0.9, -0.43), sun: 3, sky: 1 };
+    for (const brdf of ["LambertGGX", "Material"] as const) {
+        const plain = await shadePanel(device, { pbrMetallicRoughness: red }, { brdf, ...view });
+        const zero = await shadePanel(device, { pbrMetallicRoughness: red, extensions: { KHR_materials_clearcoat: { clearcoatFactor: 0 } } }, { brdf, ...view });
+        const coated = await shadePanel(device, { pbrMetallicRoughness: red, extensions: { KHR_materials_clearcoat: { clearcoatFactor: 1, clearcoatRoughnessFactor: 0.1 } } }, { brdf, ...view });
+        expectEq(close(zero, plain, 1e-6), true, `${brdf}: clearcoatFactor 0 changes nothing (${zero} vs ${plain})`);
+        expectEq(coated[2]! > plain[2]! + 0.02, true, `${brdf}: the coat adds an uncoloured reflection (blue ${plain[2]} -> ${coated[2]})`);
+        expectEq(coated[0]! < plain[0]! + coated[2]! - plain[2]!, true, `${brdf}: the coat attenuates the base (red ${plain[0]} -> ${coated[0]})`);
+    }
+});

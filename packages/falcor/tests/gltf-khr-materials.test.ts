@@ -253,3 +253,29 @@ describe("KHR_materials_specular (A5)", () => {
         expect(Array.from(convertGltfTexturePixels(new Uint8Array([9, 9, 9, 255]), GltfTextureRole.SpecularFactor, [0.5, 1, 1, 1], false))).toEqual([128, 128, 128, 255]);
     });
 });
+
+describe("KHR_materials_clearcoat (A5)", () => {
+    it("records factor and roughness, and keeps no record for a zero coat", async () => {
+        const [coated, none] = await build([
+            { pbrMetallicRoughness: { metallicFactor: 0 }, extensions: { KHR_materials_clearcoat: { clearcoatFactor: 0.8, clearcoatRoughnessFactor: 0.2 } } },
+            { pbrMetallicRoughness: { metallicFactor: 0 }, extensions: { KHR_materials_clearcoat: { clearcoatRoughnessFactor: 0.2 } } },
+        ]);
+        expect(coated!.extension!.clearcoat).toEqual({ factor: 0.8, roughness: 0.2, texFactor: undefined, texRoughness: undefined, texNormal: undefined });
+        expect(none!.extension).toBeUndefined();
+    });
+    it("packs the clearcoat section after the specular section", () => {
+        const record = packMaterialExtension({ clearcoat: { factor: 0.8, roughness: 0.2, texNormal: 0x20000009 } })!;
+        const view = new DataView(record.buffer);
+        expect(view.getUint16(2, true)).toBe(0x1 | 0x4);
+        const at = 16 + kTextureSlotCount * 32 + 32;
+        expect(record.byteLength).toBe(at + 32);
+        expect(view.getFloat32(at, true)).toBeCloseTo(0.8, 6);
+        expect(view.getFloat32(at + 4, true)).toBeCloseTo(0.2, 6);
+        expect(view.getUint32(at + 24, true)).toBe(0x20000009);
+    });
+    it("bakes the coat factor (R) and roughness (G) channels", () => {
+        const texel = new Uint8Array([200, 100, 50, 255]);
+        expect(Array.from(convertGltfTexturePixels(texel, GltfTextureRole.ClearcoatFactor, [0.5, 1, 1, 1], false))).toEqual([100, 100, 100, 255]);
+        expect(Array.from(convertGltfTexturePixels(texel, GltfTextureRole.ClearcoatRoughness, [0.5, 1, 1, 1], false))).toEqual([50, 50, 50, 255]);
+    });
+});

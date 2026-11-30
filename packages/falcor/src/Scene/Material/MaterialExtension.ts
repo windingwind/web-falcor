@@ -12,7 +12,11 @@
  *   [flag 0x2] specular section at kSpecularSectionOffset (32 B), KHR_materials_specular:
  *       f32 specularFactor, f32 specularColor r, g, b, u32 specularTexture handle, u32 specularColorTexture handle,
  *       8 B reserved (handles 0 = the factors alone)
- * Later sections (clearcoat, sheen, anisotropy) append after it, each 16-byte aligned.
+ *   [flag 0x4] clearcoat section at kClearcoatSectionOffset (32 B), KHR_materials_clearcoat (a record with it always
+ *       reserves the specular section, flagged or not): f32 clearcoatFactor, f32 clearcoatRoughnessFactor,
+ *       f32 clearcoatNormal scale, u32 reserved, u32 clearcoatTexture handle, u32 clearcoatRoughnessTexture handle,
+ *       u32 clearcoatNormalTexture handle, u32 reserved
+ * Later sections (sheen, anisotropy) append after it, each 16-byte aligned.
  */
 
 /** Material texture slots that can carry their own UV set and transform. */
@@ -27,8 +31,14 @@ export enum TextureSlot {
     SpecularFactor = 5,
     /** KHR_materials_specular specularColorTexture (RGB times specularColorFactor). */
     SpecularColor = 6,
+    /** KHR_materials_clearcoat clearcoatTexture (R times clearcoatFactor). */
+    ClearcoatFactor = 7,
+    /** KHR_materials_clearcoat clearcoatRoughnessTexture (G times clearcoatRoughnessFactor). */
+    ClearcoatRoughness = 8,
+    /** KHR_materials_clearcoat clearcoatNormalTexture. */
+    ClearcoatNormal = 9,
 }
-export const kTextureSlotCount = 7;
+export const kTextureSlotCount = 10;
 
 export const kMaterialExtensionVersion = 1;
 export const kMaterialExtensionHeaderBytes = 16;
@@ -39,6 +49,10 @@ export const kMaterialExtensionTextureSlots = 0x1;
 export const kMaterialExtensionSpecular = 0x2;
 export const kSpecularSectionOffset = kMaterialExtensionHeaderBytes + kTextureSlotCount * kTextureSlotBytes;
 export const kSpecularSectionBytes = 32;
+/** Section flag: the record carries the clearcoat section. */
+export const kMaterialExtensionClearcoat = 0x4;
+export const kClearcoatSectionOffset = kSpecularSectionOffset + kSpecularSectionBytes;
+export const kClearcoatSectionBytes = 32;
 
 /** KHR_texture_transform of one slot plus the UV set it reads. */
 export interface TextureSlotMapping {
@@ -62,6 +76,15 @@ export interface MaterialExtensionDesc {
         readonly texFactor?: number;
         readonly texColor?: number;
     };
+    /** KHR_materials_clearcoat: a GGX coat (F0 0.04) over the base, attenuating it by 1 - factor * Fresnel. */
+    readonly clearcoat?: {
+        readonly factor: number;
+        readonly roughness: number;
+        /** Packed texture handles (factors baked in); undefined = the factors alone / the geometric normal. */
+        readonly texFactor?: number;
+        readonly texRoughness?: number;
+        readonly texNormal?: number;
+    };
 }
 
 /**
@@ -81,12 +104,13 @@ export function packMaterialExtension(desc: MaterialExtensionDesc | undefined): 
     const slots = desc?.textureSlots;
     const hasSlots = slots?.some((slot) => slot !== undefined) ?? false;
     const specular = desc?.specular;
-    if (!hasSlots && !specular) return undefined;
-    const length = specular ? kSpecularSectionOffset + kSpecularSectionBytes : kSpecularSectionOffset;
+    const clearcoat = desc?.clearcoat;
+    if (!hasSlots && !specular && !clearcoat) return undefined;
+    const length = clearcoat ? kClearcoatSectionOffset + kClearcoatSectionBytes : specular ? kSpecularSectionOffset + kSpecularSectionBytes : kSpecularSectionOffset;
     const bytes = new Uint8Array(length);
     const view = new DataView(bytes.buffer);
     view.setUint16(0, kMaterialExtensionVersion, true);
-    view.setUint16(2, kMaterialExtensionTextureSlots | (specular ? kMaterialExtensionSpecular : 0), true);
+    view.setUint16(2, kMaterialExtensionTextureSlots | (specular ? kMaterialExtensionSpecular : 0) | (clearcoat ? kMaterialExtensionClearcoat : 0), true);
     view.setUint32(4, length, true);
     for (let slot = 0; slot < kTextureSlotCount; slot++) {
         const mapping = slots?.[slot] ?? kIdentitySlotMapping;
@@ -99,6 +123,14 @@ export function packMaterialExtension(desc: MaterialExtensionDesc | undefined): 
         [specular.factor, ...specular.color].forEach((value, index) => view.setFloat32(at + index * 4, value, true));
         view.setUint32(at + 16, specular.texFactor ?? 0, true);
         view.setUint32(at + 20, specular.texColor ?? 0, true);
+    }
+    if (clearcoat) {
+        const at = kClearcoatSectionOffset;
+        view.setFloat32(at, clearcoat.factor, true);
+        view.setFloat32(at + 4, clearcoat.roughness, true);
+        view.setUint32(at + 16, clearcoat.texFactor ?? 0, true);
+        view.setUint32(at + 20, clearcoat.texRoughness ?? 0, true);
+        view.setUint32(at + 24, clearcoat.texNormal ?? 0, true);
     }
     return bytes;
 }

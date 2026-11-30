@@ -140,9 +140,31 @@ reversed normal on back faces of double-sided materials only; front faces and si
   `min(F0(ior) * specularColor, 1) * specularFactor` (metal-rough model); the raster LambertGGX/env terms read the
   same specular reflectance. A material whose extension only has defaults gets no record (unchanged). The record's
   texture-slot section is present in every record (7 slots), the specular section follows at byte 240.
+- F90: the specular weight w (factor x texture alpha) scales F0 and F90 together (dielectric F = w F0' + (w - w F0')
+  (1 - cos)^5). The StandardMaterialInstance override scales the specular reflection lobes by s = lerp(w, 1, metallic)
+  (F0 itself stays the tinted, unweighted value); DeferredLighting's LambertGGX uses F = F0 + (F90 - F0)(1 - VoH)^5
+  and the env term F0 A + F90 B with F90 = s, F0 = s F0' (MaterialSystem.getSpecularF90). specularFactor 0 therefore
+  gives no reflection at grazing angles (GPU check).
 - Limits: glTF also scales the dielectric's Fresnel weight on the diffuse lobe by specularFactor; the standard
-  BSDF's diffuse/specular split is not Fresnel-weighted, so only F0 changes. specularColorFactor above 1 is kept for
+  BSDF's diffuse/specular split is not Fresnel-weighted, so only the specular lobes change. The differentiable
+  material path keeps F0 x w without the F90 scale. specularColorFactor above 1 is kept for
   the constant but clamps in a baked texture.
 - GPU test (vp11, A6000, 615.71.10): black base colour under a white sky shows F0 directly: 0.04 without the
   extension, (0.02, 0.01, 0.005) for factor 0.5 and colour (1, 0.5, 0.25), 0.04 x 128/255 for a specularTexture with
   alpha 128.
+
+## KHR_materials_clearcoat (A5)
+
+- three.js: `MeshPhysicalMaterial.clearcoat`, `clearcoatRoughness` (+ maps, R and G) and `clearcoatNormalMap`; the
+  Sample Renderer layers `color * (1 - clearcoat * F_c) + clearcoat * f_clearcoat` with a GGX coat of F0 0.04.
+- Importer/engine: a clearcoat section in the extension record (factor, roughness, the factor/roughness textures
+  baked with their factors, the normal texture; all on per-slot UVs). The StandardMaterialInstance override layers a
+  GGX coat (F0 0.04, its own roughness; its normal from clearcoatNormalTexture, else the geometric shading frame,
+  flipped for double-sided back faces) over the base, attenuated by 1 - c Fc(n_coat . v), as the Sample Renderer
+  does; the path tracer picks the coat with probability c Fc and uses the combined pdf. DeferredLighting's LambertGGX
+  adds the coat per light and from the env and attenuates the rest by 1 - c Fc. A zero coat keeps no record.
+- Limits: LambertGGX uses the shading normal for the coat (it ignores normal maps in general); the env coat term has
+  no env-specular occlusion; the differentiable material path has no coat.
+- GPU tests (vp11, A6000, 615.71.10): a red diffuse panel gains an uncoloured reflection and loses red under a coat in
+  both raster BRDF models; factor 0 is identical to no extension. Khronos TextureTransformMultiTest's clearcoat rows
+  render their markers on UV0, UV1 and the sample column alike.
