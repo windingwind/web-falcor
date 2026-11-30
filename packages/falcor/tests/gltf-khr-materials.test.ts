@@ -123,9 +123,15 @@ describe("KHR_materials_transmission texture (TransmissionTest textured cases)",
         const pixels = convertGltfTexturePixels(new Uint8Array([255, 9, 9, 7, 0, 200, 200, 255, 128, 0, 0, 0]), GltfTextureRole.TransmissionWeight, [0.5, 0, 0, 1], false);
         expect(Array.from(pixels)).toEqual([128, 0, 0, 255, 0, 0, 0, 255, 64, 0, 0, 255]);
     });
-    it("holds the texture to the same UV set and transform rules as the other slots", () => {
+    it("drops a texture on another UV set or transform instead of failing the import", () => {
         const onSecondSet = { extensions: { KHR_materials_transmission: { transmissionFactor: 1, transmissionTexture: { index: 0, texCoord: 1 } } } };
-        expect(() => getGltfMaterialUvTransform(onSecondSet)).toThrow("TEXCOORD_0");
+        expect(() => getGltfMaterialUvTransform(onSecondSet)).not.toThrow();
+        expect(getGltfTransmission(onSecondSet, 0)!.texture).toBeUndefined();
+        const scaled = { index: 0, extensions: { KHR_texture_transform: { scale: [2, 2] } } };
+        const otherTransform = { pbrMetallicRoughness: { baseColorTexture: { index: 1 } }, extensions: { KHR_materials_transmission: { transmissionFactor: 1, transmissionTexture: scaled } } };
+        expect(getGltfTransmission(otherTransform, 0)!.texture).toBeUndefined();
+        const sameTransform = { pbrMetallicRoughness: { baseColorTexture: { ...scaled, index: 1 } }, extensions: { KHR_materials_transmission: { transmissionFactor: 1, transmissionTexture: scaled } } };
+        expect(getGltfTransmission(sameTransform, 0)!.texture).toBe(scaled);
     });
     it("packs the weight handle into the former padding without moving any field", () => {
         const plain = packBasicMaterialBlob({ materialType: MaterialType.Standard }, { specularTransmission: 1 });

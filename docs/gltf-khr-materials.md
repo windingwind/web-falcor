@@ -60,8 +60,9 @@ models (`packages/falcor/tests/fixtures/khronos/`).
   a linear texture in the new `texSpecularTransmission` slot (BasicMaterialData's former tail padding, so no field
   moves and other materials stay byte-identical). `MaterialSystem.getSpecularTransmission` returns that texel, or
   the constant without a texture; StandardMaterial uses it, and so must GlassRefraction. Weight 0 is opaque (the
-  frame of a masked window), not black glass. The texture follows the same TEXCOORD_0 / common-transform rules as
-  the other slots. Used by 4 TEST scenes and 1 DEV scene (G05) at registration.
+  frame of a masked window), not black glass. A transmissionTexture on another UV set, or with a transform that
+  differs from the material's other slots (the one baked into the vertices), is dropped with a warning and the
+  factor applies everywhere, rather than failing the import; per-slot UV sets are A3b. Used by 4 TEST scenes and 1 DEV scene (G05) at registration.
 - GPU test (vp11, A6000, 615.71.10): a panel whose transmissionTexture is half 0 and half 255 must shade like the
   opaque material on one half and like the untextured transmitter on the other, in the production graph.
 - Limits: `thicknessTexture` is ignored, since it only steers rasterizers' refraction offset; a metallic texture

@@ -5,6 +5,7 @@
  */
 import type { GltfDecodedTexture } from "./GltfTextureImage.js";
 import { float3, float4 } from "../../Utils/Math/Vector.js";
+import { Logger } from "../../Utils/Logger.js";
 import { AlphaMode, TextureHandleMode, packTextureHandle } from "../Material/MaterialData.js";
 import type { TextureManager } from "../Material/TextureManager.js";
 import type { SceneMaterialDesc } from "../Scene.js";
@@ -71,13 +72,38 @@ const kSrgbLinearBreakpoint = 0.0031308;
 
 /** Reject UV mappings the current single-UV material ABI cannot represent. */
 export function getGltfMaterialUvTransform(material: GltfMaterialInput): GltfMaterialUvTransform {
-    const references = [
+    // transmissionTexture is not listed: it is optional to the look, so a mismatch drops it (see
+    // getGltfTransmissionTexture) instead of failing the import.
+    return getCommonUvTransform([
         material.pbrMetallicRoughness?.baseColorTexture,
         material.pbrMetallicRoughness?.metallicRoughnessTexture,
         material.normalTexture,
         material.emissiveTexture,
-        material.extensions?.KHR_materials_transmission?.transmissionTexture,
-    ];
+    ]);
+}
+
+/**
+ * The transmissionTexture if it uses TEXCOORD_0 and the same UV transform as the material's other slots (the one
+ * baked into the vertices), else undefined with a warning: the factor then applies everywhere until per-slot UV sets
+ * exist (A3b).
+ */
+export function getGltfTransmissionTexture(material: GltfMaterialInput): GltfMaterialTextureInfo | undefined {
+    const reference = material.extensions?.KHR_materials_transmission?.transmissionTexture;
+    if (!reference) return undefined;
+    try {
+        const common = getGltfMaterialUvTransform(material);
+        const own = getCommonUvTransform([reference]);
+        if (JSON.stringify(own) === JSON.stringify(common)) return reference;
+    } catch {
+        // texCoord != 0 or an invalid transform: handled as a mismatch below.
+    }
+    Logger.warning(
+        `GltfImporter: material '${material.name ?? ""}' transmissionTexture needs another UV set or transform; transmissionFactor applies everywhere`,
+    );
+    return undefined;
+}
+
+function getCommonUvTransform(references: readonly (GltfMaterialTextureInfo | undefined)[]): GltfMaterialUvTransform {
     let common: GltfMaterialUvTransform | undefined;
     for (const reference of references) {
         if (!reference) continue;
@@ -359,7 +385,7 @@ export function getGltfTransmission(material: GltfMaterialInput, metallic: numbe
         weight: factor * (1 - metallic),
         thin,
         absorption: new float3(coefficient(0), coefficient(1), coefficient(2)),
-        texture: extension?.transmissionTexture,
+        texture: getGltfTransmissionTexture(material),
     };
 }
 
