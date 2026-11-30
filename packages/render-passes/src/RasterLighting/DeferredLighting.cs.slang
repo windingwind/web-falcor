@@ -343,6 +343,24 @@ ShadingData loadShadingData(const HitInfo hit, const float3 rayDir)
     return gScene.materials.prepareShadingData(v, materialID, -rayDir);
 }
 
+#if ENV_SPEC_OCCLUSION
+/** Env-specular occlusion: one mirror ray towards R, for reflections no rougher than gEnvSpecOcclusionMaxRoughness
+    (one mirror ray cannot describe window-sized occlusion for a broad, matte reflection). Shared by the base and the
+    clearcoat reflection so both follow the same rule. */
+bool isEnvReflectionOccluded(const ShadingData sd, const float3 R, const float roughness)
+{
+    if (roughness > gEnvSpecOcclusionMaxRoughness) return false;
+    const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, R) >= 0.f ? sd.faceN : -sd.faceN);
+    const Ray ray = Ray(origin, R, 0.f, FLT_MAX);
+#ifdef INSTANCE_CLIP
+    return !traceClippedVisibilityRay(ray);
+#else
+    SceneRayQuery<1> query;
+    return !query.traceVisibilityRay(ray, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xff);
+#endif
+}
+#endif
+
 [numthreads(16, 16, 1)]
 void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 {
@@ -462,18 +480,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         const float3 R = reflect(-sd.V, N);
         float3 Lspec = gScene.envMap.eval(R, props.roughness * gEnvSpecLodScale);
 #if ENV_SPEC_OCCLUSION
-        // One mirror ray cannot describe window-sized occlusion for a broad, matte reflection.
-        if (props.roughness <= gEnvSpecOcclusionMaxRoughness)
-        {
-            const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, R) >= 0.f ? sd.faceN : -sd.faceN);
-            SceneRayQuery<1> query;
-            const Ray ray = Ray(origin, R, 0.f, FLT_MAX);
-#ifdef INSTANCE_CLIP
-            if (!traceClippedVisibilityRay(ray)) Lspec = float3(0.f);
-#else
-            if (!query.traceVisibilityRay(ray, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xff)) Lspec = float3(0.f);
-#endif
-        }
+        if (isEnvReflectionOccluded(sd, R, props.roughness)) Lspec = float3(0.f);
 #endif
 #if BRDF_MODEL == 0
         specular += Lspec * props.specularReflectionAlbedo;
@@ -489,7 +496,11 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
             const float coatFresnel = 0.04f + 0.96f * pow(1.f - coatNoV, 5.f);
             float3 coatEnv = float3(0.f);
 #if USE_ENV_LIGHT
-            coatEnv = gScene.envMap.eval(reflect(-sd.V, shadingN), coatRoughness * gEnvSpecLodScale) * envBRDFApprox(float3(0.04f), coatRoughness, coatNoV).x;
+            const float3 coatR = reflect(-sd.V, shadingN);
+            coatEnv = gScene.envMap.eval(coatR, coatRoughness * gEnvSpecLodScale) * envBRDFApprox(float3(0.04f), coatRoughness, coatNoV).x;
+#if ENV_SPEC_OCCLUSION
+            if (isEnvReflectionOccluded(sd, coatR, coatRoughness)) coatEnv = float3(0.f);
+#endif
 #endif
             const float attenuation = 1.f - coatWeight * coatFresnel;
             diffuse *= attenuation;

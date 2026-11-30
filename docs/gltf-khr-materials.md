@@ -163,8 +163,10 @@ reversed normal on back faces of double-sided materials only; front faces and si
   flipped for double-sided back faces) over the base, attenuated by 1 - c Fc(n_coat . v), as the Sample Renderer
   does; the path tracer picks the coat with probability c Fc and uses the combined pdf. DeferredLighting's LambertGGX
   adds the coat per light and from the env and attenuates the rest by 1 - c Fc. A zero coat keeps no record.
-- Limits: LambertGGX uses the shading normal for the coat (it ignores normal maps in general); the env coat term has
-  no env-specular occlusion; the differentiable material path has no coat.
+- The coat's env reflection follows the same occlusion rule as the base env specular (shared
+  `isEnvReflectionOccluded`: one mirror ray for reflections up to `envSpecularOcclusionMaxRoughness`).
+- Limits: LambertGGX uses the shading normal for the coat (it ignores normal maps in general); the differentiable
+  material path has no coat.
 - GPU tests (vp11, A6000, 615.71.10): a red diffuse panel gains an uncoloured reflection and loses red under a coat in
   both raster BRDF models; factor 0 is identical to no extension. Khronos TextureTransformMultiTest's clearcoat rows
   render their markers on UV0, UV1 and the sample column alike.
