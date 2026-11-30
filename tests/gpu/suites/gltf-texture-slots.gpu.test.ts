@@ -6,7 +6,7 @@ import { encode } from "fast-png";
 import { EnvMap, GltfImporter, LightType, float3, type Device, type Scene } from "@web-falcor/falcor";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { buildGraph, type PassDecl } from "./fx-helpers.js";
-import { read } from "./gltf-finite-read.js";
+import { readOutput } from "./gltf-finite-read.js";
 
 const kSize = 96;
 
@@ -85,7 +85,7 @@ async function render(device: Device, scene: Scene, distance: number, passes: Pa
     scene.camera.setAspectRatio(1);
     const graph = buildGraph(device, scene, passes, edges, outputs, kSize, kSize);
     graph.execute(device.renderContext);
-    return Promise.all(outputs.map((name) => read(device, graph.getOutput(name)!)));
+    return Promise.all(outputs.map((name) => readOutput(device, graph, name)));
 }
 
 /** Mean and max absolute difference over the RGB of pixels both images cover (alpha/coverage from posW). */

@@ -5,7 +5,7 @@ import { LightType, Scene, TextureManager, float2, float3, float4 } from "@web-f
 import { buildGltfMaterials } from "../../../packages/falcor/src/Scene/Importer/GltfMaterialTextures.js";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { buildGraph } from "./fx-helpers.js";
-import { read } from "./gltf-finite-read.js";
+import { readOutput } from "./gltf-finite-read.js";
 
 // The packed handle reserves its low 29 bits for the texture-manager index.
 const kTextureIDMask = 0x1fffffff;
@@ -62,12 +62,12 @@ gpuTest("GltfMaterialTextures.rolesFactorsAndIgnoredAlpha", async ({ device }) =
     scene.camera.setAspectRatio(1);
     const graph = buildGraph(device, scene, [], [], ["G.diffuseOpacity", "G.emissive", "G.specRough", "G.normW"], 64, 64);
     graph.execute(device.renderContext);
-    const emission = await read(device, graph.getOutput("G.emissive")!);
+    const emission = await readOutput(device, graph, "G.emissive");
     const center = (32 * 64 + 32) * 4;
     expectEq(Math.abs(emission[center]! - 0.5) < 0.01, true, "emission texture and color factor reach the real material shader");
-    const packedMaterial = await read(device, graph.getOutput("G.specRough")!);
+    const packedMaterial = await readOutput(device, graph, "G.specRough");
     expectEq(Math.abs(packedMaterial[center + 3]! - 64 / 255) < 0.01, true, "roughness map reaches the actual material shader");
-    const worldNormal = await read(device, graph.getOutput("G.normW")!);
+    const worldNormal = await readOutput(device, graph, "G.normW");
     expectEq(worldNormal[center + 2]! > 0.99, true, "normal scale zero leaves the rendered normal facing +Z");
     const normal = manager.readLinearPixels(basic.texNormalMap! & kTextureIDMask)!;
     expectEq(normal.rgb[2], 1, "normal scale zero produces a flat tangent-space normal");
@@ -93,7 +93,7 @@ gpuTest("GltfMaterialTextures.maskDiscardsGeometry", async ({ device }) => {
     scene.camera.setAspectRatio(1);
     const graph = buildGraph(device, scene, [], [], ["G.posW"], 64, 64);
     graph.execute(device.renderContext);
-    const position = await read(device, graph.getOutput("G.posW")!);
+    const position = await readOutput(device, graph, "G.posW");
     let left = 0,
         right = 0;
     for (let pixel = 0; pixel < 64 * 64; pixel++) {
@@ -150,7 +150,7 @@ gpuTest("GltfMaterialTextures.normalMapChangesActualLighting", async ({ device }
             64,
         );
         graph.execute(device.renderContext);
-        const color = await read(device, graph.getOutput("Lighting.color")!);
+        const color = await readOutput(device, graph, "Lighting.color");
         return color[(32 * 64 + 32) * 4]!;
     };
     const flat = await renderNormalScale(0);

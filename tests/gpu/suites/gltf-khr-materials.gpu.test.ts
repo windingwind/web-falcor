@@ -6,7 +6,7 @@ import { buildGltfMaterials, type GltfMaterialInput } from "../../../packages/fa
 import samples from "../../../packages/falcor/tests/fixtures/khronos/materials.json" with { type: "json" };
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { buildGraph, type PassDecl } from "./fx-helpers.js";
-import { read } from "./gltf-finite-read.js";
+import { readOutput } from "./gltf-finite-read.js";
 
 const kSize = 64;
 const kCenter = ((kSize / 2) * kSize + kSize / 2) * 4;
@@ -60,7 +60,7 @@ async function renderCenter(
     const graph = buildGraph(device, scene, passes, edges, ["Light.color", output], kSize, kSize);
     graph.execute(device.renderContext);
     const pixel = async (name: string) => {
-        const color = await read(device, graph.getOutput(name)!);
+        const color = await readOutput(device, graph, name);
         return [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
     };
     return o.graph === "Production" ? [...(await pixel("Light.color")), ...(await pixel(output))] : pixel(output);
@@ -155,7 +155,7 @@ async function renderLitSide(device: Device, materials: SceneMaterialDesc[], man
         kSize,
     );
     graph.execute(device.renderContext);
-    const color = await read(device, graph.getOutput("Light.color")!);
+    const color = await readOutput(device, graph, "Light.color");
     return [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
 }
 
@@ -223,8 +223,8 @@ async function renderPanelPoints(device: Device, materials: SceneMaterialDesc[],
         kSize,
     );
     graph.execute(device.renderContext);
-    const color = await read(device, graph.getOutput("Light.color")!);
-    const position = await read(device, graph.getOutput("G.posW")!);
+    const color = await readOutput(device, graph, "Light.color");
+    const position = await readOutput(device, graph, "G.posW");
     return xs.map((x) => {
         let best = -1,
             bestDistance = Infinity;
@@ -277,7 +277,7 @@ gpuTest("GltfKhrMaterials.specularScalesDielectricF0", async ({ device }) => {
         scene.camera.setAspectRatio(1);
         const graph = buildGraph(device, scene, [["DeferredLighting", "Light", { brdf: "Material", shadowMode: "None", analyticLights: false }]], [["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.color"], kSize, kSize);
         graph.execute(device.renderContext);
-        const color = await read(device, graph.getOutput("Light.color")!);
+        const color = await readOutput(device, graph, "Light.color");
         return [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
     };
     const plain = await shade({ pbrMetallicRoughness: base });
@@ -299,7 +299,7 @@ async function shadePanel(device: Device, material: GltfMaterialInput, o: { brdf
     scene.camera.setAspectRatio(1);
     const graph = buildGraph(device, scene, [["DeferredLighting", "Light", { brdf: o.brdf, shadowMode: "None" }]], [["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.color"], kSize, kSize);
     graph.execute(device.renderContext);
-    const color = await read(device, graph.getOutput("Light.color")!);
+    const color = await readOutput(device, graph, "Light.color");
     return [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
 }
 

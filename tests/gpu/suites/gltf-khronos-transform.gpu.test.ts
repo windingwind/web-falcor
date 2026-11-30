@@ -7,7 +7,7 @@
 import { EnvMap, GltfImporter, LightType, float3 } from "@web-falcor/falcor";
 import { gpuTest, saveArtifact, SkipError, expectEq } from "../harness/registry.js";
 import { buildGraph } from "./fx-helpers.js";
-import { read } from "./gltf-finite-read.js";
+import { readOutput } from "./gltf-finite-read.js";
 
 const kSize = 512;
 
@@ -36,7 +36,7 @@ for (const model of ["TextureTransformTest", "TextureTransformMultiTest", "Multi
             kSize,
         );
         graph.execute(device.renderContext);
-        const color = await read(device, graph.getOutput("Light.color")!);
+        const color = await readOutput(device, graph, "Light.color");
         const bytes = new Uint8Array(kSize * kSize * 4);
         for (let i = 0; i < kSize * kSize * 4; i++) {
             const linear = Math.min(1, Math.max(0, color[i]!));
