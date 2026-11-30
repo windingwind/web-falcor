@@ -45,6 +45,9 @@ models (`packages/falcor/tests/fixtures/khronos/`).
 > the pre-A2a render bit for bit). KHR_materials_ior still applies to every other material. Stack/6.1 sets it to
 > `true` together with the A2b composite (DeferredLighting transmission Auto), under a new tolerance bar. The importer
 > option `importTransmission` overrides it (tests).
+> "Glass as today" strictly means no transmission/volume/ior: a glass material that also carries KHR_materials_specular,
+> KHR_materials_clearcoat or a per-slot texture transform still gets those stack/6 fixes. The stack/6 retest lists such
+> materials (counted by scenes-hq-c from the inventory) so their change is not mistaken for a gate leak.
 
 - three.js: `MeshPhysicalMaterial` with `transmission` (and `transmissionMap`), `thickness` (default 0),
   `attenuationColor` and `attenuationDistance` (default infinity); the transmission pass refracts a
