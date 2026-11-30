@@ -551,7 +551,9 @@ async function buildGltfSpecular(material: GltfMaterialInput, texture: GltfTextu
         factor,
         color: [color[0]!, color[1]!, color[2]!],
         texFactor: await texture(extension.specularTexture, GltfTextureRole.SpecularFactor, [factor, 1, 1, 1]),
-        texColor: await texture(extension.specularColorTexture, GltfTextureRole.SpecularColor, [color[0]!, color[1]!, color[2]!, 1]),
+        // The colour factor is not baked: glTF allows it above 1 (Blender multiplies its Specular Tint texture without a
+        // clamp) and an 8-bit bake would clamp it; the shader multiplies the texture by the factor instead.
+        texColor: await texture(extension.specularColorTexture, GltfTextureRole.SpecularColor, [1, 1, 1, 1]),
     };
 }
 

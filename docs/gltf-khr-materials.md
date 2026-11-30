@@ -162,8 +162,9 @@ reversed normal on back faces of double-sided materials only; front faces and si
   NEMO 8969632, that left specularFactor 0.05-0.5 panels 1.9-5.4 stops darker than Cycles.)
 - Limits: glTF also scales the dielectric's Fresnel weight on the diffuse lobe by specularFactor; the standard
   BSDF's diffuse/specular split is not Fresnel-weighted, so only the specular lobes change. The differentiable
-  material path keeps F0 x w without the F90 scale. specularColorFactor above 1 is kept for
-  the constant but clamps in a baked texture.
+  material path keeps F0 x w without the F90 scale. specularColorFactor above 1 is kept, also with a
+  specularColorTexture: the texture is baked without the factor and the shader multiplies them (an 8-bit bake clamped
+  the product at 1; DEV repro NEMO 8969731: white texture x 20 rendered like no extension, -4.3 stops vs Cycles).
 - GPU test (vp11, A6000, 615.71.10): black base colour under a white sky shows F0 directly: 0.04 without the
   extension, (0.02, 0.01, 0.005) for factor 0.5 and colour (1, 0.5, 0.25), 0.04 x 128/255 for a specularTexture with
   alpha 128.
