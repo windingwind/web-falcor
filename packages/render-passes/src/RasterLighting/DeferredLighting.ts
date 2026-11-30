@@ -88,8 +88,10 @@ export const kDefaultBackFaceShadingNormal = false;
 const kTransmissionModes = ["Auto", "Off"] as const;
 type TransmissionMode = (typeof kTransmissionModes)[number];
 /**
- * GlassRefraction settings for the in-lighting composite: the batch-7 recipe card's see-through glass, with hits behind
- * glass lit like DeferredLighting's own surfaces (unshadowed SH sky, shadows stopped by glass).
+ * GlassRefraction settings for the in-lighting composite: the batch-7 recipe card's see-through glass, shadows stopped by
+ * glass. Hits behind glass scale their SH sky light by GlassRefraction's four-ray sky visibility (the pass default):
+ * through a window one mostly sees an interior or a room the sky does not reach, and lighting it with the open sky made
+ * windows 10-14x too bright against Blender COMPAT (X03, NEMO 8963861; with sky visibility 3.2 vs Blender 3.1).
  */
 const kTransmissionGlass = {
     backgroundSource: "RayTraced",
@@ -99,7 +101,7 @@ const kTransmissionGlass = {
     thickness: 0.05,
     envReflection: true,
     shadowsThroughGlass: false,
-    skyVisibility: false,
+    skyVisibility: true,
     strength: 1,
 } as const;
 

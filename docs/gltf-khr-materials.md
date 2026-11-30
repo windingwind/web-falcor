@@ -207,10 +207,11 @@ DeferredLighting does this itself:
 Settings are those of the batch-7 GlassRefraction recipe card: RayTraced background and reflection, 4 rough rays,
 Material thickness model.
 
-**Known approximation.** Surfaces seen through glass, i.e. hits of the refracted or reflected rays, are lit like
-DeferredLighting's own surfaces: analytic lights with shadows stopped by glass, plus the unshadowed SH sky
-(`skyVisibility` false). That keeps them consistent with directly seen surfaces. It is brighter than the GlassRefraction
-pass default (which estimates sky visibility with four rays): in the fixture, a 1 m absorbing box reads 0.225 instead of
-0.209. A future sky-visibility option for DeferredLighting (G3, stack/7) must apply to these secondary hits as well.
+**Lighting of surfaces seen through glass.** Hits of the refracted and reflected rays get the analytic lights with
+shadow rays (stopped by glass) and the SH sky light scaled by GlassRefraction's four-ray sky visibility (its default).
+Directly seen surfaces in DeferredLighting still get the unshadowed sky (G3). This difference is deliberate: through a
+window one mostly sees an interior the sky does not reach. With the unshadowed sky there, X03's windows were 14x too
+bright against Blender COMPAT; with sky visibility they read 3.2 vs Blender's 3.1 (NEMO 8963861). A future
+sky-visibility option for DeferredLighting (G3, stack/7) should use the same estimate so both paths agree.
 
 Glass casts opaque shadows (shadow rays stop at glass), as before.
