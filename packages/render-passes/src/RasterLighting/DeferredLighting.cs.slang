@@ -400,7 +400,9 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         // glTF and the material's own flipShadingNormal reverse the normal on back faces of double-sided materials;
         // sd.frame.N is the interpolated normal, which points away from the viewer there (no direct light, ambient
         // from the wrong hemisphere). Front faces and single-sided materials keep sd.frame.N unchanged.
-        const float3 shadingN = (!sd.frontFacing && sd.mtl.isDoubleSided()) ? -sd.frame.N : sd.frame.N;
+        // Only when that normal really faces away: faces whose winding is reversed but whose vertex normals already face
+        // the viewer (the f8b673c5 DEV gable, Blender COMPAT cert) keep them, as Blender/Cycles shades them.
+        const float3 shadingN = (!sd.frontFacing && sd.mtl.isDoubleSided() && dot(sd.frame.N, sd.V) < 0.f) ? -sd.frame.N : sd.frame.N;
 #if BRDF_MODEL != 0
         // WebFalcor: glTF KHR_materials_specular F90 and KHR_materials_clearcoat for the LambertGGX model (the material
         // BRDF gets both from the material instance). The coat uses the shading normal, as LambertGGX does.
