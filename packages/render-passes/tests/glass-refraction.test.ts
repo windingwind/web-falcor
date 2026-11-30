@@ -174,6 +174,8 @@ describe("GlassRefraction properties", () => {
             roughnessBlur: 8,
             offscreen: "Clamp",
             envReflection: true,
+            envSpecularOcclusionMaxRoughness: 0.6,
+            envSpecularOcclusionFade: true,
             shadowsThroughGlass: false,
             skyVisibility: true,
             strength: 1,
