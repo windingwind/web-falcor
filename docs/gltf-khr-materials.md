@@ -192,7 +192,7 @@ reversed normal on back faces of double-sided materials only; front faces and si
 The importer maps transmission to `specularTransmission`, and StandardMaterial then scales diffuse by (1 − T). The
 raster lighting therefore needs to show what lies behind the glass, or glass renders nearly black (reflection only).
 DeferredLighting does this itself:
-- **`transmission` property.** `Auto` is the default and the production setting; `Off` exists for equivalence checks.
+- **`transmission` property.** `Off` is the default until stack/6.1 (the stack/6 fallback: the importer gates transmission off and glass renders as on stack/5); stack/6.1 makes `Auto` the default together with the importer gate.
 - **When it applies.** With `Auto`, when the scene has a StandardMaterial with `specularTransmission > 0`
   (`Scene.hasSpecularTransmission()`, checked per frame), the lit frame goes to an internal texture. GlassRefraction's
   ray-traced refraction (`GlassRefraction.composite()`, the pass's own kernel) composites it into the output.

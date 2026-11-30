@@ -80,13 +80,18 @@ export const kDefaultEnvOcclusionFade = false;
  */
 export const kDefaultBackFaceShadingNormal = false;
 /**
- * Transmission (D87 A2b): Auto = when the scene has a StandardMaterial with specularTransmission > 0, the lit frame is
+ * Transmission (D87 A2b; default Off until stack/6.1, see kDefaultTransmission): Auto = when the scene has a StandardMaterial with specularTransmission > 0, the lit frame is
  * composited through GlassRefraction's ray-traced refraction (the same code as the GlassRefraction pass), so glass is
  * see-through as part of the scene shading, below the render graph; scenes without such materials run exactly as
  * before. Off = glass shades as an opaque surface (reflection only).
  */
 const kTransmissionModes = ["Auto", "Off"] as const;
 type TransmissionMode = (typeof kTransmissionModes)[number];
+/**
+ * Default transmission mode. "Off" while the importer's transmission mapping is gated off (stack/6 fallback: glass
+ * renders as on stack/5); stack/6.1 turns both on together ("Auto" here, kImportGltfTransmission true in the importer).
+ */
+const kDefaultTransmission: TransmissionMode = "Off";
 /**
  * GlassRefraction settings for the in-lighting composite: the batch-7 recipe card's see-through glass, shadows stopped by
  * glass. Hits behind glass scale their SH sky light by GlassRefraction's four-ray sky visibility (the pass default):
@@ -141,7 +146,7 @@ export class DeferredLighting extends RenderPass {
     private cookieWorldSize = 10;
     /** Directional lights: uv offset of the cookie (e.g. animated for drifting cloud shadows). */
     private cookieOffset: number[] = [0, 0];
-    private transmission: TransmissionMode = "Auto";
+    private transmission: TransmissionMode = kDefaultTransmission;
     /** In-lighting glass composite (Auto transmission), created on first use. */
     private glass: GlassRefraction | null = null;
     /** Lit frame before the glass composite; reallocated when the output size changes. */
@@ -183,7 +188,7 @@ export class DeferredLighting extends RenderPass {
         this.cookieWorldSize = props.get("cookieWorldSize", 10);
         this.cookieOffset = [...props.get<number[]>("cookieOffset", [0, 0])];
         if (!(this.cookieWorldSize > 0)) throw new Error(`DeferredLighting: cookieWorldSize must be > 0 (${this.cookieWorldSize})`);
-        const transmission = props.get<string>("transmission", "Auto");
+        const transmission = props.get<string>("transmission", kDefaultTransmission);
         if (!(kTransmissionModes as readonly string[]).includes(transmission))
             throw new Error(`DeferredLighting: unknown transmission '${transmission}' (${kTransmissionModes.join(", ")})`);
         this.transmission = transmission as TransmissionMode;
@@ -211,7 +216,7 @@ export class DeferredLighting extends RenderPass {
             cookieLight: this.cookieLight,
             cookieWorldSize: this.cookieWorldSize,
             cookieOffset: [...this.cookieOffset],
-            ...(this.transmission !== "Auto" && { transmission: this.transmission }),
+            ...(this.transmission !== kDefaultTransmission && { transmission: this.transmission }),
         });
     }
 
