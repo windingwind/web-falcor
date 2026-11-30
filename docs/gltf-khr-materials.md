@@ -186,3 +186,31 @@ reversed normal on back faces of double-sided materials only; front faces and si
 - GPU tests (vp11, A6000, 615.71.10): a red diffuse panel gains an uncoloured reflection and loses red under a coat in
   both raster BRDF models; factor 0 is identical to no extension. Khronos TextureTransformMultiTest's clearcoat rows
   render their markers on UV0, UV1 and the sample column alike.
+
+## Visible transmission in DeferredLighting (A2b)
+
+The importer maps transmission to `specularTransmission`, and StandardMaterial then scales diffuse by (1 − T). The
+raster lighting therefore needs to show what lies behind the glass, or glass renders nearly black (reflection only).
+DeferredLighting does this itself:
+- **`transmission` property.** `Auto` is the default and the production setting; `Off` exists for equivalence checks.
+- **When it applies.** With `Auto`, when the scene has a StandardMaterial with `specularTransmission > 0`
+  (`Scene.hasSpecularTransmission()`, checked per frame), the lit frame goes to an internal texture. GlassRefraction's
+  ray-traced refraction (`GlassRefraction.composite()`, the pass's own kernel) composites it into the output.
+- **Per-texel weight.** Glass pixels, their blend weight and which traced hits count as glass use the per-texel weight
+  `MaterialSystem::getSpecularTransmission` (transmissionTexture, A2c).
+- **Where the default lives.** In the DeferredLighting property default. `getProperties()` omits `transmission` while
+  it is `Auto`, so render graphs and their serialised IR are unchanged. The mode follows from the engine commit plus the
+  scene. Render receipts record it via the engine pin; a harness receipt field is up to the harness.
+- **Byte-identity.** Scenes without transmissive materials, and `transmission: Off`, run the unchanged lighting kernel
+  straight into the output.
+
+Settings are those of the batch-7 GlassRefraction recipe card: RayTraced background and reflection, 4 rough rays,
+Material thickness model.
+
+**Known approximation.** Surfaces seen through glass, i.e. hits of the refracted or reflected rays, are lit like
+DeferredLighting's own surfaces: analytic lights with shadows stopped by glass, plus the unshadowed SH sky
+(`skyVisibility` false). That keeps them consistent with directly seen surfaces. It is brighter than the GlassRefraction
+pass default (which estimates sky visibility with four rays): in the fixture, a 1 m absorbing box reads 0.225 instead of
+0.209. A future sky-visibility option for DeferredLighting (G3, stack/7) must apply to these secondary hits as well.
+
+Glass casts opaque shadows (shadow rays stop at glass), as before.
