@@ -52,6 +52,7 @@ const kClipBuffer = "clipBuffer";
 const kClipStride = 16;
 
 import { GlassRefraction } from "../Glass/GlassRefraction.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/RasterLighting/DeferredLighting.cs.slang";
 const kSHShaderFile = "RenderPasses/RasterLighting/EnvSH.cs.slang";
@@ -131,14 +132,14 @@ export class DeferredLighting extends RenderPass {
     private sampleGenerator: SampleGenerator;
 
     private brdf: BrdfModel = "Material";
-    private readonly mAreaGrid: number;
+    private mAreaGrid: number = kDefaultAreaGrid;
     private shadowMode: ShadowMode = "ShadowMap";
     private envLighting = true;
     private analyticLights = true;
     private emissive = true;
     private envBackground = true;
     private envSpecularOcclusion: EnvOcclusionMode = "Auto";
-    private envSpecularOcclusionMaxRoughness: number;
+    private envSpecularOcclusionMaxRoughness: number = kDefaultEnvOcclusionMaxRoughness;
     private envSpecularOcclusionFade = kDefaultEnvOcclusionFade;
     private backFaceShadingNormal = kDefaultBackFaceShadingNormal;
     private productionNormalsLod = kDefaultProductionNormalsLod;
@@ -161,46 +162,95 @@ export class DeferredLighting extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        const brdf = props.get<string>("brdf", "Material");
-        if (!(kBrdfModels as readonly string[]).includes(brdf)) throw new Error(`DeferredLighting: unknown brdf '${brdf}' (${kBrdfModels.join(", ")})`);
-        this.brdf = brdf as BrdfModel;
-        const sm = props.get<string>("shadowMode", "ShadowMap");
-        if (!(kShadowModes as readonly string[]).includes(sm)) throw new Error(`DeferredLighting: unknown shadowMode '${sm}' (${kShadowModes.join(", ")})`);
-        this.shadowMode = sm as ShadowMode;
-        const areaGrid: unknown = props.get("areaLightGrid", kDefaultAreaGrid);
-        if (typeof areaGrid !== "number" || !Number.isInteger(areaGrid) || areaGrid < 1 || areaGrid > kMaxAreaGrid) {
-            throw new Error(`DeferredLighting: areaLightGrid must be an integer from 1 to ${kMaxAreaGrid}.`);
-        }
-        this.mAreaGrid = areaGrid;
-        this.envLighting = props.get("envLighting", true);
-        this.analyticLights = props.get("analyticLights", true);
-        this.emissive = props.get("emissive", true);
-        this.envBackground = props.get("envBackground", true);
-        const eo = props.get<string>("envSpecularOcclusion", "Auto");
-        if (!(kEnvOcclusionModes as readonly string[]).includes(eo)) throw new Error(`DeferredLighting: unknown envSpecularOcclusion '${eo}' (${kEnvOcclusionModes.join(", ")})`);
-        this.envSpecularOcclusion = eo as EnvOcclusionMode;
+        this.sampleGenerator = SampleGenerator.create(device, SAMPLE_GENERATOR_UNIFORM);
+        this.setProperties(props);
+    }
+
+    /** Validates the whole update before applying any of it; unknown keys or invalid values throw and keep previous state. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("DeferredLighting", props);
+        const brdf = reader.structured<BrdfModel>("brdf", this.brdf, (value) => {
+            if (typeof value !== "string" || !(kBrdfModels as readonly string[]).includes(value)) {
+                throw new Error(`unknown brdf '${String(value)}' (${kBrdfModels.join(", ")})`);
+            }
+            return value as BrdfModel;
+        });
+        const shadowMode = reader.structured<ShadowMode>("shadowMode", this.shadowMode, (value) => {
+            if (typeof value !== "string" || !(kShadowModes as readonly string[]).includes(value)) {
+                throw new Error(`unknown shadowMode '${String(value)}' (${kShadowModes.join(", ")})`);
+            }
+            return value as ShadowMode;
+        });
+        const areaGrid = reader.integer("areaLightGrid", this.mAreaGrid, 1, kMaxAreaGrid);
+        const envLighting = reader.boolean("envLighting", this.envLighting);
+        const analyticLights = reader.boolean("analyticLights", this.analyticLights);
+        const emissive = reader.boolean("emissive", this.emissive);
+        const envBackground = reader.boolean("envBackground", this.envBackground);
+        const envSpecularOcclusion = reader.structured<EnvOcclusionMode>(
+            "envSpecularOcclusion",
+            this.envSpecularOcclusion,
+            (value) => {
+                if (typeof value !== "string" || !(kEnvOcclusionModes as readonly string[]).includes(value)) {
+                    throw new Error(`unknown envSpecularOcclusion '${String(value)}' (${kEnvOcclusionModes.join(", ")})`);
+                }
+                return value as EnvOcclusionMode;
+            },
+        );
         // Default max roughness 1 without fade: the #44 rule (a blocked mirror ray occludes at every roughness). 0.6 with
         // fade is UE4's SSR rule (EnvSpecOcclusion.slangh); as a default it let rough walls leak the sky (env_spec_gate,
         // stack/6-rc2), so it is opt-in only.
-        const maxRoughness = props.get("envSpecularOcclusionMaxRoughness", kDefaultEnvOcclusionMaxRoughness);
-        if (!(maxRoughness >= 0 && maxRoughness <= 1))
-            throw new Error("DeferredLighting: envSpecularOcclusionMaxRoughness must be in [0, 1].");
-        this.envSpecularOcclusionMaxRoughness = maxRoughness;
-        this.envSpecularOcclusionFade = props.get("envSpecularOcclusionFade", kDefaultEnvOcclusionFade);
-        this.backFaceShadingNormal = props.get("backFaceShadingNormal", kDefaultBackFaceShadingNormal);
-        this.productionNormalsLod = props.get("productionNormalsLod", kDefaultProductionNormalsLod);
-        this.depthBias = props.get("depthBias", 0.002);
-        this.normalBias = props.get("normalBias", 1.5);
-        this.pcfRadius = props.get("pcfRadius", 1);
-        this.cookieLight = props.get("cookieLight", -1);
-        this.cookieWorldSize = props.get("cookieWorldSize", 10);
-        this.cookieOffset = [...props.get<number[]>("cookieOffset", [0, 0])];
-        if (!(this.cookieWorldSize > 0)) throw new Error(`DeferredLighting: cookieWorldSize must be > 0 (${this.cookieWorldSize})`);
-        const transmission = props.get<string>("transmission", kDefaultTransmission);
-        if (!(kTransmissionModes as readonly string[]).includes(transmission))
-            throw new Error(`DeferredLighting: unknown transmission '${transmission}' (${kTransmissionModes.join(", ")})`);
-        this.transmission = transmission as TransmissionMode;
-        this.sampleGenerator = SampleGenerator.create(device, SAMPLE_GENERATOR_UNIFORM);
+        const envSpecularOcclusionMaxRoughness = reader.number(
+            "envSpecularOcclusionMaxRoughness",
+            this.envSpecularOcclusionMaxRoughness,
+            0,
+            1,
+        );
+        const envSpecularOcclusionFade = reader.boolean("envSpecularOcclusionFade", this.envSpecularOcclusionFade);
+        const backFaceShadingNormal = reader.boolean("backFaceShadingNormal", this.backFaceShadingNormal);
+        const productionNormalsLod = reader.boolean("productionNormalsLod", this.productionNormalsLod);
+        const depthBias = reader.number("depthBias", this.depthBias, -Infinity, Infinity);
+        const normalBias = reader.number("normalBias", this.normalBias, -Infinity, Infinity);
+        const pcfRadius = reader.number("pcfRadius", this.pcfRadius, 0, Infinity);
+        const cookieLight = reader.integer("cookieLight", this.cookieLight, -1, 1_000_000);
+        const cookieWorldSize = reader.structured<number>("cookieWorldSize", this.cookieWorldSize, (value) => {
+            if (typeof value !== "number" || !Number.isFinite(value) || !(value > 0)) {
+                throw new Error(`cookieWorldSize must be > 0 (${String(value)})`);
+            }
+            return value;
+        });
+        const cookieOffset = reader.vector2(
+            "cookieOffset",
+            [this.cookieOffset[0]!, this.cookieOffset[1]!],
+            -Infinity,
+            Infinity,
+        );
+        const transmission = reader.structured<TransmissionMode>("transmission", this.transmission, (value) => {
+            if (typeof value !== "string" || !(kTransmissionModes as readonly string[]).includes(value)) {
+                throw new Error(`unknown transmission '${String(value)}' (${kTransmissionModes.join(", ")})`);
+            }
+            return value as TransmissionMode;
+        });
+        reader.rejectUnknown();
+        if (brdf !== this.brdf) this.glass = null;
+        this.brdf = brdf;
+        this.shadowMode = shadowMode;
+        this.mAreaGrid = areaGrid;
+        this.envLighting = envLighting;
+        this.analyticLights = analyticLights;
+        this.emissive = emissive;
+        this.envBackground = envBackground;
+        this.envSpecularOcclusion = envSpecularOcclusion;
+        this.envSpecularOcclusionMaxRoughness = envSpecularOcclusionMaxRoughness;
+        this.envSpecularOcclusionFade = envSpecularOcclusionFade;
+        this.backFaceShadingNormal = backFaceShadingNormal;
+        this.productionNormalsLod = productionNormalsLod;
+        this.depthBias = depthBias;
+        this.normalBias = normalBias;
+        this.pcfRadius = pcfRadius;
+        this.cookieLight = cookieLight;
+        this.cookieWorldSize = cookieWorldSize;
+        this.cookieOffset = [...cookieOffset];
+        this.transmission = transmission;
     }
 
     override getProperties(): Properties {

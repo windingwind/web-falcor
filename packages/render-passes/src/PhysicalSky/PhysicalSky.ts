@@ -37,6 +37,7 @@ import {
     type Scene,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/PhysicalSky/PhysicalSky.cs.slang";
 
@@ -164,12 +165,27 @@ export class PhysicalSky extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(this.p) as (keyof PhysicalSkyParams)[]) (this.p as unknown as Record<string, unknown>)[k] = props.get(k, this.p[k]);
-        const source = props.get("sunSource", "fixed");
-        if (!kSunSources.includes(source as PhysicalSkySunSource)) {
-            throw new Error(`PhysicalSky: property 'sunSource' must be one of ${kSunSources.join(", ")}, got ${JSON.stringify(source)}`);
-        }
-        this.mSunSource = source as PhysicalSkySunSource;
+        this.setProperties(props);
+    }
+
+    /** Validates the whole update before applying any of it; unknown keys or invalid values throw and keep previous state. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("PhysicalSky", props);
+        const sunDir = reader.vector3("sunDir", this.p.sunDir, -Infinity, Infinity);
+        const turbidity = reader.number("turbidity", this.p.turbidity, -Infinity, Infinity);
+        const skyScale = reader.number("skyScale", this.p.skyScale, -Infinity, Infinity);
+        const sunIntensity = reader.number("sunIntensity", this.p.sunIntensity, -Infinity, Infinity);
+        const sunAngularRadiusDeg = reader.number("sunAngularRadiusDeg", this.p.sunAngularRadiusDeg, -Infinity, Infinity);
+        const groundAlbedo = reader.vector3("groundAlbedo", this.p.groundAlbedo, -Infinity, Infinity);
+        const sunSource = reader.structured<PhysicalSkySunSource>("sunSource", this.mSunSource, (value) => {
+            if (typeof value !== "string" || !kSunSources.includes(value as PhysicalSkySunSource)) {
+                throw new Error(`must be one of ${kSunSources.join(", ")}, got ${JSON.stringify(value)}`);
+            }
+            return value as PhysicalSkySunSource;
+        });
+        reader.rejectUnknown();
+        this.p = { sunDir, turbidity, skyScale, sunIntensity, sunAngularRadiusDeg, groundAlbedo };
+        this.mSunSource = sunSource;
     }
 
     get sunSource(): PhysicalSkySunSource {

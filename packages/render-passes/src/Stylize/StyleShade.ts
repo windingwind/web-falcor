@@ -49,6 +49,7 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { kCascadeDataBytes, kCascadeDataField, kCascadedShadowMapData, type CascadedShadowMapData } from "../RasterLighting/CascadedShadowMap.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 import { dummyTexture, parseColour } from "./StyleCommon.js";
 
 const kShaderFile = "RenderPasses/Stylize/StyleShade.cs.slang";
@@ -139,30 +140,77 @@ export class StyleShade extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
+        this.setProperties(props);
+    }
+
+    /** Validates the whole update before applying any of it; unknown keys or invalid values throw and keep previous state. */
+    override setProperties(props: Properties): void {
         assertNoRamp([...props.entries()].map(([k]) => k), "property");
-        for (const k of kRecordKeys) (this.rec as unknown as Record<string, unknown>)[k] = props.get(k, kDefaultStyleRecord[k] as PropertyValue);
-        this.styleMix = Number(props.get("styleMix", 1));
-        this.shadowLight = Number(props.get("shadowLight", -1));
-        this.envLighting = props.get("envLighting", true);
-        this.analyticLights = props.get("analyticLights", true);
-        this.emissive = props.get("emissive", true);
-        this.envBackground = props.get("envBackground", true);
-        const eo = props.get<string>("envSpecularOcclusion", "Auto");
-        if (!(kEnvOcclusionModes as readonly string[]).includes(eo)) throw new Error(`StyleShade: unknown envSpecularOcclusion '${eo}' (${kEnvOcclusionModes.join(", ")})`);
-        this.envSpecularOcclusion = eo as EnvOcclusionMode;
-        const mats = props.get<PropertyValue[]>("materials", []);
-        if (!Array.isArray(mats)) throw new Error("StyleShade: materials must be a list of { materialId, ...style }");
-        if (mats.length > kStyleShadeMaxOverrides) throw new Error(`StyleShade: at most ${kStyleShadeMaxOverrides} material overrides`);
-        for (const m of mats) {
-            if (!m || typeof m !== "object" || Array.isArray(m) || typeof (m as Record<string, unknown>)["materialId"] !== "number") {
-                throw new Error("StyleShade: every materials entry needs a numeric materialId");
-            }
-            assertNoRamp(Object.keys(m), "materials entry");
-            for (const k of Object.keys(m)) if (k !== "materialId" && !(kRecordKeys as string[]).includes(k)) throw new Error(`StyleShade: unknown style field '${k}'`);
-            this.overrides.push({ ...(m as Record<string, unknown>) } as unknown as { materialId: number });
+        const reader = new PropertyReader("StyleShade", props);
+        const nextRec: StyleRecord = {
+            ...this.rec,
+            skyColor: Array.isArray(this.rec.skyColor) ? [...this.rec.skyColor] : this.rec.skyColor,
+            groundColor: Array.isArray(this.rec.groundColor) ? [...this.rec.groundColor] : this.rec.groundColor,
+        };
+        for (const k of kRecordKeys) {
+            (nextRec as unknown as Record<string, unknown>)[k] = reader.structured(
+                k,
+                nextRec[k],
+                (value) => (Array.isArray(value) ? [...value] : value) as StyleRecord[typeof k],
+            );
         }
-        packStyleRecord(this.rec, -1); // validates the enums and colours now
-        for (const o of this.overrides) packStyleRecord({ ...this.rec, ...o }, o.materialId);
+        const styleMix = reader.number("styleMix", this.styleMix, -Infinity, Infinity);
+        const shadowLight = reader.number("shadowLight", this.shadowLight, -Infinity, Infinity);
+        const envLighting = reader.boolean("envLighting", this.envLighting);
+        const analyticLights = reader.boolean("analyticLights", this.analyticLights);
+        const emissive = reader.boolean("emissive", this.emissive);
+        const envBackground = reader.boolean("envBackground", this.envBackground);
+        const envSpecularOcclusion = reader.structured<EnvOcclusionMode>(
+            "envSpecularOcclusion",
+            this.envSpecularOcclusion,
+            (value) => {
+                if (typeof value !== "string" || !(kEnvOcclusionModes as readonly string[]).includes(value)) {
+                    throw new Error(`unknown envSpecularOcclusion '${String(value)}' (${kEnvOcclusionModes.join(", ")})`);
+                }
+                return value as EnvOcclusionMode;
+            },
+        );
+        const nextOverrides = reader.structured<({ materialId: number } & Partial<StyleRecord>)[]>(
+            "materials",
+            this.overrides,
+            (value) => {
+                if (!Array.isArray(value)) throw new Error("materials must be a list of { materialId, ...style }");
+                if (value.length > kStyleShadeMaxOverrides) {
+                    throw new Error(`at most ${kStyleShadeMaxOverrides} material overrides`);
+                }
+                const parsed: ({ materialId: number } & Partial<StyleRecord>)[] = [];
+                for (const m of value) {
+                    if (!m || typeof m !== "object" || Array.isArray(m) || typeof (m as Record<string, unknown>)["materialId"] !== "number") {
+                        throw new Error("every materials entry needs a numeric materialId");
+                    }
+                    assertNoRamp(Object.keys(m), "materials entry");
+                    for (const k of Object.keys(m)) {
+                        if (k !== "materialId" && !(kRecordKeys as string[]).includes(k)) {
+                            throw new Error(`unknown style field '${k}'`);
+                        }
+                    }
+                    parsed.push({ ...(m as Record<string, unknown>) } as unknown as { materialId: number });
+                }
+                return parsed;
+            },
+        );
+        reader.rejectUnknown();
+        packStyleRecord(nextRec, -1); // validates the enums and colours before mutating
+        for (const o of nextOverrides) packStyleRecord({ ...nextRec, ...o }, o.materialId);
+        this.rec = nextRec;
+        this.overrides = nextOverrides;
+        this.styleMix = styleMix;
+        this.shadowLight = shadowLight;
+        this.envLighting = envLighting;
+        this.analyticLights = analyticLights;
+        this.emissive = emissive;
+        this.envBackground = envBackground;
+        this.envSpecularOcclusion = envSpecularOcclusion;
     }
 
     override getProperties(): Properties {
