@@ -320,6 +320,31 @@ gpuTest("SmokeFireGrid.rawDisplayBindingMatchesSameGraphVolume", async ({ device
     expectEq(rejected, true, "reject incompatible raw layouts before execution");
 });
 
+gpuTest("SmokeFireGrid.sizedExternalRawBufferMustMatchItsWidth", async ({ device }) => {
+    // Guard for the unsized-raw-buffer fix (cause 2c368a31): width 0 inputs accept any size, but a sized raw input bound
+    // to a buffer of another size must still be refused at compile time.
+    const scene = makeScene(device);
+    const solver = createTestGraph(device, new Properties({ ...kGrid, pressureIterations: 4 }));
+    await sample(device, solver.graph, 1);
+    const domain = solver.graph.getOutputResource(kDomain);
+    if (!(domain instanceof Buffer)) throw new Error("Missing domain buffer.");
+    const display = new RenderGraph(device, "Wrong-size raw binding");
+    display.onResize(16, 16);
+    display.setScene(scene);
+    addVolume(device, display);
+    display.markOutput(kImage);
+    display.setInput("Volume.cells", solver.graph.getOutputResource(kCells)!);
+    const wrong = new Buffer(device, { size: domain.size + 16, bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess, name: "WrongSizeDomain" });
+    display.setInput("Volume.domain", wrong);
+    let rejected = false;
+    try {
+        display.execute(device.renderContext);
+    } catch (error) {
+        rejected = String(error).includes("Invalid external raw buffer binding");
+    }
+    expectEq(rejected, true, "a sized raw input refuses a buffer of another size");
+});
+
 gpuTest("SmokeFireGrid.publishesTheActualSourceForPlacementChecks", async ({ device }) => {
     const original = [0, 0.25, 2.65];
     const moved = [0.09, 0.25, 2.65];

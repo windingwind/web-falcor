@@ -397,7 +397,8 @@ export class RenderGraph {
                 const field = reflection.getField(ref.slice(name.length + 1));
                 const fromEdge = this.edges.some((edge) => `${edge.dstPass}.${edge.dstField}` === ref);
                 if (!field?.isInput() || field.isOutput() || field.type_ !== FieldType.RawBuffer ||
-                    field.width !== resource.size || fromEdge) {
+                    (field.width !== 0 && field.width !== resource.size) || fromEdge) {
+                    // width 0 = unsized input (e.g. GBufferRaster.clipBuffer: one float4 per instance); a sized input must match.
                     throw new RuntimeError(`Invalid external raw buffer binding '${ref}'.`);
                 }
             }
