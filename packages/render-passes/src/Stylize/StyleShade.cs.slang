@@ -56,6 +56,9 @@ Texture2D<float4> gVisibility;     // optional: visibility of the shadowed light
 Texture2D<float4> gMaterialId;     // optional: StyleAovs.materialId (raw id in g, alpha 0 = background)
 StructuredBuffer<float4> gEnvSH;   // USE_ENV_LIGHT
 StructuredBuffer<float4> gStyles;  // gRecordCount * kRecordSize
+#ifdef USE_CSM_BUFFER
+StructuredBuffer<float4> gCascadeData; // 20 x float4 packed by CascadedShadowMap.cascadeData
+#endif
 
 RWTexture2D<float4> gOutputColor;
 RWTexture2D<float4> gDiffuse;      // optional: styled diffuse radiance (analytic + ambient)
@@ -254,7 +257,12 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
             AnalyticLightSample ls;
             if (!evalLightApproximate(sd.posW, gScene.getLight(i), ls)) continue;
             float vis = 1.f;
+#ifdef USE_CSM_BUFFER
+            const int shadowLight = asint(gCascadeData[0].x) >= 0 ? asint(gCascadeData[0].x) : gShadowLightIndex;
+            if (is_valid(gVisibility) && int(i) == shadowLight) vis = gVisibility[pixel].r;
+#else
             if (is_valid(gVisibility) && int(i) == gShadowLightIndex) vis = gVisibility[pixel].r;
+#endif
             if (vis <= 0.f) continue;
             const float NdotL = dot(orientedFaceN, ls.dir);
             const bool culled = (NdotL <= kMinCosTheta && !hasTransmission) || (NdotL >= -kMinCosTheta && !hasReflection);

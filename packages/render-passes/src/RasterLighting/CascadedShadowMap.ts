@@ -56,7 +56,13 @@ const kClipStride = 16;
 
 const kShaderFile = "RenderPasses/RasterLighting/ShadowMap.3d.slang";
 export const kMaxCascades = 4;
-/** Dictionary key under which the pass publishes its CascadedShadowMapData each frame. */
+/** Graph field name of the packed cascade-data structured buffer (320 B = 20 float4s). */
+export const kCascadeDataField = "cascadeData";
+/** Number of float4 elements in the packed cascadeData buffer: header + splits + texelWorld + depthScale + 4x float4x4. */
+export const kCascadeDataFloat4s = 4 + kMaxCascades * 4;
+/** Byte size of the packed cascadeData structured buffer (320 B). */
+export const kCascadeDataBytes = kCascadeDataFloat4s * 16;
+/** Legacy dictionary key (used only by graphs that do not connect the `cascadeData` buffer edge). */
 export const kCascadedShadowMapData = "CascadedShadowMap.data";
 
 export interface CascadedShadowMapData {
@@ -70,6 +76,70 @@ export interface CascadedShadowMapData {
     texelWorld: number[];
     /** Light-space depth range (world units) per cascade; light depth [0,1] maps onto it. */
     depthRange: number[];
+}
+
+/**
+ * Packs CascadedShadowMapData into a 320-byte (20 x float4) GPU buffer layout:
+ *   [0]       : (asfloat(i32 lightIndex), asfloat(u32 cascadeCount), asfloat(u32 size), 0)
+ *   [1]       : splits (4 x f32, padded with last cascade)
+ *   [2]       : texelWorld (4 x f32, padded)
+ *   [3]       : depthScale = 1 / depthRange (4 x f32, padded)
+ *   [4..19]   : viewProj[0..3] (4 x float4x4, row-major, padded with last cascade)
+ * Passing null packs an inactive header (lightIndex = -1, cascadeCount = 0).
+ */
+export function packCascadeData(data: CascadedShadowMapData | null): ArrayBuffer {
+    const buf = new ArrayBuffer(kCascadeDataBytes);
+    const view = new DataView(buf);
+    if (!data || data.cascadeCount <= 0) {
+        view.setInt32(0, -1, true);
+        view.setUint32(4, 0, true);
+        view.setUint32(8, 0, true);
+        view.setUint32(12, 0, true);
+        return buf;
+    }
+    const count = Math.min(kMaxCascades, data.cascadeCount);
+    view.setInt32(0, data.lightIndex, true);
+    view.setUint32(4, count, true);
+    view.setUint32(8, data.size, true);
+    view.setUint32(12, 0, true);
+    const f32 = new Float32Array(buf);
+    for (let c = 0; c < kMaxCascades; c++) {
+        const src = Math.min(c, count - 1);
+        f32[4 + c] = data.splits[src] ?? 0;
+        f32[8 + c] = data.texelWorld[src] ?? 0;
+        const dr = data.depthRange[src] ?? 1;
+        f32[12 + c] = dr !== 0 ? 1 / dr : 0;
+        const mat = data.viewProj[src]!.data;
+        f32.set(mat, 16 + c * 16);
+    }
+    return buf;
+}
+
+/** Unpacks a 320-byte cascadeData buffer back to CascadedShadowMapData (or null if inactive). */
+export function unpackCascadeData(raw: ArrayBuffer | ArrayBufferView): CascadedShadowMapData | null {
+    const bytes = raw instanceof ArrayBuffer ? new Uint8Array(raw) : new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+    if (bytes.byteLength < kCascadeDataBytes) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, kCascadeDataBytes);
+    const lightIndex = view.getInt32(0, true);
+    const cascadeCount = view.getUint32(4, true);
+    const size = view.getUint32(8, true);
+    if (cascadeCount === 0 || lightIndex < 0) return null;
+    const n = Math.min(kMaxCascades, cascadeCount);
+    const f32 = new Float32Array(bytes.buffer, bytes.byteOffset, kCascadeDataFloat4s * 4);
+    const splits: number[] = [];
+    const texelWorld: number[] = [];
+    const depthRange: number[] = [];
+    const viewProj: float4x4[] = [];
+    for (let c = 0; c < n; c++) {
+        splits.push(f32[4 + c]!);
+        texelWorld.push(f32[8 + c]!);
+        const ds = f32[12 + c]!;
+        depthRange.push(ds !== 0 ? 1 / ds : 0);
+        const m = new float4x4();
+        m.data.set(f32.subarray(16 + c * 16, 16 + (c + 1) * 16));
+        viewProj.push(m);
+    }
+    return { lightIndex, cascadeCount: n, size, viewProj, splits, texelWorld, depthRange };
 }
 
 type V3 = [number, number, number];
@@ -146,6 +216,10 @@ export class CascadedShadowMap extends RenderPass {
             .texture2D(this.mapSize * this.cascadeCount, this.mapSize)
             .format(ResourceFormat.R32Float)
             .bindFlags(ResourceBindFlags.RenderTarget | ResourceBindFlags.ShaderResource);
+        r.addOutput(kCascadeDataField, "Packed per-cascade matrices and splits (320 B structured buffer)")
+            .rawBuffer(kCascadeDataBytes)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         r.addInput(kClipBuffer, "Per-instance clip entries (GBufferRaster clipBuffer): clipped casters cast no shadow")
             .rawBuffer(0)
             .bindFlags(ResourceBindFlags.ShaderResource)
@@ -311,18 +385,24 @@ export class CascadedShadowMap extends RenderPass {
 
     override execute(ctx: RenderContext, renderData: RenderData): void {
         const atlas = renderData.getTexture("shadowMap")!;
+        const cascadeBuf = renderData.getBuffer(kCascadeDataField);
         ctx.clearTexture(atlas, [1, 1, 1, 1]);
         renderData.dictionary.delete(kCascadedShadowMapData);
-        if (!this.scene) return;
+        if (!this.scene) {
+            if (cascadeBuf) ctx.updateBuffer(cascadeBuf, packCascadeData(null));
+            return;
+        }
         const li = this.findLight();
         if (li < 0) {
             if (!this.warned) Logger.warning("CascadedShadowMap: the scene has no (active) directional light; the shadow map stays empty.");
             this.warned = true;
+            if (cascadeBuf) ctx.updateBuffer(cascadeBuf, packCascadeData(null));
             return;
         }
         const light = this.scene.activeLights[li]!;
         const data = this.computeCascades(v3(light.dirW!));
         data.lightIndex = li;
+        if (cascadeBuf) ctx.updateBuffer(cascadeBuf, packCascadeData(data));
         renderData.dictionary.set(kCascadedShadowMapData, data);
 
         const clipBuffer = renderData.getBuffer(kClipBuffer);

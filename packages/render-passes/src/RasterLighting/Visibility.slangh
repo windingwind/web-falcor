@@ -43,33 +43,57 @@ cbuffer VisibilityCB
 };
 
 Texture2D<float> gVisShadowMap;
+#ifdef USE_CSM_BUFFER
+StructuredBuffer<float4> gVisCascadeData;
+uint visCascadeCount() { return asuint(gVisCascadeData[0].y); }
+uint visCascadeSize() { return asuint(gVisCascadeData[0].z); }
+float4 visCascadeSplits() { return gVisCascadeData[1]; }
+float4 visCascadeTexelWorld() { return gVisCascadeData[2]; }
+float4 visCascadeDepthScale() { return gVisCascadeData[3]; }
+float4x4 visCascadeViewProj(uint c)
+{
+    const uint base = 4u + c * 4u;
+    return float4x4(gVisCascadeData[base], gVisCascadeData[base + 1u], gVisCascadeData[base + 2u], gVisCascadeData[base + 3u]);
+}
+#else
+uint visCascadeCount() { return gVisCascadeCount; }
+uint visCascadeSize() { return gVisCascadeSize; }
+float4 visCascadeSplits() { return gVisCascadeSplits; }
+float4 visCascadeTexelWorld() { return gVisCascadeTexelWorld; }
+float4 visCascadeDepthScale() { return gVisCascadeDepthScale; }
+float4x4 visCascadeViewProj(uint c) { return gVisCascadeViewProj[c]; }
+#endif
 
 float visShadowCompare(uint cascade, int2 t, float z)
 {
-    t = clamp(t, int2(0), int2(int(gVisCascadeSize) - 1));
-    const float d = gVisShadowMap.Load(int3(int(cascade * gVisCascadeSize) + t.x, t.y, 0));
+    const uint size = visCascadeSize();
+    t = clamp(t, int2(0), int2(int(size) - 1));
+    const float d = gVisShadowMap.Load(int3(int(cascade * size) + t.x, t.y, 0));
     return z <= d ? 1.f : 0.f;
 }
 
 /// Bilinear PCF over (2r+1)^2 taps (each tap = 2x2 comparisons with bilinear weights).
 float visShadowMap(float3 posW, float3 faceN, float3 L)
 {
+    const uint count = visCascadeCount();
+    if (count == 0u) return 1.f;
     const float viewZ = dot(posW - gScene.camera.getPosition(), gVisCamForward);
+    const float4 splits = visCascadeSplits();
     uint c = 0;
-    while (c + 1 < gVisCascadeCount && viewZ > gVisCascadeSplits[c]) c++;
+    while (c + 1 < count && viewZ > splits[c]) c++;
 
     // Normal offset (in world units, scaled by the cascade's texel size), oriented to the light side.
     const float3 n = dot(faceN, L) >= 0.f ? faceN : -faceN;
-    const float3 p = posW + n * (gVisNormalBias * gVisCascadeTexelWorld[c]);
-    const float4 q = mul(gVisCascadeViewProj[c], float4(p, 1.f));
+    const float3 p = posW + n * (gVisNormalBias * visCascadeTexelWorld()[c]);
+    const float4 q = mul(visCascadeViewProj(c), float4(p, 1.f));
     // Defence in depth for non-finite input (e.g. a NaN face normal): a NaN uv passes the range test below, and the
     // PCF would return NaN. Treat such a point as lit, like a point outside the cascade.
     if (!isAllFinite(q)) return 1.f;
     const float2 uv = float2(q.x * 0.5f + 0.5f, 0.5f - q.y * 0.5f);
     if (any(uv < 0.f) || any(uv > 1.f) || q.z > 1.f) return 1.f;
-    const float z = q.z - gVisDepthBias * gVisCascadeDepthScale[c];
+    const float z = q.z - gVisDepthBias * visCascadeDepthScale()[c];
 
-    const float2 tc = uv * float(gVisCascadeSize) - 0.5f;
+    const float2 tc = uv * float(visCascadeSize()) - 0.5f;
     const int2 t0 = int2(floor(tc));
     const float2 f = tc - float2(t0);
     float sum = 0.f;

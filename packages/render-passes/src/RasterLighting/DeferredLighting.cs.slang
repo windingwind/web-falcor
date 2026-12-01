@@ -114,6 +114,9 @@ cbuffer CB
 Texture2D<PackedHitInfo> gVBuffer;
 Texture2D<float4> gViewW;          // optional
 Texture2D<float> gShadowMap;       // SHADOW_MODE == 1
+#ifdef USE_CSM_BUFFER
+StructuredBuffer<float4> gCascadeData; // 20 x float4 packed by CascadedShadowMap.cascadeData
+#endif
 StructuredBuffer<float4> gEnvSH;   // USE_ENV_LIGHT
 
 WTexture2D<float4> gOutputColor;
@@ -187,32 +190,58 @@ float3 evalCookie(const LightData light, float3 posW)
 // ---------------------------------------------------------------------------
 // Shadows
 
+#ifdef USE_CSM_BUFFER
+int csmLightIndex() { return asint(gCascadeData[0].x); }
+uint csmCascadeCount() { return asuint(gCascadeData[0].y); }
+uint csmCascadeSize() { return asuint(gCascadeData[0].z); }
+float4 csmSplits() { return gCascadeData[1]; }
+float4 csmTexelWorld() { return gCascadeData[2]; }
+float4 csmDepthScale() { return gCascadeData[3]; }
+float4x4 csmViewProj(uint c)
+{
+    const uint base = 4u + c * 4u;
+    return float4x4(gCascadeData[base], gCascadeData[base + 1u], gCascadeData[base + 2u], gCascadeData[base + 3u]);
+}
+#else
+int csmLightIndex() { return gShadowLightIndex; }
+uint csmCascadeCount() { return gCascadeCount; }
+uint csmCascadeSize() { return gCascadeSize; }
+float4 csmSplits() { return gCascadeSplits; }
+float4 csmTexelWorld() { return gCascadeTexelWorld; }
+float4 csmDepthScale() { return gCascadeDepthScale; }
+float4x4 csmViewProj(uint c) { return gCascadeViewProj[c]; }
+#endif
+
 float shadowCompare(uint cascade, int2 t, float z)
 {
-    t = clamp(t, int2(0), int2(int(gCascadeSize) - 1));
-    const float d = gShadowMap.Load(int3(int(cascade * gCascadeSize) + t.x, t.y, 0));
+    const uint size = csmCascadeSize();
+    t = clamp(t, int2(0), int2(int(size) - 1));
+    const float d = gShadowMap.Load(int3(int(cascade * size) + t.x, t.y, 0));
     return z <= d ? 1.f : 0.f;
 }
 
 /// Bilinear PCF over (2r+1)^2 taps (each tap = 2x2 comparisons with bilinear weights).
 float sampleShadowMap(float3 posW, float3 faceN, float3 L)
 {
+    const uint count = csmCascadeCount();
+    if (count == 0u) return 1.f;
     const float viewZ = dot(posW - gScene.camera.getPosition(), gCamForward);
+    const float4 splits = csmSplits();
     uint c = 0;
-    while (c + 1 < gCascadeCount && viewZ > gCascadeSplits[c]) c++;
+    while (c + 1 < count && viewZ > splits[c]) c++;
 
     // Normal offset (in world units, scaled by the cascade's texel size), oriented to the light side.
     const float3 n = dot(faceN, L) >= 0.f ? faceN : -faceN;
-    const float3 p = posW + n * (gNormalBias * gCascadeTexelWorld[c]);
-    const float4 q = mul(gCascadeViewProj[c], float4(p, 1.f));
+    const float3 p = posW + n * (gNormalBias * csmTexelWorld()[c]);
+    const float4 q = mul(csmViewProj(c), float4(p, 1.f));
     // Defence in depth for non-finite input (e.g. a NaN face normal): a NaN uv passes the range test below, and the
     // PCF would return NaN. Treat such a point as lit, like a point outside the cascade.
     if (!isAllFinite(q)) return 1.f;
     const float2 uv = float2(q.x * 0.5f + 0.5f, 0.5f - q.y * 0.5f);
     if (any(uv < 0.f) || any(uv > 1.f) || q.z > 1.f) return 1.f;
-    const float z = q.z - gDepthBias * gCascadeDepthScale[c];
+    const float z = q.z - gDepthBias * csmDepthScale()[c];
 
-    const float2 tc = uv * float(gCascadeSize) - 0.5f;
+    const float2 tc = uv * float(csmCascadeSize()) - 0.5f;
     const int2 t0 = int2(floor(tc));
     const float2 f = tc - float2(t0);
     float sum = 0.f;
@@ -235,7 +264,7 @@ float sampleShadowMap(float3 posW, float3 faceN, float3 L)
 float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint lightIndex)
 {
 #if SHADOW_MODE == 1
-    if (int(lightIndex) == gShadowLightIndex) return sampleShadowMap(sd.posW, sd.faceN, ls.dir);
+    if (int(lightIndex) == csmLightIndex()) return sampleShadowMap(sd.posW, sd.faceN, ls.dir);
     return 1.f;
 #elif SHADOW_MODE == 2
     // Same ray setup as MinimalPathTracer's shadow rays.
@@ -535,7 +564,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
                 const float NdotL = dot(orientedFaceN, ls.dir);
                 if ((NdotL <= kMinCosTheta && !hasTransmission) || (NdotL >= -kMinCosTheta && !hasReflection)) continue;
                 const float vis = light.shadowDisabled != 0u ? 1.f : evalVisibility(sd, ls, i);
-                if (int(i) == gShadowLightIndex) visOut = vis;
+                if (int(i) == csmLightIndex()) visOut = vis;
                 if (vis <= 0.f) continue;
 #if BRDF_MODEL == 0
                 // Scene material: total BSDF (diffuse/specular split not exposed by eval(); reported as diffuse).

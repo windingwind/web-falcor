@@ -45,7 +45,7 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
-import { kCascadedShadowMapData, kMaxCascades, type CascadedShadowMapData } from "./CascadedShadowMap.js";
+import { kCascadeDataBytes, kCascadeDataField, kCascadedShadowMapData, kMaxCascades, type CascadedShadowMapData } from "./CascadedShadowMap.js";
 
 /** Optional per-instance clip input (GBufferRaster's clip buffer layout: one float4 per geometry instance). */
 const kClipBuffer = "clipBuffer";
@@ -248,6 +248,10 @@ export class DeferredLighting extends RenderPass {
         r.addInput("vbuffer", "Packed hit information (V-buffer)").bindFlags(ResourceBindFlags.ShaderResource);
         r.addInput("viewW", "View direction (world)").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
         r.addInput("shadowMap", "CascadedShadowMap.shadowMap").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
+        r.addInput(kCascadeDataField, "CascadedShadowMap.cascadeData (320 B structured buffer)")
+            .rawBuffer(kCascadeDataBytes)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         r.addInput("cookie", "Light cookie (rgb multiplier projected from `cookieLight`)").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
         r.addInput("lightingState", "SceneLighting ordering dependency").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
         r.addInput(kClipBuffer, "Per-instance clip entries (GBufferRaster clipBuffer): visibility rays ignore clipped geometry")
@@ -328,9 +332,11 @@ export class DeferredLighting extends RenderPass {
             return;
         }
         const scene = this.scene;
-        const csm = renderData.dictionary.get(kCascadedShadowMapData) as CascadedShadowMapData | undefined;
+        const cascadeBuf = renderData.getBuffer(kCascadeDataField);
+        const csm = cascadeBuf ? undefined : (renderData.dictionary.get(kCascadedShadowMapData) as CascadedShadowMapData | undefined);
         const shadowMap = renderData.getTexture("shadowMap");
-        const useShadowMap = this.shadowMode === "ShadowMap" && !!shadowMap && !!csm;
+        const useShadowMap = this.shadowMode === "ShadowMap" && !!shadowMap && (!!cascadeBuf || !!csm);
+        const useCsmBuffer = useShadowMap && !!cascadeBuf;
         const shadowMode = this.shadowMode === "RayTraced" ? 2 : useShadowMap ? 1 : 0;
         const useEnv = this.envLighting && scene.useEnvLight;
         const outputs = kOptionalOutputs.map((o) => ({ ...o, tex: renderData.getTexture(o.name) }));
@@ -363,6 +369,7 @@ export class DeferredLighting extends RenderPass {
         if (this.backFaceShadingNormal) defines.add("BACKFACE_SHADING_NORMAL", 1);
         // D90 switch: only defined when on, so the default shader (and its program key) is unchanged.
         if (this.productionNormalsLod) defines.add("D90_PRODUCTION_FRAME", 1);
+        if (useCsmBuffer) defines.add("USE_CSM_BUFFER", 1);
         defines.addAll(this.sampleGenerator.getDefines());
         const key = defines.key();
         if (!this.pass || key !== this.passKey) {
@@ -387,16 +394,20 @@ export class DeferredLighting extends RenderPass {
             cb["gEnvSpecOcclusionFade"] = this.envSpecularOcclusionFade ? 1 : 0;
         }
         if (useShadowMap) {
-            const mats: float4x4[] = [];
-            for (let c = 0; c < kMaxCascades; c++) mats.push(csm!.viewProj[Math.min(c, csm!.cascadeCount - 1)]!);
-            const pad = (a: number[]) => [0, 1, 2, 3].map((i) => a[Math.min(i, a.length - 1)]!);
-            cb["gShadowLightIndex"] = csm!.lightIndex;
-            cb["gCascadeCount"] = csm!.cascadeCount;
-            cb["gCascadeViewProj"] = mats;
-            cb["gCascadeSplits"] = pad(csm!.splits);
-            cb["gCascadeTexelWorld"] = pad(csm!.texelWorld);
-            cb["gCascadeDepthScale"] = pad(csm!.depthRange.map((r) => 1 / r));
-            cb["gCascadeSize"] = csm!.size;
+            if (useCsmBuffer) {
+                root["gCascadeData"] = cascadeBuf!;
+            } else {
+                const mats: float4x4[] = [];
+                for (let c = 0; c < kMaxCascades; c++) mats.push(csm!.viewProj[Math.min(c, csm!.cascadeCount - 1)]!);
+                const pad = (a: number[]) => [0, 1, 2, 3].map((i) => a[Math.min(i, a.length - 1)]!);
+                cb["gShadowLightIndex"] = csm!.lightIndex;
+                cb["gCascadeCount"] = csm!.cascadeCount;
+                cb["gCascadeViewProj"] = mats;
+                cb["gCascadeSplits"] = pad(csm!.splits);
+                cb["gCascadeTexelWorld"] = pad(csm!.texelWorld);
+                cb["gCascadeDepthScale"] = pad(csm!.depthRange.map((r) => 1 / r));
+                cb["gCascadeSize"] = csm!.size;
+            }
             cb["gDepthBias"] = this.depthBias;
             cb["gNormalBias"] = this.normalBias;
             cb["gPcfRadius"] = this.pcfRadius;

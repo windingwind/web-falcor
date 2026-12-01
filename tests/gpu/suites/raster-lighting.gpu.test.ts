@@ -275,3 +275,33 @@ gpuTest("DeferredLighting.envSpecOcclusionDarkensRoughWalls", async ({ device })
         }
     }
 });
+
+gpuTest("CascadedShadowMap.cascadeDataBufferEdgeMatchesDictionaryBitExact", async ({ device }) => {
+    const scene = makeScene(device, [0.3, 0.4, 0.5]);
+    const props = { brdf: "LambertGGX", shadowMode: "ShadowMap", envLighting: true, pcfRadius: 1 };
+    const legacy = await renderLighting(device, scene, props, ["color", "visibility"]);
+
+    const graph = new RenderGraph(device, "CsmBufferEdgeTest");
+    graph.onResize(size, size);
+    graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
+    graph.addPass(createPass(device, "CascadedShadowMap", { cascadeCount: 2, mapSize: 1024 }), "CSM");
+    graph.addPass(createPass(device, "DeferredLighting", props), "Lighting");
+    graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
+    graph.addEdge("GBuffer.viewW", "Lighting.viewW");
+    graph.addEdge("CSM.shadowMap", "Lighting.shadowMap");
+    graph.addEdge("CSM.cascadeData", "Lighting.cascadeData");
+    graph.markOutput("Lighting.color");
+    graph.markOutput("Lighting.visibility");
+    graph.setScene(scene);
+    await graph.init();
+    const ctx = device.renderContext;
+    graph.execute(ctx);
+    const bufColor = new Float32Array((await ctx.readTextureSubresource(graph.getOutput("Lighting.color")!)).buffer);
+    const bufVis = new Float32Array((await ctx.readTextureSubresource(graph.getOutput("Lighting.visibility")!)).buffer);
+
+    const diffColor = bitwiseDiff(legacy["color"]!, bufColor);
+    const diffVis = bitwiseDiff(legacy["visibility"]!, bufVis);
+    console.error(`# csm-buffer-edge: diffColor=${diffColor} diffVis=${diffVis}`);
+    expectEq(diffColor, 0, `CSM cascadeData buffer edge must match legacy CB bit-exact (color diffs=${diffColor})`);
+    expectEq(diffVis, 0, `CSM cascadeData buffer edge must match legacy CB bit-exact (visibility diffs=${diffVis})`);
+});

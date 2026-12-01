@@ -48,7 +48,7 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
-import { kCascadedShadowMapData, type CascadedShadowMapData } from "../RasterLighting/CascadedShadowMap.js";
+import { kCascadeDataBytes, kCascadeDataField, kCascadedShadowMapData, type CascadedShadowMapData } from "../RasterLighting/CascadedShadowMap.js";
 import { dummyTexture, parseColour } from "./StyleCommon.js";
 
 const kShaderFile = "RenderPasses/Stylize/StyleShade.cs.slang";
@@ -199,6 +199,10 @@ export class StyleShade extends RenderPass {
         r.addInput("vbuffer", "Packed hit information (V-buffer)").bindFlags(ResourceBindFlags.ShaderResource);
         r.addInput("viewW", "View direction (world)").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
         r.addInput("visibility", "Visibility of the shadowed light (r)").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
+        r.addInput(kCascadeDataField, "CascadedShadowMap.cascadeData (320 B structured buffer)")
+            .rawBuffer(kCascadeDataBytes)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         r.addInput("materialId", "StyleAovs.materialId (raw material id in g)").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
         const out = (name: string, desc: string, optional: boolean) => {
             const f = r.addOutput(name, desc).texture2D(w, h).format(ResourceFormat.RGBA32Float)
@@ -259,12 +263,15 @@ export class StyleShade extends RenderPass {
         const useEnv = this.envLighting && scene.useEnvLight;
         const viewW = rd.getTexture("viewW"), vis = rd.getTexture("visibility"), mat = rd.getTexture("materialId");
         const diff = rd.getTexture("diffuse"), spec = rd.getTexture("specular");
+        const cascadeBuf = rd.getBuffer(kCascadeDataField);
+        const useCsmBuffer = this.shadowLight < 0 && !!cascadeBuf;
         const defines = scene.getSceneDefines().addAll({
             USE_ANALYTIC_LIGHTS: this.analyticLights && scene.useAnalyticLights ? 1 : 0,
             USE_ENV_LIGHT: useEnv ? 1 : 0,
             USE_ENV_BACKGROUND: this.envBackground && scene.useEnvBackground ? 1 : 0,
             USE_EMISSIVE: this.emissive ? 1 : 0,
             ENV_SPEC_OCCLUSION: useEnv && (this.envSpecularOcclusion === "On" || (this.envSpecularOcclusion === "Auto" && !!scene.getEnvMap() && scene.worldBounds !== null)) ? 1 : 0,
+            ...(useCsmBuffer && { USE_CSM_BUFFER: 1 }),
             is_valid_gViewW: viewW ? 1 : 0,
             is_valid_gVisibility: vis ? 1 : 0,
             is_valid_gMaterialId: mat ? 1 : 0,
@@ -281,8 +288,13 @@ export class StyleShade extends RenderPass {
 
         let shadowLight = this.shadowLight;
         if (shadowLight < 0) {
-            const csm = rd.dictionary.get(kCascadedShadowMapData) as CascadedShadowMapData | undefined;
-            shadowLight = csm ? csm.lightIndex : scene.activeLights.findIndex((l) => l.type === LightType.Directional);
+            const fallback = scene.activeLights.findIndex((l) => l.type === LightType.Directional);
+            if (useCsmBuffer) {
+                shadowLight = fallback;
+            } else {
+                const csm = rd.dictionary.get(kCascadedShadowMapData) as CascadedShadowMapData | undefined;
+                shadowLight = csm ? csm.lightIndex : fallback;
+            }
         }
 
         const root = this.pass.getRootVar();
@@ -295,6 +307,7 @@ export class StyleShade extends RenderPass {
         const env = scene.getEnvMap();
         cb["gEnvSpecLodScale"] = env ? Math.max(0, env.texture.mipCount - 1) : 0;
         if (useEnv) root["gEnvSH"] = this.shBuffer!;
+        if (useCsmBuffer) root["gCascadeData"] = cascadeBuf!;
         root["gStyles"] = this.styleBuffer!;
         root["gVBuffer"] = rd.getTexture("vbuffer")!;
         root["gViewW"] = viewW ?? dummyTexture(this.device, "ss:viewW");
