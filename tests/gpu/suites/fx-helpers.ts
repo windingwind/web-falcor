@@ -84,6 +84,26 @@ export interface ColdConsecutiveResult {
     differs: boolean[];
     /** X frames whose cold render before the consecutive shots differs from the cold render after them (see below). */
     coldDrift: number;
+    /** A88 (trunk-uni 12-01): per differing frame, which outputs differ from the cold render, as
+     *  "frame F: OUTPUT Nw max D" (N differing 32-bit words, D max abs difference). Empty when every frame matches. */
+    detail: string[];
+}
+
+/** Which outputs differ between two renders of one frame: "OUTPUT Nw max D" per differing output. */
+function outputDiff(names: string[], a: Float32Array[], b: Float32Array[]): string {
+    const parts: string[] = [];
+    a.forEach((buf, o) => {
+        const other = b[o]!;
+        let words = 0, max = 0;
+        for (let i = 0; i < buf.length; i++) {
+            if (Object.is(buf[i], other[i])) continue;
+            words++;
+            const d = Math.abs(buf[i]! - other[i]!);
+            if (Number.isFinite(d)) max = Math.max(max, d);
+        }
+        if (words) parts.push(`${names[o]} ${words}w max ${max.toExponential(2)}`);
+    });
+    return parts.join("; ");
 }
 
 /**
@@ -121,6 +141,7 @@ export async function coldVsConsecutive(device: Device, scene: Scene, mk: () => 
     const coldDrift = cold.filter((row, f) => !same(row, coldAfter[f]!)).length;
     return shots.map(({ method, x }) => {
         const differs = x.map((row, f) => !same(row, cold[f]!) && !same(row, coldAfter[f]!));
-        return { method, equalFrames: differs.filter((d) => !d).length, frames, differs, coldDrift };
+        const detail = x.flatMap((row, f) => (differs[f] ? [`frame ${f}: ${outputDiff(outputs, row, cold[f]!)}`] : []));
+        return { method, equalFrames: differs.filter((d) => !d).length, frames, differs, coldDrift, detail };
     });
 }

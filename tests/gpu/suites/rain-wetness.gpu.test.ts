@@ -375,6 +375,8 @@ gpuTest("RainyNight.coldVsConsecutive", async ({ device }) => {
     const outs = ["D.dst", "S.reflection", "W.wetness"];
     const res = await coldVsConsecutive(device, scene, () => rainyNight(device, scene, true, outs), outs, ["camera-reset", "prime", "explicit", "none"]);
     for (const r of res) log(`RainyNight (wetness + SSR temporal + rain) cold vs consecutive [${r.method}]: X frames bitwise equal ${r.equalFrames}/${r.frames} (cold drift ${r.coldDrift})`);
+    // A88: a failing cut names the outputs that differ (D.dst / S.reflection / W.wetness), so a rare failure is diagnosable.
+    for (const r of res) if (r.method !== "none") for (const line of r.detail) log(`RainyNight [${r.method}] differs: ${line}`);
     for (const r of res.filter((r) => r.method !== "none")) expectEq(r.equalFrames, r.frames, `cold = consecutive after ${r.method}`);
     expectEq(res.find((r) => r.method === "none")!.differs.some((d) => d), true, "without a cut SSR's history changes X (control)");
     const off = await coldVsConsecutive(device, scene, () => rainyNight(device, scene, false, outs), outs, ["none"]);
