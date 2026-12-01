@@ -1,7 +1,6 @@
 /** Edits existing glTF metal-rough factors, preserving textures and material identity. */
 
 import { MaterialType, ShadingModel, float4, type Scene, type SceneMaterialDesc } from "@web-falcor/falcor";
-import type { ObjectMaterials } from "./material-objects.js";
 
 type Color = readonly [number, number, number, number];
 
@@ -102,14 +101,7 @@ export interface MaterialFactors {
     readonly metallic?: number;
 }
 
-const kObjects = new WeakMap<Scene, ObjectMaterials>();
 const kCurrent = new WeakMap<Scene, Map<number, ItemMaterialEdit>>();
-
-/** Record the named objects of a freshly loaded glTF scene and forget earlier edits. */
-export function rememberObjectMaterials(scene: Scene, objects: ObjectMaterials): void {
-    kObjects.set(scene, objects);
-    kCurrent.delete(scene);
-}
 
 /** Scene material names in index order (an unnamed material is ""). */
 export function materialNames(scene: Scene): string[] {
@@ -118,13 +110,13 @@ export function materialNames(scene: Scene): string[] {
 
 /** Model-facing view: named objects, their materials and current factors, and whether a material is shared. */
 export function listObjectMaterials(scene: Scene) {
-    const objects = kObjects.get(scene);
+    const objects = scene.getObjectMaterials();
     const factors = listItemMaterials(scene);
-    return [...(objects?.objects ?? new Map<string, readonly number[]>())].map(([object, ids]) => ({
+    return [...objects.objects].map(([object, ids]) => ({
         object,
         materials: ids.map((index) => {
             const { name, metalRough, baseColor, roughness, metallic } = factors[index]!;
-            return { name, editable: metalRough, shared: (objects!.users.get(index) ?? 0) > 1,
+            return { name, editable: metalRough, shared: (objects.users.get(index) ?? 0) > 1,
                 baseColor: baseColor.slice(0, 3), roughness, metallic };
         }),
     }));
@@ -140,7 +132,7 @@ function resolveTarget(scene: Scene, target: MaterialTarget): number {
         return hits[0]!;
     };
     if (target.object !== undefined) {
-        const ids = kObjects.get(scene)?.objects.get(String(target.object));
+        const ids = scene.getObjectMaterials().objects.get(String(target.object));
         if (!ids) throw new MaterialInputError("unknown_object");
         if (target.material !== undefined) return byRef(ids, target.material);
         if (ids.length > 1) throw new MaterialInputError("ambiguous_material", ids.map((i) => names[i]!));
@@ -265,16 +257,16 @@ export function applyMaterialPlan(scene: Scene, plan: ReadonlyMap<number, ItemMa
 export function listMaterialProgram(scene: Scene, ops: unknown) {
     const plan = resolveMaterialProgram(scene, ops);
     const originals = kOriginals.get(scene);
-    const objects = kObjects.get(scene);
+    const objects = scene.getObjectMaterials();
     const owners = new Map<number, string[]>();
-    for (const [object, ids] of objects?.objects ?? []) for (const id of ids) owners.set(id, [...(owners.get(id) ?? []), object]);
+    for (const [object, ids] of objects.objects) for (const id of ids) owners.set(id, [...(owners.get(id) ?? []), object]);
     return scene.materials.map((material, index) => {
         const imported = originals?.get(index) ?? material.basic;
         const edit = plan.get(index);
         const color = edit?.baseColor ?? (imported.baseColor ? [imported.baseColor.x, imported.baseColor.y, imported.baseColor.z, imported.baseColor.w] : [1, 1, 1, 1]);
         return {
             id: `material:${index}`, name: material.name ?? "", objects: owners.get(index) ?? [],
-            shared: (objects?.users.get(index) ?? 0) > 1, editable: isMetalRough(material),
+            shared: (objects.users.get(index) ?? 0) > 1, editable: isMetalRough(material),
             baseColor: color.slice(0, 3),
             roughness: edit?.roughness ?? imported.specular?.y ?? 0.5,
             metallic: edit?.metallic ?? imported.specular?.z ?? 0,

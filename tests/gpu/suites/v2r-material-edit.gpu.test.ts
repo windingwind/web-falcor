@@ -7,9 +7,8 @@
 import { GltfImporter, RenderGraph, createPass, float3, type Device, type Scene } from "@web-falcor/falcor";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { bitwiseEqual, read } from "./stylize-helpers.js";
-import { gltfObjectMaterials } from "../../../v2r/material-objects.js";
 import {
-    MaterialInputError, MaterialProgramError, applyMaterialPlan, listMaterialProgram, resolveMaterialProgram, listObjectMaterials, materialNames, rememberObjectMaterials, resetMaterials, setMaterial,
+    MaterialInputError, MaterialProgramError, applyMaterialPlan, listMaterialProgram, resolveMaterialProgram, listObjectMaterials, materialNames, resetMaterials, setMaterial,
 } from "../../../v2r/material-controls.js";
 
 const kSize = 64;
@@ -76,7 +75,6 @@ function buildFixture(): Uint8Array {
 async function loadScene(device: Device): Promise<Scene> {
     const bytes = buildFixture();
     const scene = await GltfImporter.importFromBytes(device, bytes);
-    rememberObjectMaterials(scene, gltfObjectMaterials(bytes));
     scene.camera.setPosition(new float3(0, 5, 0.001));
     scene.camera.setTarget(new float3(0, 0, 0));
     scene.camera.setUpVector(new float3(0, 0, -1));

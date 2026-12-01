@@ -34,10 +34,9 @@ import { buildGraph, checkPhysicsGraph, PhysicsGeometry, scheduleAction, type Gr
 import { setItemAreaLights, type ItemAreaLight } from "./area-light-controls.js";
 
 import {
-    MaterialInputError, MaterialProgramError, applyMaterialPlan, listItemMaterials, listMaterialProgram, resolveMaterialProgram, listObjectMaterials, materialNames, rememberObjectMaterials, resetMaterials, setMaterial,
+    MaterialInputError, MaterialProgramError, applyMaterialPlan, listItemMaterials, listMaterialProgram, resolveMaterialProgram, listObjectMaterials, materialNames, resetMaterials, setMaterial,
     setMaterialList, type ItemMaterialEdit, type MaterialFactors, type MaterialTarget,
 } from "./material-controls.js";
-import { gltfObjectMaterials } from "./material-objects.js";
 import { LightingInputError, type EvaluatedLighting } from "./scene-light-program.js";
 import {
     installSceneLighting, loadEnvironmentPresets, missingEnvironmentPresets, rememberSceneLighting, resolveSceneLighting, type LightingScope,
@@ -212,7 +211,6 @@ const V2R = {
         if (!response.ok) throw new Error(`loadScene: failed to fetch '${url}' (${response.status})`);
         const bytes = new Uint8Array(await response.arrayBuffer());
         scene = await GltfImporter.importFromBytes(device, bytes, url);
-        rememberObjectMaterials(scene, gltfObjectMaterials(bytes));
         if (sky) scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([sky[0]!, sky[1]!, sky[2]!, 1]) } as never));
         applyAnimationPolicy(scene, lightAnimation);
         snapshotLighting(scene);

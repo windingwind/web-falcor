@@ -47,6 +47,7 @@ interface GltfJson {
     scene?: number;
     scenes?: { nodes: number[] }[];
     nodes?: {
+        name?: string;
         mesh?: number;
         skin?: number;
         camera?: number;
@@ -316,15 +317,16 @@ export class GltfImporter {
         const parentOf = new Array<number>(gltfNodes.length).fill(-1);
         gltfNodes.forEach((nd, i) => (nd.children ?? []).forEach((c) => (parentOf[c] = i)));
         const sceneNodes: SceneNode[] = gltfNodes.map((nd, i) => {
+            const nameField = nd.name ? { name: nd.name } : {};
             if (nd.matrix) {
                 const m = new float4x4();
                 for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) m.set(r, c, nd.matrix[c * 4 + r]!);
-                return { parent: parentOf[i]!, ...decomposeTRS(m) };
+                return { parent: parentOf[i]!, ...nameField, ...decomposeTRS(m) };
             }
             const t = nd.translation ?? [0, 0, 0];
             const r = nd.rotation ?? [0, 0, 0, 1];
             const s = nd.scale ?? [1, 1, 1];
-            return { parent: parentOf[i]!, t: new float3(t[0]!, t[1]!, t[2]!), r: new quatf(r[0]!, r[1]!, r[2]!, r[3]!), s: new float3(s[0]!, s[1]!, s[2]!) };
+            return { parent: parentOf[i]!, ...nameField, t: new float3(t[0]!, t[1]!, t[2]!), r: new quatf(r[0]!, r[1]!, r[2]!, r[3]!), s: new float3(s[0]!, s[1]!, s[2]!) };
         });
 
         // Animation channels (translation/rotation/scale keyframe tracks per node)

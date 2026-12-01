@@ -543,7 +543,7 @@ export class FbxImporter {
             for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) local.set(r, c, node.transformation[r * 4 + c]!);
             const world = mulMat(parentWorld, local);
             const nodeID = nodes.length;
-            nodes.push({ parent: parentID, ...decomposeTRS(local) });
+            nodes.push({ parent: parentID, ...(node.name ? { name: node.name } : {}), ...decomposeTRS(local) });
             nodeNames[nodeID] = node.name;
             if (node.name) {
                 if (!nameToNodeID.has(node.name)) nameToNodeID.set(node.name, nodeID);

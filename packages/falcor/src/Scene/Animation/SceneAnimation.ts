@@ -39,6 +39,8 @@ export interface AnimationChannel {
 /** Retained scene-graph node with its bind-pose local TRS. Parents precede children. */
 export interface SceneNode {
     parent: number; // parent node index, or -1 for a root
+    /** Optional authored node name (glTF / FBX / SceneBuilder), used for object-level material queries. */
+    name?: string;
     t: float3;
     r: quatf;
     s: float3;

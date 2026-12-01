@@ -331,6 +331,52 @@ export interface SceneCurveDesc {
     vertexCache?: { times: number[]; positions: Float32Array[] };
 }
 
+/** Named scene objects (graph nodes with meshes) and the material indices they use. */
+export interface SceneObjectMaterials {
+    /** Node name -> sorted unique material IDs. Nodes without a name are not addressable. */
+    readonly objects: ReadonlyMap<string, readonly number[]>;
+    /** Material ID -> how many named or unnamed mesh nodes use it (> 1 means an edit also changes other objects). */
+    readonly users: ReadonlyMap<number, number>;
+}
+
+/** Derive object-to-material mapping directly from the scene's node graph and mesh descriptors. */
+export function deriveObjectMaterials(
+    nodes: readonly Pick<SceneNode, "name">[],
+    meshes: readonly Pick<SceneMeshDesc, "nodeID" | "materialID">[],
+): SceneObjectMaterials {
+    const byNode = new Map<number, Set<number>>();
+    const users = new Map<number, number>();
+    for (const mesh of meshes) {
+        if (mesh.nodeID !== undefined) {
+            let ids = byNode.get(mesh.nodeID);
+            if (!ids) {
+                ids = new Set<number>();
+                byNode.set(mesh.nodeID, ids);
+            }
+            ids.add(mesh.materialID);
+        } else {
+            users.set(mesh.materialID, (users.get(mesh.materialID) ?? 0) + 1);
+        }
+    }
+    const objects = new Map<string, Set<number>>();
+    for (const [nodeID, ids] of byNode) {
+        for (const id of ids) users.set(id, (users.get(id) ?? 0) + 1);
+        const name = nodes[nodeID]?.name;
+        if (name && ids.size > 0) {
+            let entry = objects.get(name);
+            if (!entry) {
+                entry = new Set<number>();
+                objects.set(name, entry);
+            }
+            for (const id of ids) entry.add(id);
+        }
+    }
+    return {
+        objects: new Map([...objects].map(([name, ids]) => [name, [...ids].sort((a, b) => a - b)])),
+        users,
+    };
+}
+
 /** Mirrors MaterialSystem::MaterialStats. */
 export interface MaterialStats {
     materialTypeCount: number;
@@ -916,6 +962,10 @@ export class Scene {
     getMaterialCount(): number {
         return this.materialCount;
     }
+    /** Named scene objects (graph nodes with meshes) and the material IDs they reference. */
+    getObjectMaterials(): SceneObjectMaterials {
+        return this.objectMaterials;
+    }
     /**
      * Whether any StandardMaterial has specularTransmission > 0: the materials GlassRefraction shows as glass, and the
      * ones DeferredLighting then composites see-through (checked per frame, so material edits take effect).
@@ -1021,6 +1071,7 @@ export class Scene {
     private materialTypes = new Set<MaterialType>();
     private measuredTextures = { count: 0, texels: 0 };
     private materialDescs: SceneMaterialDesc[] = [];
+    private readonly objectMaterials: SceneObjectMaterials;
     /** Byte offsets of each MERL material's table and albedo LUT in materialBuffer0. */
     private readonly merlOffsets = new Map<number, { data: number; lut: number }>();
     /** Element offsets of each RGL material's tables in materialBuffer0. */
@@ -1210,6 +1261,7 @@ export class Scene {
     ) {
         this.cameraNodeID = cameraNodeID;
         this.sdfGrids = sdfGrids;
+        this.objectMaterials = deriveObjectMaterials(nodes, meshes);
         // Vertices normalize to f32 up front (native holds f32 StaticVertexData):
         // vertex packing, the BVH build, and the scene cache then agree bit-exactly.
         Scene.roundVertices(meshes);
