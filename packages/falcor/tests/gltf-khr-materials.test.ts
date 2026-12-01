@@ -34,6 +34,8 @@ describe("KHR_materials_unlit (UnlitTest)", () => {
             expect(material.header?.emissive).toBe(false);
             // No lobes: Schlick's grazing reflection would otherwise survive a zero reflectance.
             expect(material.header?.activeLobes).toBe(0);
+            // Explicit unlit flag: consumers that need the base colour (PointCloudLayer Albedo) read it, not the black BSDF.
+            expect(material.header?.unlit).toBe(true);
             expect(material.header?.alphaMode).toBe(AlphaMode.Opaque);
             expect([material.basic.emissive!.x, material.basic.emissive!.y, material.basic.emissive!.z]).toEqual(colour);
             expect(material.basic.emissiveFactor).toBe(1);
@@ -52,6 +54,7 @@ describe("KHR_materials_unlit (UnlitTest)", () => {
         const [lit] = await build([{ ...samples.UnlitTest[0]!, extensions: undefined }]);
         expect(lit!.basic.baseColor!.y).toBeCloseTo(0.217637640824031, 6);
         expect(lit!.basic.emissive).toEqual(expect.objectContaining({ x: 0, y: 0, z: 0 }));
+        expect(lit!.header?.unlit).toBeFalsy();
     });
     it("keeps texture alpha for coverage while blacking out its colour", () => {
         const coverage = convertGltfTexturePixels(new Uint8Array([200, 100, 50, 128]), GltfTextureRole.BaseColor, [0, 0, 0, 0.5], true);
@@ -341,5 +344,16 @@ describe("Factor-only alpha MASK (A7)", () => {
         expect(masked!.basic.baseColor!.w).toBeCloseTo(0.3, 6);
         expect(opaque!.basic.applyBaseColorFactor).toBeUndefined();
         expect(blended!.basic.applyBaseColorFactor).toBeUndefined();
+    });
+});
+
+describe("MaterialHeader unlit flag (packedData.y bit 27, MaterialData.slang kUnlitFlagOffset)", () => {
+    it("sets only its own bit; materials without it pack exactly as before", () => {
+        const base = { materialType: MaterialType.Standard, deltaSpecular: true, lightProfileEnabled: true };
+        const off = packMaterialHeader(base);
+        const on = packMaterialHeader({ ...base, unlit: true });
+        expect(Array.from(packMaterialHeader({ ...base, unlit: false }))).toEqual(Array.from(off));
+        expect(on[1]! ^ off[1]!).toBe(1 << 27);
+        expect([on[0], on[2], on[3]]).toEqual([off[0], off[2], off[3]]);
     });
 });

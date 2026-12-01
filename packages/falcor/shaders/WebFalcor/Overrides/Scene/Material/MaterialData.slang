@@ -76,7 +76,9 @@ struct MaterialHeader
     static constexpr uint kEnableLightProfileOffset = kSamplerIDOffset + kSamplerIDBits;
     static constexpr uint kDeltaSpecularFlagOffset = kEnableLightProfileOffset + 1;
 
-    static constexpr uint kTotalHeaderBitsY = kDeltaSpecularFlagOffset + 1;
+    static constexpr uint kUnlitFlagOffset = kDeltaSpecularFlagOffset + 1; // WebFalcor: glTF KHR_materials_unlit
+
+    static constexpr uint kTotalHeaderBitsY = kUnlitFlagOffset + 1;
 
     // packedData.z bit layout
     static constexpr uint kIoROffset = 0;
@@ -184,6 +186,14 @@ struct MaterialHeader
     /** Get delta specular flag. This flag is set if the material only has delta specular reflection/transmission (and can skip NEE).
     */
     bool isDeltaSpecular() CONST_FUNCTION { return packedData.y & (1u << kDeltaSpecularFlagOffset); }
+
+    /** WebFalcor: set the unlit flag (glTF KHR_materials_unlit; the base colour is stored as emission).
+    */
+    SETTER_DECL void setUnlit(bool unlit) { packedData.y = PACK_BITS(1, kUnlitFlagOffset, packedData.y, unlit ? 1 : 0); }
+
+    /** WebFalcor: true for an unlit material (shows its base colour, stored as emission, unshaded).
+    */
+    bool isUnlit() CONST_FUNCTION { return packedData.y & (1u << kUnlitFlagOffset); }
 
     /// Set index of refraction.
     SETTER_DECL void setIoR(float16_t ior) { packedData.z = PACK_BITS_UNSAFE(kIoRBits, kIoROffset, packedData.z, f32tof16(float(ior))); }

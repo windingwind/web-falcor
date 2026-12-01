@@ -73,6 +73,8 @@ export interface MaterialHeaderDesc {
     defaultTextureSamplerID?: number;
     lightProfileEnabled?: boolean;
     deltaSpecular?: boolean;
+    /** glTF KHR_materials_unlit: the surface shows its base colour (stored as emission over a lobe-less BSDF). */
+    unlit?: boolean;
     ior?: number;
     /** Packed TextureHandle sampled by the alpha test (native: the base color texture's handle). */
     alphaTextureHandle?: number;
@@ -90,13 +92,14 @@ export function packMaterialHeader(desc: MaterialHeaderDesc): Uint32Array {
     x |= (desc.emissive ? 1 : 0) << 30;
     x |= (desc.isBasicMaterial ?? true ? 1 : 0) << 31;
 
-    // packedData.y: alphaThreshold f16[16] | alphaMode[1] | samplerID[8] | lightProfile | deltaSpecular
+    // packedData.y: alphaThreshold f16[16] | alphaMode[1] | samplerID[8] | lightProfile | deltaSpecular | unlit
     let y = 0;
     y |= f32tof16(desc.alphaThreshold ?? 0.5) << 0;
     y |= ((desc.alphaMode ?? AlphaMode.Opaque) & 0x1) << 16;
     y |= ((desc.defaultTextureSamplerID ?? 0) & 0xff) << 17;
     y |= (desc.lightProfileEnabled ? 1 : 0) << 25;
     y |= (desc.deltaSpecular ? 1 : 0) << 26;
+    y |= (desc.unlit ? 1 : 0) << 27;
 
     // packedData.z: IoR f16[16]
     const z = f32tof16(desc.ior ?? 1.5);

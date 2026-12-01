@@ -444,6 +444,7 @@ async function buildUnlitMaterial(
             doubleSided: material.doubleSided ?? false,
             emissive: false,
             activeLobes: 0,
+            unlit: true,
             alphaMode: material.alphaMode === "MASK" ? AlphaMode.Mask : opaque ? AlphaMode.Opaque : undefined,
             alphaThreshold: cutoff,
         },

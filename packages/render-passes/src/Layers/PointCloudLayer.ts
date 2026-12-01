@@ -9,7 +9,7 @@
  *   the cloud follows rigid animation and the CPU-skinned vertices that Scene.animate writes, without resampling.
  * - Splats: one instanced, screen-aligned quad per point (PointCloudSplat.3d.slang), `pixelSize` pixels or `worldSize`
  *   world units wide, square or round, depth-tested so the nearest point wins every pixel.
- * - Colour: the material's diffuse albedo, or its unshadowed direct light from the analytic lights plus emission.
+ * - Colour: the material's diffuse albedo (the base colour for unlit materials), or its unshadowed direct light from the analytic lights plus emission.
  * - Dynamic fragmentation: a share of the points drifts away from the surface by a closed-form noise of the explicit
  *   `time` and the seed (no simulation state).
  *

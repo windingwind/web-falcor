@@ -17,6 +17,7 @@ import {
     Properties,
     RenderGraph,
     Scene,
+    TextureManager,
     createPass,
     float2,
     float3,
@@ -36,6 +37,7 @@ import {
     type PointCloudLayer,
 } from "@web-falcor/render-passes";
 import "@web-falcor/render-passes";
+import { buildGltfMaterials } from "../../../packages/falcor/src/Scene/Importer/GltfMaterialTextures.js";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { bitwiseEqual, log } from "./stylize-helpers.js";
 
@@ -624,4 +626,64 @@ gpuTest("PointCloudLayer.shadedMatchesDeferredLighting", async ({ device }) => {
     expectEq(compared > 1500, true, "points cover both squares");
     expectEq(mismatched, 0, "Shaded colour = DeferredLighting at the same pixel");
     expectEq(differsFromAlbedo > 0.9 * compared, true, "and differs from the plain albedo");
+});
+
+gpuTest("PointCloudLayer.unlitPointsKeepTheirColour", async ({ device }) => {
+    // Regression (stack/6 eye review, cause 195f57ea): a glTF KHR_materials_unlit surface is imported as base-colour
+    // emission over a lobe-less BSDF, and its Albedo-coloured points rendered black. The importer now marks the material
+    // unlit and the layer reads that flag. Coloured unlit points stay coloured (front and back of a single-sided panel,
+    // and Shaded), a plain lit panel keeps its albedo, and a genuinely black lit material stays black.
+    const orange: V3 = [1, 0.3, 0.05];
+    const inputs = [
+        { name: "plain", pbrMetallicRoughness: { baseColorFactor: [...orange, 1], metallicFactor: 0, roughnessFactor: 0.5 } },
+        { name: "unlit", pbrMetallicRoughness: { baseColorFactor: [...orange, 1] }, extensions: { KHR_materials_unlit: {} } },
+        { name: "black", pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: 0.5 } },
+    ];
+    const quad = (materialID: number, x: number) => ({
+        materialID,
+        vertices: [new float3(x - 0.9, -0.9, 0), new float3(x + 0.9, -0.9, 0), new float3(x + 0.9, 0.9, 0), new float3(x - 0.9, 0.9, 0)].map((position, index) => ({
+            position, normal: new float3(0, 0, 1), tangent: new float4(1, 0, 0, 1), texCrd: new float2(index === 1 || index === 2 ? 1 : 0, index >= 2 ? 1 : 0),
+        })),
+        indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+    });
+    // Panels 4 units apart (plain x=-4, unlit x=0, black x=4): each camera sees only its own panel.
+    const points = async (colorSource: string, x: number, z = 2): Promise<{ count: number; rgb: V3; black: number }> => {
+        const manager = new TextureManager(device);
+        const materials = await buildGltfMaterials(inputs as never, [], manager);
+        const sun = { type: LightType.Directional, dirW: new float3(0, 0, -1), intensity: new float3(1, 1, 1) };
+        const scene = new Scene(device, [quad(0, -4), quad(1, 0), quad(2, 4)], materials, [sun], manager);
+        scene.camera.setPosition(new float3(x, 0, z));
+        scene.camera.setTarget(new float3(x, 0, 0));
+        scene.camera.setAspectRatio(1);
+        const graph = new RenderGraph(device, `PointCloudLayerTest${++graphCount}`);
+        graph.onResize(kSize, kSize);
+        graph.addPass(createPass(device, "PointCloudLayer", { density: 4000, pixelSize: 1, colorSource }), "P");
+        graph.markOutput("P.color");
+        graph.setScene(scene);
+        graph.execute(device.renderContext);
+        const color = new Float32Array(await readTexture(device, graph, "P.color"));
+        let count = 0, black = 0;
+        const rgb: V3 = [0, 0, 0];
+        for (let pixel = 0; pixel < kSize * kSize; pixel++) {
+            if (color[pixel * 4 + 3] !== 1) continue;
+            count++;
+            for (let c = 0; c < 3; c++) rgb[c] += color[pixel * 4 + c]!;
+            if (Math.max(color[pixel * 4]!, color[pixel * 4 + 1]!, color[pixel * 4 + 2]!) < 0.02) black++;
+        }
+        return { count, rgb: rgb.map((v) => v / Math.max(count, 1)) as V3, black: black / Math.max(count, 1) };
+    };
+    const plain = await points("Albedo", -4);
+    const unlit = await points("Albedo", 0);
+    const unlitBack = await points("Albedo", 0, -2);
+    const unlitShaded = await points("Shaded", 0);
+    const black = await points("Albedo", 4);
+    const f = (p: { rgb: V3; black: number }) => `${p.rgb.map((v) => v.toFixed(3))} black ${p.black.toFixed(3)}`;
+    log(`Albedo plain ${f(plain)}; unlit ${f(unlit)}; unlit back ${f(unlitBack)}; Shaded unlit ${f(unlitShaded)}; black lit ${f(black)}`);
+    expectEq(Math.min(plain.count, unlit.count, unlitBack.count, black.count) > 1000, true, "points cover every panel");
+    expectEq(maxDifference3(plain.rgb, orange) < 1e-3, true, "plain Albedo points show the base colour");
+    expectEq(maxDifference3(unlit.rgb, orange) < 1e-3, true, "unlit Albedo points show the base colour, not black");
+    expectEq(maxDifference3(unlitBack.rgb, orange) < 1e-3, true, "and from behind the single-sided unlit panel");
+    expectEq(unlit.black + unlitBack.black, 0, "no unlit point is black");
+    expectEq(unlitShaded.black, 0, "Shaded unlit points are not black");
+    expectEq(black.black, 1, "a black lit material stays black");
 });

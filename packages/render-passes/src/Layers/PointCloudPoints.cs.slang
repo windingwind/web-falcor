@@ -4,7 +4,7 @@
  *  - its anchor (instance, triangle, barycentrics; sampled once on the host) is evaluated on the scene's current vertex
  *    buffer and world matrix, so the point follows rigid animation and the CPU-skinned vertices that Scene.animate
  *    writes into the vertex buffer;
- *  - its colour is the material's diffuse albedo, or the unshadowed direct light of the analytic lights through the
+ *  - its colour is the material's diffuse albedo (the base colour, stored as emission, for an unlit material), or the unshadowed direct light of the analytic lights through the
  *    material BSDF plus emission (as DeferredLighting with shadows off and no env light);
  *  - points whose material alpha test discards them (cut-out leaves, lace) are marked hidden;
  *  - fragmenting points drift by a closed-form function of the explicit time (pointDrift, mirrored in
@@ -81,6 +81,14 @@ float3 pointDrift(uint pointIndex)
 /** Colour of the surface at the point, seen from the camera. */
 float3 surfaceColor(const VertexData vertex, const uint materialID, const uint pointIndex)
 {
+    // glTF KHR_materials_unlit (the importer's unlit flag): the base colour is stored as emission over a lobe-less BSDF,
+    // so the albedo is black (cause of the stack/6 black points: 195f57ea). An Albedo point shows the base colour, from
+    // either side: the emission is evaluated as seen from the front face (only front faces of single-sided ones emit).
+    if (gColorSource == kColorSourceAlbedo && gScene.materials.getMaterialHeader(materialID).isUnlit())
+    {
+        const ShadingData front = gScene.materials.prepareShadingData(vertex, materialID, vertex.faceNormalW);
+        return gScene.materials.getMaterialInstance(front, ExplicitLodTextureSampler(0.f)).getProperties(front).emission;
+    }
     const ShadingData shading = gScene.materials.prepareShadingData(vertex, materialID, normalize(gCameraPosition - vertex.posW));
     // Level 0: a point samples the texture where it sits, like a primary hit.
     let lod = ExplicitLodTextureSampler(0.f);
