@@ -130,7 +130,7 @@ gpuTest("GltfKhrMaterials.unlitInProductionGraph", async ({ device }) => {
 });
 
 /** Production-graph linear radiance at the panel centre, camera and sun mirrored to the front (+Z) or back (-Z). */
-async function renderLitSide(device: Device, materials: SceneMaterialDesc[], manager: TextureManager, back: boolean, backFaceShadingNormal?: boolean): Promise<number[]> {
+async function renderLitSide(device: Device, materials: SceneMaterialDesc[], manager: TextureManager, back: boolean, backFaceShadingNormal?: boolean, lighting: Record<string, unknown> = {}): Promise<number[]> {
     const side = back ? -1 : 1;
     const sun = { type: LightType.Directional, dirW: new float3(0.2, -0.3, -side), intensity: new float3(3, 3, 3) };
     const scene = new Scene(device, [panel()], materials, [sun], manager);
@@ -143,7 +143,7 @@ async function renderLitSide(device: Device, materials: SceneMaterialDesc[], man
         scene,
         [
             ["CascadedShadowMap", "CSM"],
-            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto", ...(backFaceShadingNormal !== undefined && { backFaceShadingNormal }) }],
+            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto", ...(backFaceShadingNormal !== undefined && { backFaceShadingNormal }), ...lighting }],
         ],
         [
             ["G.vbuffer", "Light.vbuffer"],
@@ -193,6 +193,21 @@ gpuTest("GltfKhrMaterials.backFaceShadingNormalIsOffByDefault", async ({ device 
     const back = await renderLitSide(device, materials, manager, true);
     expectEq(front[1]! > 0.05, true, `the lit front ${front} is not dark`);
     expectEq(back[1]! < 0.5 * front[1]!, true, `default (flag off): back face ${back} stays darker than the mirrored front ${front}`);
+});
+
+gpuTest("GltfKhrMaterials.transmissionCompositeIsOffByDefault", async ({ device }) => {
+    // A2b (unfinished feature, default-off switch): DeferredLighting's in-lighting glass composite is Off unless the
+    // transmission property says Auto. With the importer gate open, so the material really has specularTransmission,
+    // the default render is bitwise the explicit Off render, and Auto differs (the switch reaches the composite).
+    const yellow = (samples.TransmissionTest as GltfMaterialInput[]).find((material) => material.name === "YellowTrans")!;
+    const manager = new TextureManager();
+    const materials = await buildGltfMaterials([{ ...yellow, doubleSided: true }], [], manager, false, {}, true);
+    const absent = await renderLitSide(device, materials, manager, false);
+    const off = await renderLitSide(device, materials, manager, false, undefined, { transmission: "Off" });
+    const auto = await renderLitSide(device, materials, manager, false, undefined, { transmission: "Auto" });
+    console.log(`[transmissionDefault] absent=${absent.join(",")} auto=${auto.join(",")}`);
+    expectEq(absent.every((v, i) => Object.is(v, off[i])), true, `default ${absent} is bitwise the explicit Off render ${off}`);
+    expectEq(auto.some((v, i) => v !== off[i]), true, `Auto ${auto} differs from Off ${off}`);
 });
 
 gpuTest("GltfKhrMaterials.glassRendersAsTodayWhileGated", async ({ device }) => {
