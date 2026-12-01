@@ -42,7 +42,7 @@ import Scene.Material.ShadingUtils;
 */
 bool emitsTowardViewer(const ShadingData sd)
 {
-    return sd.frontFacing || (sd.mtl.isDoubleSided() && sd.mtl.getActiveLobes() == 0);
+    return sd.frontFacing || sd.mtl.isTwoSidedEmission() || (sd.mtl.isDoubleSided() && sd.mtl.getActiveLobes() == 0);
 }
 
 /** Implementation of Falcor's standard surface material.

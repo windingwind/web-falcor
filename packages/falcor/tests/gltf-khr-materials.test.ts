@@ -357,3 +357,23 @@ describe("MaterialHeader unlit flag (packedData.y bit 27, MaterialData.slang kUn
         expect([on[0], on[2], on[3]]).toEqual([off[0], off[2], off[3]]);
     });
 });
+
+describe("MaterialHeader twoSidedEmission flag (packedData.y bit 28, A90)", () => {
+    it("sets only bit 28; glTF unlit and emissive materials set it, non-emissive glTF materials do not", async () => {
+        const base = { materialType: MaterialType.Standard, unlit: true };
+        const off = packMaterialHeader(base);
+        const on = packMaterialHeader({ ...base, twoSidedEmission: true });
+        expect(Array.from(packMaterialHeader({ ...base, twoSidedEmission: false }))).toEqual(Array.from(off));
+        expect(on[1]! ^ off[1]!).toBe(1 << 28);
+        expect([on[0], on[2], on[3]]).toEqual([off[0], off[2], off[3]]);
+
+        const [unlit, litEmissive, plain] = await build([
+            { pbrMetallicRoughness: { baseColorFactor: [1, 0, 0, 1] }, extensions: { KHR_materials_unlit: {} } },
+            { pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 1] }, emissiveFactor: [1, 0.5, 0] },
+            { pbrMetallicRoughness: { baseColorFactor: [0.5, 0.5, 0.5, 1] } },
+        ]);
+        expect(unlit!.header?.twoSidedEmission).toBe(true);
+        expect(litEmissive!.header?.twoSidedEmission).toBe(true);
+        expect(plain!.header?.twoSidedEmission).toBeUndefined();
+    });
+});

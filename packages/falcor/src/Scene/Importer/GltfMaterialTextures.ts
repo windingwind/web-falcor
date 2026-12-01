@@ -370,6 +370,7 @@ export async function buildGltfMaterials(
         const specular = await buildGltfSpecular(material, texture);
         const clearcoat = await buildGltfClearcoat(material, texture);
         const extension = specular || clearcoat ? { ...plan.extension, specular, clearcoat } : plan.extension;
+        const isEmissive = emissive.some((value) => value > 0) && strength > 0;
         results.push({
             name: material.name,
             extension,
@@ -377,7 +378,8 @@ export async function buildGltfMaterials(
                 thinSurface: transmission?.thin,
                 ior: getGltfIor(material),
                 doubleSided: material.doubleSided ?? false,
-                emissive: emissive.some((value) => value > 0) && strength > 0,
+                emissive: isEmissive,
+                ...(isEmissive && { twoSidedEmission: true }),
                 alphaMode: material.alphaMode === "MASK" ? AlphaMode.Mask : opaque ? AlphaMode.Opaque : undefined,
                 alphaThreshold: cutoff,
             },
@@ -445,6 +447,7 @@ async function buildUnlitMaterial(
             emissive: false,
             activeLobes: 0,
             unlit: true,
+            twoSidedEmission: true,
             alphaMode: material.alphaMode === "MASK" ? AlphaMode.Mask : opaque ? AlphaMode.Opaque : undefined,
             alphaThreshold: cutoff,
         },

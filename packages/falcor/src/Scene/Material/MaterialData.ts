@@ -75,6 +75,8 @@ export interface MaterialHeaderDesc {
     deltaSpecular?: boolean;
     /** glTF KHR_materials_unlit: the surface shows its base colour (stored as emission over a lobe-less BSDF). */
     unlit?: boolean;
+    /** Two-sided emission (glTF unlit and emissive materials): emits and is sampled from both faces, as Cycles. */
+    twoSidedEmission?: boolean;
     ior?: number;
     /** Packed TextureHandle sampled by the alpha test (native: the base color texture's handle). */
     alphaTextureHandle?: number;
@@ -100,6 +102,7 @@ export function packMaterialHeader(desc: MaterialHeaderDesc): Uint32Array {
     y |= (desc.lightProfileEnabled ? 1 : 0) << 25;
     y |= (desc.deltaSpecular ? 1 : 0) << 26;
     y |= (desc.unlit ? 1 : 0) << 27;
+    y |= (desc.twoSidedEmission ? 1 : 0) << 28;
 
     // packedData.z: IoR f16[16]
     const z = f32tof16(desc.ior ?? 1.5);

@@ -111,6 +111,24 @@ gpuTest("GltfKhrMaterials.unlitTextureAndBackFace", async ({ device }) => {
     }
 });
 
+gpuTest("GltfKhrMaterials.singleSidedEmissionShowsFromBehind", async ({ device }) => {
+    // Regression (A90): Blender's render (Cycles 4.4.3, synthetic quad) shows a single-sided KHR_materials_unlit
+    // surface in its base colour from both sides and a single-sided lit emissive quad from both sides.
+    const manager = new TextureManager();
+    const unlit = await buildGltfMaterials([{ ...samples.UnlitTest[0]!, doubleSided: false }] as GltfMaterialInput[], [], manager);
+    const orange = [1, 0.217637640824031, 0];
+    for (const graph of ["Raster", "PathTracer", "Production"] as const) {
+        for (const behind of [false, true]) {
+            const pixel = (await renderCenter(device, unlit, manager, { sun: 3, sky: 0.5, behind, graph })).slice(0, 3);
+            expectEq(close(pixel, orange, 2e-3), true, `${graph}: single-sided unlit ${behind ? "back" : "front"} face ${pixel} equals the base colour`);
+        }
+    }
+    const litEmissive = await buildGltfMaterials([{ pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 1], metallicFactor: 1 }, emissiveFactor: [1, 0.2, 0], doubleSided: false }] as GltfMaterialInput[], [], manager);
+    const front = await renderCenter(device, litEmissive, manager, { sun: 0, sky: 0, graph: "Raster" });
+    const back = await renderCenter(device, litEmissive, manager, { sun: 0, sky: 0, behind: true, graph: "Raster" });
+    expectEq(front[0]! > 0.5 && close(back, front, 2e-3), true, `lit emissive emits from both faces (front ${front}, back ${back})`);
+});
+
 gpuTest("GltfKhrMaterials.unlitInProductionGraph", async ({ device }) => {
     // The v2r graph: LambertGGX has its own Schlick and envBRDFApprox has a bias, neither of which reads the lobes.
     const manager = new TextureManager();

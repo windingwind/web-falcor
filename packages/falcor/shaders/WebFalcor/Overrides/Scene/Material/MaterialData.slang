@@ -77,6 +77,7 @@ struct MaterialHeader
     static constexpr uint kDeltaSpecularFlagOffset = kEnableLightProfileOffset + 1;
 
     static constexpr uint kUnlitFlagOffset = kDeltaSpecularFlagOffset + 1; // WebFalcor: glTF KHR_materials_unlit
+    static constexpr uint kTwoSidedEmissionFlagOffset = kUnlitFlagOffset + 1; // WebFalcor: glTF two-sided emission (Cycles)
 
     static constexpr uint kTotalHeaderBitsY = kUnlitFlagOffset + 1;
 
@@ -194,6 +195,14 @@ struct MaterialHeader
     /** WebFalcor: true for an unlit material (shows its base colour, stored as emission, unshaded).
     */
     bool isUnlit() CONST_FUNCTION { return packedData.y & (1u << kUnlitFlagOffset); }
+
+    /** WebFalcor: set the two-sided emission flag (glTF unlit & emissive emit and sample from both faces, as Cycles).
+    */
+    SETTER_DECL void setTwoSidedEmission(bool twoSided) { packedData.y = PACK_BITS(1, kTwoSidedEmissionFlagOffset, packedData.y, twoSided ? 1 : 0); }
+
+    /** WebFalcor: true when emission reaches viewers and light samplers from both faces (single- or double-sided).
+    */
+    bool isTwoSidedEmission() CONST_FUNCTION { return packedData.y & (1u << kTwoSidedEmissionFlagOffset); }
 
     /// Set index of refraction.
     SETTER_DECL void setIoR(float16_t ior) { packedData.z = PACK_BITS_UNSAFE(kIoRBits, kIoROffset, packedData.z, f32tof16(float(ior))); }

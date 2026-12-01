@@ -255,7 +255,11 @@ struct LightBVHSampler : IEmissiveLightSampler
             {
                 float sinConeAngle = sqrt(max(0.f, 1.f - cosConeAngle * cosConeAngle));
 
+#ifdef SCENE_HAS_TWO_SIDED_EMISSION
+                float cosTheta = abs(dot(nodeAttribs.coneDirection, -dirToAabb));    // WebFalcor: two-sided glTF emitters
+#else
                 float cosTheta = dot(nodeAttribs.coneDirection, -dirToAabb);    // theta = Angle between dominant light dir
+#endif
                 float sinTheta = sqrt(max(0.f, 1.f - cosTheta * cosTheta));
 
                 float sinThetaBoundingCone = sqrt(max(0.f, 1 - cosThetaBoundingCone * cosThetaBoundingCone));
