@@ -109,6 +109,12 @@ const kTransmissionGlass = {
     skyVisibility: true,
     strength: 1,
 } as const;
+/**
+ * D90 production frame (unfinished feature, default-off switch, deleted once adopted): shade with the material's
+ * normal-mapped frame (props.guideNormal, which also applies the A1c back-face flip) and sample textures at the primary
+ * hit's ray-cone LOD instead of LOD 0. Off: no new define, the shader and its program key are unchanged.
+ */
+export const kDefaultProductionNormalsLod = false;
 
 const kOptionalOutputs = [
     { name: "visibility", texname: "gVisibility", format: ResourceFormat.R32Float, desc: "Visibility of the shadowed light (1 = lit)" },
@@ -135,6 +141,7 @@ export class DeferredLighting extends RenderPass {
     private envSpecularOcclusionMaxRoughness: number;
     private envSpecularOcclusionFade = kDefaultEnvOcclusionFade;
     private backFaceShadingNormal = kDefaultBackFaceShadingNormal;
+    private productionNormalsLod = kDefaultProductionNormalsLod;
     /** Constant shadow depth bias in world units. */
     private depthBias = 0.002;
     /** Normal offset in shadow texels. */
@@ -181,6 +188,7 @@ export class DeferredLighting extends RenderPass {
         this.envSpecularOcclusionMaxRoughness = maxRoughness;
         this.envSpecularOcclusionFade = props.get("envSpecularOcclusionFade", kDefaultEnvOcclusionFade);
         this.backFaceShadingNormal = props.get("backFaceShadingNormal", kDefaultBackFaceShadingNormal);
+        this.productionNormalsLod = props.get("productionNormalsLod", kDefaultProductionNormalsLod);
         this.depthBias = props.get("depthBias", 0.002);
         this.normalBias = props.get("normalBias", 1.5);
         this.pcfRadius = props.get("pcfRadius", 1);
@@ -210,6 +218,7 @@ export class DeferredLighting extends RenderPass {
             }),
             ...(this.envSpecularOcclusionFade !== kDefaultEnvOcclusionFade && { envSpecularOcclusionFade: this.envSpecularOcclusionFade }),
             ...(this.backFaceShadingNormal !== kDefaultBackFaceShadingNormal && { backFaceShadingNormal: this.backFaceShadingNormal }),
+            ...(this.productionNormalsLod !== kDefaultProductionNormalsLod && { productionNormalsLod: this.productionNormalsLod }),
             depthBias: this.depthBias,
             normalBias: this.normalBias,
             pcfRadius: this.pcfRadius,
@@ -352,6 +361,8 @@ export class DeferredLighting extends RenderPass {
         if (clip) defines.add("INSTANCE_CLIP", 1);
         // A1c flag: only defined when on, so the default shader (and its program key) is the pre-A1c one.
         if (this.backFaceShadingNormal) defines.add("BACKFACE_SHADING_NORMAL", 1);
+        // D90 switch: only defined when on, so the default shader (and its program key) is unchanged.
+        if (this.productionNormalsLod) defines.add("D90_PRODUCTION_FRAME", 1);
         defines.addAll(this.sampleGenerator.getDefines());
         const key = defines.key();
         if (!this.pass || key !== this.passKey) {

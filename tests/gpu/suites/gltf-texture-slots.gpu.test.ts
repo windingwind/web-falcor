@@ -187,3 +187,96 @@ gpuTest("GltfTextureSlots.envSpecularIsNeverNegative", async ({ device }) => {
         for (const distance of [1.5, 4]) await render(device, await load(device, quadGltf(material, [], 1), new float3(0, 0, -1), 20, true), distance, passes, kLightingEdges, ["Light.color", "Light.specular"]);
     }
 });
+
+gpuTest("GltfTextureSlots.normalMapLightsProductionGraph", async ({ device }) => {
+    // D90 (switch productionNormalsLod on; fails on main, where LambertGGX ignores the map): a constant normal map tilting every normal 30 degrees towards the tangent (+X, MikkTSpace from TEXCOORD_0)
+    // under a raking sun from +X, no sky. The mapped/flat brightness ratio of the LambertGGX production graph must
+    // match Lambert's N.L with the mapped normal and roughly the material BRDF graph's (which always honoured normal
+    // maps); before D90 LambertGGX ignored the map (ratio 1).
+    const tilt = Math.PI / 6;
+    const encoded = [Math.sin(tilt), 0, Math.cos(tilt)].map((c) => Math.round(((c + 1) / 2) * 255));
+    const normal = png(1, 1, () => [encoded[0]!, encoded[1]!, encoded[2]!, 255]);
+    const white = png(1, 1, () => [255, 255, 255, 255]);
+    const flat = { pbrMetallicRoughness: { baseColorTexture: { index: 1 }, metallicFactor: 0, roughnessFactor: 1 } };
+    const mapped = { ...flat, normalTexture: { index: 0 } };
+    const sun = new float3(-0.94, 0, -0.34);
+    const mean = (color: Float32Array, cover: Float32Array) => {
+        let sum = 0,
+            n = 0;
+        for (let p = 0; p < kSize * kSize; p++) if (cover[p * 4 + 3] !== 0) (sum += color[p * 4]!), n++;
+        return { value: sum / Math.max(1, n), n };
+    };
+    const ratios: Record<string, number> = {};
+    for (const brdf of ["Material", "LambertGGX"]) {
+        const passes: PassDecl[] = [["DeferredLighting", "Light", { brdf, shadowMode: "None", productionNormalsLod: true }]];
+        const [colorFlat, cover] = await render(device, await load(device, quadGltf(flat, [normal, white], 1), sun, 0), 3, passes, kLightingEdges, ["Light.color", "G.posW"]);
+        const [colorMapped] = await render(device, await load(device, quadGltf(mapped, [normal, white], 1), sun, 0), 3, passes, kLightingEdges, ["Light.color", "G.posW"]);
+        const a = mean(colorFlat!, cover!),
+            b = mean(colorMapped!, cover!);
+        expectEq(a.n > 100 && a.value > 0, true, `${brdf}: flat panel is lit (${a.value} over ${a.n} px)`);
+        ratios[brdf] = b.value / a.value;
+    }
+    // LambertGGX at roughness 1 is nearly pure Lambert: the ratio is N.L of the decoded (8-bit) map normal over the flat
+    // one. The material BRDF's Frostbite diffuse differs from Lambert at this low sun (2.01 vs 2.24 on vp11), so it is
+    // only a cross-check that both graphs see the map.
+    const decoded = encoded.map((c) => (c / 255) * 2 - 1);
+    const length = Math.hypot(...decoded);
+    const expected = ((decoded[0]! / length) * 0.94 + (decoded[2]! / length) * 0.34) / 0.34;
+    expectEq(Math.abs(ratios["LambertGGX"]! / expected - 1) < 0.03, true, `LambertGGX ratio ${ratios["LambertGGX"]} vs Lambert ${expected}`);
+    expectEq(Math.abs(ratios["LambertGGX"]! / ratios["Material"]! - 1) < 0.15, true, `LambertGGX ratio ${ratios["LambertGGX"]} vs material ${ratios["Material"]}`);
+    expectEq(ratios["Material"]! > 1.5, true, `normal map changes material-BRDF lighting (ratio ${ratios["Material"]})`);
+});
+
+gpuTest("GltfTextureSlots.productionLodFiltersMinifiedTexture", async ({ device }) => {
+    // D90 (switch productionNormalsLod on; fails on main's LOD 0): a fine checker tiled 7x on a panel ~24x minified (448 texels across a few dozen pixels). DeferredLighting's
+    // ray-cone LOD must sample a mip close to the checker's mean, so the lit panel matches the same panel with a uniform
+    // texture of the mean colour (linear average, the supersampled limit). LOD 0 aliases: every pixel lands on one of
+    // the two colours and the per-pixel error is about half their difference (the pre-D90 run must fail this bar).
+    const a = [230, 200, 40],
+        b = [20, 40, 160];
+    const toLinear = (c: number) => ((c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    const toSrgb = (l: number) => Math.round(255 * (l <= 0.0031308 ? l * 12.92 : 1.055 * l ** (1 / 2.4) - 0.055));
+    const mean = a.map((c, i) => toSrgb((toLinear(c) + toLinear(b[i]!)) / 2));
+    const checker = png(64, 64, (x, y) => [...(((x >> 1) + (y >> 1)) % 2 ? a : b), 255] as [number, number, number, number]);
+    const uniform = png(1, 1, () => [mean[0]!, mean[1]!, mean[2]!, 255]);
+    const tiled = { index: 0, extensions: { KHR_texture_transform: { scale: [7, 7] } } };
+    const material = { pbrMetallicRoughness: { baseColorTexture: tiled, metallicFactor: 0, roughnessFactor: 0.7 } };
+    const passes: PassDecl[] = [["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None", productionNormalsLod: true }]];
+    const sun = new float3(0.2, -0.3, -1);
+    const [colorChecker, cover] = await render(device, await load(device, quadGltf(material, [checker], 1), sun, 0.5), 8, passes, kLightingEdges, ["Light.color", "G.posW"]);
+    const [colorUniform] = await render(device, await load(device, quadGltf(material, [uniform], 1), sun, 0.5), 8, passes, kLightingEdges, ["Light.color", "G.posW"]);
+    const diff = difference(colorChecker!, colorUniform!, cover!);
+    let level = 0;
+    for (let p = 0; p < kSize * kSize; p++) if (cover![p * 4 + 3] !== 0) level += colorUniform![p * 4 + 1]!;
+    level /= Math.max(1, diff.pixels);
+    expectEq(diff.pixels > 100, true, `panel covers pixels (${diff.pixels})`);
+    // Bar: mean |delta| under 5 % of the lit level (LOD 0 gives roughly 30 % with these colours).
+    expectEq(diff.mean < 0.05 * level, true, `minified checker vs mean-colour panel: mean |delta| ${diff.mean} (max ${diff.max}) at level ${level}`);
+});
+
+gpuTest("GltfTextureSlots.productionNormalsLodIsOffByDefault", async ({ device }) => {
+    // D90 is an unfinished feature behind the default-off DeferredLighting switch productionNormalsLod: without the
+    // property the render is bitwise the explicit-off render, for five untextured materials from both sides and for a
+    // normal-mapped panel (where the switch changes the shading). Fails if the default turns on.
+    const tilt = Math.PI / 6;
+    const encoded = [Math.sin(tilt), 0, Math.cos(tilt)].map((c) => Math.round(((c + 1) / 2) * 255));
+    const normal = png(1, 1, () => [encoded[0]!, encoded[1]!, encoded[2]!, 255]);
+    const white = png(1, 1, () => [255, 255, 255, 255]);
+    const cases: [string, object, Uint8Array[]][] = [
+        ["plain", { pbrMetallicRoughness: { baseColorFactor: [0.8, 0.5, 0.3, 1], metallicFactor: 0, roughnessFactor: 0.4 } }, []],
+        ["metal", { pbrMetallicRoughness: { baseColorFactor: [0.9, 0.9, 0.9, 1], metallicFactor: 1, roughnessFactor: 0.25 } }, []],
+        ["doubleSided", { doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [0.3, 0.7, 0.4, 1], metallicFactor: 0 } }, []],
+        ["clearcoat", { pbrMetallicRoughness: { baseColorFactor: [0.6, 0.1, 0.1, 1], metallicFactor: 0 }, extensions: { KHR_materials_clearcoat: { clearcoatFactor: 1, clearcoatRoughnessFactor: 0.1 } } }, []],
+        ["normalMapped", { pbrMetallicRoughness: { baseColorTexture: { index: 1 }, metallicFactor: 0, roughnessFactor: 1 }, normalTexture: { index: 0 } }, [normal, white]],
+    ];
+    const same = (a: Float32Array, b: Float32Array) => a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
+    for (const [name, material, images] of cases)
+        for (const distance of [3, -3]) {
+            const shade = async (extra: object) =>
+                (await render(device, await load(device, quadGltf(material, images, 1), new float3(0.3, -0.4, -1), 0.5), distance, [["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None", ...extra }]], kLightingEdges, ["Light.color"]))[0]!;
+            const absent = await shade({});
+            const off = await shade({ productionNormalsLod: false });
+            expectEq(same(absent, off), true, `${name} ${distance > 0 ? "front" : "back"}: property absent == productionNormalsLod false, bitwise`);
+            if (name === "normalMapped" && distance > 0) expectEq(same(absent, await shade({ productionNormalsLod: true })), false, "normalMapped front: the switch on changes the shading");
+        }
+});

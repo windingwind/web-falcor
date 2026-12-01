@@ -26,6 +26,10 @@
  *  is_valid_gViewW, is_valid_gVisibility, is_valid_gDiffuse, is_valid_gSpecular  (optional I/O)
  *  BACKFACE_SHADING_NORMAL  defined only when the backFaceShadingNormal property is on (A1c, stack/6.1 flag): back
  *                      faces of double-sided materials facing away get the reversed normal. Not defined = pre-A1c.
+ *  D90_PRODUCTION_FRAME  defined only when the productionNormalsLod property is on (D90, unfinished feature, default off):
+ *                      shade with the material's normal-mapped frame (props.guideNormal, which also reverses the normal on
+ *                      back faces of double-sided materials, as flipShadingNormal does) and sample textures at the primary
+ *                      hit's ray-cone LOD instead of LOD 0. Not defined = the shader is unchanged.
  *  USE_LIGHT_COOKIE    defined only when a cookie texture is bound: one light's radiance is multiplied by the
  *                      projected cookie (see LightCookie below). Not defined = the shader is unchanged.
  */
@@ -41,6 +45,10 @@ import Utils.Math.MathHelpers;
 import Utils.Geometry.GeometryHelpers;
 import Utils.Sampling.SampleGenerator;
 import Rendering.Lights.LightHelpers;
+#ifdef D90_PRODUCTION_FRAME
+import Scene.Material.ShadingUtils;
+import Rendering.Materials.TexLODHelpers;
+#endif
 
 #define is_valid(name) (is_valid_##name != 0)
 static const uint kMaxCascades = 4;
@@ -336,6 +344,34 @@ float3 shIrradiance(float3 n)
 
 // ---------------------------------------------------------------------------
 
+#ifdef D90_PRODUCTION_FRAME
+/** WebFalcor (D90): texture LOD of the primary hit from a ray cone, the model WhittedRayTracer and Falcor's path tracer
+    use: the camera's pixel spread angle (as Camera::computeScreenSpacePixelSpreadAngle) propagated to the hit, the
+    triangle's texel-to-area ratio (computeRayConeTriangleLODValue, from TEXCOORD_0) and the incidence angle. Returns the
+    texture-size-free part for ExplicitRayConesLodTextureSampler (A3's slot footprint scales it per slot). Clamped to a
+    finite range (grazing or degenerate triangles); non-triangle hits sample the base level. Isotropic: at grazing angles
+    it blurs more than anisotropic hardware filtering would, comparable to three.js's default anisotropy of 1. */
+float computePrimaryRayConeLod(const uint2 pixel, const HitInfo hit, const ShadingData sd, const float3 rayDir)
+{
+#if SCENE_HAS_GEOMETRY_TYPE(GEOMETRY_TYPE_TRIANGLE_MESH)
+    if (hit.getType() == HitType::Triangle)
+    {
+        const TriangleHit triangleHit = hit.getTriangleHit();
+        const VertexData v = gScene.getVertexDataRayCones(triangleHit.instanceID, triangleHit.primitiveIndex, triangleHit.getBarycentricWeights());
+        // Pixel spread angle from two neighbouring pinhole rays (the camera's film fields are not all populated here).
+        const Ray ray0 = gScene.camera.computeRayPinhole(pixel, gFrameDim);
+        const Ray ray1 = gScene.camera.computeRayPinhole(pixel + uint2(0, 1), gFrameDim);
+        const float spreadAngle = asin(min(length(cross(ray0.dir, ray1.dir)), 1.f));
+        const float width = distance(ray0.origin, sd.posW) * spreadAngle; // RayCone(0, spread).propagateDistance(hitT)
+        const float cosine = max(abs(dot(rayDir, sd.faceN)), 1e-4f);
+        const float lambda = v.coneTexLODValue + log2(max(width, 1e-12f) / cosine);
+        return isfinite(lambda) ? clamp(lambda, -64.f, 64.f) : -64.f;
+    }
+#endif
+    return -64.f;
+}
+#endif
+
 ShadingData loadShadingData(const HitInfo hit, const float3 rayDir)
 {
     VertexData v = {};
@@ -391,7 +427,11 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
     if (hit.isValid())
     {
         const ShadingData sd = loadShadingData(hit, rayDir);
+#ifdef D90_PRODUCTION_FRAME
+        let lod = ExplicitRayConesLodTextureSampler(computePrimaryRayConeLod(pixel, hit, sd, rayDir));
+#else
         let lod = ExplicitLodTextureSampler(0.f);
+#endif
         let mi = gScene.materials.getMaterialInstance(sd, lod);
         const BSDFProperties props = mi.getProperties(sd);
         SampleGenerator sg = SampleGenerator(pixel, 0);
@@ -399,7 +439,15 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 #if USE_EMISSIVE
         other += props.emission;
 #endif
-#ifdef BACKFACE_SHADING_NORMAL
+#if defined(D90_PRODUCTION_FRAME)
+        // D90 (switch productionNormalsLod): shade with the material instance's final frame, as the material BRDF and the
+        // path tracer do: the normal map on the mesh tangents (asset or MikkTSpace), then flipShadingNormal, which reverses
+        // the normal on back faces of double-sided materials (so D90 on implies the A1c back-face flip). geometricN is
+        // that flipped normal without the normal map: the clearcoat's normal when it has no clearcoatNormalTexture (glTF:
+        // the coat ignores the base map).
+        const float3 geometricN = (!sd.frontFacing && sd.mtl.isDoubleSided()) ? -sd.frame.N : sd.frame.N;
+        const float3 shadingN = props.guideNormal;
+#elif defined(BACKFACE_SHADING_NORMAL)
         // A1c (stack/6.1 flag backFaceShadingNormal, off in stack/6: it moved Blender COMPAT views 04-v0/09-v0/15-v0 away
         // by a mechanism not yet found). glTF and the material's own flipShadingNormal reverse the normal on back faces
         // of double-sided materials; sd.frame.N is the interpolated normal, which points away from the viewer there (no
@@ -416,12 +464,26 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         const float specularF90 = gScene.materials.getSpecularF90(sd.materialID, sd.uv, sd.uv1, lod);
         float coatWeight = 0.f, coatRoughness = 0.f;
         bool hasCoat = false;
+#ifdef D90_PRODUCTION_FRAME
+        float3 coatN = geometricN;
+#else
+        const float3 coatN = shadingN;
+#endif
         if (gScene.materials.isBasicMaterial(sd.materialID))
         {
             bool coatHasNormal;
             float3 coatEncodedNormal;
             const BasicMaterialData md = gScene.materials.getBasicMaterialData(sd.materialID);
             hasCoat = gScene.materials.getClearcoatExtension(md, gScene.materials.getDefaultTextureSampler(sd.materialID), sd.uv, sd.uv1, lod, coatWeight, coatRoughness, coatHasNormal, coatEncodedNormal);
+#ifdef D90_PRODUCTION_FRAME
+            if (hasCoat && coatHasNormal)
+            {
+                // clearcoatNormalTexture: the same frame the material instance builds for its coat.
+                ShadingFrame coatFrame = computeShadingFrameFromNormalMap(sd, NormalMapType::RGB, coatEncodedNormal);
+                flipShadingNormal(sd, coatFrame);
+                coatN = coatFrame.N;
+            }
+#endif
         }
         float3 coatSpecular = float3(0.f);
 #endif
@@ -481,7 +543,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 #else
                 float3 fd, fs;
                 evalLambertGGX(props, shadingN, sd.V, ls.dir, specularF90, fd, fs);
-                if (hasCoat) coatSpecular += evalCoatGGX(shadingN, sd.V, ls.dir, coatRoughness) * ls.Li * (vis / float(sampleCount));
+                if (hasCoat) coatSpecular += evalCoatGGX(coatN, sd.V, ls.dir, coatRoughness) * ls.Li * (vis / float(sampleCount));
                 diffuse += fd * ls.Li * (vis / float(sampleCount));
                 specular += fs * ls.Li * (vis / float(sampleCount));
 #endif
@@ -513,11 +575,11 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         // WebFalcor: the clearcoat layer over everything above, attenuating it by 1 - c Fc (Sample Renderer layering).
         if (hasCoat)
         {
-            const float coatNoV = saturate(dot(shadingN, sd.V));
+            const float coatNoV = saturate(dot(coatN, sd.V));
             const float coatFresnel = 0.04f + 0.96f * pow(1.f - coatNoV, 5.f);
             float3 coatEnv = float3(0.f);
 #if USE_ENV_LIGHT
-            const float3 coatR = reflect(-sd.V, shadingN);
+            const float3 coatR = reflect(-sd.V, coatN);
             coatEnv = gScene.envMap.eval(coatR, coatRoughness * gEnvSpecLodScale) * envBRDFApprox(float3(0.04f), coatRoughness, coatNoV).x;
 #if ENV_SPEC_OCCLUSION
             {

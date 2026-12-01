@@ -218,3 +218,23 @@ therefore be darker than the view through the doorway until G3 adds sky visibili
 sky-visibility option for DeferredLighting (G3, stack/7) should use the same estimate so both paths agree.
 
 Glass casts opaque shadows (shadow rays stop at glass), as before.
+
+## Normal maps and texture LOD in the production graph (D90, switch `productionNormalsLod`)
+
+D90 is an unfinished feature. It sits behind the DeferredLighting property `productionNormalsLod`, default off, and
+the switch is deleted once D90 is adopted. Off, the shader, its program key and every render are unchanged
+(`GltfTextureSlots.productionNormalsLodIsOffByDefault`). On:
+- DeferredLighting's LambertGGX path shades with the material instance's final frame (`props.guideNormal`: normal map
+  on the mesh tangents, then the double-sided back-face flip). That flip is the A1c rule, so the switch on also turns
+  A1c's back-face behaviour on, whatever `backFaceShadingNormal` says. The clearcoat uses its own
+  `clearcoatNormalTexture` or the flipped geometric normal (glTF: the coat ignores the base normal map).
+- Textures are sampled at a ray-cone LOD (pixel spread from neighbouring pinhole rays, hit distance, the triangle's
+  texel density on TEXCOORD_0, incidence angle), scaled by the per-slot transform footprint, instead of LOD 0.
+  three.js and the Sample Renderer get hardware mip selection from screen derivatives. The cone is isotropic, so it
+  blurs more at grazing angles than anisotropic filtering, comparable to three.js's default anisotropy of 1.
+- G-buffer albedo AOVs (implicit derivatives) and the lit image (ray cones) select mips that differ by rounding only.
+- Still at an explicit LOD: StyleShade (LOD 0, follow-up), StyleAovs (flatLod), GlassRefraction, the alpha tests in
+  ShadowMap and SkinnedInvertedHull, LidarScan and PointCloudPoints.
+- DEV check (NEMO 8964390, on the stack/6.1 line with sheen/anisotropy and A1c on): better than stack/6.1 and
+  normal-maps-only on every view and metric; the pre-written "speckle halves" bar failed on 4 of 6 views and was
+  accepted as a recorded exception (conductor, 2026-11-30). Ported onto main without the anisotropy tangent part.
