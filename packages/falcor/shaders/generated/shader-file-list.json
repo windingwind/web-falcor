@@ -463,6 +463,7 @@
     "WebFalcor/Overrides/Utils/Geometry/IntersectionHelpers.slang",
     "WebFalcor/Overrides/Utils/Image/TextureAnalyzer.cs.slang",
     "WebFalcor/Overrides/Utils/Math/FormatConversion.slang",
+    "WebFalcor/Overrides/Utils/Math/HalfUtils.slang",
     "WebFalcor/Overrides/Utils/Math/MathConstants.slangh",
     "WebFalcor/Overrides/Utils/Math/PackedFormats.slang",
     "WebFalcor/Overrides/Utils/Sampling/Pseudorandom/SplitMix64.slang",
