@@ -3,9 +3,6 @@ import { describe, expect, it } from "vitest";
 import samples from "./fixtures/khronos/materials.json" with { type: "json" };
 import {
     buildGltfMaterials,
-    gateGltfMaterial,
-    kImportGltfSpecular,
-    kImportGltfTransmission,
     convertGltfTexturePixels,
     getGltfMaterialUvTransform,
     getGltfTransmission,
@@ -21,11 +18,11 @@ import { kBasicMaterialPackedBytes, kBasicMaterialSpareBytes } from "../src/Scen
 import { TextureManager } from "../src/Scene/Material/TextureManager.js";
 
 const build = (materials: readonly GltfMaterialInput[]) => buildGltfMaterials(materials, [], new TextureManager());
-/** With the stack/6 glass gate open (kImportGltfTransmission is false until stack/6.1). */
+/** KHR_materials_transmission / volume / ior are always mapped (render-fix step 8). */
 const buildWithTransmission = (materials: readonly GltfMaterialInput[], notes: Record<string, number> = {}) =>
-    buildGltfMaterials(materials, [], new TextureManager(), false, notes, true);
-/** With the stack/6 KHR_materials_specular gate open (kImportGltfSpecular is false until stack/6.1). */
-const buildWithSpecular = (materials: readonly GltfMaterialInput[]) => buildGltfMaterials(materials, [], new TextureManager(), false, {}, undefined, true);
+    buildGltfMaterials(materials, [], new TextureManager(), false, notes);
+/** KHR_materials_specular is always mapped (render-fix step 6). */
+const buildWithSpecular = build;
 
 describe("KHR_materials_unlit (UnlitTest)", () => {
     it("emits the base colour over a black, non-light BSDF", async () => {
@@ -91,10 +88,10 @@ describe("KHR_materials_transmission (TransmissionTest)", () => {
 
 describe("KHR_materials_volume (AttenuationTest)", () => {
     const sample = samples.AttenuationTest as GltfMaterialInput[];
-    it("turns thickness into a medium with Beer-Lambert absorption", async () => {
+    it("turns thickness into a medium with Blender 4.4's absorption (1 - colour) / distance (the COMPAT oracle)", async () => {
         const [thick, halfDistance] = await buildWithTransmission([byName(sample, "R2_and_R4_ThicknessFac_1.0"), byName(sample, "R5_Attenuation_2.0")]);
         expect(thick!.header?.thinSurface).toBe(false);
-        const expected = [0.1, 0.5, 0.9].map((colour) => -Math.log(colour));
+        const expected = [0.1, 0.5, 0.9].map((colour) => 1 - colour);
         xyz(thick!.basic.volumeAbsorption)!.forEach((value, index) => expect(value).toBeCloseTo(expected[index]!, 6));
         // attenuationDistance 0.5 doubles the coefficient.
         xyz(halfDistance!.basic.volumeAbsorption)!.forEach((value, index) => expect(value).toBeCloseTo(2 * expected[index]!, 6));
@@ -239,17 +236,17 @@ describe("SceneMaterial keeps the extension (A3)", () => {
 });
 
 describe("KHR_materials_specular (A5)", () => {
-    it("is gated off by default in stack/6: no specular record, as before ca29ffc3", async () => {
-        expect(kImportGltfSpecular).toBe(false);
+    it("is mapped by default (render-fix step 6, no switch): the specular record is built and its UV set is planned", async () => {
         const material: GltfMaterialInput = {
             pbrMetallicRoughness: { metallicFactor: 0 },
             extensions: { KHR_materials_specular: { specularFactor: 0.5, specularColorFactor: [1, 0.5, 0.25], specularColorTexture: { index: 0, texCoord: 1 } } },
         };
-        const [gated] = await build([material]);
+        const factorsOnly: GltfMaterialInput = { pbrMetallicRoughness: { metallicFactor: 0 }, extensions: { KHR_materials_specular: { specularFactor: 0.5, specularColorFactor: [1, 0.5, 0.25] } } };
+        const [mapped] = await build([factorsOnly]);
         const [plain] = await build([{ pbrMetallicRoughness: { metallicFactor: 0 } }]);
-        expect(gated).toEqual(plain);
-        expect(planGltfMaterialUv(gateGltfMaterial(material)).needsUv1).toBe(false);
-        expect(gateGltfMaterial(material, undefined, true)).toBe(material);
+        expect(mapped!.extension?.specular).toBeDefined();
+        expect(mapped).not.toEqual(plain);
+        expect(planGltfMaterialUv(material).needsUv1).toBe(true);
     });
     it("records factor and colour, and leaves default specular without a record", async () => {
         const [tinted, neutral] = await buildWithSpecular([
@@ -303,33 +300,16 @@ describe("KHR_materials_clearcoat (A5)", () => {
     });
 });
 
-describe("Stack/6 glass fallback: transmission gated off (conductor ruling)", () => {
+describe("Transmission is mapped by default (render-fix step 8, no gate)", () => {
     const transmission = samples.TransmissionTest as GltfMaterialInput[];
-    const grid = samples.IORTestGrid as GltfMaterialInput[];
-    const strip = (material: GltfMaterialInput): GltfMaterialInput => ({
-        ...material,
-        extensions: { ...material.extensions, KHR_materials_transmission: undefined, KHR_materials_volume: undefined, KHR_materials_ior: undefined },
-    });
-    it("is off by default in stack/6", () => {
-        expect(kImportGltfTransmission).toBe(false);
-    });
-    it("packs transmissive glass exactly as without the transmission, volume and ior extensions (as on aaa13c12)", async () => {
-        const glass = [byName(transmission, "YellowTrans"), byName(samples.AttenuationTest as GltfMaterialInput[], "R2_and_R4_ThicknessFac_1.0"), byName(grid, "IOR2.42_Black_R0_M0_T0_S1")];
-        const gated = await build(glass);
-        const reference = await build(glass.map(strip));
-        gated.forEach((material, index) => {
-            expect(material.basic.specularTransmission).toBeUndefined();
-            expect(material.header?.ior).toBeUndefined();
-            expect(material.header?.thinSurface).toBeUndefined();
-            expect(Buffer.from(packBasicMaterialBlob({ materialType: MaterialType.Standard, ...material.header }, material.basic)).toString("hex")).toBe(
-                Buffer.from(packBasicMaterialBlob({ materialType: MaterialType.Standard, ...reference[index]!.header }, reference[index]!.basic)).toString("hex"),
-            );
-        });
+    it("packs transmissive glass with its transmission weight, ior and volume", async () => {
+        const [yellow, thick] = await build([byName(transmission, "YellowTrans"), byName(samples.AttenuationTest as GltfMaterialInput[], "R2_and_R4_ThicknessFac_1.0")]);
+        expect(yellow!.basic.specularTransmission).toBeGreaterThan(0);
+        expect(thick!.header?.thinSurface).toBe(false);
     });
     it("keeps KHR_materials_ior on non-transmissive materials", async () => {
         const [opaque] = await build([{ pbrMetallicRoughness: { metallicFactor: 0 }, extensions: { KHR_materials_ior: { ior: 1.33 } } }]);
         expect(opaque!.header?.ior).toBe(1.33);
-        expect(gateGltfMaterial({ extensions: { KHR_materials_ior: { ior: 1.33 } } })).toEqual({ extensions: { KHR_materials_ior: { ior: 1.33 } } });
     });
 });
 
@@ -343,7 +323,9 @@ describe("Factor-only alpha MASK (A7)", () => {
         expect(masked!.basic.applyBaseColorFactor).toBe(true);
         expect(masked!.basic.baseColor!.w).toBeCloseTo(0.3, 6);
         expect(opaque!.basic.applyBaseColorFactor).toBeUndefined();
-        expect(blended!.basic.applyBaseColorFactor).toBeUndefined();
+        // Since render-fix step 11 (I10 BLEND), factor-only BLEND also carries its factor alpha via applyBaseColorFactor.
+        expect(blended!.basic.applyBaseColorFactor).toBe(true);
+        expect(blended!.header?.alphaBlend).toBe(true);
     });
 });
 
@@ -375,5 +357,69 @@ describe("MaterialHeader twoSidedEmission flag (packedData.y bit 28, A90)", () =
         expect(unlit!.header?.twoSidedEmission).toBe(true);
         expect(litEmissive!.header?.twoSidedEmission).toBe(true);
         expect(plain!.header?.twoSidedEmission).toBeUndefined();
+    });
+});
+
+describe("KHR_materials_sheen (A4, SheenChair)", () => {
+    const chair = samples.SheenChair as GltfMaterialInput[];
+    it("records the fabric's sheen colour and roughness", async () => {
+        const [mango] = await build([byName(chair, "fabric Mystere Mango Velvet")]);
+        expect(mango!.extension!.sheen).toEqual({ color: [1, 0.329, 0.1], roughness: 0.8, texColor: undefined, texRoughness: undefined });
+    });
+    it("keeps no record for a black sheen and packs the section after the clearcoat", async () => {
+        const [none] = await build([{ pbrMetallicRoughness: { metallicFactor: 0 }, extensions: { KHR_materials_sheen: { sheenRoughnessFactor: 0.5 } } }]);
+        expect(none!.extension).toBeUndefined();
+        const record = packMaterialExtension({ sheen: { color: [1, 0.5, 0.25], roughness: 0.8, texRoughness: 0x2000000b } })!;
+        const view = new DataView(record.buffer);
+        expect(view.getUint16(2, true)).toBe(0x1 | 0x8);
+        const at = 16 + kTextureSlotCount * 32 + 64;
+        expect(record.byteLength).toBe(at + 32);
+        expect([0, 1, 2, 3].map((i) => view.getFloat32(at + i * 4, true))).toEqual([1, 0.5, 0.25, Math.fround(0.8)]);
+        expect(view.getUint32(at + 20, true)).toBe(0x2000000b);
+    });
+    it("bakes the sheen roughness from the alpha channel", () => {
+        expect(Array.from(convertGltfTexturePixels(new Uint8Array([1, 2, 3, 200]), GltfTextureRole.SheenRoughness, [0.5, 1, 1, 1], false))).toEqual([100, 100, 100, 255]);
+    });
+});
+
+describe("KHR_materials_anisotropy (render-fix step 10)", () => {
+    it("records strength, rotation and texture, and keeps no record at strength 0", async () => {
+        const [aniso, none] = await build([
+            { pbrMetallicRoughness: { metallicFactor: 0 }, extensions: { KHR_materials_anisotropy: { anisotropyStrength: 0.6, anisotropyRotation: 0.5 } } },
+            { pbrMetallicRoughness: { metallicFactor: 0 }, extensions: { KHR_materials_anisotropy: { anisotropyRotation: 0.5 } } },
+        ]);
+        expect(aniso!.extension!.anisotropy).toEqual({ strength: 0.6, rotation: 0.5, texture: undefined });
+        expect(none!.extension).toBeUndefined();
+    });
+    it("packs the anisotropy section after the sheen section", () => {
+        const record = packMaterialExtension({ anisotropy: { strength: 0.6, rotation: 0.5, texture: 0x2000000c } })!;
+        const view = new DataView(record.buffer);
+        expect(view.getUint16(2, true)).toBe(0x1 | 0x10);
+        const at = 16 + kTextureSlotCount * 32 + 96;
+        expect(record.byteLength).toBe(at + 16);
+        expect([view.getFloat32(at, true), view.getFloat32(at + 4, true)]).toEqual([Math.fround(0.6), Math.fround(0.5)]);
+        expect(view.getUint32(at + 8, true)).toBe(0x2000000c);
+    });
+    it("maps the anisotropy texture through the per-slot rules", () => {
+        const plan = planGltfMaterialUv({ pbrMetallicRoughness: { baseColorTexture: { index: 0 } }, extensions: { KHR_materials_anisotropy: { anisotropyStrength: 1, anisotropyTexture: { index: 1, texCoord: 1 } } } });
+        expect(plan.extension!.textureSlots![TextureSlot.Anisotropy]!.uvSet).toBe(1);
+    });
+});
+
+describe("alphaMode BLEND (render-fix step 11)", () => {
+    it("sets header.alphaBlend (packedData.y bit 29), keeps AlphaMode.Opaque, and flags factor-only alpha", async () => {
+        const [blendFactor, opaque] = await build([
+            { alphaMode: "BLEND", pbrMetallicRoughness: { baseColorFactor: [0.8, 0.2, 0.1, 0.5], metallicFactor: 0, roughnessFactor: 1 } },
+            { alphaMode: "OPAQUE", pbrMetallicRoughness: { baseColorFactor: [0.8, 0.2, 0.1, 0.5], metallicFactor: 0, roughnessFactor: 1 } },
+        ]);
+        expect(blendFactor!.header?.alphaBlend).toBe(true);
+        expect(blendFactor!.header?.alphaMode).toBe(AlphaMode.Opaque);
+        expect(blendFactor!.basic.applyBaseColorFactor).toBe(true);
+        expect(blendFactor!.basic.baseColor.w).toBeCloseTo(0.5, 6);
+        expect(opaque!.header?.alphaBlend).toBeUndefined();
+        const packedBlend = packMaterialHeader({ materialType: MaterialType.Standard, alphaBlend: true });
+        const packedOpaque = packMaterialHeader({ materialType: MaterialType.Standard });
+        expect(((packedBlend[1]! >>> 29) & 1)).toBe(1);
+        expect(((packedOpaque[1]! >>> 29) & 1)).toBe(0);
     });
 });

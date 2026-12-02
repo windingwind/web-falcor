@@ -326,9 +326,10 @@ export class GBufferRaster extends RenderPass {
         this.pullVao = null;
     }
 
-    /** The draws of one geometry pass (all scene meshes; draw i renders geometry instance i). */
+    /** The draws of one geometry pass (opaque/masked scene meshes; BLEND meshes render in ForwardAlphaBlend). */
     protected getDraws(): readonly { indexCount: number; firstIndex: number; baseVertex: number; firstInstance: number }[] {
-        return this.scene!.getMeshDrawData().draws;
+        const draws = this.scene!.getMeshDrawData().draws;
+        return this.scene!.hasAlphaBlend() ? draws.filter((d) => !this.scene!.isAlphaBlendInstance(d.firstInstance)) : draws;
     }
 
     override execute(ctx: RenderContext, renderData: RenderData): void {

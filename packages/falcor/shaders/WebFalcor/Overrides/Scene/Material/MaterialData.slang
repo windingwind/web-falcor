@@ -78,8 +78,9 @@ struct MaterialHeader
 
     static constexpr uint kUnlitFlagOffset = kDeltaSpecularFlagOffset + 1; // WebFalcor: glTF KHR_materials_unlit
     static constexpr uint kTwoSidedEmissionFlagOffset = kUnlitFlagOffset + 1; // WebFalcor: glTF two-sided emission (Cycles)
+    static constexpr uint kAlphaBlendFlagOffset = kTwoSidedEmissionFlagOffset + 1; // WebFalcor: glTF alphaMode BLEND
 
-    static constexpr uint kTotalHeaderBitsY = kUnlitFlagOffset + 1;
+    static constexpr uint kTotalHeaderBitsY = kAlphaBlendFlagOffset + 1;
 
     // packedData.z bit layout
     static constexpr uint kIoROffset = 0;
@@ -203,6 +204,14 @@ struct MaterialHeader
     /** WebFalcor: true when emission reaches viewers and light samplers from both faces (single- or double-sided).
     */
     bool isTwoSidedEmission() CONST_FUNCTION { return packedData.y & (1u << kTwoSidedEmissionFlagOffset); }
+
+    /** WebFalcor: set the alpha-blend flag (glTF alphaMode BLEND).
+    */
+    SETTER_DECL void setAlphaBlend(bool blend) { packedData.y = PACK_BITS(1, kAlphaBlendFlagOffset, packedData.y, blend ? 1 : 0); }
+
+    /** WebFalcor: true for a glTF alphaMode BLEND material (forward alpha-blended, (1 - alpha) ray transmittance).
+    */
+    bool isAlphaBlend() CONST_FUNCTION { return packedData.y & (1u << kAlphaBlendFlagOffset); }
 
     /// Set index of refraction.
     SETTER_DECL void setIoR(float16_t ior) { packedData.z = PACK_BITS_UNSAFE(kIoRBits, kIoROffset, packedData.z, f32tof16(float(ior))); }

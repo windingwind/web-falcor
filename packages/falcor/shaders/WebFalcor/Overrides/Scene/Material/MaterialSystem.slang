@@ -404,11 +404,15 @@ struct MaterialSystem
     static const uint kMaterialExtensionHeaderBytes = 16;
     static const uint kMaterialExtensionTextureSlots = 0x1;
     static const uint kTextureSlotBytes = 32;
-    static const uint kTextureSlotCount = 10;
+    static const uint kTextureSlotCount = 13;
     static const uint kMaterialExtensionSpecular = 0x2;
     static const uint kSpecularSectionOffset = kMaterialExtensionHeaderBytes + kTextureSlotCount * kTextureSlotBytes;
     static const uint kMaterialExtensionClearcoat = 0x4;
     static const uint kClearcoatSectionOffset = kSpecularSectionOffset + 32;
+    static const uint kMaterialExtensionSheen = 0x8;
+    static const uint kSheenSectionOffset = kClearcoatSectionOffset + 32;
+    static const uint kMaterialExtensionAnisotropy = 0x10;
+    static const uint kAnisotropySectionOffset = kSheenSectionOffset + 32;
 
     /** True when the basic material has an extension record with a texture-slot section. */
     bool hasTextureSlotMapping(const BasicMaterialData data)
@@ -490,6 +494,51 @@ struct MaterialSystem
         return factor > 0.f;
     }
 
+    /** WebFalcor: KHR_materials_sheen of a basic material at uv, when its extension record has the section.
+        \param[out] color sheenColorFactor (times sheenColorTexture).
+        \param[out] roughness sheenRoughnessFactor (times sheenRoughnessTexture A).
+        \return False without sheen.
+    */
+    bool getSheenExtension<L:ITextureSampler>(const BasicMaterialData data, SamplerState s, const float2 uv, const float2 uv1, L lod, out float3 color, out float roughness)
+    {
+        color = float3(0.f);
+        roughness = 0.f;
+        if (data.extensionIndex == 0) return false;
+        const uint base = (data.extensionIndex - 1) * 16;
+        if (((materialBuffer0.Load(base) >> 16) & kMaterialExtensionSheen) == 0) return false;
+        const uint at = base + kSheenSectionOffset;
+        const float4 constants = asfloat(materialBuffer0.Load4(at)); // colour rgb, roughness
+        const uint2 handles = materialBuffer0.Load2(at + 16);
+        color = sampleTextureSlot(data, 10 /* TextureSlot.SheenColor */, TextureHandle(handles.x), s, uv, uv1, float4(constants.xyz, 1.f), lod).rgb;
+        roughness = sampleTextureSlot(data, 11 /* TextureSlot.SheenRoughness */, TextureHandle(handles.y), s, uv, uv1, float4(constants.w), lod).r;
+        return any(color > 0.f);
+    }
+
+    /** WebFalcor: KHR_materials_anisotropy of a basic material at uv, when its extension record has the section.
+        \param[out] strength anisotropyStrength times the texture's B.
+        \param[out] direction anisotropy direction in the tangent plane (x along the tangent, y the bitangent): the
+            texture's RG mapped to [-1, 1] (else (1, 0)), rotated counter-clockwise by anisotropyRotation.
+        \return False without anisotropy.
+    */
+    bool getAnisotropyExtension<L:ITextureSampler>(const BasicMaterialData data, SamplerState s, const float2 uv, const float2 uv1, L lod, out float strength, out float2 direction)
+    {
+        strength = 0.f;
+        direction = float2(1.f, 0.f);
+        if (data.extensionIndex == 0) return false;
+        const uint base = (data.extensionIndex - 1) * 16;
+        if (((materialBuffer0.Load(base) >> 16) & kMaterialExtensionAnisotropy) == 0) return false;
+        const uint at = base + kAnisotropySectionOffset;
+        const float2 constants = asfloat(materialBuffer0.Load2(at)); // strength, rotation
+        const TextureHandle handle = TextureHandle(materialBuffer0.Load(at + 8));
+        const float3 texel = sampleTextureSlot(data, 12 /* TextureSlot.Anisotropy */, handle, s, uv, uv1, float4(1.f, 0.5f, 1.f, 1.f), lod).rgb;
+        float2 d = texel.rg * 2.f - 1.f;
+        d = dot(d, d) > 1e-8f ? normalize(d) : float2(1.f, 0.f);
+        const float c = cos(constants.y), sn = sin(constants.y);
+        direction = float2(c * d.x - sn * d.y, sn * d.x + c * d.y);
+        strength = constants.x * texel.b;
+        return strength > 0.f;
+    }
+
     /** WebFalcor: F90 of a standard material's specular reflection. With KHR_materials_specular it is 1 for a
         weight > 0 (Cycles keeps F90 = 1 and only rescales F0) and metallic for weight 0 (no dielectric lobe), else 1. */
     float getSpecularF90<L:ITextureSampler>(const uint materialID, const float2 uv, const float2 uv1, L lod)
@@ -504,6 +553,66 @@ struct MaterialSystem
         float4 spec = sampleTextureSlot(data, 1 /* TextureSlot.Specular */, data.texSpecular, s, uv, uv1, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
         if (data.usesMetalRoughFactors()) spec.b *= data.specular.b;
         return weight > 0.f ? 1.f : spec.b;
+    }
+
+    /** WebFalcor: the plain diffuse albedo of a standard material for DeferredLighting's LambertGGX model (render-fix):
+        base colour x (1 - metallic) (SpecGloss: the diffuse colour) x (1 - specular transmission weight), without the
+        layers that BSDFProperties.diffuseReflectionAlbedo already folds in (the clearcoat's 1 - c Fc and the Charlie
+        sheen), because the LambertGGX model layers coat and sheen itself. False for non-standard materials. */
+    bool getPrincipledDiffuseAlbedo<L:ITextureSampler>(const uint materialID, const float2 uv, const float2 uv1, L lod, out float3 albedo)
+    {
+        albedo = float3(0.f);
+        if (!isBasicMaterial(materialID) || materialData[materialID].header.getMaterialType() != MaterialType::Standard) return false;
+        const BasicMaterialData data = getBasicMaterialData(materialID);
+        SamplerState s = getTextureSampler(materialData[materialID].header.getDefaultTextureSamplerID());
+        const float3 baseColor = data.usesBaseColorFactor()
+            ? sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texBaseColor, s, uv, uv1, float4(1.f), lod).rgb * data.baseColor.rgb
+            : sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texBaseColor, s, uv, uv1, data.baseColor, lod).rgb;
+        float4 spec = sampleTextureSlot(data, 1 /* TextureSlot.Specular */, data.texSpecular, s, uv, uv1, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
+        if (data.usesMetalRoughFactors()) spec.gb *= data.specular.gb;
+        albedo = baseColor * (1.f - spec.b);
+#if MATERIAL_SYSTEM_HAS_SPEC_GLOSS_MATERIALS
+        if (data.getShadingModel() != ShadingModel::MetalRough) albedo = baseColor;
+#endif
+        albedo *= 1.f - saturate(getSpecularTransmission(data, s, uv, uv1, lod));
+        return true;
+    }
+
+    /** WebFalcor: the Principled lobes a standard material builds (as StandardMaterial.setupBSDF does): metallic, base
+        colour (the metallic lobe's F0) and the dielectric lobe's F0 = saturate(F0(ior) * KHR specular weight * colour),
+        0 for weight 0 (no dielectric lobe, as Cycles). SpecGloss materials: metallic 0, F0 = their specular colour.
+        DeferredLighting's LambertGGX energy terms (PrincipledEnergy.slangh) use them. False for non-standard materials. */
+    bool getPrincipledLobes<L:ITextureSampler>(const uint materialID, const float2 uv, const float2 uv1, L lod, out float metallic, out float3 baseColor, out float3 dielectricF0)
+    {
+        metallic = 0.f;
+        baseColor = float3(0.f);
+        dielectricF0 = float3(0.f);
+        if (!isBasicMaterial(materialID) || materialData[materialID].header.getMaterialType() != MaterialType::Standard) return false;
+        const BasicMaterialData data = getBasicMaterialData(materialID);
+        SamplerState s = getTextureSampler(materialData[materialID].header.getDefaultTextureSamplerID());
+        const float IoR = materialData[materialID].header.getIoR();
+        const float f = (IoR - 1.f) / (IoR + 1.f);
+        const float F0 = f * f;
+        baseColor = data.usesBaseColorFactor()
+            ? sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texBaseColor, s, uv, uv1, float4(1.f), lod).rgb * data.baseColor.rgb
+            : sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texBaseColor, s, uv, uv1, data.baseColor, lod).rgb;
+        float4 spec = sampleTextureSlot(data, 1 /* TextureSlot.Specular */, data.texSpecular, s, uv, uv1, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
+        if (data.usesMetalRoughFactors()) spec.gb *= data.specular.gb;
+#if MATERIAL_SYSTEM_HAS_SPEC_GLOSS_MATERIALS
+        if (data.getShadingModel() != ShadingModel::MetalRough)
+        {
+            dielectricF0 = saturate(spec.rgb);
+            return true;
+        }
+#endif
+        metallic = spec.b;
+        float specularWeight;
+        float3 specularColor;
+        if (data.extensionIndex != 0 && getSpecularExtension(data, s, uv, uv1, lod, specularWeight, specularColor))
+            dielectricF0 = saturate(float3(F0) * specularWeight * specularColor);
+        else
+            dielectricF0 = float3(F0);
+        return true;
     }
 
     /** WebFalcor: the specular transmission weight of a basic material at uv. The R channel of its transmission-weight
@@ -632,6 +741,21 @@ struct MaterialSystem
         float alphaThreshold = header.getAlphaThreshold();
 
         return evalAlphaTest(alpha, alphaThreshold, v.posW);
+    }
+
+    /** WebFalcor: base-colour opacity alpha at a hit point (for glTF alphaMode BLEND shading and ray transmittance). */
+    float getBaseColorAlpha<L : ITextureSampler>(const VertexData v, const uint materialID, L lod)
+    {
+        const MaterialHeader header = materialData[materialID].header;
+        SamplerState s = getTextureSampler(header.getDefaultTextureSamplerID());
+        if (isBasicMaterial(materialID))
+        {
+            const BasicMaterialData basic = getBasicMaterialData(materialID);
+            float alpha = sampleTextureSlot(basic, 0 /* TextureSlot.BaseColor */, header.getAlphaTextureHandle(), s, v.texC, v.getTexC1(), float4(1.f), lod).a;
+            if (basic.usesBaseColorFactor()) alpha *= basic.baseColor.a;
+            return saturate(alpha);
+        }
+        return saturate(sampleTexture(header.getAlphaTextureHandle(), s, v.texC, float4(1.f), lod).a);
     }
 
     /** Perform alpha test at a hit point and return the result.

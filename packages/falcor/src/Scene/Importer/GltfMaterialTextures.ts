@@ -44,6 +44,17 @@ export interface GltfMaterialInput {
         KHR_materials_emissive_strength?: { emissiveStrength?: number };
         KHR_materials_unlit?: Record<string, never>;
         KHR_materials_ior?: { ior?: number };
+        KHR_materials_anisotropy?: {
+            anisotropyStrength?: number;
+            anisotropyRotation?: number;
+            anisotropyTexture?: GltfMaterialTextureInfo;
+        };
+        KHR_materials_sheen?: {
+            sheenColorFactor?: number[];
+            sheenColorTexture?: GltfMaterialTextureInfo;
+            sheenRoughnessFactor?: number;
+            sheenRoughnessTexture?: GltfMaterialTextureInfo;
+        };
         KHR_materials_clearcoat?: {
             clearcoatFactor?: number;
             clearcoatTexture?: GltfMaterialTextureInfo;
@@ -83,6 +94,10 @@ export enum GltfTextureRole {
     ClearcoatFactor,
     /** KHR_materials_clearcoat clearcoatRoughnessTexture: linear G times the factor, written to RGB. */
     ClearcoatRoughness,
+    /** KHR_materials_sheen sheenRoughnessTexture: linear A times the factor, written to RGB. */
+    SheenRoughness,
+    /** KHR_materials_anisotropy anisotropyTexture: linear RGB unchanged (RG direction, B strength). */
+    AnisotropyData,
 }
 
 /** A common UV transform can be baked into the renderer's one retained UV set. */
@@ -97,44 +112,16 @@ const kByteMaximum = 255;
 const kSrgbEncodedBreakpoint = 0.04045;
 const kSrgbLinearBreakpoint = 0.0031308;
 
-/**
- * Stack/6 glass fallback (conductor ruling): transmissive glass renders as before A2a until the transmission composite
- * (A2b) ships with stack/6.1, which flips this to true. While false, KHR_materials_transmission/volume (and the A2c
- * weight texture) are not mapped, and KHR_materials_ior is skipped on transmissive materials, so they pack exactly as on
- * aaa13c12; KHR_materials_ior still applies to every other material.
- */
-export const kImportGltfTransmission = false;
+// KHR_materials_transmission / volume / ior are always mapped (render-fix step 8; the stack/6 gate kImportGltfTransmission
+// is gone): Blender, three.js, Filament and Babylon import them by default. Hits seen through glass are shaded exactly as
+// DeferredLighting shades them directly (GlassSceneRadiance + SkyVisibility.slangh), and DeferredLighting's glass
+// composite is on by default.
 
-/**
- * Stack/6 KHR_materials_specular gate (conductor ruling on the rc4 Blender COMPAT, 2026-11-30): the import (ca29ffc3,
- * with its Cycles F90 and colour-texture fixes e86adfb4/3ae15d9e) moves views away from Blender (08-v1, 10-v1) by a
- * mechanism not yet found, so stack/6 ships without it and stack/6.1 flips this to true once the cause is fixed. While
- * false the extension is not mapped at all: no specular record and no specular texture slots, so materials pack and
- * render as before ca29ffc3 (the shader's no-record path).
- */
-export const kImportGltfSpecular = false;
+// KHR_materials_specular is always mapped (render-fix step 6; the stack/6 gate kImportGltfSpecular is gone): Blender,
+// three.js, Filament and Babylon import it by default. The rc4 COMPAT failure that gated it was the tone-curve metric plus
+// the missing Principled layering (P0/P1, render-fix ROOT_CAUSE_PLAN); the importer follows Cycles: F0 =
+// saturate(F0(ior) * specularFactor * specularColor), F90 = 1, no dielectric lobe for specularFactor 0.
 
-/**
- * The material as the importer maps it: without transmission, volume and (on those materials) ior while transmission
- * is gated off, and without KHR_materials_specular while that is gated off.
- */
-export function gateGltfMaterial(
-    material: GltfMaterialInput,
-    importTransmission = kImportGltfTransmission,
-    importSpecular = kImportGltfSpecular,
-): GltfMaterialInput {
-    const gateTransmission = !importTransmission && !!material.extensions?.KHR_materials_transmission;
-    const gateSpecular = !importSpecular && !!material.extensions?.KHR_materials_specular;
-    if (!gateTransmission && !gateSpecular) return material;
-    return {
-        ...material,
-        extensions: {
-            ...material.extensions,
-            ...(gateTransmission && { KHR_materials_transmission: undefined, KHR_materials_volume: undefined, KHR_materials_ior: undefined }),
-            ...(gateSpecular && { KHR_materials_specular: undefined }),
-        },
-    };
-}
 
 /** How a material's texture slots map onto the mesh UVs. */
 export interface GltfMaterialUvPlan {
@@ -163,6 +150,9 @@ function gltfTextureSlots(material: GltfMaterialInput): [TextureSlot, GltfMateri
         [TextureSlot.ClearcoatFactor, material.extensions?.KHR_materials_clearcoat?.clearcoatTexture],
         [TextureSlot.ClearcoatRoughness, material.extensions?.KHR_materials_clearcoat?.clearcoatRoughnessTexture],
         [TextureSlot.ClearcoatNormal, material.extensions?.KHR_materials_clearcoat?.clearcoatNormalTexture],
+        [TextureSlot.SheenColor, material.extensions?.KHR_materials_sheen?.sheenColorTexture],
+        [TextureSlot.SheenRoughness, material.extensions?.KHR_materials_sheen?.sheenRoughnessTexture],
+        [TextureSlot.Anisotropy, material.extensions?.KHR_materials_anisotropy?.anisotropyTexture],
     ];
 }
 
@@ -262,9 +252,15 @@ export function convertGltfTexturePixels(
             output[pixel] = Math.round((x * 0.5 + 0.5) * kByteMaximum);
             output[pixel + 1] = Math.round((y * 0.5 + 0.5) * kByteMaximum);
             output[pixel + 2] = Math.round((z * 0.5 + 0.5) * kByteMaximum);
-        } else if (role === GltfTextureRole.SpecularFactor || role === GltfTextureRole.ClearcoatFactor || role === GltfTextureRole.ClearcoatRoughness) {
-            // One data channel (specular A, clearcoat R, clearcoat roughness G) times the factor, written to RGB.
-            const channel = role === GltfTextureRole.SpecularFactor ? 3 : role === GltfTextureRole.ClearcoatFactor ? 0 : 1;
+        } else if (
+            role === GltfTextureRole.SpecularFactor ||
+            role === GltfTextureRole.ClearcoatFactor ||
+            role === GltfTextureRole.ClearcoatRoughness ||
+            role === GltfTextureRole.SheenRoughness
+        ) {
+            // One data channel (specular A, clearcoat R, clearcoat roughness G, sheen roughness A) times the factor, to RGB.
+            const channel =
+                role === GltfTextureRole.SpecularFactor || role === GltfTextureRole.SheenRoughness ? 3 : role === GltfTextureRole.ClearcoatFactor ? 0 : 1;
             const value = Math.round((source[pixel + channel]! / kByteMaximum) * (factors[0] ?? 1) * kByteMaximum);
             output[pixel] = output[pixel + 1] = output[pixel + 2] = value;
         } else {
@@ -298,8 +294,6 @@ export async function buildGltfMaterials(
     manager: TextureManager,
     assumeLinearSpaceTextures = false,
     notes: Record<string, number> = {},
-    importTransmission = kImportGltfTransmission,
-    importSpecular = kImportGltfSpecular,
 ): Promise<SceneMaterialDesc[]> {
     const cache = new Map<string, number>();
     const results: SceneMaterialDesc[] = [];
@@ -333,7 +327,7 @@ export async function buildGltfMaterials(
         return handle;
     };
     for (const raw of materials) {
-        const source = gateGltfMaterial(raw, importTransmission, importSpecular);
+        const source = raw;
         const plan = planGltfMaterialUv(source);
         if (plan.droppedSlots.length > 0) {
             notes.droppedTextureSlots = (notes.droppedTextureSlots ?? 0) + plan.droppedSlots.length;
@@ -369,7 +363,10 @@ export async function buildGltfMaterials(
         const texBaseColor = await texture(pbr.baseColorTexture, GltfTextureRole.BaseColor, baseColor, opaque);
         const specular = await buildGltfSpecular(material, texture);
         const clearcoat = await buildGltfClearcoat(material, texture);
-        const extension = specular || clearcoat ? { ...plan.extension, specular, clearcoat } : plan.extension;
+        const sheen = await buildGltfSheen(material, texture);
+        const anisotropy = await buildGltfAnisotropy(material, texture);
+        const extension =
+            specular || clearcoat || sheen || anisotropy ? { ...plan.extension, specular, clearcoat, sheen, anisotropy } : plan.extension;
         const isEmissive = emissive.some((value) => value > 0) && strength > 0;
         results.push({
             name: material.name,
@@ -380,7 +377,8 @@ export async function buildGltfMaterials(
                 doubleSided: material.doubleSided ?? false,
                 emissive: isEmissive,
                 ...(isEmissive && { twoSidedEmission: true }),
-                alphaMode: material.alphaMode === "MASK" ? AlphaMode.Mask : opaque ? AlphaMode.Opaque : undefined,
+                alphaMode: material.alphaMode === "MASK" ? AlphaMode.Mask : AlphaMode.Opaque,
+                ...(material.alphaMode === "BLEND" && { alphaBlend: true }),
                 alphaThreshold: cutoff,
             },
             basic: {
@@ -389,9 +387,9 @@ export async function buildGltfMaterials(
                 emissive: new float3(emissive[0]!, emissive[1]!, emissive[2]!),
                 emissiveFactor: strength,
                 texBaseColor,
-                // MASK without a base colour texture: alpha is baseColorFactor.a alone (glTF), so the alpha test must use
-                // the factor. The flag makes it multiply the factor's alpha in; the shaded colour is the same factor.
-                ...(material.alphaMode === "MASK" && !pbr.baseColorTexture && { applyBaseColorFactor: true }),
+                // MASK/BLEND without a base colour texture: alpha is baseColorFactor.a alone (glTF), so alpha test and
+                // BLEND opacity must multiply the factor's alpha in; the shaded colour is the same factor.
+                ...((material.alphaMode === "MASK" || material.alphaMode === "BLEND") && !pbr.baseColorTexture && { applyBaseColorFactor: true }),
                 ...(transmission && {
                     specularTransmission: transmission.weight,
                     // glTF tints transmitted light by the base colour (factor times texture).
@@ -448,7 +446,8 @@ async function buildUnlitMaterial(
             activeLobes: 0,
             unlit: true,
             twoSidedEmission: true,
-            alphaMode: material.alphaMode === "MASK" ? AlphaMode.Mask : opaque ? AlphaMode.Opaque : undefined,
+            alphaMode: material.alphaMode === "MASK" ? AlphaMode.Mask : AlphaMode.Opaque,
+            ...(material.alphaMode === "BLEND" && { alphaBlend: true }),
             alphaThreshold: cutoff,
         },
         basic: {
@@ -459,6 +458,7 @@ async function buildUnlitMaterial(
             // Black RGB that still carries the texture alpha for MASK/BLEND coverage.
             texBaseColor: opaque ? undefined : await texture(baseColorTexture, GltfTextureRole.BaseColor, [0, 0, 0, alpha]),
             texEmissive: await texture(baseColorTexture, GltfTextureRole.Emissive, baseColor.slice(0, 3)),
+            ...((material.alphaMode === "MASK" || material.alphaMode === "BLEND") && !baseColorTexture && { applyBaseColorFactor: true }),
         },
     };
 }
@@ -482,8 +482,10 @@ export interface GltfTransmission {
  * lobe alone; the standard material's specularTransmission instead replaces metal and dielectric alike, so the weight
  * is transmissionFactor * (1 - metallicFactor), exact for metallic 0 or 1; a transmissionTexture multiplies it per texel
  * by its R channel (the constant keeps the factor product for code that reads only the constant). A volume with thicknessFactor > 0 makes the
- * surface the boundary of a medium (not thin) with absorption -ln(attenuationColor) / attenuationDistance, as both
- * reference viewers compute it; without one the material is thin-walled. thicknessTexture is ignored: it only steers
+ * surface the boundary of a medium (not thin) with absorption (1 - attenuationColor) / attenuationDistance, as Blender 4.4
+ * imports it (Volume Absorption, color = attenuationColor, density = 1 / attenuationDistance; Cycles' sigma_a =
+ * (1 - color) * density), the COMPAT oracle (render-fix step 8; the KHR spec and the reference viewers use
+ * -ln(attenuationColor) / attenuationDistance); without one the material is thin-walled. thicknessTexture is ignored: it only steers
  * the rasterizers' refraction offset, which the engine's ray-traced glass does not need.
  */
 export function getGltfTransmission(material: GltfMaterialInput, metallic: number): GltfTransmission | undefined {
@@ -504,8 +506,7 @@ export function getGltfTransmission(material: GltfMaterialInput, metallic: numbe
     )
         throw new Error("glTF KHR_materials_volume values must be in their specification ranges");
     const thin = thickness === 0;
-    // The Khronos Sample Renderer clamps the colour to 1e-4 before the logarithm; so does this.
-    const coefficient = (channel: number) => (thin || distance === Infinity ? 0 : -Math.log(Math.max(colour[channel]!, 1e-4)) / distance);
+    const coefficient = (channel: number) => (thin || distance === Infinity ? 0 : (1 - colour[channel]!) / distance);
     return {
         weight: factor * (1 - metallic),
         thin,
@@ -545,6 +546,15 @@ function withoutTextureSlots(material: GltfMaterialInput, slots: readonly Textur
         emissiveTexture: drop(TextureSlot.Emissive, material.emissiveTexture),
         extensions: material.extensions && {
             ...material.extensions,
+            KHR_materials_anisotropy: material.extensions.KHR_materials_anisotropy && {
+                ...material.extensions.KHR_materials_anisotropy,
+                anisotropyTexture: drop(TextureSlot.Anisotropy, material.extensions.KHR_materials_anisotropy.anisotropyTexture),
+            },
+            KHR_materials_sheen: material.extensions.KHR_materials_sheen && {
+                ...material.extensions.KHR_materials_sheen,
+                sheenColorTexture: drop(TextureSlot.SheenColor, material.extensions.KHR_materials_sheen.sheenColorTexture),
+                sheenRoughnessTexture: drop(TextureSlot.SheenRoughness, material.extensions.KHR_materials_sheen.sheenRoughnessTexture),
+            },
             KHR_materials_clearcoat: material.extensions.KHR_materials_clearcoat && {
                 ...material.extensions.KHR_materials_clearcoat,
                 clearcoatTexture: drop(TextureSlot.ClearcoatFactor, material.extensions.KHR_materials_clearcoat.clearcoatTexture),
@@ -607,4 +617,35 @@ async function buildGltfClearcoat(material: GltfMaterialInput, texture: GltfText
         texRoughness: await texture(extension.clearcoatRoughnessTexture, GltfTextureRole.ClearcoatRoughness, [roughness, 1, 1, 1]),
         texNormal: await texture(extension.clearcoatNormalTexture, GltfTextureRole.Normal, [1, 1, 1, 1]),
     };
+}
+
+/** KHR_materials_sheen for the extension record, or undefined without sheen (black sheen colour and no texture). */
+async function buildGltfSheen(material: GltfMaterialInput, texture: GltfTextureLoader): Promise<MaterialExtensionDesc["sheen"]> {
+    const extension = material.extensions?.KHR_materials_sheen;
+    if (!extension) return undefined;
+    const color = extension.sheenColorFactor ?? [0, 0, 0];
+    const roughness = extension.sheenRoughnessFactor ?? 0;
+    if (color.length !== 3 || ![...color, roughness].every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) {
+        throw new Error("glTF KHR_materials_sheen factors must be in [0, 1]");
+    }
+    if (color.every((value) => value === 0) && !extension.sheenColorTexture) return undefined;
+    return {
+        color: [color[0]!, color[1]!, color[2]!],
+        roughness,
+        texColor: await texture(extension.sheenColorTexture, GltfTextureRole.SpecularColor, [color[0]!, color[1]!, color[2]!, 1]),
+        texRoughness: await texture(extension.sheenRoughnessTexture, GltfTextureRole.SheenRoughness, [roughness, 1, 1, 1]),
+    };
+}
+
+/** KHR_materials_anisotropy for the extension record, or undefined without anisotropy (strength 0, no texture). */
+async function buildGltfAnisotropy(material: GltfMaterialInput, texture: GltfTextureLoader): Promise<MaterialExtensionDesc["anisotropy"]> {
+    const extension = material.extensions?.KHR_materials_anisotropy;
+    if (!extension) return undefined;
+    const strength = extension.anisotropyStrength ?? 0;
+    const rotation = extension.anisotropyRotation ?? 0;
+    if (!Number.isFinite(strength) || strength < 0 || strength > 1 || !Number.isFinite(rotation)) {
+        throw new Error("glTF KHR_materials_anisotropy strength must be in [0, 1] and rotation finite");
+    }
+    if (strength === 0) return undefined;
+    return { strength, rotation, texture: await texture(extension.anisotropyTexture, GltfTextureRole.AnisotropyData, [1, 1, 1, 1]) };
 }

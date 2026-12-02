@@ -15,6 +15,7 @@
  *                          Frostbite diffuse + GGX, height-correlated Smith, Schlick Fresnel)
  *                      1 = classic Lambert + GGX from the material's BSDFProperties
  *  SHADOW_MODE         0 = none, 1 = shadow map (cascaded, PCF), 2 = ray traced (SceneRayQuery)
+ *  RT_LIGHT_VISIBILITY (SHADOW_MODE 1 with scene geometry) every light the shadow map does not cover is ray traced
  *  USE_ANALYTIC_LIGHTS / USE_ENV_LIGHT / USE_ENV_BACKGROUND / USE_EMISSIVE  (0/1)
  *  ENV_SPEC_OCCLUSION  1 = the env specular term is dropped where the reflection ray hits scene
  *                          geometry (without it, glossy surfaces facing other geometry mirror the
@@ -24,21 +25,23 @@
  *                      ignore the clipped parts of clipped instances (InstanceClip.slangh, same clip as GBufferRaster;
  *                      dither mode at the receiving pixel), so clipped geometry casts no ray-traced shadow
  *  is_valid_gViewW, is_valid_gVisibility, is_valid_gDiffuse, is_valid_gSpecular  (optional I/O)
- *  BACKFACE_SHADING_NORMAL  defined only when the backFaceShadingNormal property is on (A1c, stack/6.1 flag): back
- *                      faces of double-sided materials facing away get the reversed normal. Not defined = pre-A1c.
- *  D90_PRODUCTION_FRAME  defined only when the productionNormalsLod property is on (D90, unfinished feature, default off):
+ *  D90_PRODUCTION_FRAME  always defined by the pass since render-fix step 7 (D90 on, no switch; the #else branches are the
+ *                      pre-D90 path, to be removed after the combined COMPAT):
  *                      shade with the material's normal-mapped frame (props.guideNormal, which also reverses the normal on
  *                      back faces of double-sided materials, as flipShadingNormal does) and sample textures at the primary
- *                      hit's ray-cone LOD instead of LOD 0. Not defined = the shader is unchanged.
+ *                      hit's ray-cone LOD instead of LOD 0.
  *  USE_LIGHT_COOKIE    defined only when a cookie texture is bound: one light's radiance is multiplied by the
  *                      projected cookie (see LightCookie below). Not defined = the shader is unchanged.
  */
 #include "RenderPasses/RasterLighting/EnvSpecOcclusion.slangh"
 #include "Scene/SceneDefines.slangh"
 #include "Utils/Math/MathConstants.slangh"
+#if BRDF_MODEL != 0
+#include "RenderPasses/RasterLighting/PrincipledEnergy.slangh"
+#endif
 
 import Scene.Shading;
-#if SHADOW_MODE == 2 || ENV_SPEC_OCCLUSION
+#if SHADOW_MODE == 2 || ENV_SPEC_OCCLUSION || defined(SKY_SPECULAR_OCCLUSION) || RT_LIGHT_VISIBILITY
 import Scene.RaytracingInline;
 #endif
 import Utils.Math.MathHelpers;
@@ -86,6 +89,7 @@ bool traceClippedVisibilityRay(const Ray ray)
 }
 #endif
 
+
 cbuffer CB
 {
     uint2 gFrameDim;
@@ -118,6 +122,9 @@ Texture2D<float> gShadowMap;       // SHADOW_MODE == 1
 StructuredBuffer<float4> gCascadeData; // 20 x float4 packed by CascadedShadowMap.cascadeData
 #endif
 StructuredBuffer<float4> gEnvSH;   // USE_ENV_LIGHT
+#ifdef SKY_INDIRECT_INPUT
+Texture2D<float4> gSkyIndirect;    // SkyVisibility.skyIndirect (.rgb = irradianceVisible + bounce, .a = visibility)
+#endif
 
 WTexture2D<float4> gOutputColor;
 WTexture2D<float> gVisibility;     // optional: visibility of the shadowed light
@@ -261,14 +268,54 @@ float sampleShadowMap(float3 posW, float3 faceN, float3 L)
     return sum / (k * k);
 }
 
-float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint lightIndex)
+#if defined(SCENE_HAS_ALPHA_BLEND) && (SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY || defined(SKY_SPECULAR_OCCLUSION))
+/** Shadow transmittance through glTF alphaMode BLEND surfaces ((1 - alpha) per interface). When blendOnly is true
+    (for CSM-covered lights where the shadow map already tested opaque occluders), an opaque hit returns the accumulated
+    transmittance instead of 0. */
+float traceAlphaBlendVisibility(const float3 origin, const float3 dir, const float distance, const bool blendOnly)
 {
-#if SHADOW_MODE == 1
-    if (int(lightIndex) == csmLightIndex()) return sampleShadowMap(sd.posW, sd.faceN, ls.dir);
-    return 1.f;
-#elif SHADOW_MODE == 2
-    // Same ray setup as MinimalPathTracer's shadow rays.
+    float transmittance = 1.f;
+    float3 rayOrigin = origin;
+    float remaining = distance;
+    for (uint layer = 0u; layer < 8u; ++layer)
+    {
+        if (remaining <= 0.f) return transmittance;
+        uint instance, primitive;
+        float2 barycentrics;
+        float hitT;
+#ifdef INSTANCE_CLIP
+        ClipHitFilter filter;
+#else
+        AlphaTestHitFilter filter = { true };
+#endif
+        if (!traverseBvhFiltered(Ray(rayOrigin, dir, 0.f, remaining), false, filter,
+                                 instance, primitive, barycentrics, hitT)) return transmittance;
+        TriangleHit hit;
+        hit.instanceID.index = instance;
+        hit.primitiveIndex = primitive;
+        hit.barycentrics = barycentrics;
+        const uint materialID = gScene.getMaterialID(hit.instanceID);
+        const MaterialHeader header = gScene.materials.getMaterialHeader(materialID);
+        if (!header.isAlphaBlend()) return blendOnly ? transmittance : 0.f;
+        const VertexData vertex = gScene.getVertexData(hit);
+        const float alpha = gScene.materials.getBaseColorAlpha(vertex, materialID, ExplicitLodTextureSampler(0.f));
+        transmittance *= (1.f - alpha);
+        if (transmittance <= 1e-5f) return 0.f;
+        rayOrigin = computeRayOrigin(rayOrigin + dir * hitT, dir);
+        remaining -= hitT;
+    }
+    return 0.f;
+}
+#endif
+
+#if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY
+/** Ray-traced visibility of a light sample (same ray setup as MinimalPathTracer's shadow rays). */
+float traceLightVisibility(const ShadingData sd, const AnalyticLightSample ls)
+{
     const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, ls.dir) >= 0.f ? sd.faceN : -sd.faceN);
+#ifdef SCENE_HAS_ALPHA_BLEND
+    return traceAlphaBlendVisibility(origin, ls.dir, ls.distance, false);
+#else
     SceneRayQuery<1> query;
     const Ray ray = Ray(origin, ls.dir, 0.f, ls.distance);
 #ifdef INSTANCE_CLIP
@@ -276,6 +323,36 @@ float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint li
 #else
     return query.traceVisibilityRay(ray, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xff) ? 1.f : 0.f;
 #endif
+#endif
+}
+#endif
+
+float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint lightIndex)
+{
+#if SHADOW_MODE == 1
+    if (int(lightIndex) == csmLightIndex())
+    {
+        float vis = sampleShadowMap(sd.posW, sd.faceN, ls.dir);
+#if defined(SCENE_HAS_ALPHA_BLEND) && (RT_LIGHT_VISIBILITY || defined(SKY_SPECULAR_OCCLUSION))
+        if (vis > 0.f)
+        {
+            const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, ls.dir) >= 0.f ? sd.faceN : -sd.faceN);
+            vis *= traceAlphaBlendVisibility(origin, ls.dir, ls.distance, true);
+        }
+#endif
+        return vis;
+    }
+#if RT_LIGHT_VISIBILITY
+    // render-fix P9: the lights the cascaded shadow map does not cover (point, spot, area, further suns) are shadowed by
+    // a ray, as Cycles (the COMPAT oracle) shadows every light; before, they shone through walls and lamp housings.
+    return traceLightVisibility(sd, ls);
+#else
+    return 1.f;
+#endif
+#elif SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY
+    // SHADOW_MODE 0 with RT_LIGHT_VISIBILITY: ShadowMap was requested but the shadow map covers no light (no
+    // directional light): every light is ray traced (P9).
+    return traceLightVisibility(sd, ls);
 #else
     return 1.f;
 #endif
@@ -303,6 +380,28 @@ void evalLambertGGX(const BSDFProperties p, const float3 N, const float3 V, cons
     const float D = a2 / (M_PI * dd * dd);
     const float vis = 0.5f / (NoL * sqrt(NoV * NoV * (1.f - a2) + a2) + NoV * sqrt(NoL * NoL * (1.f - a2) + a2));
     // WebFalcor: F90 is 1 except for KHR_materials_specular, whose weight is the dielectric's grazing reflectance.
+    const float3 F = p.specularReflectance + (f90 - p.specularReflectance) * pow(1.f - VoH, 5.f);
+    spec = F * (D * vis * NoL);
+}
+
+/// WebFalcor: LambertGGX with KHR_materials_anisotropy specular (anisotropic GGX D and height-correlated visibility
+/// with Blender Cycles Principled alphas ax = r^2 / sqrt(1 - 0.9 a), ay = r^2 * sqrt(1 - 0.9 a) along T and B).
+void evalLambertGGXAnisotropic(const BSDFProperties p, const float3 N, const float3 T, const float3 B, const float3 V, const float3 L, const float f90, const float2 alphas, out float3 diff, out float3 spec)
+{
+    diff = float3(0.f);
+    spec = float3(0.f);
+    const float NoL = dot(N, L);
+    const float NoV = dot(N, V);
+    if (NoL <= kMinCosTheta || NoV <= kMinCosTheta) return;
+    diff = p.diffuseReflectionAlbedo * (M_1_PI * NoL);
+    if (p.roughness <= 0.f) return;
+    const float3 H = normalize(V + L);
+    const float at = alphas.x, ab = alphas.y;
+    const float ToH = dot(T, H), BoH = dot(B, H), NoH = saturate(dot(N, H));
+    const float d = ToH * ToH / (at * at) + BoH * BoH / (ab * ab) + NoH * NoH;
+    const float D = 1.f / (M_PI * at * ab * d * d);
+    const float vis = 0.5f / (NoL * length(float3(at * dot(T, V), ab * dot(B, V), NoV)) + NoV * length(float3(at * dot(T, L), ab * dot(B, L), NoL)));
+    const float VoH = saturate(dot(V, H));
     const float3 F = p.specularReflectance + (f90 - p.specularReflectance) * pow(1.f - VoH, 5.f);
     spec = F * (D * vis * NoL);
 }
@@ -345,21 +444,6 @@ float2 areaSamplePosition(uint2 pixel, uint lightIndex, uint sampleIndex)
 }
 #endif
 
-/// Karis' analytic fit of the split-sum environment BRDF (mobile).
-float3 envBRDFApprox(float3 F0, float roughness, float NoV, float f90 = 1.f)
-{
-    const float4 c0 = float4(-1.f, -0.0275f, -0.572f, 0.022f);
-    const float4 c1 = float4(1.f, 0.0425f, 1.04f, -0.04f);
-    const float4 r = roughness * c0 + c1;
-    const float a004 = min(r.x * r.x, exp2(-9.28f * NoV)) * r.x + r.y;
-    const float2 AB = float2(-1.04f, 1.04f) * a004 + r.zw;
-    // WebFalcor: the fit's bias term AB.y is slightly negative for roughness >= ~0.71 (-0.0024 at roughness 1), so with
-    // F0 below ~0.005 (black metal, KHR_materials_specular F0 = 0) the env specular went negative (X02). Clamp this
-    // term at zero. A select, not max(): -0 < 0 is false, so -0 keeps its bits and unaffected pixels stay byte-identical.
-    const float3 e = F0 * AB.x + f90 * AB.y;
-    return float3(e.x < 0.f ? 0.f : e.x, e.y < 0.f ? 0.f : e.y, e.z < 0.f ? 0.f : e.z);
-}
-
 float3 shIrradiance(float3 n)
 {
     // E(n) = sum_l A_l sum_m L_lm Y_lm(n); A0 = pi, A1 = 2pi/3, A2 = pi/4 (Ramamoorthi & Hanrahan 2001).
@@ -399,6 +483,11 @@ float computePrimaryRayConeLod(const uint2 pixel, const HitInfo hit, const Shadi
 #endif
     return -64.f;
 }
+#endif
+
+#ifdef SKY_SPECULAR_OCCLUSION
+// Shared secondary-hit include (V4): only for P4 sharp mirror hit shading when skyIndirect + envSpecularOcclusion are active.
+#include "RenderPasses/RasterLighting/SkyVisibility.slangh"
 #endif
 
 ShadingData loadShadingData(const HitInfo hit, const float3 rayDir)
@@ -462,7 +551,15 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         let lod = ExplicitLodTextureSampler(0.f);
 #endif
         let mi = gScene.materials.getMaterialInstance(sd, lod);
-        const BSDFProperties props = mi.getProperties(sd);
+        BSDFProperties props = mi.getProperties(sd);
+#if BRDF_MODEL != 0
+        // LambertGGX layers coat and sheen itself: use the plain diffuse albedo (getProperties' albedo already folds the
+        // coat's 1 - c Fc and the Charlie sheen in, which double-counted both; render-fix step 9).
+        {
+            float3 plainAlbedo;
+            if (gScene.materials.getPrincipledDiffuseAlbedo(sd.materialID, sd.uv, sd.uv1, lod, plainAlbedo)) props.diffuseReflectionAlbedo = plainAlbedo;
+        }
+#endif
         SampleGenerator sg = SampleGenerator(pixel, 0);
 
 #if USE_EMISSIVE
@@ -476,16 +573,15 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         // the coat ignores the base map).
         const float3 geometricN = (!sd.frontFacing && sd.mtl.isDoubleSided()) ? -sd.frame.N : sd.frame.N;
         const float3 shadingN = props.guideNormal;
-#elif defined(BACKFACE_SHADING_NORMAL)
-        // A1c (stack/6.1 flag backFaceShadingNormal, off in stack/6: it moved Blender COMPAT views 04-v0/09-v0/15-v0 away
-        // by a mechanism not yet found). glTF and the material's own flipShadingNormal reverse the normal on back faces
-        // of double-sided materials; sd.frame.N is the interpolated normal, which points away from the viewer there (no
-        // direct light, ambient from the wrong hemisphere). Front faces and single-sided materials keep sd.frame.N.
-        // Only when that normal really faces away: faces whose winding is reversed but whose vertex normals already face
-        // the viewer (the f8b673c5 DEV gable, Blender COMPAT cert) keep them, as Blender/Cycles shades them.
-        const float3 shadingN = (!sd.frontFacing && sd.mtl.isDoubleSided() && dot(sd.frame.N, sd.V) < 0.f) ? -sd.frame.N : sd.frame.N;
 #else
-        const float3 shadingN = sd.frame.N; // flag off: shaded as before A1c (d9598322)
+        // A1c (always on since render-fix step 5; the backFaceShadingNormal switch is gone). glTF and the material's own
+        // flipShadingNormal reverse the normal on back faces of double-sided materials, as Cycles reverses N and Ng on
+        // every back face (kernel/geom/shader_data.h, 4.4.3) and three.js / Filament / Babylon flip with gl_FrontFacing:
+        // normals that oppose the winding then face away from the viewer and shade black, as in Blender (DEV a1cquads
+        // Q1/Q3, NEMO 8969738). The env lobes obey the view hemisphere for the same reason (below). The earlier COMPAT
+        // regressions with A1c were the missing pieces it exposed (sky occlusion, bounce, rough specular occlusion; render-fix
+        // ROOT_CAUSE_PLAN P3/P4), not the flip.
+        const float3 shadingN = (!sd.frontFacing && sd.mtl.isDoubleSided()) ? -sd.frame.N : sd.frame.N;
 #endif
 #if BRDF_MODEL != 0
         // WebFalcor: glTF KHR_materials_specular F90 and KHR_materials_clearcoat for the LambertGGX model (the material
@@ -515,6 +611,45 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 #endif
         }
         float3 coatSpecular = float3(0.f);
+        // KHR_materials_sheen as Cycles' Principled sheen (render-fix step 9, PrincipledEnergy.slangh): Zeltner LTC lobe,
+        // tint = sheenColor, layered on top of coat and base by 1 - max_c(tint * albedo).
+        float3 sheenTint = float3(0.f);
+        float sheenRoughness = 0.f;
+        bool hasSheen = false;
+        if (gScene.materials.isBasicMaterial(sd.materialID))
+        {
+            const BasicMaterialData md = gScene.materials.getBasicMaterialData(sd.materialID);
+            hasSheen = gScene.materials.getSheenExtension(md, gScene.materials.getDefaultTextureSampler(sd.materialID), sd.uv, sd.uv1, lod, sheenTint, sheenRoughness);
+        }
+        PrincipledSheen sheen = evalPrincipledSheen(shadingN, sd.V, sheenRoughness);
+        const float3 sheenWeight = hasSheen ? sheenTint * sheen.albedo : float3(0.f);
+        float3 sheenLight = float3(0.f);
+        // Principled energy (PrincipledEnergy.slangh): multiscatter GGX, the dielectric specular layered over the diffuse,
+        // and the lobes' directional albedo as the env specular weight, as Cycles' Principled BSDF (the COMPAT oracle).
+        float lobeMetallic = 0.f;
+        float3 lobeBase = float3(0.f), lobeDielectricF0 = props.specularReflectance;
+        gScene.materials.getPrincipledLobes(sd.materialID, sd.uv, sd.uv1, lod, lobeMetallic, lobeBase, lobeDielectricF0);
+        const PrincipledEnergy energy = evalPrincipledEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, dot(shadingN, sd.V));
+        // KHR_materials_anisotropy (render-fix step 10): UV/MikkTSpace tangent frame rotated to the anisotropy
+        // direction and orthogonalised to shadingN, with Blender Cycles Principled alphas ax = r^2 / sqrt(1 - 0.9 a),
+        // ay = r^2 * sqrt(1 - 0.9 a).
+        float anisotropyStrength = 0.f;
+        float2 anisotropyDirection = float2(1.f, 0.f);
+        bool hasAnisotropy = false;
+#ifdef SCENE_HAS_ANISOTROPY
+        if (gScene.materials.isBasicMaterial(sd.materialID))
+        {
+            const BasicMaterialData md = gScene.materials.getBasicMaterialData(sd.materialID);
+            hasAnisotropy = gScene.materials.getAnisotropyExtension(md, gScene.materials.getDefaultTextureSampler(sd.materialID), sd.uv, sd.uv1, lod, anisotropyStrength, anisotropyDirection);
+        }
+#endif
+        const float3 rawAnisoT = anisotropyDirection.x * sd.frame.T + anisotropyDirection.y * sd.frame.B;
+        const float3 projAnisoT = rawAnisoT - shadingN * dot(shadingN, rawAnisoT);
+        const float3 anisotropyT = dot(projAnisoT, projAnisoT) > 1e-8f ? normalize(projAnisoT) : sd.frame.T;
+        const float3 anisotropyB = normalize(cross(shadingN, anisotropyT));
+        const float anisoR2 = props.roughness * props.roughness;
+        const float anisoAspect = sqrt(1.f - 0.9f * anisotropyStrength);
+        const float2 anisotropyAlphas = max(float2(anisoR2 / anisoAspect, anisoR2 * anisoAspect), float2(0.0064f));
 #endif
 
 #if USE_ANALYTIC_LIGHTS
@@ -571,10 +706,12 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
                 diffuse += mi.eval(sd, ls.dir, sg) * ls.Li * (vis / float(sampleCount));
 #else
                 float3 fd, fs;
-                evalLambertGGX(props, shadingN, sd.V, ls.dir, specularF90, fd, fs);
+                if (hasAnisotropy) evalLambertGGXAnisotropic(props, shadingN, anisotropyT, anisotropyB, sd.V, ls.dir, specularF90, anisotropyAlphas, fd, fs);
+                else evalLambertGGX(props, shadingN, sd.V, ls.dir, specularF90, fd, fs);
                 if (hasCoat) coatSpecular += evalCoatGGX(coatN, sd.V, ls.dir, coatRoughness) * ls.Li * (vis / float(sampleCount));
+                if (hasSheen) sheenLight += sheenWeight * principledSheenEval(sheen, ls.dir) * ls.Li * (vis / float(sampleCount));
                 diffuse += fd * ls.Li * (vis / float(sampleCount));
-                specular += fs * ls.Li * (vis / float(sampleCount));
+                specular += fs * energy.multiscatter * ls.Li * (vis / float(sampleCount));
 #endif
             }
         }
@@ -584,10 +721,48 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         // Unshadowed sky: diffuse irradiance (SH) and specular from the reflected direction.
         const float3 N = shadingN;
         const float NoV = saturate(dot(N, sd.V));
+#ifdef SKY_INDIRECT_INPUT
+        // V4: primary-hit sky visibility and one-bounce indirect irradiance arrive over the SkyVisibility.skyIndirect edge.
+        const float4 skyIn = gSkyIndirect[pixel];
+        const float3 indirectIrradiance = skyIn.rgb;
+        const float skyVis = skyIn.a;
+        diffuse += props.diffuseReflectionAlbedo * indirectIrradiance * M_1_PI;
+#if BRDF_MODEL != 0
+        // The sheen lobe is broad (normalised LTC): its env light is its albedo times the same irradiance / pi.
+        if (hasSheen) sheenLight += sheenWeight * indirectIrradiance * M_1_PI;
+#endif
+#else
         diffuse += props.diffuseReflectionAlbedo * shIrradiance(N) * M_1_PI;
-        const float3 R = reflect(-sd.V, N);
+#if BRDF_MODEL != 0
+        if (hasSheen) sheenLight += sheenWeight * shIrradiance(N) * M_1_PI;
+#endif
+#endif
+        // Bent-normal env reflection for KHR_materials_anisotropy (three.js / Khronos glTF-Sample-Renderer): bend N
+        // towards V in the rougher T-N plane (orthogonal to the smoother bitangent B), leaving the B-N plane sharp.
+        float3 envSpecN = N;
+#if BRDF_MODEL != 0
+        if (hasAnisotropy)
+        {
+            const float3 anisoTangent = cross(anisotropyB, sd.V);
+            const float3 anisoNormal = cross(anisoTangent, anisotropyB);
+            const float anisoLen2 = dot(anisoNormal, anisoNormal);
+            const float bendFactor = 1.f - anisotropyStrength * (1.f - props.roughness);
+            const float bendFactor4 = (bendFactor * bendFactor) * (bendFactor * bendFactor);
+            if (anisoLen2 > 1e-8f) envSpecN = normalize(lerp(anisoNormal * rsqrt(anisoLen2), N, bendFactor4));
+        }
+#endif
+        const float3 R = reflect(-sd.V, envSpecN);
         float3 Lspec = gScene.envMap.eval(R, props.roughness * gEnvSpecLodScale);
-#if ENV_SPEC_OCCLUSION
+        // The env lobe obeys the same view hemisphere as the direct GGX lobe (evalLambertGGX: NoV <= kMinCosTheta gives
+        // 0) and Cycles' microfacet eval: a shading normal facing away from the viewer (A1c inconsistent normals, after
+        // the back-face flip) reflects no sky, instead of envBRDFApprox's grazing F90 at NoV = 0.
+        if (dot(N, sd.V) <= kMinCosTheta) Lspec = float3(0.f);
+#ifdef SKY_SPECULAR_OCCLUSION
+        // render-fix P4 (B2 on): sharp lobes trace the mirror ray (open: the env; blocked: the hit's one-bounce radiance,
+        // never black), broad lobes take Lagarde's term of the traced sky visibility, blended by roughness.
+        const uint reflectionSeed = skyHash(pixel.x ^ skyHash(pixel.y ^ 0x2545f491u));
+        Lspec = skyReflection(sd, R, Lspec, NoV, props.roughness, skyVis, reflectionSeed);
+#elif ENV_SPEC_OCCLUSION
         {
             // Multiply only when occluded, so an open mirror ray leaves the term's arithmetic as before.
             const float visible = envReflectionVisibility(sd, R, props.roughness);
@@ -597,20 +772,27 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 #if BRDF_MODEL == 0
         specular += Lspec * props.specularReflectionAlbedo;
 #else
-        specular += Lspec * envBRDFApprox(props.specularReflectance, props.roughness, NoV, specularF90);
+        specular += Lspec * energy.specularAlbedo;
 #endif
 #endif
 #if BRDF_MODEL != 0
-        // WebFalcor: the clearcoat layer over everything above, attenuating it by 1 - c Fc (Sample Renderer layering).
+        // The dielectric specular layer over the diffuse (direct and env): Cycles' closure_layering_weight.
+        diffuse *= energy.diffuseWeight;
+        // WebFalcor: the clearcoat layer over everything above, attenuating it by 1 - c E_coat (Cycles: the coat lobe's
+        // directional albedo, closure_layering_weight), and its env reflection weighted by the same albedo.
         if (hasCoat)
         {
             const float coatNoV = saturate(dot(coatN, sd.V));
-            const float coatFresnel = 0.04f + 0.96f * pow(1.f - coatNoV, 5.f);
+            const float coatFresnel = principledCoatAlbedo(coatRoughness, coatNoV);
             float3 coatEnv = float3(0.f);
 #if USE_ENV_LIGHT
             const float3 coatR = reflect(-sd.V, coatN);
-            coatEnv = gScene.envMap.eval(coatR, coatRoughness * gEnvSpecLodScale) * envBRDFApprox(float3(0.04f), coatRoughness, coatNoV).x;
-#if ENV_SPEC_OCCLUSION
+            coatEnv = gScene.envMap.eval(coatR, coatRoughness * gEnvSpecLodScale) * coatFresnel;
+            if (dot(shadingN, sd.V) <= kMinCosTheta) coatEnv = float3(0.f); // same view-hemisphere rule as the base lobe
+#ifdef SKY_SPECULAR_OCCLUSION
+            coatEnv = skyReflection(sd, coatR, coatEnv / max(coatFresnel, 1e-6f), coatNoV, coatRoughness, skyVis,
+                                    skyHash(pixel.y ^ skyHash(pixel.x ^ 0x68bc21ebu))) * coatFresnel;
+#elif ENV_SPEC_OCCLUSION
             {
                 const float visible = envReflectionVisibility(sd, coatR, coatRoughness);
                 if (visible < 1.f) coatEnv *= visible;
@@ -621,9 +803,16 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
             diffuse *= attenuation;
             specular = specular * attenuation + coatWeight * (coatSpecular + coatEnv);
         }
+        // Sheen on top of coat and base (Cycles' Principled order), layering everything below by 1 - max_c(weight).
+        if (hasSheen)
+        {
+            const float sheenLayer = saturate(1.f - max(sheenWeight.r, max(sheenWeight.g, sheenWeight.b)));
+            diffuse = diffuse * sheenLayer + sheenLight;
+            specular *= sheenLayer;
+        }
 #endif
         // A material without active lobes (the glTF importer's KHR_materials_unlit) reflects nothing. The material
-        // eval honours that, but the LambertGGX model and envBRDFApprox (its bias term) do not, so drop both terms;
+        // eval honours that, but the LambertGGX model and its env specular albedo do not, so drop both terms;
         // emission and the shadow visibility output stay.
         if (sd.mtl.getActiveLobes() == 0)
         {

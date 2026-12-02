@@ -215,9 +215,10 @@ bool projectDirectionToPixel(const float3 direction, out float2 pixel)
 
 #if TRACE_SCENE
 /** Shading settings of every traced hit. */
-GlassTraceSettings traceSettings()
+GlassTraceSettings traceSettings(const uint2 pixel)
 {
     GlassTraceSettings settings;
+    settings.pixel = pixel;
     settings.envLodScale = gEnvLodScale;
     settings.shadowsThroughGlass = gShadowsThroughGlass != 0;
     settings.skyVisibility = gSkyVisibility != 0;
@@ -300,7 +301,7 @@ float3 tracedBackground(const uint2 pixel, const GlassSurface glass, const float
     // A parallel-sided slab sends the ray on along the view direction (GlassOptics.slabLateralShift).
     float3 exitDirection = incident;
 #if TRACE_SCENE
-    const GlassTraceSettings settings = traceSettings();
+    const GlassTraceSettings settings = traceSettings(pixel);
     float3 exitPoint = glass.posW;
     bool useSlab = displaces;
     if (glass.body)
@@ -400,7 +401,7 @@ float3 tracedRadiance(const uint2 pixel, const float3 origin, const float3 direc
                       out float3 hitPosW, out bool hit)
 {
 #if TRACE_SCENE
-    const GlassTraceSettings settings = traceSettings();
+    const GlassTraceSettings settings = traceSettings(pixel);
     const float alpha = glass.roughness * glass.roughness;
     const uint rayCount = alpha > 0.f ? gRoughRays : 1;
     const float rotation = rayCount > 1 ? coneRotation(pixel) : 0.f;

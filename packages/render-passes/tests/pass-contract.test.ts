@@ -40,15 +40,12 @@ const kContractCases: readonly PassContractCase[] = [
             envSpecularOcclusion: "Off",
             envSpecularOcclusionMaxRoughness: 0.6,
             envSpecularOcclusionFade: true,
-            backFaceShadingNormal: true,
-            productionNormalsLod: true,
             depthBias: 0.005,
             normalBias: 2.5,
             pcfRadius: 2,
             cookieLight: 0,
             cookieWorldSize: 20,
             cookieOffset: [0.25, -0.5],
-            transmission: "Auto",
         },
     },
     {
@@ -68,6 +65,28 @@ const kContractCases: readonly PassContractCase[] = [
             strength: 0.75,
             envSpecularOcclusionMaxRoughness: 0.6,
             envSpecularOcclusionFade: true,
+            brdf: "LambertGGX",
+        },
+    },
+    {
+        type: "SkyVisibility",
+        nonDefault: {
+            gridSize: 4,
+            brdf: "Material",
+            analyticLights: false,
+            emissive: false,
+            envLighting: false,
+        },
+    },
+    {
+        type: "ForwardAlphaBlend",
+        nonDefault: {
+            shadowMode: "RayTraced",
+            useAnalyticLights: false,
+            useEnvLight: false,
+            depthBias: 0.005,
+            normalBias: 2.5,
+            pcfRadius: 2,
         },
     },
     {
@@ -153,6 +172,28 @@ describe("ArchConformance CPU: pass property contract (V3 / R3)", () => {
             });
         });
     }
+
+    it("rejects removed DeferredLighting properties with migration hints (V3)", () => {
+        const removedKeys: Record<string, PropertyValue> = {
+            productionNormalsLod: true,
+            backFaceShadingNormal: true,
+            skyVisibility: true,
+            skySpecularOcclusion: true,
+            skyVisibilityGrid: 8,
+            transmission: "Auto",
+        };
+        for (const [key, value] of Object.entries(removedKeys)) {
+            expect(() => createPass(kStubDevice, "DeferredLighting", new Properties({ [key]: value }))).toThrow(
+                /removed property/i,
+            );
+            const pass = createPass(kStubDevice, "DeferredLighting", new Properties());
+            const before = propertiesToObject(pass.getProperties());
+            expect(() => pass.setProperties(new Properties({ brdf: "LambertGGX", [key]: value }))).toThrow(
+                /removed property/i,
+            );
+            expect(propertiesToObject(pass.getProperties())).toEqual(before);
+        }
+    });
 });
 
 function walkTsFiles(directory: string): string[] {
@@ -184,8 +225,8 @@ describe("ArchConformance CPU: static source guards (R2, R5)", () => {
             if (names.size > 0) passClassByFile.set(file, names);
         }
 
-        // Pre-existing V1 violation tracked in ARCH_CONFORMANCE_AUDIT.md §1 (remove once V1 lands).
-        const knownViolations = new Set<string>(["RasterLighting/DeferredLighting.ts -> GlassRefraction"]);
+        // V1 (DeferredLighting -> GlassRefraction) is fixed; zero pass-in-pass violations allowed.
+        const knownViolations = new Set<string>();
         const unexpected: string[] = [];
 
         for (const [file, ownClasses] of passClassByFile) {

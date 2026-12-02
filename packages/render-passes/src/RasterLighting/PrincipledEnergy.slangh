@@ -1,0 +1,162 @@
+/**
+ * WebFalcor: energy terms of the Cycles Principled BSDF for DeferredLighting's LambertGGX model, so the raster model
+ * conserves energy the way the Blender 4.4 COMPAT oracle (and three.js, Filament, Babylon by default) does:
+ *  - multiscatter GGX (Principled's default distribution): each GGX lobe is scaled by 1 + Fms (1 - E) / E,
+ *    E = ggx_E(roughness, cos), Fms = Fss Eavg / (1 - Fss (1 - Eavg))  [Cycles microfacet_ggx_preserve_energy];
+ *  - the dielectric specular layer over the diffuse: diffuse weight 1 - max_c E_spec, E_spec = mix(F0, 1, s) with s
+ *    from the generalised-Schlick albedo table  [Cycles closure_layering_weight + bsdf_microfacet_estimate_albedo];
+ *  - the env (split-sum) specular weight: the lobe's directional albedo mix(F0, F90, s), which already includes the
+ *    multiscatter energy (the tables assume an energy-preserving lobe), instead of Karis' analytic fit.
+ * Lobes as Principled builds them: metallic lobe (F0 = base colour, F90 = 1, Schlick exponent 5, weight metallic) and
+ * dielectric lobe (F0 = F0(ior) * KHR specular weight * colour, F90 = 1, real-Fresnel shape, weight 1 - metallic; absent
+ * when its F0 is 0, i.e. KHR_materials_specular weight 0). Tables: PrincipledTables.ts (Blender v4.4.3, Apache-2.0).
+ * Lookups mirror Cycles' lookup_table_read{,_2D,_3D} (kernel/util/lookup_table.h) exactly.
+ */
+#pragma once
+
+StructuredBuffer<float> gPrincipledTables;
+
+static const uint kPrincipledGgxE = 0u;           // 32 x 32
+static const uint kPrincipledGgxEavg = 1024u;     // 32
+static const uint kPrincipledGenSchlickIorS = 1056u; // 16 x 16 x 16
+static const uint kPrincipledGenSchlickS = 5152u;    // 16 x 16 x 16
+static const uint kPrincipledSheenLtc = 9248u;      // 3 x 32 x 32 (transformA, transformB, albedo)
+
+float principledRead(float x, const uint offset, const uint size)
+{
+    x = saturate(x) * float(size - 1u);
+    const uint index = min(uint(x), size - 1u);
+    const uint nindex = min(index + 1u, size - 1u);
+    const float t = x - float(index);
+    const float data0 = gPrincipledTables[offset + index];
+    if (t == 0.f) return data0;
+    return (1.f - t) * data0 + t * gPrincipledTables[offset + nindex];
+}
+
+float principledRead2D(const float x, float y, const uint offset, const uint xsize, const uint ysize)
+{
+    y = saturate(y) * float(ysize - 1u);
+    const uint index = min(uint(y), ysize - 1u);
+    const uint nindex = min(index + 1u, ysize - 1u);
+    const float t = y - float(index);
+    const float data0 = principledRead(x, offset + xsize * index, xsize);
+    if (t == 0.f) return data0;
+    return (1.f - t) * data0 + t * principledRead(x, offset + xsize * nindex, xsize);
+}
+
+float principledRead3D(const float x, const float y, float z, const uint offset, const uint xsize, const uint ysize, const uint zsize)
+{
+    z = saturate(z) * float(zsize - 1u);
+    const uint index = min(uint(z), zsize - 1u);
+    const uint nindex = min(index + 1u, zsize - 1u);
+    const float t = z - float(index);
+    const float data0 = principledRead2D(x, y, offset + xsize * ysize * index, xsize, ysize);
+    if (t == 0.f) return data0;
+    return (1.f - t) * data0 + t * principledRead2D(x, y, offset + xsize * ysize * nindex, xsize, ysize);
+}
+
+/** Albedo interpolant s of a dielectric lobe with real-Fresnel shape (Cycles: exponent -eta, z from eta; here from F0). */
+float principledDielectricS(const float roughness, const float cosTheta, const float f0)
+{
+    // sqrt(|(eta - 1) / (eta + 1)|) = F0^(1/4).
+    return principledRead3D(roughness, cosTheta, sqrt(sqrt(f0)), kPrincipledGenSchlickIorS, 16u, 16u, 16u);
+}
+
+/** Albedo interpolant s of a Schlick (exponent 5) lobe: z = 1 / (0.2 * 5 + 1) = 0.5. */
+float principledSchlickS(const float roughness, const float cosTheta)
+{
+    return principledRead3D(roughness, cosTheta, 0.5f, kPrincipledGenSchlickS, 16u, 16u, 16u);
+}
+
+/** Cycles' average single-scatter Fresnel interpolant of a real-Fresnel dielectric with this F0 (Kulla-Conty fit). */
+float principledDielectricFssS(const float f0)
+{
+    const float sf0 = sqrt(saturate(f0));
+    if (!(sf0 > 0.f) || sf0 >= 1.f) return 0.f;
+    const float eta = (1.f + sf0) / (1.f - sf0);
+    const float realFss = (eta - 1.f) / (4.08567f + 1.00071f * eta);
+    return saturate((realFss - f0) / (1.f - f0));
+}
+
+struct PrincipledEnergy
+{
+    float3 specularAlbedo; ///< Directional albedo of the base specular (metal + dielectric lobes): the env specular weight.
+    float diffuseWeight;   ///< 1 - max_c of the dielectric lobe's albedo: the layering weight of the diffuse.
+    float3 multiscatter;   ///< Direct GGX lobe scale 1 + Fms (1 - E) / E.
+};
+
+/**
+ * Energy terms at the view direction. metallic, baseColor, dielectricF0 as the material builds its lobes (see
+ * MaterialSystem.getPrincipledLobes); cosTheta = dot(N, V) (<= 0: no reflection, Cycles' lobes are 0 there too).
+ */
+PrincipledEnergy evalPrincipledEnergy(const float metallic, const float3 baseColor, const float3 dielectricF0, const float roughness, const float cosTheta)
+{
+    PrincipledEnergy e;
+    const float mu = saturate(cosTheta);
+    const float m = saturate(metallic);
+    const float f0d = max(dielectricF0.r, max(dielectricF0.g, dielectricF0.b));
+    const bool hasDielectric = f0d > 0.f && m < 1.f;
+    // Metallic lobe (F82 tint not modelled: Schlick to 1, Cycles' F82 term only tints the grazing colour).
+    const float3 albedoMetal = lerp(baseColor, float3(1.f), principledSchlickS(roughness, mu));
+    const float3 albedoDielectric = hasDielectric ? lerp(dielectricF0, float3(1.f), principledDielectricS(roughness, mu, f0d)) : float3(0.f);
+    e.specularAlbedo = m * albedoMetal + (1.f - m) * albedoDielectric;
+    e.diffuseWeight = saturate(1.f - max(albedoDielectric.r, max(albedoDielectric.g, albedoDielectric.b)));
+    // Multiscatter compensation of the single GGX lobe the direct term evaluates (F0 = lerp(F0d, base, metallic)).
+    const float E = principledRead2D(roughness, mu, kPrincipledGgxE, 32u, 32u);
+    const float Eavg = principledRead(roughness, kPrincipledGgxEavg, 32u);
+    const float3 fssMetal = lerp(baseColor, float3(1.f), 2.f / 42.f);
+    const float3 fssDielectric = hasDielectric ? lerp(dielectricF0, float3(1.f), principledDielectricFssS(f0d)) : float3(0.f);
+    const float3 Fss = m * fssMetal + (1.f - m) * fssDielectric;
+    const float3 Fms = Fss * Eavg / (float3(1.f) - Fss * (1.f - Eavg));
+    e.multiscatter = E > 0.f ? float3(1.f) + Fms * ((1.f - E) / E) : float3(1.f);
+    return e;
+}
+
+/** Directional albedo of the clearcoat (KHR_materials_clearcoat: ior 1.5, F0 0.04, F90 1, real-Fresnel shape). */
+float principledCoatAlbedo(const float roughness, const float cosTheta)
+{
+    return lerp(0.04f, 1.f, principledDielectricS(roughness, saturate(cosTheta), 0.04f));
+}
+
+/**
+ * KHR_materials_sheen as Cycles' Principled sheen (render-fix step 9): the Zeltner et al. 2022 LTC lobe
+ * ("Practical Multiple-Scattering Sheen Using Linearly Transformed Cosines", Cycles kernel/closure/bsdf_sheen.h, Blender
+ * v4.4.3). Blender's glTF importer sets Sheen Weight 1, Tint = sheenColor, Roughness = sheenRoughness (clamped to
+ * [1e-3, 1] as Cycles does). The lobe is normalised; its directional albedo comes from the same table.
+ */
+struct PrincipledSheen
+{
+    float a, b;      ///< LTC transform (Cycles transformA / transformB).
+    float albedo;    ///< Directional albedo of the lobe at the view direction.
+    float3 T, B, N;  ///< LTC frame: T towards the view direction (make_orthonormals_safe_tangent).
+};
+
+PrincipledSheen evalPrincipledSheen(const float3 N, const float3 V, const float sheenRoughness)
+{
+    PrincipledSheen s;
+    const float r = clamp(sheenRoughness, 1e-3f, 1.f);
+    const float cosNI = dot(N, V);
+    s.a = principledRead2D(cosNI, r, kPrincipledSheenLtc, 32u, 32u);
+    s.b = principledRead2D(cosNI, r, kPrincipledSheenLtc + 1024u, 32u, 32u);
+    s.albedo = principledRead2D(cosNI, r, kPrincipledSheenLtc + 2048u, 32u, 32u);
+    if (abs(s.a) < 1e-5f || s.albedo < 1e-5f) s.albedo = 0.f; // Cycles skips an invalid LTC
+    s.N = N;
+    float3 t = V - N * cosNI;
+    const float tl = length(t);
+    if (tl > 1e-6f) t /= tl;
+    else t = abs(N.x) > 0.1f ? normalize(cross(N, float3(0.f, 1.f, 0.f))) : normalize(cross(N, float3(1.f, 0.f, 0.f)));
+    s.T = t;
+    s.B = cross(N, t);
+    return s;
+}
+
+/** Normalised sheen lobe times cos(theta_l) (Cycles bsdf_sheen_eval's value); multiply by tint * albedo. */
+float principledSheenEval(const PrincipledSheen s, const float3 L)
+{
+    if (!(s.albedo > 0.f) || dot(s.N, L) <= 0.f) return 0.f;
+    const float3 o = float3(dot(L, s.T), dot(L, s.B), dot(L, s.N));
+    if (o.z <= 0.f) return 0.f;
+    const float lenSqr = (s.a * o.x + s.b * o.z) * (s.a * o.x + s.b * o.z) + (s.a * o.y) * (s.a * o.y) + o.z * o.z;
+    const float q = s.a / lenSqr;
+    return M_1_PI * o.z * q * q;
+}

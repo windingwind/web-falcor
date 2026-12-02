@@ -51,8 +51,8 @@ import { kCascadeDataBytes, kCascadeDataField, kCascadedShadowMapData, kMaxCasca
 const kClipBuffer = "clipBuffer";
 const kClipStride = 16;
 
-import { GlassRefraction } from "../Glass/GlassRefraction.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
+import { createPrincipledTablesBuffer } from "./PrincipledTables.js";
 
 const kShaderFile = "RenderPasses/RasterLighting/DeferredLighting.cs.slang";
 const kSHShaderFile = "RenderPasses/RasterLighting/EnvSH.cs.slang";
@@ -75,47 +75,37 @@ type EnvOcclusionMode = (typeof kEnvOcclusionModes)[number];
 export const kDefaultEnvOcclusionMaxRoughness = 1;
 /** Default fade of the mirror-ray occlusion; off (#44 rule: a blocked mirror ray occludes at every roughness). */
 export const kDefaultEnvOcclusionFade = false;
+// A1c back-face shading normal: always on since render-fix step 5 (old `backFaceShadingNormal` property accepted, ignored).
+// Transmission (glass seen through) is the GlassRefraction graph node after this pass (render-fix step 8, conductor rule
+// 12-01: no pass inside a pass); the old `transmission` property is accepted and ignored.
+// D90 production frame: always on since render-fix step 7 (no switch; the old `productionNormalsLod` property is accepted
+// and ignored): shade with the material's normal-mapped frame (props.guideNormal, which also applies the A1c back-face
+// flip) and sample textures at the primary hit's ray-cone LOD, as Blender, three.js and Filament do by default.
 /**
- * A1c back-face shading normal (d9598322 + 85b7ac20): default off in stack/6 (conductor ruling on the rc4 Blender COMPAT,
- * 2026-11-30); stack/6.1 turns it on once its Blender mismatch is understood and a regression test guards it.
+ * SkyVisibility (6.1 A22, G3 option 1; on whenever the scene has an env map and geometry, no switch since render-fix P3):
+ * the env diffuse term integrates the env radiance over jittered cosine rays around the shading normal, rejecting
+ * directions below the oriented face normal (Cycles), with alpha masks and tinted transmission on the path; a ray that
+ * ends on a surface carries that surface's one-bounce radiance (lights with shadow rays, emission, sky), the path-traced
+ * term of the Cycles oracle. Graphs that still pass the old `skyVisibility` property are accepted; it has no effect.
  */
-export const kDefaultBackFaceShadingNormal = false;
 /**
- * Transmission (D87 A2b; default Off until stack/6.1, see kDefaultTransmission): Auto = when the scene has a StandardMaterial with specularTransmission > 0, the lit frame is
- * composited through GlassRefraction's ray-traced refraction (the same code as the GlassRefraction pass), so glass is
- * see-through as part of the scene shading, below the render graph; scenes without such materials run exactly as
- * before. Off = glass shades as an opaque surface (reflection only).
+ * SkyVisibility specular occlusion (B2, on since render-fix P4, conductor 12-01; no switch): with sky visibility and
+ * envSpecularOcclusion not Off, sharp lobes trace the mirror ray (a blocked ray shows the shaded hit, never black) and
+ * broad lobes take Lagarde's term of the traced sky visibility, blended by roughness. The old `skySpecularOcclusion`
+ * property is accepted and ignored.
  */
-const kTransmissionModes = ["Auto", "Off"] as const;
-type TransmissionMode = (typeof kTransmissionModes)[number];
-/**
- * Default transmission mode. "Off" while the importer's transmission mapping is gated off (stack/6 fallback: glass
- * renders as on stack/5); stack/6.1 turns both on together ("Auto" here, kImportGltfTransmission true in the importer).
- */
-const kDefaultTransmission: TransmissionMode = "Off";
-/**
- * GlassRefraction settings for the in-lighting composite: the batch-7 recipe card's see-through glass, shadows stopped by
- * glass. Hits behind glass scale their SH sky light by GlassRefraction's four-ray sky visibility (the pass default):
- * through a window one mostly sees an interior or a room the sky does not reach, and lighting it with the open sky made
- * windows 10-14x too bright against Blender COMPAT (X03, NEMO 8963861; with sky visibility 3.2 vs Blender 3.1).
- */
-const kTransmissionGlass = {
-    backgroundSource: "RayTraced",
-    reflectionSource: "RayTraced",
-    roughRays: 4,
-    thicknessModel: "Material",
-    thickness: 0.05,
-    envReflection: true,
-    shadowsThroughGlass: false,
-    skyVisibility: true,
-    strength: 1,
-} as const;
-/**
- * D90 production frame (unfinished feature, default-off switch, deleted once adopted): shade with the material's
- * normal-mapped frame (props.guideNormal, which also applies the A1c back-face flip) and sample textures at the primary
- * hit's ray-cone LOD instead of LOD 0. Off: no new define, the shader and its program key are unchanged.
- */
-export const kDefaultProductionNormalsLod = false;
+/** Sky rays per pixel = grid^2 (the design's 64 vs 256 benchmark); the define is only emitted when not the default. */
+export const kDefaultSkyVisibilityGrid = 8;
+
+/** Removed properties (V3): fail loudly with a migration hint instead of silently ignoring. */
+const kRemovedProperties: Record<string, string> = {
+    productionNormalsLod: "D90 production normals and ray-cone texture LOD are always on; remove this property.",
+    backFaceShadingNormal: "A1c back-face shading normal flip is always on; remove this property.",
+    skyVisibility: "V4: wire a SkyVisibility pass via SkyVis.skyIndirect -> L.skyIndirect instead.",
+    skySpecularOcclusion: "B2 roughness-blended sky specular occlusion is always on when skyIndirect is connected; remove this property.",
+    skyVisibilityGrid: "V4: set 'gridSize' on the SkyVisibility pass instead.",
+    transmission: "V1: wire a GlassRefraction pass via L.color -> Glass.color and GB.vbuffer -> Glass.vbuffer instead.",
+};
 
 const kOptionalOutputs = [
     { name: "visibility", texname: "gVisibility", format: ResourceFormat.R32Float, desc: "Visibility of the shadowed light (1 = lit)" },
@@ -124,6 +114,8 @@ const kOptionalOutputs = [
 ];
 
 export class DeferredLighting extends RenderPass {
+    /** Cycles Principled albedo tables (PrincipledTables.ts), owned by this pass, uploaded on first use. */
+    private principledTables: Buffer | null = null;
     private pass: ComputePass | null = null;
     private passKey = "";
     private shPass: ComputePass | null = null;
@@ -141,8 +133,6 @@ export class DeferredLighting extends RenderPass {
     private envSpecularOcclusion: EnvOcclusionMode = "Auto";
     private envSpecularOcclusionMaxRoughness: number = kDefaultEnvOcclusionMaxRoughness;
     private envSpecularOcclusionFade = kDefaultEnvOcclusionFade;
-    private backFaceShadingNormal = kDefaultBackFaceShadingNormal;
-    private productionNormalsLod = kDefaultProductionNormalsLod;
     /** Constant shadow depth bias in world units. */
     private depthBias = 0.002;
     /** Normal offset in shadow texels. */
@@ -154,11 +144,6 @@ export class DeferredLighting extends RenderPass {
     private cookieWorldSize = 10;
     /** Directional lights: uv offset of the cookie (e.g. animated for drifting cloud shadows). */
     private cookieOffset: number[] = [0, 0];
-    private transmission: TransmissionMode = kDefaultTransmission;
-    /** In-lighting glass composite (Auto transmission), created on first use. */
-    private glass: GlassRefraction | null = null;
-    /** Lit frame before the glass composite; reallocated when the output size changes. */
-    private litFrame: Texture | null = null;
 
     constructor(device: Device, props: Properties) {
         super(device);
@@ -166,8 +151,13 @@ export class DeferredLighting extends RenderPass {
         this.setProperties(props);
     }
 
-    /** Validates the whole update before applying any of it; unknown keys or invalid values throw and keep previous state. */
+    /** Validates the whole update before applying any of it; removed/unknown keys or invalid values throw and keep previous state. */
     override setProperties(props: Properties): void {
+        for (const [key, hint] of Object.entries(kRemovedProperties)) {
+            if (props.has(key)) {
+                throw new Error(`DeferredLighting: removed property '${key}' (${hint})`);
+            }
+        }
         const reader = new PropertyReader("DeferredLighting", props);
         const brdf = reader.structured<BrdfModel>("brdf", this.brdf, (value) => {
             if (typeof value !== "string" || !(kBrdfModels as readonly string[]).includes(value)) {
@@ -186,52 +176,29 @@ export class DeferredLighting extends RenderPass {
         const analyticLights = reader.boolean("analyticLights", this.analyticLights);
         const emissive = reader.boolean("emissive", this.emissive);
         const envBackground = reader.boolean("envBackground", this.envBackground);
-        const envSpecularOcclusion = reader.structured<EnvOcclusionMode>(
-            "envSpecularOcclusion",
-            this.envSpecularOcclusion,
-            (value) => {
-                if (typeof value !== "string" || !(kEnvOcclusionModes as readonly string[]).includes(value)) {
-                    throw new Error(`unknown envSpecularOcclusion '${String(value)}' (${kEnvOcclusionModes.join(", ")})`);
-                }
-                return value as EnvOcclusionMode;
-            },
-        );
-        // Default max roughness 1 without fade: the #44 rule (a blocked mirror ray occludes at every roughness). 0.6 with
-        // fade is UE4's SSR rule (EnvSpecOcclusion.slangh); as a default it let rough walls leak the sky (env_spec_gate,
-        // stack/6-rc2), so it is opt-in only.
-        const envSpecularOcclusionMaxRoughness = reader.number(
-            "envSpecularOcclusionMaxRoughness",
-            this.envSpecularOcclusionMaxRoughness,
-            0,
-            1,
-        );
+        const envSpecularOcclusion = reader.structured<EnvOcclusionMode>("envSpecularOcclusion", this.envSpecularOcclusion, (value) => {
+            if (typeof value !== "string" || !(kEnvOcclusionModes as readonly string[]).includes(value)) {
+                throw new Error(`unknown envSpecularOcclusion '${String(value)}' (${kEnvOcclusionModes.join(", ")})`);
+            }
+            return value as EnvOcclusionMode;
+        });
+        const envSpecularOcclusionMaxRoughness = reader.number("envSpecularOcclusionMaxRoughness", this.envSpecularOcclusionMaxRoughness, 0, 1);
         const envSpecularOcclusionFade = reader.boolean("envSpecularOcclusionFade", this.envSpecularOcclusionFade);
-        const backFaceShadingNormal = reader.boolean("backFaceShadingNormal", this.backFaceShadingNormal);
-        const productionNormalsLod = reader.boolean("productionNormalsLod", this.productionNormalsLod);
         const depthBias = reader.number("depthBias", this.depthBias, -Infinity, Infinity);
         const normalBias = reader.number("normalBias", this.normalBias, -Infinity, Infinity);
-        const pcfRadius = reader.number("pcfRadius", this.pcfRadius, 0, Infinity);
-        const cookieLight = reader.integer("cookieLight", this.cookieLight, -1, 1_000_000);
+        const pcfRadius = reader.integer("pcfRadius", this.pcfRadius, 0, 16);
+        const cookieLight = reader.integer("cookieLight", this.cookieLight, -1, 1024);
         const cookieWorldSize = reader.structured<number>("cookieWorldSize", this.cookieWorldSize, (value) => {
-            if (typeof value !== "number" || !Number.isFinite(value) || !(value > 0)) {
-                throw new Error(`cookieWorldSize must be > 0 (${String(value)})`);
-            }
+            if (typeof value !== "number" || !(value > 0)) throw new Error(`cookieWorldSize must be > 0 (${String(value)})`);
             return value;
         });
-        const cookieOffset = reader.vector2(
-            "cookieOffset",
-            [this.cookieOffset[0]!, this.cookieOffset[1]!],
-            -Infinity,
-            Infinity,
-        );
-        const transmission = reader.structured<TransmissionMode>("transmission", this.transmission, (value) => {
-            if (typeof value !== "string" || !(kTransmissionModes as readonly string[]).includes(value)) {
-                throw new Error(`unknown transmission '${String(value)}' (${kTransmissionModes.join(", ")})`);
+        const cookieOffset = reader.structured<number[]>("cookieOffset", this.cookieOffset, (value) => {
+            if (!Array.isArray(value) || value.length < 2 || !value.slice(0, 2).every((v) => typeof v === "number" && Number.isFinite(v))) {
+                throw new Error("cookieOffset must be a 2-number array");
             }
-            return value as TransmissionMode;
+            return [value[0] as number, value[1] as number];
         });
         reader.rejectUnknown();
-        if (brdf !== this.brdf) this.glass = null;
         this.brdf = brdf;
         this.shadowMode = shadowMode;
         this.mAreaGrid = areaGrid;
@@ -242,15 +209,12 @@ export class DeferredLighting extends RenderPass {
         this.envSpecularOcclusion = envSpecularOcclusion;
         this.envSpecularOcclusionMaxRoughness = envSpecularOcclusionMaxRoughness;
         this.envSpecularOcclusionFade = envSpecularOcclusionFade;
-        this.backFaceShadingNormal = backFaceShadingNormal;
-        this.productionNormalsLod = productionNormalsLod;
         this.depthBias = depthBias;
         this.normalBias = normalBias;
         this.pcfRadius = pcfRadius;
         this.cookieLight = cookieLight;
         this.cookieWorldSize = cookieWorldSize;
         this.cookieOffset = [...cookieOffset];
-        this.transmission = transmission;
     }
 
     override getProperties(): Properties {
@@ -267,15 +231,12 @@ export class DeferredLighting extends RenderPass {
                 envSpecularOcclusionMaxRoughness: this.envSpecularOcclusionMaxRoughness,
             }),
             ...(this.envSpecularOcclusionFade !== kDefaultEnvOcclusionFade && { envSpecularOcclusionFade: this.envSpecularOcclusionFade }),
-            ...(this.backFaceShadingNormal !== kDefaultBackFaceShadingNormal && { backFaceShadingNormal: this.backFaceShadingNormal }),
-            ...(this.productionNormalsLod !== kDefaultProductionNormalsLod && { productionNormalsLod: this.productionNormalsLod }),
             depthBias: this.depthBias,
             normalBias: this.normalBias,
             pcfRadius: this.pcfRadius,
             cookieLight: this.cookieLight,
             cookieWorldSize: this.cookieWorldSize,
             cookieOffset: [...this.cookieOffset],
-            ...(this.transmission !== kDefaultTransmission && { transmission: this.transmission }),
         });
     }
 
@@ -303,6 +264,9 @@ export class DeferredLighting extends RenderPass {
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
         r.addInput("cookie", "Light cookie (rgb multiplier projected from `cookieLight`)").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
+        r.addInput("skyIndirect", "SkyVisibility.skyIndirect (.rgb = irradianceVisible + bounce, .a = visibility)")
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         r.addInput("lightingState", "SceneLighting ordering dependency").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
         r.addInput(kClipBuffer, "Per-instance clip entries (GBufferRaster clipBuffer): visibility rays ignore clipped geometry")
             .rawBuffer(0)
@@ -320,24 +284,22 @@ export class DeferredLighting extends RenderPass {
         return r;
     }
 
+    override compile(_ctx: RenderContext, compileData: CompileData): void {
+        // Explicit shadow mode (P9 / arch conformance): ShadowMap requires a connected shadowMap edge; never silently fall back.
+        if (this.shadowMode === "ShadowMap" && !compileData.connectedResources?.getField("shadowMap")) {
+            throw new Error(
+                "DeferredLighting: shadowMode 'ShadowMap' requires a connected 'shadowMap' edge (from CascadedShadowMap); connect CSM.shadowMap (and CSM.cascadeData) or set shadowMode to 'RayTraced' or 'None'.",
+            );
+        }
+    }
+
     override setScene(scene: typeof this.scene): void {
         super.setScene(scene);
         this.pass = null;
         this.passKey = "";
         this.shSource = null;
-        this.glass?.setScene(scene);
     }
 
-    /** The texture the lighting kernel writes: the output itself, or the pre-composite frame when glass is shown. */
-    private lightingTarget(color: Texture, composite: boolean): Texture {
-        if (!composite) return color;
-        if (!this.litFrame || this.litFrame.width !== color.width || this.litFrame.height !== color.height) {
-            this.litFrame?.destroy();
-            this.litFrame = this.device.createTexture2D(color.width, color.height, ResourceFormat.RGBA32Float, 1, 1, undefined,
-                ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess);
-        }
-        return this.litFrame;
-    }
 
     /** Whether the env specular term traces its visibility ray (see kEnvOcclusionModes). */
     private useEnvSpecOcclusion(): boolean {
@@ -409,17 +371,24 @@ export class DeferredLighting extends RenderPass {
         const cookie = renderData.getTexture("cookie");
         const cookieLight = cookie && this.analyticLights && scene.useAnalyticLights ? this.resolveCookieLight() : -1;
         if (cookieLight >= 0) defines.add("USE_LIGHT_COOKIE", 1);
-        // Per-instance clip of the visibility rays: only with a clip buffer bound and rays traced (the default define set
-        // stays untouched; the shadow-map path clips in CascadedShadowMap).
+        // V4: primary-hit sky visibility + one-bounce indirect irradiance arrive over the SkyVisibility.skyIndirect edge.
+        const skyIndirect = renderData.getTexture("skyIndirect");
+        const useSkyIndirect = useEnv && skyIndirect !== undefined;
+        // render-fix P9: in ShadowMap mode (with CSM edge connected, enforced at compile()), lights not covered by the
+        // cascaded shadow map get ray-traced visibility when a BVH is present.
+        const rtLights = this.shadowMode === "ShadowMap" && !!shadowMap && scene.worldBounds !== null && this.analyticLights && scene.useAnalyticLights;
+        if (rtLights) defines.add("RT_LIGHT_VISIBILITY", 1);
+        const useSkySpecOcc = useSkyIndirect && envOcclusion && scene.worldBounds !== null;
         const clipBuffer = renderData.getBuffer(kClipBuffer);
         const clipCount = clipBuffer ? Math.floor(clipBuffer.size / kClipStride) : 0;
-        const clip = clipBuffer !== undefined && clipCount > 0 && (shadowMode === 2 || envOcclusion);
+        const clip = clipBuffer !== undefined && clipCount > 0 && (shadowMode === 2 || rtLights || envOcclusion || useSkySpecOcc);
         if (clip) defines.add("INSTANCE_CLIP", 1);
-        // A1c flag: only defined when on, so the default shader (and its program key) is the pre-A1c one.
-        if (this.backFaceShadingNormal) defines.add("BACKFACE_SHADING_NORMAL", 1);
-        // D90 switch: only defined when on, so the default shader (and its program key) is unchanged.
-        if (this.productionNormalsLod) defines.add("D90_PRODUCTION_FRAME", 1);
+        defines.add("D90_PRODUCTION_FRAME", 1); // D90 always on (render-fix step 7)
         if (useCsmBuffer) defines.add("USE_CSM_BUFFER", 1);
+        if (useSkyIndirect) {
+            defines.add("SKY_INDIRECT_INPUT", 1);
+            if (useSkySpecOcc) defines.add("SKY_SPECULAR_OCCLUSION", 1);
+        }
         defines.addAll(this.sampleGenerator.getDefines());
         const key = defines.key();
         if (!this.pass || key !== this.passKey) {
@@ -469,6 +438,8 @@ export class DeferredLighting extends RenderPass {
             cb["gCascadeCount"] = 0;
         }
         if (useEnv) root["gEnvSH"] = this.shBuffer!;
+        if (useSkyIndirect) root["gSkyIndirect"] = skyIndirect!;
+        if (this.brdf === "LambertGGX") root["gPrincipledTables"] = (this.principledTables ??= createPrincipledTablesBuffer(this.device));
         if (clip) {
             root["InstanceClipCB"]["gClipCount"] = clipCount;
             root["gInstanceClip"] = clipBuffer!;
@@ -483,18 +454,9 @@ export class DeferredLighting extends RenderPass {
             cb["gCookieDim"] = [cookie!.width, cookie!.height];
             root["gCookie"] = cookie!;
         }
-        const composite = this.transmission === "Auto" && scene.hasSpecularTransmission();
-        const target = this.lightingTarget(color, composite);
-        root["gOutputColor"] = target;
+        root["gOutputColor"] = color;
         for (const o of outputs) if (o.tex) root[o.texname] = o.tex;
         this.pass.execute(ctx, color.width, color.height);
-        if (composite) {
-            if (!this.glass) {
-                this.glass = new GlassRefraction(this.device, new Properties({ ...kTransmissionGlass }));
-                this.glass.setScene(scene);
-            }
-            this.glass.composite(ctx, target, renderData.getTexture("vbuffer")!, color);
-        }
     }
 }
 

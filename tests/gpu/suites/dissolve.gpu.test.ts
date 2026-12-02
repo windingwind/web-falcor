@@ -31,7 +31,7 @@ async function run(device: Device, scene: Scene, outputs: string[], o: Opts): Pr
     const g = new RenderGraph(device, `DissolveTest${++graphCount}`);
     g.onResize(kSize, kSize);
     g.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
-    g.addPass(createPass(device, "DeferredLighting", {}), "L");
+    g.addPass(createPass(device, "DeferredLighting", { shadowMode: "None" }), "L");
     g.addEdge("G.vbuffer", "L.vbuffer");
     g.addEdge("G.viewW", "L.viewW");
     g.addPass(createPass(device, "StyleAovs", {}), "S");

@@ -23,6 +23,7 @@ import "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { bitwiseEqual, kSize, log, makeScene, read, type V3 } from "./stylize-helpers.js";
 import { buildGraph, coldVsConsecutive, renderShot, warmUp, type Pose } from "./fx-helpers.js";
+import { principledEnergy } from "./principled-energy-ref.js";
 
 // ---------------------------------------------------------------------------
 // Scenes
@@ -152,6 +153,9 @@ function direct(n: V3, a: V3): V3 {
     return a.map((x) => (x / Math.PI) * e) as V3;
 }
 
+/** LambertGGX diffuse layering of the Cornell materials (dielectric F0 0.04, roughness 1) at view cosine c (render-fix P1). */
+const cornellDiffuseWeight = (c: number) => principledEnergy(0, [0, 0, 0], [0.04, 0.04, 0.04], 1, c).diffuseWeight;
+
 /** One-bounce incident radiance / pi at a floor point (cosine-sampled rays to the inner walls; misses are black). */
 function referenceGi(P: V3, sqrtN: number): V3 {
     const acc: V3 = [0, 0, 0];
@@ -169,7 +173,7 @@ function referenceGi(P: V3, sqrtN: number): V3 {
             const o = w.axis === 0 ? 2 : 0;
             if (H[1] < 0 || H[1] > 2 || H[o] < -1 || H[o] > 1) continue;
             best = t;
-            L = direct(w.n, kAlb[w.mat]!);
+            L = direct(w.n, kAlb[w.mat]!).map((x) => x * cornellDiffuseWeight(-dot(w.n, d))) as V3;
         }
         if (L) for (let c = 0; c < 3; c++) acc[c] += L[c]!;
     }
@@ -223,7 +227,9 @@ gpuTest("SSGI.cornellMatchesPathTracedReference", async ({ device }) => {
         if (Math.abs(P[1]) < 1e-4) surf = { n: [0, 1, 0], a: kAlb[0]! };
         else for (const w of kWalls) if (Math.abs(P[w.axis] - w.at) < 1e-4 && dot([nor![i * 4]!, nor![i * 4 + 1]!, nor![i * 4 + 2]!], w.n) > 0.99) surf = { n: w.n, a: kAlb[w.mat]! };
         if (!surf) continue;
-        const ref = direct(surf.n, surf.a);
+        const V = [kCornellCam.pos[0] - P[0], kCornellCam.pos[1] - P[1], kCornellCam.pos[2] - P[2]];
+        const vl = Math.hypot(V[0]!, V[1]!, V[2]!);
+        const ref = direct(surf.n, surf.a).map((x) => x * cornellDiffuseWeight(dot(surf!.n, V.map((v) => v / vl) as V3))) as V3;
         for (let c = 0; c < 3; c++) dErr = Math.max(dErr, Math.abs(dif![i * 4 + c]! - ref[c]!) / Math.max(ref[c]!, 1e-3));
         dN++;
     }

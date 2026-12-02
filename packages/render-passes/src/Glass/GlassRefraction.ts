@@ -45,6 +45,7 @@ import {
     Buffer,
     ComputePass,
     FieldFlags,
+    LightType,
     Properties,
     RenderPass,
     RenderPassReflection,
@@ -63,6 +64,10 @@ import {
     type Texture,
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
+import { createPrincipledTablesBuffer } from "../RasterLighting/PrincipledTables.js";
+
+/** Shading model of traced hits, as DeferredLighting's brdf property (render-fix step 8). */
+const kGlassBrdf = { Material: 0, LambertGGX: 1 } as const;
 import { kDefaultEnvOcclusionFade, kDefaultEnvOcclusionMaxRoughness } from "../RasterLighting/DeferredLighting.js";
 
 const kPassName = "GlassRefraction";
@@ -141,6 +146,8 @@ export enum OffscreenFallback {
 
 /** See-through glass composite for StandardMaterial glass; see the file comment. */
 export class GlassRefraction extends RenderPass {
+    /** Cycles Principled albedo tables (PrincipledTables.ts), owned by this pass, uploaded on first use. */
+    private mPrincipledTables: Buffer | null = null;
     private mBackgroundSource = GlassBackgroundSource.RayTraced;
     private mReflectionSource = GlassReflectionSource.RayTraced;
     private mRoughRays = kDefaultRoughRays;
@@ -154,6 +161,8 @@ export class GlassRefraction extends RenderPass {
     private mShadowsThroughGlass = false;
     /** Traced hits scale their SH sky light by the share of four rays that escape (false = unshadowed, as DeferredLighting). */
     private mSkyVisibility = true;
+    /** Shading model of traced hits (render-fix step 8): DeferredLighting's brdf; "Material" = the scene BSDF. */
+    private mBrdf: "Material" | "LambertGGX" = "Material";
     /** Scales every material's transmission weight; 0 bypasses the pass (dst = color bit for bit). */
     private mStrength = 1;
     /** Env-specular mirror-occlusion rule of traced hits; the same defaults and meaning as DeferredLighting's. */
@@ -200,6 +209,7 @@ export class GlassRefraction extends RenderPass {
         const strength = reader.number("strength", this.mStrength, 0, 1);
         const envSpecularOcclusionMaxRoughness = reader.number("envSpecularOcclusionMaxRoughness", this.mEnvSpecularOcclusionMaxRoughness, 0, 1);
         const envSpecularOcclusionFade = reader.boolean("envSpecularOcclusionFade", this.mEnvSpecularOcclusionFade);
+        const brdf = reader.enumeration("brdf", kGlassBrdf[this.mBrdf], kGlassBrdf) === kGlassBrdf.LambertGGX ? "LambertGGX" : "Material";
         reader.rejectUnknown();
         this.mBackgroundSource = backgroundSource;
         this.mReflectionSource = reflectionSource;
@@ -215,6 +225,7 @@ export class GlassRefraction extends RenderPass {
         this.mStrength = strength;
         this.mEnvSpecularOcclusionMaxRoughness = envSpecularOcclusionMaxRoughness;
         this.mEnvSpecularOcclusionFade = envSpecularOcclusionFade;
+        this.mBrdf = brdf;
     }
 
     /** Every property, enums by name; feeding it back to setProperties is a no-op. */
@@ -234,6 +245,7 @@ export class GlassRefraction extends RenderPass {
             strength: this.mStrength,
             envSpecularOcclusionMaxRoughness: this.mEnvSpecularOcclusionMaxRoughness,
             envSpecularOcclusionFade: this.mEnvSpecularOcclusionFade,
+            brdf: this.mBrdf,
         });
     }
 
@@ -287,16 +299,6 @@ export class GlassRefraction extends RenderPass {
         this.run(context, destination, color, vbuffer, background, backgroundPosition, reflectionInput, outputs);
     }
 
-    /**
-     * The composite without a render graph: `destination` = `color` with the glass pixels of the current scene refracted
-     * in (no optional inputs or outputs). DeferredLighting calls this to show transmissive materials as part of its own
-     * shading. `color` and `destination` must be different textures of the same size.
-     */
-    composite(context: RenderContext, color: Texture, vbuffer: Texture, destination: Texture): void {
-        const outputs = kOptionalOutputs.map((output) => ({ ...output, texture: undefined as Texture | undefined }));
-        this.run(context, destination, color, vbuffer, color, undefined, undefined, outputs);
-    }
-
     private run(
         context: RenderContext,
         destination: Texture,
@@ -317,6 +319,13 @@ export class GlassRefraction extends RenderPass {
             return;
         }
         const scene = this.scene;
+        // No transmissive material: every pixel passes through, so copy without running the kernel (byte-identical to the
+        // input, as DeferredLighting was before the glass node; render-fix step 8 node contract).
+        if (!scene.hasSpecularTransmission() && outputs.every((output) => !output.texture)) {
+            if (color.format === destination.format) context.copyTexture(destination, color);
+            else context.blit(color, destination);
+            return;
+        }
         const environmentMap = scene.getEnvMap();
 
         const tracesScene = !screenSpace || (this.mReflectionSource === GlassReflectionSource.RayTraced && !reflectionInput);
@@ -327,6 +336,10 @@ export class GlassRefraction extends RenderPass {
             TRACE_SCENE: tracesScene ? 1 : 0,
             USE_ENV_LIGHT: useEnvLight ? 1 : 0,
             USE_ANALYTIC_LIGHTS: tracesScene && scene.useAnalyticLights ? 1 : 0,
+            // render-fix step 8: traced hits shade as DeferredLighting (shared SkyVisibility.slangh).
+            BRDF_MODEL: this.mBrdf === "LambertGGX" ? 1 : 0,
+            USE_EMISSIVE: 1,
+            HAS_FINITE_EMITTERS: scene.activeLights.some((light) => light.type >= LightType.Distant) ? 1 : 0,
             ROUGH_BLUR: screenSpace ? 0 : 1,
             is_valid_gBackgroundPosW: backgroundPosition ? 1 : 0,
             is_valid_gReflection: reflectionInput ? 1 : 0,
@@ -366,6 +379,7 @@ export class GlassRefraction extends RenderPass {
         if (backgroundPosition) root["gBackgroundPosW"] = backgroundPosition;
         if (reflectionInput) root["gReflection"] = reflectionInput;
         if (useEnvLight) root["gEnvSH"] = this.mEnvShBuffer!;
+        if (useEnvLight && this.mBrdf === "LambertGGX") root["gPrincipledTables"] = (this.mPrincipledTables ??= createPrincipledTablesBuffer(this.device));
         root["gOutput"] = destination;
         for (const output of outputs) if (output.texture) root[output.texname] = output.texture;
         const blurTextures = screenSpace ? [] : this.blurTextures(destination.width, destination.height);

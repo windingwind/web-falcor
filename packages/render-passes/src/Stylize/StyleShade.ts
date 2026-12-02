@@ -51,6 +51,7 @@ import {
 import { kCascadeDataBytes, kCascadeDataField, kCascadedShadowMapData, type CascadedShadowMapData } from "../RasterLighting/CascadedShadowMap.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 import { dummyTexture, parseColour } from "./StyleCommon.js";
+import { createPrincipledTablesBuffer } from "../RasterLighting/PrincipledTables.js";
 
 const kShaderFile = "RenderPasses/Stylize/StyleShade.cs.slang";
 const kSHShaderFile = "RenderPasses/RasterLighting/EnvSH.cs.slang";
@@ -120,6 +121,8 @@ function assertNoRamp(keys: Iterable<string>, where: string): void {
 }
 
 export class StyleShade extends RenderPass {
+    /** Cycles Principled albedo tables (PrincipledTables.ts), owned by this pass, uploaded on first use. */
+    private principledTables: Buffer | null = null;
     private rec: StyleRecord = { ...kDefaultStyleRecord };
     private overrides: ({ materialId: number } & Partial<StyleRecord>)[] = [];
     private styleMix = 1;
@@ -252,6 +255,9 @@ export class StyleShade extends RenderPass {
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
         r.addInput("materialId", "StyleAovs.materialId (raw material id in g)").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
+        r.addInput("skyIndirect", "SkyVisibility.skyIndirect (.rgb = irradianceVisible + bounce, .a = visibility)")
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         const out = (name: string, desc: string, optional: boolean) => {
             const f = r.addOutput(name, desc).texture2D(w, h).format(ResourceFormat.RGBA32Float)
                 .bindFlags(ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource);
@@ -310,6 +316,8 @@ export class StyleShade extends RenderPass {
         const scene = this.scene;
         const useEnv = this.envLighting && scene.useEnvLight;
         const viewW = rd.getTexture("viewW"), vis = rd.getTexture("visibility"), mat = rd.getTexture("materialId");
+        const skyIndirect = rd.getTexture("skyIndirect");
+        const useSkyIndirect = useEnv && skyIndirect !== undefined;
         const diff = rd.getTexture("diffuse"), spec = rd.getTexture("specular");
         const cascadeBuf = rd.getBuffer(kCascadeDataField);
         const useCsmBuffer = this.shadowLight < 0 && !!cascadeBuf;
@@ -320,6 +328,11 @@ export class StyleShade extends RenderPass {
             USE_EMISSIVE: this.emissive ? 1 : 0,
             ENV_SPEC_OCCLUSION: useEnv && (this.envSpecularOcclusion === "On" || (this.envSpecularOcclusion === "Auto" && !!scene.getEnvMap() && scene.worldBounds !== null)) ? 1 : 0,
             ...(useCsmBuffer && { USE_CSM_BUFFER: 1 }),
+            // V4: primary-hit sky visibility + one-bounce indirect irradiance arrive over the SkyVisibility.skyIndirect edge.
+            ...(useSkyIndirect && { SKY_INDIRECT_INPUT: 1 }),
+            ...(useSkyIndirect && scene.worldBounds !== null && this.envSpecularOcclusion !== "Off" && { SKY_SPECULAR_OCCLUSION: 1 }),
+            HAS_FINITE_EMITTERS: scene.activeLights.some((light) => light.type >= LightType.Distant) ? 1 : 0,
+            BRDF_MODEL: 1, // the reference model is DeferredLighting's LambertGGX (also for the sky rays' secondary hits)
             is_valid_gViewW: viewW ? 1 : 0,
             is_valid_gVisibility: vis ? 1 : 0,
             is_valid_gMaterialId: mat ? 1 : 0,
@@ -355,8 +368,10 @@ export class StyleShade extends RenderPass {
         const env = scene.getEnvMap();
         cb["gEnvSpecLodScale"] = env ? Math.max(0, env.texture.mipCount - 1) : 0;
         if (useEnv) root["gEnvSH"] = this.shBuffer!;
+        if (useSkyIndirect) root["gSkyIndirect"] = skyIndirect!;
         if (useCsmBuffer) root["gCascadeData"] = cascadeBuf!;
         root["gStyles"] = this.styleBuffer!;
+        root["gPrincipledTables"] = (this.principledTables ??= createPrincipledTablesBuffer(this.device));
         root["gVBuffer"] = rd.getTexture("vbuffer")!;
         root["gViewW"] = viewW ?? dummyTexture(this.device, "ss:viewW");
         root["gVisibility"] = vis ?? dummyTexture(this.device, "ss:vis");

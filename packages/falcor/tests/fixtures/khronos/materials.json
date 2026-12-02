@@ -1292,5 +1292,289 @@
       "pbrMetallicRoughness": {},
       "doubleSided": true
     }
+  ],
+  "SheenChair": [
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.883,
+          0.035,
+          0.0,
+          1.0
+        ],
+        "baseColorTexture": {
+          "index": 2,
+          "extensions": {
+            "KHR_texture_transform": {
+              "offset": [
+                -3.0,
+                3.0
+              ],
+              "scale": [
+                7.0,
+                7.0
+              ],
+              "texCoord": 0
+            }
+          }
+        },
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.8
+      },
+      "normalTexture": {
+        "index": 0,
+        "scale": 0.6,
+        "extensions": {
+          "KHR_texture_transform": {
+            "offset": [
+              -0.5,
+              0.5
+            ],
+            "scale": [
+              2.0,
+              2.0
+            ],
+            "texCoord": 0
+          }
+        }
+      },
+      "occlusionTexture": {
+        "index": 1,
+        "texCoord": 1,
+        "extensions": {
+          "KHR_texture_transform": {
+            "texCoord": 1
+          }
+        }
+      },
+      "extensions": {
+        "KHR_materials_sheen": {
+          "sheenColorFactor": [
+            1.0,
+            0.329,
+            0.1
+          ],
+          "sheenRoughnessFactor": 0.8
+        }
+      },
+      "name": "fabric Mystere Mango Velvet"
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.14,
+          0.07,
+          0.01,
+          1.0
+        ],
+        "baseColorTexture": {
+          "index": 3,
+          "extensions": {
+            "KHR_texture_transform": {
+              "offset": [
+                -0.8635584,
+                1.12502563
+              ],
+              "rotation": 0.08726647,
+              "scale": [
+                3.0,
+                3.0
+              ],
+              "texCoord": 0
+            }
+          }
+        },
+        "metallicRoughnessTexture": {
+          "index": 4,
+          "extensions": {
+            "KHR_texture_transform": {
+              "offset": [
+                -0.8635584,
+                1.12502563
+              ],
+              "rotation": 0.08726647,
+              "scale": [
+                3.0,
+                3.0
+              ],
+              "texCoord": 0
+            }
+          }
+        }
+      },
+      "occlusionTexture": {
+        "index": 1,
+        "texCoord": 1,
+        "extensions": {
+          "KHR_texture_transform": {
+            "texCoord": 1
+          }
+        }
+      },
+      "name": "wood Brown"
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.28,
+          0.26,
+          0.23,
+          1.0
+        ],
+        "roughnessFactor": 0.3
+      },
+      "occlusionTexture": {
+        "index": 1,
+        "texCoord": 1,
+        "extensions": {
+          "KHR_texture_transform": {
+            "texCoord": 1
+          }
+        }
+      },
+      "name": "metal"
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 5,
+          "extensions": {
+            "KHR_texture_transform": {
+              "texCoord": 0
+            }
+          }
+        },
+        "metallicFactor": 0.0
+      },
+      "occlusionTexture": {
+        "index": 1,
+        "texCoord": 1,
+        "extensions": {
+          "KHR_texture_transform": {
+            "texCoord": 1
+          }
+        }
+      },
+      "name": "label"
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.0,
+          0.094,
+          0.099,
+          1.0
+        ],
+        "baseColorTexture": {
+          "index": 2,
+          "extensions": {
+            "KHR_texture_transform": {
+              "offset": [
+                -3.0,
+                3.0
+              ],
+              "scale": [
+                7.0,
+                7.0
+              ],
+              "texCoord": 0
+            }
+          }
+        },
+        "metallicFactor": 1.0,
+        "roughnessFactor": 0.8
+      },
+      "normalTexture": {
+        "index": 0,
+        "scale": 0.6,
+        "extensions": {
+          "KHR_texture_transform": {
+            "offset": [
+              -0.5,
+              0.5
+            ],
+            "scale": [
+              2.0,
+              2.0
+            ],
+            "texCoord": 0
+          }
+        }
+      },
+      "occlusionTexture": {
+        "index": 1,
+        "texCoord": 1,
+        "extensions": {
+          "KHR_texture_transform": {
+            "texCoord": 1
+          }
+        }
+      },
+      "extensions": {
+        "KHR_materials_sheen": {
+          "sheenColorFactor": [
+            0.013,
+            0.284,
+            0.298
+          ],
+          "sheenRoughnessFactor": 0.8
+        }
+      },
+      "name": "fabric Mystere Peacock Velvet"
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.036,
+          0.036,
+          0.036,
+          1.0
+        ],
+        "baseColorTexture": {
+          "index": 3,
+          "extensions": {
+            "KHR_texture_transform": {
+              "offset": [
+                -0.8635584,
+                1.12502563
+              ],
+              "rotation": 0.08726647,
+              "scale": [
+                3.0,
+                3.0
+              ],
+              "texCoord": 0
+            }
+          }
+        },
+        "metallicRoughnessTexture": {
+          "index": 6,
+          "extensions": {
+            "KHR_texture_transform": {
+              "offset": [
+                -0.8635584,
+                1.12502563
+              ],
+              "rotation": 0.08726647,
+              "scale": [
+                3.0,
+                3.0
+              ],
+              "texCoord": 0
+            }
+          }
+        }
+      },
+      "occlusionTexture": {
+        "index": 1,
+        "texCoord": 1,
+        "extensions": {
+          "KHR_texture_transform": {
+            "texCoord": 1
+          }
+        }
+      },
+      "name": "wood Black"
+    }
   ]
 }

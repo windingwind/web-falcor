@@ -200,6 +200,16 @@ gpuTest("ArchConformance.propertySetEquivalenceAndRoundTrip", async ({ device })
                 sunSource: "sceneSun",
             },
         },
+        {
+            passType: "SkyVisibility",
+            output: "skyIndirect",
+            edges: [["GB.vbuffer", "P.vbuffer"]],
+            nonDefault: {
+                gridSize: 2,
+                brdf: "Material",
+                analyticLights: false,
+            },
+        },
     ];
 
     for (const c of cases) {
@@ -282,7 +292,7 @@ gpuTest("ArchConformance.nonDeadProperties", async ({ device }) => {
     const runGlass = async (skyVisibility: boolean): Promise<Float32Array> => {
         const g = new RenderGraph(device, "arch_nondead_glass");
         g.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
-        g.addPass(createPass(device, "DeferredLighting", new Properties({ shadowMode: "None", transmission: "Off" })), "DL");
+        g.addPass(createPass(device, "DeferredLighting", new Properties({ shadowMode: "None" })), "DL");
         g.addPass(createPass(device, "GlassRefraction", new Properties({ skyVisibility })), "GR");
         g.addEdge("GB.vbuffer", "DL.vbuffer");
         g.addEdge("GB.vbuffer", "GR.vbuffer");
@@ -302,24 +312,37 @@ gpuTest("ArchConformance.nonDeadProperties", async ({ device }) => {
 gpuTest("ArchConformance.noHiddenGlassDoubleComposite", async ({ device }) => {
     const scene = buildConformanceScene(device, true);
 
-    const runWithExplicitGlass = async (dlProps: Record<string, PropertyValue>): Promise<Float32Array> => {
-        const g = new RenderGraph(device, "arch_glass_explicit");
-        g.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
-        g.addPass(createPass(device, "DeferredLighting", new Properties({ shadowMode: "None", ...dlProps })), "DL");
-        g.addPass(createPass(device, "GlassRefraction", new Properties()), "GR");
-        g.addEdge("GB.vbuffer", "DL.vbuffer");
-        g.addEdge("GB.vbuffer", "GR.vbuffer");
-        g.addEdge("DL.color", "GR.color");
-        g.markOutput("GR.dst");
-        return renderGraphOutput(device, g, scene, "GR.dst");
-    };
+    // DeferredLighting must not run hidden glass transmission internally (V1): adding an explicit GlassRefraction
+    // node after DeferredLighting must visibly change the glass region, and passing removed `transmission` must throw.
+    let threwRemoved = false;
+    try {
+        createPass(device, "DeferredLighting", new Properties({ shadowMode: "None", transmission: "Off" }));
+    } catch (e) {
+        threwRemoved = /removed property/i.test(String(e));
+    }
+    expectEq(threwRemoved, true, "DeferredLighting must reject removed 'transmission' property");
 
-    const withDefaultDL = await runWithExplicitGlass({});
-    const withOffDL = await runWithExplicitGlass({ transmission: "Off" });
+    const gDlOnly = new RenderGraph(device, "arch_dl_only");
+    gDlOnly.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
+    gDlOnly.addPass(createPass(device, "DeferredLighting", new Properties({ shadowMode: "None" })), "DL");
+    gDlOnly.addEdge("GB.vbuffer", "DL.vbuffer");
+    gDlOnly.markOutput("DL.color");
+    const dlOnly = await renderGraphOutput(device, gDlOnly, scene, "DL.color");
+
+    const gWithGlass = new RenderGraph(device, "arch_glass_explicit");
+    gWithGlass.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
+    gWithGlass.addPass(createPass(device, "DeferredLighting", new Properties({ shadowMode: "None" })), "DL");
+    gWithGlass.addPass(createPass(device, "GlassRefraction", new Properties()), "GR");
+    gWithGlass.addEdge("GB.vbuffer", "DL.vbuffer");
+    gWithGlass.addEdge("GB.vbuffer", "GR.vbuffer");
+    gWithGlass.addEdge("DL.color", "GR.color");
+    gWithGlass.markOutput("GR.dst");
+    const withGlass = await renderGraphOutput(device, gWithGlass, scene, "GR.dst");
+
     expectEq(
-        bitwiseEqual(withDefaultDL, withOffDL),
+        maxPixelDiff(dlOnly, withGlass) > 1e-3,
         true,
-        "Default DeferredLighting -> GlassRefraction must not double-composite glass",
+        `Explicit GlassRefraction must composite glass rather than DeferredLighting doing it internally (diff=${maxPixelDiff(dlOnly, withGlass)})`,
     );
 
     // On direct-only renders (no env, no emissive, no background), DeferredLighting.color must match diffuse + specular.

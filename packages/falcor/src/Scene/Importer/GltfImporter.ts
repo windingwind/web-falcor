@@ -12,9 +12,6 @@ import { decodeGltfTextureImage, type GltfDecodedTexture } from "./GltfTextureIm
 import {
     buildGltfMaterials,
     planGltfMaterialUv,
-    gateGltfMaterial,
-    kImportGltfSpecular,
-    kImportGltfTransmission,
     applyGltfMaterialUvTransform,
     type GltfMaterialInput,
 } from "./GltfMaterialTextures.js";
@@ -124,10 +121,6 @@ export interface GltfImportOptions {
     readonly assumeLinearSpaceTextures?: boolean;
     readonly useOriginalTangentSpace?: boolean;
     readonly animationClip?: GltfAnimationSelection;
-    /** Map KHR_materials_transmission/volume (default kImportGltfTransmission: off until stack/6.1). */
-    readonly importTransmission?: boolean;
-    /** Map KHR_materials_specular (default kImportGltfSpecular: off in stack/6, see GltfMaterialTextures). */
-    readonly importSpecular?: boolean;
 }
 
 export class GltfImporter {
@@ -148,7 +141,9 @@ export class GltfImporter {
     ): Promise<Scene> {
         const textureManager = new TextureManager();
         const parsed = await GltfImporter.parseToDescs(bytes, baseUrl, textureManager, options);
-        if (parsed.materials.some((material) => material.basic.texNormalMap !== undefined)) {
+        // Tangents matter for normal maps and for KHR_materials_anisotropy (its direction lives in the tangent plane):
+        // without a TANGENT attribute both use generated MikkTSpace tangents, as glTF requires.
+        if (parsed.materials.some((material) => material.basic.texNormalMap !== undefined || material.extension?.anisotropy !== undefined)) {
             // The direct importer must use the same seam/skeleton remapping as
             // SceneBuilder, rather than the placeholder tangent in parsed data.
             const { SceneBuilderBridge, SceneBuilderFlags } = await import("../SceneBuilder.js");
@@ -176,6 +171,13 @@ export class GltfImporter {
         textureManager = new TextureManager(),
         options: GltfImportOptions = {},
     ): Promise<{ meshes: SceneMeshDesc[]; materials: SceneMaterialDesc[]; nodes: SceneNode[]; animations: AnimationChannel[]; lights: AnalyticLight[]; cameraNodeID?: number; camera?: GltfCameraPose; weightTracks: WeightTrack[]; importNotes: Record<string, number> }> {
+        const rawOpts = options as Record<string, unknown>;
+        if ("importSpecular" in rawOpts) {
+            throw new Error("GltfImporter: 'importSpecular' was removed (KHR_materials_specular is always mapped). Remove this option.");
+        }
+        if ("importTransmission" in rawOpts) {
+            throw new Error("GltfImporter: 'importTransmission' was removed (KHR_materials_transmission is always mapped). Remove this option.");
+        }
         let json: GltfJson;
         let binChunk: Uint8Array | null = null;
 
@@ -298,16 +300,12 @@ export class GltfImporter {
         };
         const decoded = await Promise.all(Array.from({ length: (json.textures ?? []).length }, (_v, t) => decodeTexture(t)));
         const importNotes: Record<string, number> = {};
-        const importTransmission = options.importTransmission ?? kImportGltfTransmission;
-        const importSpecular = options.importSpecular ?? kImportGltfSpecular;
         const materials = await buildGltfMaterials(
             json.materials ?? [],
             decoded,
             textureManager,
             options.assumeLinearSpaceTextures,
             importNotes,
-            importTransmission,
-            importSpecular,
         );
         if (materials.length === 0) materials.push({ basic: { baseColor: new float4(1, 1, 1, 1) } });
 
@@ -455,7 +453,7 @@ export class GltfImporter {
                         : prim.indices !== undefined ? new Uint32Array(readAccessor(prim.indices))
                         : Uint32Array.from({ length: rawPos.length / 3 }, (_v, i) => i);
                     const material = prim.material !== undefined ? json.materials?.[prim.material] : undefined;
-                    const uvPlan = material ? planGltfMaterialUv(gateGltfMaterial(material, importTransmission, importSpecular)) : undefined;
+                    const uvPlan = material ? planGltfMaterialUv(material) : undefined;
                     // TEXCOORD_1 only for materials whose slots read it (glTF requires the attribute then; a missing one
                     // falls back to TEXCOORD_0 in the Scene).
                     const rawUv1 = uvPlan?.needsUv1 ? attribute("TEXCOORD_1") : null;

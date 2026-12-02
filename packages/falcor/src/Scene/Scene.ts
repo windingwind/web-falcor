@@ -977,6 +977,27 @@ export class Scene {
                 (material.basic.specularTransmission ?? 0) > 0,
         );
     }
+    /** Whether any material uses glTF alphaMode BLEND (excluded from opaque G-buffer/CSM, drawn in ForwardAlphaBlend). */
+    hasAlphaBlend(): boolean {
+        return this.materialDescs.some((material) => material.header?.alphaBlend === true);
+    }
+    /** Whether mesh instance `instanceID` uses an alpha-blended material. */
+    isAlphaBlendInstance(instanceID: number): boolean {
+        const materialID = this.meshMaterialIDs[instanceID];
+        return materialID !== undefined && this.materialDescs[materialID]?.header?.alphaBlend === true;
+    }
+    /** Alpha-blended mesh draws sorted back-to-front by world-space AABB center distance to `eyeW`. */
+    getAlphaBlendDrawsSorted(eyeW: { x: number; y: number; z: number }): { indexCount: number; firstIndex: number; baseVertex: number; firstInstance: number }[] {
+        const blendDraws = this.drawList.filter((d) => this.isAlphaBlendInstance(d.firstInstance));
+        if (blendDraws.length <= 1) return blendDraws;
+        const dist2 = (i: number) => {
+            const c = this.meshWorldCenters[i] ?? [0, 0, 0];
+            const dx = c[0] - eyeW.x, dy = c[1] - eyeW.y, dz = c[2] - eyeW.z;
+            return dx * dx + dy * dy + dz * dz;
+        };
+        return blendDraws.sort((a, b) => dist2(b.firstInstance) - dist2(a.firstInstance));
+    }
+    private meshWorldCenters: [number, number, number][] = [];
     private instanceCount = 0;
     /** Native mesh ID per triangle instance (instances of one builder mesh share it). */
     private meshIDs = new Uint32Array(0);
@@ -1362,6 +1383,23 @@ export class Scene {
             baseVertex: m.vbOffset,
             firstInstance: i,
         }));
+        this.meshWorldCenters = meshes.map((mesh) => {
+            if (mesh.vertices.length === 0) return [0, 0, 0] as [number, number, number];
+            let minX = Infinity, minY = Infinity, minZ = Infinity;
+            let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+            const m = (mesh.transform ?? float4x4.identity()).toArray();
+            for (const v of mesh.vertices) {
+                const px = v.position.x, py = v.position.y, pz = v.position.z;
+                // Row-major float4x4 (row 0 = m[0..3], row 1 = m[4..7], row 2 = m[8..11]).
+                const wx = m[0]! * px + m[1]! * py + m[2]! * pz + m[3]!;
+                const wy = m[4]! * px + m[5]! * py + m[6]! * pz + m[7]!;
+                const wz = m[8]! * px + m[9]! * py + m[10]! * pz + m[11]!;
+                if (wx < minX) minX = wx; if (wx > maxX) maxX = wx;
+                if (wy < minY) minY = wy; if (wy > maxY) maxY = wy;
+                if (wz < minZ) minZ = wz; if (wz > maxZ) maxZ = wz;
+            }
+            return [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5] as [number, number, number];
+        });
 
         const storage = ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess;
         const make = (name: string, data: ArrayBufferView | ArrayBuffer, structSize: number, extraFlags = ResourceBindFlags.None) => {
@@ -3401,6 +3439,8 @@ export class Scene {
             WEBFALCOR_MTL_PBRT_DIFFUSE: this.materialTypes.has(MaterialType.PBRTDiffuse) ? 1 : 0,
             SCENE_HAS_UV1: this.hasUv1 ? 1 : 0,
             ...(this.materialDescs.some((m) => m.header?.twoSidedEmission) && { SCENE_HAS_TWO_SIDED_EMISSION: 1 }),
+            ...(this.hasAlphaBlend() && { SCENE_HAS_ALPHA_BLEND: 1 }),
+            ...(this.materialDescs.some((m) => m.extension?.anisotropy !== undefined) && { SCENE_HAS_ANISOTROPY: 1 }),
             WEBFALCOR_MTL_PBRT_DIFFUSE_TRANSMISSION: this.materialTypes.has(MaterialType.PBRTDiffuseTransmission) ? 1 : 0,
             WEBFALCOR_MTL_PBRT_CONDUCTOR: this.materialTypes.has(MaterialType.PBRTConductor) ? 1 : 0,
             WEBFALCOR_MTL_PBRT_DIELECTRIC: this.materialTypes.has(MaterialType.PBRTDielectric) ? 1 : 0,

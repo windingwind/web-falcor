@@ -16,7 +16,11 @@
  *       reserves the specular section, flagged or not): f32 clearcoatFactor, f32 clearcoatRoughnessFactor,
  *       f32 clearcoatNormal scale, u32 reserved, u32 clearcoatTexture handle, u32 clearcoatRoughnessTexture handle,
  *       u32 clearcoatNormalTexture handle, u32 reserved
- * Later sections (sheen, anisotropy) append after it, each 16-byte aligned.
+ *   [flag 0x8] sheen section at kSheenSectionOffset (32 B), KHR_materials_sheen (reserves the sections before it):
+ *       f32 sheenColor r, g, b, f32 sheenRoughness, u32 sheenColorTexture handle, u32 sheenRoughnessTexture handle,
+ *       8 B reserved
+ *   [flag 0x10] anisotropy section at kAnisotropySectionOffset (16 B), KHR_materials_anisotropy (reserves the sections
+ *       before it): f32 anisotropyStrength, f32 anisotropyRotation, u32 anisotropyTexture handle, u32 reserved
  */
 
 /** Material texture slots that can carry their own UV set and transform. */
@@ -37,8 +41,14 @@ export enum TextureSlot {
     ClearcoatRoughness = 8,
     /** KHR_materials_clearcoat clearcoatNormalTexture. */
     ClearcoatNormal = 9,
+    /** KHR_materials_sheen sheenColorTexture (sRGB RGB times sheenColorFactor). */
+    SheenColor = 10,
+    /** KHR_materials_sheen sheenRoughnessTexture (A times sheenRoughnessFactor). */
+    SheenRoughness = 11,
+    /** KHR_materials_anisotropy anisotropyTexture (RG direction, B strength; linear). */
+    Anisotropy = 12,
 }
-export const kTextureSlotCount = 10;
+export const kTextureSlotCount = 13;
 
 export const kMaterialExtensionVersion = 1;
 export const kMaterialExtensionHeaderBytes = 16;
@@ -53,6 +63,14 @@ export const kSpecularSectionBytes = 32;
 export const kMaterialExtensionClearcoat = 0x4;
 export const kClearcoatSectionOffset = kSpecularSectionOffset + kSpecularSectionBytes;
 export const kClearcoatSectionBytes = 32;
+/** Section flag: the record carries the sheen section. */
+export const kMaterialExtensionSheen = 0x8;
+export const kSheenSectionOffset = kClearcoatSectionOffset + kClearcoatSectionBytes;
+export const kSheenSectionBytes = 32;
+/** Section flag: the record carries the anisotropy section. */
+export const kMaterialExtensionAnisotropy = 0x10;
+export const kAnisotropySectionOffset = kSheenSectionOffset + kSheenSectionBytes;
+export const kAnisotropySectionBytes = 16;
 
 /** KHR_texture_transform of one slot plus the UV set it reads. */
 export interface TextureSlotMapping {
@@ -85,6 +103,19 @@ export interface MaterialExtensionDesc {
         readonly texRoughness?: number;
         readonly texNormal?: number;
     };
+    /** KHR_materials_sheen: a Charlie sheen lobe over the base (three.js model). */
+    readonly sheen?: {
+        readonly color: readonly [number, number, number];
+        readonly roughness: number;
+        readonly texColor?: number;
+        readonly texRoughness?: number;
+    };
+    /** KHR_materials_anisotropy: an anisotropic GGX specular lobe along the rotated tangent direction. */
+    readonly anisotropy?: {
+        readonly strength: number;
+        readonly rotation: number;
+        readonly texture?: number;
+    };
 }
 
 /**
@@ -105,12 +136,22 @@ export function packMaterialExtension(desc: MaterialExtensionDesc | undefined): 
     const hasSlots = slots?.some((slot) => slot !== undefined) ?? false;
     const specular = desc?.specular;
     const clearcoat = desc?.clearcoat;
-    if (!hasSlots && !specular && !clearcoat) return undefined;
-    const length = clearcoat ? kClearcoatSectionOffset + kClearcoatSectionBytes : specular ? kSpecularSectionOffset + kSpecularSectionBytes : kSpecularSectionOffset;
+    const sheen = desc?.sheen;
+    const anisotropy = desc?.anisotropy;
+    if (!hasSlots && !specular && !clearcoat && !sheen && !anisotropy) return undefined;
+    const length = anisotropy
+        ? kAnisotropySectionOffset + kAnisotropySectionBytes
+        : sheen
+          ? kSheenSectionOffset + kSheenSectionBytes
+          : clearcoat
+            ? kClearcoatSectionOffset + kClearcoatSectionBytes
+            : specular
+              ? kSpecularSectionOffset + kSpecularSectionBytes
+              : kSpecularSectionOffset;
     const bytes = new Uint8Array(length);
     const view = new DataView(bytes.buffer);
     view.setUint16(0, kMaterialExtensionVersion, true);
-    view.setUint16(2, kMaterialExtensionTextureSlots | (specular ? kMaterialExtensionSpecular : 0) | (clearcoat ? kMaterialExtensionClearcoat : 0), true);
+    view.setUint16(2, kMaterialExtensionTextureSlots | (specular ? kMaterialExtensionSpecular : 0) | (clearcoat ? kMaterialExtensionClearcoat : 0) | (sheen ? kMaterialExtensionSheen : 0) | (anisotropy ? kMaterialExtensionAnisotropy : 0), true);
     view.setUint32(4, length, true);
     for (let slot = 0; slot < kTextureSlotCount; slot++) {
         const mapping = slots?.[slot] ?? kIdentitySlotMapping;
@@ -131,6 +172,18 @@ export function packMaterialExtension(desc: MaterialExtensionDesc | undefined): 
         view.setUint32(at + 16, clearcoat.texFactor ?? 0, true);
         view.setUint32(at + 20, clearcoat.texRoughness ?? 0, true);
         view.setUint32(at + 24, clearcoat.texNormal ?? 0, true);
+    }
+    if (sheen) {
+        const at = kSheenSectionOffset;
+        [...sheen.color, sheen.roughness].forEach((value, index) => view.setFloat32(at + index * 4, value, true));
+        view.setUint32(at + 16, sheen.texColor ?? 0, true);
+        view.setUint32(at + 20, sheen.texRoughness ?? 0, true);
+    }
+    if (anisotropy) {
+        const at = kAnisotropySectionOffset;
+        view.setFloat32(at, anisotropy.strength, true);
+        view.setFloat32(at + 4, anisotropy.rotation, true);
+        view.setUint32(at + 8, anisotropy.texture ?? 0, true);
     }
     return bytes;
 }

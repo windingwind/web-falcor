@@ -12,6 +12,7 @@ import { EnvMap, LightType, Scene, createPass, float2, float3, float4, type Devi
 import "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { kSize, log, norm3, readAll, runGraph, type V3 } from "./stylize-helpers.js";
+import { principledEnergy } from "./principled-energy-ref.js";
 
 const kLightDirW: V3 = [0.3, -1, 0.2];
 const kLi = 3;
@@ -156,7 +157,11 @@ function cpuPixel(r: Rec, N: V3, V: V3, faceN: V3, albedo: V3, F0: V3, rough: nu
         const a = Math.max(rough * rough, 0.0064), a2 = a * a;
         const dd = NoH * NoH * (a2 - 1) + 1, D = a2 / (Math.PI * dd * dd);
         const vis = 0.5 / (NoL * Math.sqrt(NoV * NoV * (1 - a2) + a2) + NoV * Math.sqrt(NoL * NoL * (1 - a2) + a2));
-        if (rough > 0) ggx = F0.map((f) => (f + (1 - f) * Math.pow(1 - VoH, 5)) * D * vis * NoL) as V3;
+        // render-fix P1: the reference model's direct GGX carries the multiscatter scale and its Lambert term the
+        // dielectric layering (dielectric materials here: metallic 0, F0 = the specular reflectance).
+        const e = principledEnergy(0, [0, 0, 0], F0, rough, NoV);
+        lam *= e.diffuseWeight;
+        if (rough > 0) ggx = F0.map((f, c) => (f + (1 - f) * Math.pow(1 - VoH, 5)) * D * vis * NoL * e.multiscatter[c]!) as V3;
     }
     let dfac = lam;
     if (r.diffuseModel === "wrap") dfac = NoV > kMinCos ? Math.max((NoL + r.wrap) / (1 + r.wrap), 0) / Math.PI : 0;

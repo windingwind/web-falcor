@@ -167,12 +167,24 @@ struct StandardMaterial : MaterialBase, IMaterial
         bool coatHasNormal;
         float3 coatEncodedNormal;
         const bool hasCoat = ms.getClearcoatExtension(data, s, sd.uv, sd.uv1, lod, coatWeight, coatRoughness, coatHasNormal, coatEncodedNormal);
-        if (specularScale != 1.f || hasCoat)
+        float3 sheenColor;
+        float sheenRoughness;
+        const bool hasSheen = ms.getSheenExtension(data, s, sd.uv, sd.uv1, lod, sheenColor, sheenRoughness);
+        float anisotropyStrength = 0.f;
+        float2 anisotropyDirection = float2(1.f, 0.f);
+#ifdef SCENE_HAS_ANISOTROPY
+        const bool hasAnisotropy = ms.getAnisotropyExtension(data, s, sd.uv, sd.uv1, lod, anisotropyStrength, anisotropyDirection);
+#else
+        const bool hasAnisotropy = false;
+#endif
+        if (specularScale != 1.f || hasCoat || hasSheen || hasAnisotropy)
         {
+            if (!hasAnisotropy) { anisotropyStrength = 0.f; anisotropyDirection = float2(1.f, 0.f); }
             if (!hasCoat) { coatWeight = 0.f; coatRoughness = 0.f; coatHasNormal = false; }
+            if (!hasSheen) { sheenColor = float3(0.f); sheenRoughness = 0.f; }
             ShadingFrame coatFrame = coatHasNormal ? computeShadingFrameFromNormalMap(sd, NormalMapType::RGB, coatEncodedNormal) : sd.frame;
             flipShadingNormal(sd, coatFrame);
-            return StandardMaterialInstance(sf, d, emission, specularScale, coatWeight, coatRoughness, coatFrame);
+            return StandardMaterialInstance(sf, d, emission, specularScale, coatWeight, coatRoughness, coatFrame, sheenColor, sheenRoughness, anisotropyStrength, anisotropyDirection);
         }
         return StandardMaterialInstance(sf, d, emission);
     }

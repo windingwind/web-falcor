@@ -1,0 +1,371 @@
+/**
+ * WebFalcor forward alpha-blended pass (render-fix step 11, I10 BLEND).
+ * Rasterizes glTF alphaMode BLEND meshes back-to-front over the lit opaque/glass scene (`color` -> `dst`),
+ * depth-tested (LessEqual, no depth write) against `depth`, with hardware straight-alpha blending
+ * (`dst = alpha * src + (1 - alpha) * dst`, matching Cycles' Mix(Transparent, Principled, alpha)).
+ * Uses the same production LambertGGX + PrincipledEnergy + clearcoat + sheen + anisotropy shading model as
+ * DeferredLighting, with CSM + P9 ray-traced shadows (including (1 - alpha) BLEND transmittance) and env SH/specular.
+ */
+#include "Scene/VertexAttrib.slangh"
+#include "Scene/SceneDefines.slangh"
+#include "Utils/Math/MathConstants.slangh"
+#include "RenderPasses/RasterLighting/PrincipledEnergy.slangh"
+
+import Scene.Raster;
+import Scene.Shading;
+import Scene.Material.ShadingUtils;
+import Rendering.Lights.LightHelpers;
+import Rendering.Materials.TexLODHelpers;
+import Utils.Math.MathHelpers;
+import Utils.Geometry.GeometryHelpers;
+#if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY
+import Scene.RaytracingInline;
+#endif
+
+cbuffer PerFrameCB
+{
+    float3 gCamForward;
+    float gEnvSpecLodScale;
+    float gDepthBias;
+    float gNormalBias;
+    int gPcfRadius;
+    int _pad0;
+};
+
+StructuredBuffer<float4> gEnvSH;
+#if SHADOW_MODE == 1
+Texture2D<float> gShadowMap;
+StructuredBuffer<float4> gCascadeData;
+#endif
+
+VSOut vsMain(VSIn vsIn)
+{
+    return defaultVS(vsIn);
+}
+
+#if SHADOW_MODE == 1
+int csmLightIndex() { return asint(gCascadeData[0].x); }
+uint csmCascadeCount() { return asuint(gCascadeData[0].y); }
+uint csmCascadeSize() { return asuint(gCascadeData[0].z); }
+float4 csmSplits() { return gCascadeData[1]; }
+float4 csmTexelWorld() { return gCascadeData[2]; }
+float4 csmDepthScale() { return gCascadeData[3]; }
+float4x4 csmViewProj(uint c)
+{
+    const uint base = 4u + c * 4u;
+    return float4x4(gCascadeData[base], gCascadeData[base + 1u], gCascadeData[base + 2u], gCascadeData[base + 3u]);
+}
+
+float shadowCompare(uint cascade, int2 t, float z)
+{
+    const uint size = csmCascadeSize();
+    t = clamp(t, int2(0), int2(int(size) - 1));
+    const float d = gShadowMap.Load(int3(int(cascade * size) + t.x, t.y, 0));
+    return z <= d ? 1.f : 0.f;
+}
+
+float sampleShadowMap(float3 posW, float3 faceN, float3 L)
+{
+    const uint count = csmCascadeCount();
+    if (count == 0u) return 1.f;
+    const float viewZ = dot(posW - gScene.camera.getPosition(), gCamForward);
+    const float4 splits = csmSplits();
+    uint c = 0;
+    while (c + 1 < count && viewZ > splits[c]) c++;
+    const float3 n = dot(faceN, L) >= 0.f ? faceN : -faceN;
+    const float3 p = posW + n * (gNormalBias * csmTexelWorld()[c]);
+    const float4 q = mul(csmViewProj(c), float4(p, 1.f));
+    if (!isAllFinite(q)) return 1.f;
+    const float2 uv = float2(q.x * 0.5f + 0.5f, 0.5f - q.y * 0.5f);
+    if (any(uv < 0.f) || any(uv > 1.f) || q.z > 1.f) return 1.f;
+    const float z = q.z - gDepthBias * csmDepthScale()[c];
+    const float2 tc = uv * float(csmCascadeSize()) - 0.5f;
+    const int2 t0 = int2(floor(tc));
+    const float2 f = tc - float2(t0);
+    float sum = 0.f;
+    for (int dy = -gPcfRadius; dy <= gPcfRadius; dy++)
+    {
+        for (int dx = -gPcfRadius; dx <= gPcfRadius; dx++)
+        {
+            const int2 t = t0 + int2(dx, dy);
+            const float s00 = shadowCompare(c, t, z);
+            const float s10 = shadowCompare(c, t + int2(1, 0), z);
+            const float s01 = shadowCompare(c, t + int2(0, 1), z);
+            const float s11 = shadowCompare(c, t + int2(1, 1), z);
+            sum += lerp(lerp(s00, s10, f.x), lerp(s01, s11, f.x), f.y);
+        }
+    }
+    const float k = float(2 * gPcfRadius + 1);
+    return sum / (k * k);
+}
+#endif
+
+#if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY
+float traceBlendShadow(const float3 origin, const float3 dir, const float distance, const bool blendOnly)
+{
+    float transmittance = 1.f;
+    float3 rayOrigin = origin;
+    float remaining = distance;
+    AlphaTestHitFilter filter = { true };
+    for (uint layer = 0u; layer < 8u; ++layer)
+    {
+        if (remaining <= 0.f) return transmittance;
+        uint instance, primitive;
+        float2 barycentrics;
+        float hitT;
+        if (!traverseBvhFiltered(Ray(rayOrigin, dir, 0.f, remaining), false, filter,
+                                 instance, primitive, barycentrics, hitT)) return transmittance;
+        TriangleHit hit;
+        hit.instanceID.index = instance;
+        hit.primitiveIndex = primitive;
+        hit.barycentrics = barycentrics;
+        const uint materialID = gScene.getMaterialID(hit.instanceID);
+        const MaterialHeader header = gScene.materials.getMaterialHeader(materialID);
+        if (!header.isAlphaBlend()) return blendOnly ? transmittance : 0.f;
+        const VertexData vertex = gScene.getVertexData(hit);
+        const float alpha = gScene.materials.getBaseColorAlpha(vertex, materialID, ExplicitLodTextureSampler(0.f));
+        transmittance *= (1.f - alpha);
+        if (transmittance <= 1e-5f) return 0.f;
+        rayOrigin = computeRayOrigin(rayOrigin + dir * hitT, dir);
+        remaining -= hitT;
+    }
+    return 0.f;
+}
+#endif
+
+float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint lightIndex)
+{
+#if SHADOW_MODE == 1
+    if (int(lightIndex) == csmLightIndex())
+    {
+        float vis = sampleShadowMap(sd.posW, sd.faceN, ls.dir);
+#if RT_LIGHT_VISIBILITY
+        if (vis > 0.f)
+        {
+            const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, ls.dir) >= 0.f ? sd.faceN : -sd.faceN);
+            vis *= traceBlendShadow(origin, ls.dir, ls.distance, true);
+        }
+#endif
+        return vis;
+    }
+#if RT_LIGHT_VISIBILITY
+    const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, ls.dir) >= 0.f ? sd.faceN : -sd.faceN);
+    return traceBlendShadow(origin, ls.dir, ls.distance, false);
+#else
+    return 1.f;
+#endif
+#elif SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY
+    const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, ls.dir) >= 0.f ? sd.faceN : -sd.faceN);
+    return traceBlendShadow(origin, ls.dir, ls.distance, false);
+#else
+    return 1.f;
+#endif
+}
+
+void evalLambertGGX(const BSDFProperties p, const float3 N, const float3 V, const float3 L, const float f90, out float3 diff, out float3 spec)
+{
+    diff = float3(0.f);
+    spec = float3(0.f);
+    const float NoL = dot(N, L);
+    const float NoV = dot(N, V);
+    if (NoL <= kMinCosTheta || NoV <= kMinCosTheta) return;
+    diff = p.diffuseReflectionAlbedo * (M_1_PI * NoL);
+    if (p.roughness <= 0.f) return;
+    const float3 H = normalize(V + L);
+    const float NoH = saturate(dot(N, H));
+    const float VoH = saturate(dot(V, H));
+    const float a = max(p.roughness * p.roughness, 0.0064f);
+    const float a2 = a * a;
+    const float dd = NoH * NoH * (a2 - 1.f) + 1.f;
+    const float D = a2 / (M_PI * dd * dd);
+    const float vis = 0.5f / (NoL * sqrt(NoV * NoV * (1.f - a2) + a2) + NoV * sqrt(NoL * NoL * (1.f - a2) + a2));
+    const float3 F = p.specularReflectance + (f90 - p.specularReflectance) * pow(1.f - VoH, 5.f);
+    spec = F * (D * vis * NoL);
+}
+
+void evalLambertGGXAnisotropic(const BSDFProperties p, const float3 N, const float3 T, const float3 B, const float3 V, const float3 L, const float f90, const float2 alphas, out float3 diff, out float3 spec)
+{
+    diff = float3(0.f);
+    spec = float3(0.f);
+    const float NoL = dot(N, L);
+    const float NoV = dot(N, V);
+    if (NoL <= kMinCosTheta || NoV <= kMinCosTheta) return;
+    diff = p.diffuseReflectionAlbedo * (M_1_PI * NoL);
+    if (p.roughness <= 0.f) return;
+    const float3 H = normalize(V + L);
+    const float at = alphas.x, ab = alphas.y;
+    const float ToH = dot(T, H), BoH = dot(B, H), NoH = saturate(dot(N, H));
+    const float d = ToH * ToH / (at * at) + BoH * BoH / (ab * ab) + NoH * NoH;
+    const float D = 1.f / (M_PI * at * ab * d * d);
+    const float vis = 0.5f / (NoL * length(float3(at * dot(T, V), ab * dot(B, V), NoV)) + NoV * length(float3(at * dot(T, L), ab * dot(B, L), NoL)));
+    const float VoH = saturate(dot(V, H));
+    const float3 F = p.specularReflectance + (f90 - p.specularReflectance) * pow(1.f - VoH, 5.f);
+    spec = F * (D * vis * NoL);
+}
+
+float evalCoatGGX(const float3 N, const float3 V, const float3 L, const float roughness)
+{
+    const float NoL = dot(N, L);
+    const float NoV = dot(N, V);
+    if (NoL <= kMinCosTheta || NoV <= kMinCosTheta) return 0.f;
+    const float3 H = normalize(V + L);
+    const float NoH = saturate(dot(N, H));
+    const float VoH = saturate(dot(V, H));
+    const float a = max(roughness * roughness, 0.0064f);
+    const float a2 = a * a;
+    const float dd = NoH * NoH * (a2 - 1.f) + 1.f;
+    const float D = a2 / (M_PI * dd * dd);
+    const float vis = 0.5f / (NoL * sqrt(NoV * NoV * (1.f - a2) + a2) + NoV * sqrt(NoL * NoL * (1.f - a2) + a2));
+    const float F = 0.04f + 0.96f * pow(1.f - VoH, 5.f);
+    return F * D * vis * NoL;
+}
+
+float3 shIrradiance(float3 n)
+{
+    const float A0 = M_PI, A1 = 2.f * M_PI / 3.f, A2 = M_PI / 4.f;
+    float3 E = A0 * 0.282095f * gEnvSH[0].rgb;
+    E += A1 * 0.488603f * (n.y * gEnvSH[1].rgb + n.z * gEnvSH[2].rgb + n.x * gEnvSH[3].rgb);
+    E += A2 * (1.092548f * (n.x * n.y * gEnvSH[4].rgb + n.y * n.z * gEnvSH[5].rgb + n.x * n.z * gEnvSH[7].rgb)
+               + 0.315392f * (3.f * n.z * n.z - 1.f) * gEnvSH[6].rgb + 0.546274f * (n.x * n.x - n.y * n.y) * gEnvSH[8].rgb);
+    return max(E, float3(0.f));
+}
+
+float4 psMain(VSOut vsOut) : SV_Target0
+{
+    const float2 texCdx = ddx(vsOut.texC);
+    const float2 texCdy = ddy(vsOut.texC);
+    const float3 faceNormal = normalizeFaceNormal(cross(ddy(vsOut.posW), ddx(vsOut.posW)), vsOut.normalW);
+    const VertexData v = prepareVertexData(vsOut, faceNormal);
+    let lod = ExplicitGradientTextureSampler(texCdx, texCdy);
+
+    const float alpha = gScene.materials.getBaseColorAlpha(v, vsOut.materialID, lod);
+    if (alpha <= 1e-5f) discard;
+
+    const float3 viewDir = normalize(gScene.camera.getPosition() - v.posW);
+    const ShadingData sd = gScene.materials.prepareShadingData(v, vsOut.materialID, viewDir);
+    let mi = gScene.materials.getMaterialInstance(sd, lod);
+    BSDFProperties props = mi.getProperties(sd);
+    {
+        float3 plainAlbedo;
+        if (gScene.materials.getPrincipledDiffuseAlbedo(sd.materialID, sd.uv, sd.uv1, lod, plainAlbedo)) props.diffuseReflectionAlbedo = plainAlbedo;
+    }
+
+    float3 diffuse = float3(0.f);
+    float3 specular = float3(0.f);
+    float3 other = props.emission;
+
+    if (sd.mtl.getActiveLobes() != 0)
+    {
+        const float3 geometricN = (!sd.frontFacing && sd.mtl.isDoubleSided()) ? -sd.frame.N : sd.frame.N;
+        const float3 shadingN = props.guideNormal;
+        const float specularF90 = gScene.materials.getSpecularF90(sd.materialID, sd.uv, sd.uv1, lod);
+
+        float coatWeight = 0.f, coatRoughness = 0.f;
+        bool hasCoat = false;
+        float3 coatN = geometricN;
+        float3 sheenTint = float3(0.f);
+        float sheenRoughness = 0.f;
+        bool hasSheen = false;
+        float anisotropyStrength = 0.f;
+        float2 anisotropyDirection = float2(1.f, 0.f);
+        bool hasAnisotropy = false;
+        if (gScene.materials.isBasicMaterial(sd.materialID))
+        {
+            const BasicMaterialData md = gScene.materials.getBasicMaterialData(sd.materialID);
+            SamplerState s = gScene.materials.getDefaultTextureSampler(sd.materialID);
+            bool coatHasNormal;
+            float3 coatEncodedNormal;
+            hasCoat = gScene.materials.getClearcoatExtension(md, s, sd.uv, sd.uv1, lod, coatWeight, coatRoughness, coatHasNormal, coatEncodedNormal);
+            if (hasCoat && coatHasNormal)
+            {
+                ShadingFrame coatFrame = computeShadingFrameFromNormalMap(sd, NormalMapType::RGB, coatEncodedNormal);
+                flipShadingNormal(sd, coatFrame);
+                coatN = coatFrame.N;
+            }
+            hasSheen = gScene.materials.getSheenExtension(md, s, sd.uv, sd.uv1, lod, sheenTint, sheenRoughness);
+#ifdef SCENE_HAS_ANISOTROPY
+            hasAnisotropy = gScene.materials.getAnisotropyExtension(md, s, sd.uv, sd.uv1, lod, anisotropyStrength, anisotropyDirection);
+#endif
+        }
+        const float3 rawAnisoT = anisotropyDirection.x * sd.frame.T + anisotropyDirection.y * sd.frame.B;
+        const float3 projAnisoT = rawAnisoT - shadingN * dot(shadingN, rawAnisoT);
+        const float3 anisotropyT = dot(projAnisoT, projAnisoT) > 1e-8f ? normalize(projAnisoT) : sd.frame.T;
+        const float3 anisotropyB = normalize(cross(shadingN, anisotropyT));
+        const float anisoR2 = props.roughness * props.roughness;
+        const float anisoAspect = sqrt(1.f - 0.9f * anisotropyStrength);
+        const float2 anisotropyAlphas = max(float2(anisoR2 / anisoAspect, anisoR2 * anisoAspect), float2(0.0064f));
+
+        PrincipledSheen sheen = evalPrincipledSheen(shadingN, sd.V, sheenRoughness);
+        const float3 sheenWeight = hasSheen ? sheenTint * sheen.albedo : float3(0.f);
+        float3 coatSpecular = float3(0.f);
+        float3 sheenLight = float3(0.f);
+
+        float lobeMetallic = 0.f;
+        float3 lobeBase = float3(0.f), lobeDielectricF0 = props.specularReflectance;
+        gScene.materials.getPrincipledLobes(sd.materialID, sd.uv, sd.uv1, lod, lobeMetallic, lobeBase, lobeDielectricF0);
+        const PrincipledEnergy energy = evalPrincipledEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, dot(shadingN, sd.V));
+
+#if USE_ANALYTIC_LIGHTS
+        const float3 orientedFaceN = sd.getOrientedFaceNormal();
+        const uint lightCount = gScene.getLightCount();
+        for (uint i = 0; i < lightCount; i++)
+        {
+            const LightData light = gScene.getLight(i);
+            AnalyticLightSample ls;
+            if (!evalLightApproximate(sd.posW, light, ls)) continue;
+            if (dot(orientedFaceN, ls.dir) <= kMinCosTheta) continue;
+            const float vis = light.shadowDisabled != 0u ? 1.f : evalVisibility(sd, ls, i);
+            if (vis <= 0.f) continue;
+            float3 fd, fs;
+            if (hasAnisotropy) evalLambertGGXAnisotropic(props, shadingN, anisotropyT, anisotropyB, sd.V, ls.dir, specularF90, anisotropyAlphas, fd, fs);
+            else evalLambertGGX(props, shadingN, sd.V, ls.dir, specularF90, fd, fs);
+            if (hasCoat) coatSpecular += evalCoatGGX(coatN, sd.V, ls.dir, coatRoughness) * ls.Li * vis;
+            if (hasSheen) sheenLight += sheenWeight * principledSheenEval(sheen, ls.dir) * ls.Li * vis;
+            diffuse += fd * ls.Li * vis;
+            specular += fs * energy.multiscatter * ls.Li * vis;
+        }
+#endif
+
+#if USE_ENV_LIGHT
+        const float3 envIrr = shIrradiance(shadingN);
+        diffuse += props.diffuseReflectionAlbedo * envIrr * M_1_PI;
+        if (hasSheen) sheenLight += sheenWeight * envIrr * M_1_PI;
+        float3 envSpecN = shadingN;
+        if (hasAnisotropy)
+        {
+            const float3 anisoTangent = cross(anisotropyB, sd.V);
+            const float3 anisoNormal = cross(anisoTangent, anisotropyB);
+            const float anisoLen2 = dot(anisoNormal, anisoNormal);
+            const float bendFactor = 1.f - anisotropyStrength * (1.f - props.roughness);
+            const float bendFactor4 = (bendFactor * bendFactor) * (bendFactor * bendFactor);
+            if (anisoLen2 > 1e-8f) envSpecN = normalize(lerp(anisoNormal * rsqrt(anisoLen2), shadingN, bendFactor4));
+        }
+        float3 Lspec = gScene.envMap.eval(reflect(-sd.V, envSpecN), props.roughness * gEnvSpecLodScale);
+        if (dot(shadingN, sd.V) <= kMinCosTheta) Lspec = float3(0.f);
+        specular += Lspec * energy.specularAlbedo;
+#endif
+
+        diffuse *= energy.diffuseWeight;
+        if (hasCoat)
+        {
+            const float coatNoV = saturate(dot(coatN, sd.V));
+            const float coatFresnel = principledCoatAlbedo(coatRoughness, coatNoV);
+            float3 coatEnv = float3(0.f);
+#if USE_ENV_LIGHT
+            coatEnv = gScene.envMap.eval(reflect(-sd.V, coatN), coatRoughness * gEnvSpecLodScale) * coatFresnel;
+            if (dot(shadingN, sd.V) <= kMinCosTheta) coatEnv = float3(0.f);
+#endif
+            const float attenuation = 1.f - coatWeight * coatFresnel;
+            diffuse *= attenuation;
+            specular = specular * attenuation + coatWeight * (coatSpecular + coatEnv);
+        }
+        if (hasSheen)
+        {
+            const float sheenLayer = saturate(1.f - max(sheenWeight.r, max(sheenWeight.g, sheenWeight.b)));
+            diffuse = diffuse * sheenLayer + sheenLight;
+            specular *= sheenLayer;
+        }
+    }
+
+    return float4(diffuse + specular + other, alpha);
+}

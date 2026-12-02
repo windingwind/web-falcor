@@ -11,3 +11,4 @@ material JSON is copied; no geometry or images.
 | `TransmissionTest` | `Models/TransmissionTest/glTF/TransmissionTest.gltf` | CC0-1.0 (Adobe) |
 | `AttenuationTest` | `Models/AttenuationTest/glTF/AttenuationTest.gltf` | CC-BY-4.0, © 2021 Analytical Graphics, Inc. (Ed Mackey) |
 | `IORTestGrid` | `Models/IORTestGrid/glTF/IORTestGrid.gltf` | CC0-1.0 |
+| `SheenChair` | `Models/SheenChair/glTF/SheenChair.gltf` | CC0-1.0 (Wayfair, LLC; Eric Chadwick) |

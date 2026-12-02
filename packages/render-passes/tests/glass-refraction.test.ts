@@ -176,6 +176,7 @@ describe("GlassRefraction properties", () => {
             envReflection: true,
             envSpecularOcclusionMaxRoughness: 1,
             envSpecularOcclusionFade: false,
+            brdf: "Material",
             shadowsThroughGlass: false,
             skyVisibility: true,
             strength: 1,

@@ -252,3 +252,38 @@ the switch is deleted once D90 is adopted. Off, the shader, its program key and 
   intent becomes 1) has re-converted a81f and 1c44; renders the 5 TEST scenes (a81f, 1c44, 28f6, f770, c543) and the
   DEV Infinigen I02-I09 and expects change only where alpha is intended.
 - GPU test (vp11, A6000, 615.71.10): factor alpha 0.7 against cutoff 0.5 keeps the panel, 0.3 removes it entirely.
+
+## KHR_materials_sheen (A4; render-fix step 9)
+
+- Importer: a sheen section in the extension record (colour, roughness, their textures on per-slot UVs); black sheen keeps
+  no record. sheenColorTexture is read as sRGB RGB (times the factor), sheenRoughnessTexture from its linear ALPHA.
+  Mapped by default (Blender, three.js, Filament and Babylon all import it).
+- **Production model (DeferredLighting LambertGGX), as the Blender 4.4 COMPAT oracle:** Cycles' Principled sheen, the
+  Zeltner et al. 2022 LTC lobe (Blender's importer: Sheen Weight 1, Tint = sheenColor, Roughness = sheenRoughness).
+  Direct light: tint x albedo x the normalised LTC lobe; env light: tint x albedo x the irradiance / pi (sky visibility
+  and bounce included). The sheen sits on top of coat and base, which scale by 1 - max(tint x albedo) (Cycles' layer
+  order and closure_layering_weight). Transform and albedo come from Cycles' sheen_ltc table (PrincipledTables.ts).
+  Test: `GltfKhrMaterials.sheenWhiteFurnaceMatchesCycles`.
+- **Material model (StandardMaterialInstance: path tracer, brdf Material):** three.js's Charlie layer (Charlie
+  distribution, Neubelt visibility, base scaled by 1 - 0.157 max(sheenColor)). The LTC table is not bound in the material
+  system; this model is not the production one.
+- Not modelled at secondary hits (sky-ray bounce, glass hits): the sheen layer.
+
+## KHR_materials_anisotropy (render-fix step 10)
+
+- Importer: an anisotropy section in the extension record (strength, rotation, linear RGB `anisotropyTexture` on per-slot
+  UVs; strength 0 keeps no record). Direction = texture RG mapped to `[-1, 1]` (else `(1, 0)`) rotated by
+  `anisotropyRotation` in the UV/MikkTSpace tangent plane (MikkTSpace tangents are generated when any material has a
+  normal map or anisotropy). Strength = `anisotropyStrength` × texture B.
+- **Alphas (conductor ruling, matching Cycles Principled BSDF):** `ax = r² / sqrt(1 - 0.9 a)` along the anisotropy
+  direction `T`, `ay = r² * sqrt(1 - 0.9 a)` across it (`B`), clamped at `0.0064` (`kMinGGXAlpha` in
+  `StandardMaterialInstance`). `ax * ay = r⁴`, so the normal-incidence peak matches isotropic roughness. Views where
+  Blender's radial-tangent quirk (when no anisotropy texture is present) differs are recorded as an oracle deviation in
+  the COMPAT bar doc.
+- **Production model (DeferredLighting LambertGGX):** anisotropic GGX D and height-correlated visibility with
+  orthonormal `(anisotropyT, anisotropyB, shadingN)`, multiplied by P1's `energy.multiscatter`. Env specular uses the
+  three.js / Khronos bent-normal reflection vector (`anisotropyB` as the smoother axis, `bendFactor = 1 - a * (1 - r)`,
+  `lerp(anisoNormal, N, bendFactor⁴)`), feeding both the env lookup and P4's sharp mirror ray.
+- **Material model (StandardMaterialInstance):** Falcor's `AnisotropicGGX` in the base tangent frame with the same
+  Cycles alpha formula, sampled by albedo weight against the other base lobes with combined pdf.
+- Not modelled at secondary hits (sky-ray bounce, glass hits): anisotropy.

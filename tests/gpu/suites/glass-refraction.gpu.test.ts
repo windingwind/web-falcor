@@ -525,7 +525,7 @@ gpuTest("GlassRefraction.coldVsConsecutive", async ({ device }) => {
         const graph = new RenderGraph(device, "GlassRefractionCold");
         graph.onResize(kSize, kSize);
         graph.addPass(createGBuffer(device), "G");
-        graph.addPass(createPass(device, "DeferredLighting", {}), "L");
+        graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "None" }), "L");
         graph.addPass(
             new GlassRefraction(device, new Properties({ ...kScreenSpace, thicknessModel: "Slab", thickness: kSlabTop, roughnessBlur: 4 })),
             "Glass",
@@ -825,12 +825,10 @@ const kCardMin: [number, number] = [-0.4, -0.2];
 const kCardMax: [number, number] = [0.4, 0.4];
 // Mirrors the light of glassScene(lit = true).
 const kLitLightDirection: GlassVector3 = [0.4, -1, 0.3];
-// Ray-traced vs rasterised position of the same ground point (~1e-5 scene units) under smooth lighting.
-const kShadingTolerance = 1e-3;
 const kMinimumShadowedPixels = 50;
 
 /** Lit ground, a shadowing card and optionally index-matched thin glass: the glass-free twin is the same without it. */
-function shadedScene(device: Device, withGlass: boolean): Scene {
+function shadedScene(device: Device, withGlass: boolean, withSky = true): Scene {
     const [x0, z0] = kCardMin;
     const [x1, z1] = kCardMax;
     const card = quad(
@@ -850,7 +848,7 @@ function shadedScene(device: Device, withGlass: boolean): Scene {
     if (withGlass) meshes.push(horizontalQuad(kSlabTop, kGlassHalfSize, 1));
     const lights = [{ type: LightType.Directional, dirW: new float3(...kLitLightDirection), intensity: new float3(3, 3, 3) }];
     const scene = new Scene(device, meshes, materials as never, lights);
-    scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([...kSkyColor, 1]) } as never));
+    if (withSky) scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([...kSkyColor, 1]) } as never));
     setCamera(scene, kSlabCamera);
     return scene;
 }
@@ -872,6 +870,11 @@ gpuTest("GlassRefraction.seeThroughShadesLikeDeferredLighting", async ({ device 
     // Index-matched thin glass bends nothing and reflects nothing, so each glass pixel shows the traced ground point
     // that DeferredLighting shades at the same pixel of the glass-free twin scene, shadow of the card included. The
     // twin has no glass, so the traced shadow rays pass the glass here too (shadowsThroughGlass).
+    // With the sky (render-fix step 8): traced hits are shaded by the same code as DeferredLighting's primary hits
+    // (SkyVisibility.slangh shadeHitLikePrimary: traced sky with one-bounce hits, roughness-blended specular occlusion),
+    // with 4 x 4 sky rays instead of 8 x 8 (the glass pass nests them), so the glass pixel equals the twin's
+    // DeferredLighting pixel up to sampling noise: mean error and 99th percentile bounded. Fails before step 8 (the
+    // glass hits used SH x a 4-ray sky share, ~5 % off in the open and more in the card's shadow).
     const sceneWithGlass = shadedScene(device, true);
     const frame = await new GlassFixture(device, sceneWithGlass, {
         thicknessModel: "Thin",
@@ -885,20 +888,26 @@ gpuTest("GlassRefraction.seeThroughShadesLikeDeferredLighting", async ({ device 
     let maxError = 0;
     let failures = 0;
     let shadowed = 0;
+    let sumError = 0;
+    const errors: number[] = [];
     const lit = Math.max(...glassPixels.map((index) => reference[index * 4]!));
     for (const index of glassPixels) {
         const expected = rgbAt(reference, index);
         const error = maxDifference(rgbAt(frame.dst, index), expected) / Math.max(1, ...expected);
         maxError = Math.max(maxError, error);
-        if (!(error <= kShadingTolerance)) failures++;
+        sumError += error;
+        errors.push(error);
+        if (!(error <= 0.15)) failures++;
         if (expected[0] < 0.5 * lit) shadowed++;
     }
+    errors.sort((a, b) => a - b);
+    const meanError = sumError / glassPixels.length, p99 = errors[Math.floor(0.99 * (errors.length - 1))]!;
     log(
-        `GlassRefraction shading: ${glassPixels.length} glass px, ${shadowed} in the card's shadow, max error ${maxError.toExponential(2)}`,
+        `GlassRefraction shading: ${glassPixels.length} glass px, ${shadowed} in the card's shadow, mean error ${meanError.toExponential(2)}, p99 ${p99.toExponential(2)}, max ${maxError.toExponential(2)}`,
     );
     expectEq(glassPixels.length >= kMinimumGlassPixels, true, "glass covers enough pixels");
     expectEq(shadowed >= kMinimumShadowedPixels, true, "the card's ray-traced shadow is seen through the glass");
-    expectEq(failures, 0, `traced shading = DeferredLighting's within ${kShadingTolerance}`);
+    expectEq(meanError < 1e-2 && p99 < 6e-2 && failures === 0, true, `traced shading = DeferredLighting's up to sky-ray noise (mean ${meanError}, p99 ${p99}, ${failures} px over 0.15)`);
 });
 
 gpuTest("GlassRefraction.seeThroughZeroStrengthBypasses", async ({ device }) => {
@@ -951,7 +960,7 @@ gpuTest("GlassRefraction.seeThroughColdVsConsecutive", async ({ device }) => {
         const graph = new RenderGraph(device, "GlassSeeThroughCold");
         graph.onResize(kSize, kSize);
         graph.addPass(createGBuffer(device), "G");
-        graph.addPass(createPass(device, "DeferredLighting", {}), "L");
+        graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "None" }), "L");
         graph.addPass(new GlassRefraction(device, new Properties({ thicknessModel: "Slab", thickness: 0.1 })), "Glass");
         graph.addEdge("G.vbuffer", "L.vbuffer");
         graph.addEdge("G.vbuffer", "Glass.vbuffer");

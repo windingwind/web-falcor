@@ -12,8 +12,9 @@
  *   float3 coneRayDirection(float3 direction, float alpha, uint ray, uint rayCount, float rotation)
  *     One ray of the rough-glass cone (GlassOptics.roughConeOffsets), turned by `rotation` radians.
  *
- * The opaque hit is shaded like DeferredLighting's default configuration (brdf Material, ray-traced shadows, env
- * specular occlusion) so a surface seen through glass matches the same surface seen directly: emission, every
+ * render-fix step 8: with env light, the opaque hit is shaded by SkyVisibility.slangh's shadeHitLikePrimary, exactly as
+ * DeferredLighting shades the surface seen directly (BRDF_MODEL from the pass's brdf property; the old 4-ray sky share
+ * and mirror-ray settings are unused then). Without env light, as before: emission, every
  * analytic light through evalLightApproximate and the material's own BSDF (IMaterialInstance::eval), shadowed by a
  * visibility ray, and the env light as SH9 diffuse irradiance plus the env map in the mirror direction times the
  * specular albedo, dropped where the mirror ray hits geometry. Shadow rays stop at glass unless
@@ -45,6 +46,7 @@ struct GlassTraceSettings
     bool skyVisibility;       ///< true = the SH sky light is scaled by the share of kSkyVisibilityRays that escape.
     float envSpecOcclusionMaxRoughness; ///< Mirror-ray occlusion rule of the hit's env reflection (EnvSpecOcclusion.slangh),
     bool envSpecOcclusionFade;          ///< as DeferredLighting's envSpecularOcclusionMaxRoughness / envSpecularOcclusionFade.
+    uint2 pixel;                        ///< Seed of the shared sky rays at hits (render-fix step 8).
 };
 
 // Sky-visibility rays per traced hit: four cosine-distributed directions (a 2 x 2 stratified pattern) tell a room's
@@ -65,6 +67,13 @@ float3 envIrradiance(const float3 n)
                         + 0.315392f * (3.f * n.z * n.z - 1.f) * gEnvSH[6].rgb + 0.546274f * (n.x * n.x - n.y * n.y) * gEnvSH[8].rgb);
     return max(irradiance, float3(0.f));
 }
+
+// render-fix step 8: traced hits are shaded with DeferredLighting's sky model (SkyVisibility.slangh: traced sky with
+// one-bounce hits, roughness-blended specular occlusion, P1 energy terms for BRDF_MODEL != 0).
+float3 shIrradiance(float3 n) { return envIrradiance(n); }
+#define SKY_ENV_LOD_SCALE gEnvLodScale
+#include "RenderPasses/RasterLighting/PrincipledEnergy.slangh"
+#include "RenderPasses/RasterLighting/SkyVisibility.slangh"
 #endif
 
 /**
@@ -162,9 +171,26 @@ float skyVisibility(const ShadingData sd, const GlassTraceSettings settings)
     return float(open) / float(kSkyVisibilityRays);
 }
 
+#if USE_ENV_LIGHT
+/** Shadow rule of traced hits for the shared shading: glass blocks light unless shadowsThroughGlass. */
+struct GlassLightVisibility : ISkyLightVisibility
+{
+    bool throughGlass;
+    bool visible(const float3 posW, const float3 faceN, const float3 dir, const float distance)
+    {
+        return isPathOpen(posW, faceN, dir, distance, throughGlass);
+    }
+};
+#endif
+
 /** Radiance leaving an opaque hit back along `rayDirection` (see the file comment for the terms). */
 float3 shadeOpaqueHit(const TriangleHit hit, const float3 rayDirection, const GlassTraceSettings settings)
 {
+#if USE_ENV_LIGHT
+    // render-fix step 8: exactly DeferredLighting's shading of the same surface seen directly (shared sky model).
+    GlassLightVisibility lightVisible = { settings.shadowsThroughGlass };
+    return shadeHitLikePrimary(hit, rayDirection, settings.pixel, lightVisible);
+#endif
     const VertexData vertex = gScene.getVertexData(hit);
     const uint materialID = gScene.getMaterialID(hit.instanceID);
     const ShadingData sd = gScene.materials.prepareShadingData(vertex, materialID, -rayDirection);

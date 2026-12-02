@@ -429,7 +429,8 @@ export class CascadedShadowMap extends RenderPass {
         state.setFbo(fbo);
         const gso = state.getGSO(this.pipelineLayout!);
         const vao = state.getVao()!;
-        const draws = this.scene.getMeshDrawData().draws;
+        const allDraws = this.scene.getMeshDrawData().draws;
+        const draws = this.scene.hasAlphaBlend() ? allDraws.filter((d) => !this.scene!.isAlphaBlendInstance(d.firstInstance)) : allDraws;
 
         // Bind groups first: dirty cbuffers upload on the encoder, which is locked while a render pass is open.
         const groups = [];

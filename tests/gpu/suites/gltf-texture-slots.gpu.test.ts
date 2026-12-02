@@ -21,9 +21,15 @@ function png(w: number, h: number, texel: (x: number, y: number) => [number, num
  * A one-quad glTF (a size x size panel in z = 0 facing +Z, no TANGENT so MikkTSpace runs) with the given material and
  * images embedded in a data-URI buffer. uv1 maps each vertex's TEXCOORD_0 to its TEXCOORD_1 when given.
  */
-function quadGltf(material: object, images: Uint8Array[], size: number, uv1?: (u: number, v: number) => [number, number]): Uint8Array {
+function quadGltf(
+    material: object,
+    images: Uint8Array[],
+    size: number,
+    uv1?: (u: number, v: number) => [number, number],
+    uv0Map: (u: number, v: number) => [number, number] = (u, v) => [u, v],
+): Uint8Array {
     const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const;
-    const uv0 = corners.map(([x, y]) => [(x + 1) / 2, (1 - y) / 2] as [number, number]);
+    const uv0 = corners.map(([x, y]) => uv0Map((x + 1) / 2, (1 - y) / 2));
     const floats = [
         ...corners.flatMap(([x, y]) => [x * size, y * size, 0]),
         ...corners.flatMap(() => [0, 0, 1]),
@@ -72,8 +78,8 @@ function quadGltf(material: object, images: Uint8Array[], size: number, uv1?: (u
     return new TextEncoder().encode(JSON.stringify(json));
 }
 
-async function load(device: Device, gltf: Uint8Array, sun: float3, sky: number, importSpecular?: boolean): Promise<Scene> {
-    const scene = await GltfImporter.importFromBytes(device, gltf, "", [{ type: LightType.Directional, dirW: sun, intensity: new float3(3, 3, 3) }], { importSpecular });
+async function load(device: Device, gltf: Uint8Array, sun: float3, sky: number): Promise<Scene> {
+    const scene = await GltfImporter.importFromBytes(device, gltf, "", [{ type: LightType.Directional, dirW: sun, intensity: new float3(3, 3, 3) }]);
     scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([sky, sky, sky, 1]) } as never));
     return scene;
 }
@@ -184,12 +190,12 @@ gpuTest("GltfTextureSlots.envSpecularIsNeverNegative", async ({ device }) => {
     const passes: PassDecl[] = [["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }]];
     for (const roughness of [0.5, 0.85, 1]) {
         const material = { pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: roughness }, extensions: { KHR_materials_specular: { specularFactor: 1, specularColorFactor: [0, 0, 0] } } };
-        for (const distance of [1.5, 4]) await render(device, await load(device, quadGltf(material, [], 1), new float3(0, 0, -1), 20, true), distance, passes, kLightingEdges, ["Light.color", "Light.specular"]);
+        for (const distance of [1.5, 4]) await render(device, await load(device, quadGltf(material, [], 1), new float3(0, 0, -1), 20), distance, passes, kLightingEdges, ["Light.color", "Light.specular"]);
     }
 });
 
 gpuTest("GltfTextureSlots.normalMapLightsProductionGraph", async ({ device }) => {
-    // D90 (switch productionNormalsLod on; fails on main, where LambertGGX ignores the map): a constant normal map tilting every normal 30 degrees towards the tangent (+X, MikkTSpace from TEXCOORD_0)
+    // D90 (on by default since render-fix step 7; fails before it, where LambertGGX ignored the map): a constant normal map tilting every normal 30 degrees towards the tangent (+X, MikkTSpace from TEXCOORD_0)
     // under a raking sun from +X, no sky. The mapped/flat brightness ratio of the LambertGGX production graph must
     // match Lambert's N.L with the mapped normal and roughly the material BRDF graph's (which always honoured normal
     // maps); before D90 LambertGGX ignored the map (ratio 1).
@@ -208,7 +214,7 @@ gpuTest("GltfTextureSlots.normalMapLightsProductionGraph", async ({ device }) =>
     };
     const ratios: Record<string, number> = {};
     for (const brdf of ["Material", "LambertGGX"]) {
-        const passes: PassDecl[] = [["DeferredLighting", "Light", { brdf, shadowMode: "None", productionNormalsLod: true }]];
+        const passes: PassDecl[] = [["DeferredLighting", "Light", { brdf, shadowMode: "None" }]];
         const [colorFlat, cover] = await render(device, await load(device, quadGltf(flat, [normal, white], 1), sun, 0), 3, passes, kLightingEdges, ["Light.color", "G.posW"]);
         const [colorMapped] = await render(device, await load(device, quadGltf(mapped, [normal, white], 1), sun, 0), 3, passes, kLightingEdges, ["Light.color", "G.posW"]);
         const a = mean(colorFlat!, cover!),
@@ -228,7 +234,7 @@ gpuTest("GltfTextureSlots.normalMapLightsProductionGraph", async ({ device }) =>
 });
 
 gpuTest("GltfTextureSlots.productionLodFiltersMinifiedTexture", async ({ device }) => {
-    // D90 (switch productionNormalsLod on; fails on main's LOD 0): a fine checker tiled 7x on a panel ~24x minified (448 texels across a few dozen pixels). DeferredLighting's
+    // D90 (on by default since render-fix step 7; fails before it, at LOD 0): a fine checker tiled 7x on a panel ~24x minified (448 texels across a few dozen pixels). DeferredLighting's
     // ray-cone LOD must sample a mip close to the checker's mean, so the lit panel matches the same panel with a uniform
     // texture of the mean colour (linear average, the supersampled limit). LOD 0 aliases: every pixel lands on one of
     // the two colours and the per-pixel error is about half their difference (the pre-D90 run must fail this bar).
@@ -241,7 +247,7 @@ gpuTest("GltfTextureSlots.productionLodFiltersMinifiedTexture", async ({ device 
     const uniform = png(1, 1, () => [mean[0]!, mean[1]!, mean[2]!, 255]);
     const tiled = { index: 0, extensions: { KHR_texture_transform: { scale: [7, 7] } } };
     const material = { pbrMetallicRoughness: { baseColorTexture: tiled, metallicFactor: 0, roughnessFactor: 0.7 } };
-    const passes: PassDecl[] = [["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None", productionNormalsLod: true }]];
+    const passes: PassDecl[] = [["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }]];
     const sun = new float3(0.2, -0.3, -1);
     const [colorChecker, cover] = await render(device, await load(device, quadGltf(material, [checker], 1), sun, 0.5), 8, passes, kLightingEdges, ["Light.color", "G.posW"]);
     const [colorUniform] = await render(device, await load(device, quadGltf(material, [uniform], 1), sun, 0.5), 8, passes, kLightingEdges, ["Light.color", "G.posW"]);
@@ -254,29 +260,60 @@ gpuTest("GltfTextureSlots.productionLodFiltersMinifiedTexture", async ({ device 
     expectEq(diff.mean < 0.05 * level, true, `minified checker vs mean-colour panel: mean |delta| ${diff.mean} (max ${diff.max}) at level ${level}`);
 });
 
-gpuTest("GltfTextureSlots.productionNormalsLodIsOffByDefault", async ({ device }) => {
-    // D90 is an unfinished feature behind the default-off DeferredLighting switch productionNormalsLod: without the
-    // property the render is bitwise the explicit-off render, for five untextured materials from both sides and for a
-    // normal-mapped panel (where the switch changes the shading). Fails if the default turns on.
+gpuTest("GltfTextureSlots.productionNormalsLodIsOnWithoutASwitch", async ({ device }) => {
+    // D90 is on by default (render-fix step 7): the old productionNormalsLod property is ignored (absent == false ==
+    // true, bitwise) for five materials from both sides, and the default render of a normal-mapped panel differs from
+    // the same panel without its normal map. Fails before step 7 (default off, the property switched it).
     const tilt = Math.PI / 6;
     const encoded = [Math.sin(tilt), 0, Math.cos(tilt)].map((c) => Math.round(((c + 1) / 2) * 255));
     const normal = png(1, 1, () => [encoded[0]!, encoded[1]!, encoded[2]!, 255]);
     const white = png(1, 1, () => [255, 255, 255, 255]);
+    const mapped = { pbrMetallicRoughness: { baseColorTexture: { index: 1 }, metallicFactor: 0, roughnessFactor: 1 }, normalTexture: { index: 0 } };
     const cases: [string, object, Uint8Array[]][] = [
         ["plain", { pbrMetallicRoughness: { baseColorFactor: [0.8, 0.5, 0.3, 1], metallicFactor: 0, roughnessFactor: 0.4 } }, []],
         ["metal", { pbrMetallicRoughness: { baseColorFactor: [0.9, 0.9, 0.9, 1], metallicFactor: 1, roughnessFactor: 0.25 } }, []],
         ["doubleSided", { doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [0.3, 0.7, 0.4, 1], metallicFactor: 0 } }, []],
         ["clearcoat", { pbrMetallicRoughness: { baseColorFactor: [0.6, 0.1, 0.1, 1], metallicFactor: 0 }, extensions: { KHR_materials_clearcoat: { clearcoatFactor: 1, clearcoatRoughnessFactor: 0.1 } } }, []],
-        ["normalMapped", { pbrMetallicRoughness: { baseColorTexture: { index: 1 }, metallicFactor: 0, roughnessFactor: 1 }, normalTexture: { index: 0 } }, [normal, white]],
+        ["normalMapped", mapped, [normal, white]],
     ];
     const same = (a: Float32Array, b: Float32Array) => a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
+    const shadeOf = async (material: object, images: Uint8Array[], distance: number, extra: object) =>
+        (await render(device, await load(device, quadGltf(material, images, 1), new float3(0.3, -0.4, -1), 0.5), distance, [["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None", ...extra }]], kLightingEdges, ["Light.color"]))[0]!;
     for (const [name, material, images] of cases)
         for (const distance of [3, -3]) {
-            const shade = async (extra: object) =>
-                (await render(device, await load(device, quadGltf(material, images, 1), new float3(0.3, -0.4, -1), 0.5), distance, [["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None", ...extra }]], kLightingEdges, ["Light.color"]))[0]!;
-            const absent = await shade({});
-            const off = await shade({ productionNormalsLod: false });
-            expectEq(same(absent, off), true, `${name} ${distance > 0 ? "front" : "back"}: property absent == productionNormalsLod false, bitwise`);
-            if (name === "normalMapped" && distance > 0) expectEq(same(absent, await shade({ productionNormalsLod: true })), false, "normalMapped front: the switch on changes the shading");
+            await shadeOf(material, images, distance, {});
+            for (const v of [false, true]) {
+                let threw = false;
+                try {
+                    await shadeOf(material, images, distance, { productionNormalsLod: v });
+                } catch (e) {
+                    threw = String(e).includes("removed property");
+                }
+                expectEq(threw, true, `${name} ${distance > 0 ? "front" : "back"}: removed property productionNormalsLod ${v} throws`);
+            }
         }
+    const flat = { pbrMetallicRoughness: { baseColorTexture: { index: 1 }, metallicFactor: 0, roughnessFactor: 1 } };
+    expectEq(same(await shadeOf(mapped, [normal, white], 3, {}), await shadeOf(flat, [normal, white], 3, {})), false, "default: the normal map changes the shading");
+});
+
+gpuTest("GltfTextureSlots.anisotropyUsesGeneratedTangents", async ({ device }) => {
+    // KHR_materials_anisotropy on a mesh without TANGENT (and without a normal map): the direction lives in the
+    // generated MikkTSpace tangent frame, so rotating the UVs by 90 degrees must rotate the stretched highlight.
+    const material = { pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: 0.3 }, extensions: { KHR_materials_anisotropy: { anisotropyStrength: 0.9 } } };
+    const stretch = async (uv0Map?: (u: number, v: number) => [number, number]) => {
+        const scene = await GltfImporter.importFromBytes(device, quadGltf(material, [], 1, undefined, uv0Map), "", [{ type: LightType.Directional, dirW: new float3(0, 0, -1), intensity: new float3(5, 5, 5) }]);
+        scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([0, 0, 0, 1]) } as never));
+        const [color] = await render(device, scene, 1.6, kLighting, kLightingEdges, ["Light.color"]);
+        let sum = 0, sx = 0, sy = 0, sxx = 0, syy = 0;
+        for (let y = 0; y < kSize; y++)
+            for (let x = 0; x < kSize; x++) {
+                const w = color![(y * kSize + x) * 4]!;
+                sum += w; sx += w * x; sy += w * y; sxx += w * x * x; syy += w * y * y;
+            }
+        const mx = sx / sum, my = sy / sum;
+        return (sxx / sum - mx * mx) / (syy / sum - my * my);
+    };
+    const straight = await stretch();
+    const rotated = await stretch((u, v) => [v, 1 - u]);
+    expectEq(Math.abs(Math.log(straight)) > 0.4 && Math.abs(Math.log(rotated)) > 0.4 && Math.sign(Math.log(straight)) !== Math.sign(Math.log(rotated)), true, `generated tangents follow the UVs (xx/yy ${straight} vs rotated UVs ${rotated})`);
 });

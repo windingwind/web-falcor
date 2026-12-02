@@ -1,0 +1,438 @@
+/**
+ * Opt-in diffuse environment transport for DeferredLighting. Cosine-weighted, stratified rays
+ * integrate the actual environment radiance; alpha masks are handled by the scene's alpha filter.
+ * A transmitted interface contributes its tinted transmission and Schlick dielectric Fresnel.
+ * The bounded interface walk fails closed when it cannot establish a path to the sky.
+ *
+ * The visibility scalar is a cosine-weighted mean of path transmittance. Chromatic transmission
+ * is kept in the irradiance sum, not reconstructed from that scalar.
+ *
+ * render-fix P2/P3: a ray that ends on an opaque surface no longer contributes 0. It carries the radiance leaving that
+ * hit towards the receiver (shadeSecondaryHit): the analytic lights with a ray-traced shadow ray, the hit's emission,
+ * and its sky light (SH irradiance and env reflection), the latter scaled by the receiver's sky visibility (the hit's
+ * own visibility is not traced: one bounce). This is the one-bounce term of the path tracer the COMPAT oracle (Cycles)
+ * is; the earlier Jimenez multi-bounce fit only re-added sky energy, so receivers lit by sunlit neighbours (Town03
+ * under the rail viaduct) went far too dark.
+ */
+#pragma once
+#include "Utils/Math/MathConstants.slangh"
+import Scene.RaytracingInline;
+import Utils.Geometry.GeometryHelpers;
+
+// The env specular LOD scale (DeferredLighting / StyleShade: gEnvSpecLodScale; GlassRefraction: gEnvLodScale).
+#ifndef SKY_ENV_LOD_SCALE
+#define SKY_ENV_LOD_SCALE gEnvSpecLodScale
+#endif
+
+// Sky rays per side at hits shaded like primaries (shadeHitLikePrimary: surfaces seen through glass, inside
+// GlassRefraction's own rough-cone rays): 4 x 4, so a glass pixel stays within the GPU watchdog (NEMO 8973075: 8 x 8 there
+// lost the device).
+#ifndef SKY_HIT_GRID
+#define SKY_HIT_GRID 4u
+#endif
+
+#ifndef SKY_VISIBILITY_GRID
+#define SKY_VISIBILITY_GRID 8
+#endif
+static const uint kSkyGrid = SKY_VISIBILITY_GRID;
+static const uint kSkyRayCount = kSkyGrid * kSkyGrid;
+static const uint kSkyMaxInterfaces = 8u;
+
+struct SkyVisibilityResult
+{
+    float3 irradianceVisible;    ///< Sky irradiance through the open (or transmissive) directions.
+    float3 irradianceUnoccluded; ///< Sky irradiance with no occluders.
+    float3 irradianceBounce;     ///< One-bounce irradiance from the surfaces the blocked directions hit (render-fix P3).
+    float visibility;
+};
+
+/** PCG-style integer hash (the area-light sampler's); seeds use pixel and stratum only, no frame clock. */
+uint skyHash(uint v)
+{
+    const uint state = v * 747796405u + 2891336453u;
+    const uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+/** Alpha mask (and the same optional instance clipping as the receiver's other visibility rays). */
+struct SkyHitFilter : ITriangleHitFilter
+{
+    bool accept(const uint instance, const uint primitive, const float2 barycentrics, const float t)
+    {
+#ifdef INSTANCE_CLIP
+        GeometryInstanceID id;
+        id.index = instance;
+        const uint3 vi = gScene.getIndices(id, primitive);
+        const float3 posObj = gScene.getVertex(vi.x).position * (1.f - barycentrics.x - barycentrics.y)
+            + gScene.getVertex(vi.y).position * barycentrics.x + gScene.getVertex(vi.z).position * barycentrics.y;
+        if (isInstanceClipped(instance, gClipPixel, posObj)) return false;
+#endif
+        AlphaTestHitFilter alpha = { true };
+        return alpha.accept(instance, primitive, barycentrics, t);
+    }
+};
+
+/** Unpolarised dielectric Fresnel reflectance at an interface of relative index eta (exact; 0 for eta = 1). */
+float skyDielectricFresnel(const float eta, const float cosI)
+{
+    const float sin2T = (1.f - cosI * cosI) / (eta * eta);
+    if (sin2T >= 1.f) return 1.f;
+    const float cosT = sqrt(1.f - sin2T);
+    const float rs = (cosI - eta * cosT) / (cosI + eta * cosT);
+    const float rp = (eta * cosI - cosT) / (eta * cosI + cosT);
+    return 0.5f * (rs * rs + rp * rp);
+}
+
+/** Straight visibility path through up to eight transmissive interfaces. When it ends on an opaque surface, hitFound is
+    true and hit / throughputToHit describe that surface and the transmittance of the interfaces before it. */
+float3 skyPathTransmittance(const float3 origin, const float3 direction, out bool hitFound, out TriangleHit opaqueHit, out float3 throughputToHit)
+{
+    hitFound = false;
+    opaqueHit.instanceID.index = 0u;
+    opaqueHit.primitiveIndex = 0u;
+    opaqueHit.barycentrics = float2(0.f);
+    throughputToHit = float3(0.f);
+    float3 throughput = float3(1.f);
+    float3 rayOrigin = origin;
+    SkyHitFilter filter;
+    for (uint layer = 0u; layer < kSkyMaxInterfaces; ++layer)
+    {
+        uint instance, primitive;
+        float2 barycentrics;
+        float hitT;
+        if (!traverseBvhFiltered(Ray(rayOrigin, direction, 0.f, FLT_MAX), false, filter,
+                                 instance, primitive, barycentrics, hitT)) return throughput;
+        TriangleHit hit;
+        hit.instanceID.index = instance;
+        hit.primitiveIndex = primitive;
+        hit.barycentrics = barycentrics;
+        const uint materialID = gScene.getMaterialID(hit.instanceID);
+        const MaterialHeader header = gScene.materials.getMaterialHeader(materialID);
+#ifdef SCENE_HAS_ALPHA_BLEND
+        if (header.isAlphaBlend())
+        {
+            const VertexData vertex = gScene.getVertexData(hit);
+            const float alpha = gScene.materials.getBaseColorAlpha(vertex, materialID, ExplicitLodTextureSampler(0.f));
+            throughput *= (1.f - alpha);
+            if (all(throughput <= float3(1e-5f))) return float3(0.f);
+            rayOrigin = computeRayOrigin(rayOrigin + direction * hitT, direction);
+            continue;
+        }
+#endif
+        if (header.getMaterialType() != MaterialType::Standard) { hitFound = true; opaqueHit = hit; throughputToHit = throughput; return float3(0.f); }
+        const BasicMaterialData data = gScene.materials.getBasicMaterialData(materialID);
+        const VertexData vertex = gScene.getVertexData(hit);
+        let lod = ExplicitLodTextureSampler(0.f);
+        const float weight = saturate(gScene.materials.getSpecularTransmission(data,
+            gScene.materials.getDefaultTextureSampler(materialID), vertex.texC, vertex.getTexC1(), lod));
+        if (!(weight > 0.f)) { hitFound = true; opaqueHit = hit; throughputToHit = throughput; return float3(0.f); }
+        const float3 tint = saturate(gScene.materials.sampleTexture(data.texTransmission,
+            gScene.materials.getDefaultTextureSampler(materialID), vertex.texC,
+            float4(float3(data.transmission), 0.f), lod).rgb);
+        const float ior = max(1.f, float(header.getIoR()));
+
+        const float3 Ng = normalize(vertex.faceNormalW);
+        const float cosIncident = saturate(abs(dot(direction, Ng)));
+        const float fresnel = skyDielectricFresnel(ior, cosIncident); // exact: 0 at ior 1 (Schlick is not)
+        throughput *= weight * tint * (1.f - fresnel);
+        if (all(throughput <= float3(1e-5f))) return float3(0.f);
+        rayOrigin = computeRayOrigin(rayOrigin + direction * hitT, direction);
+    }
+    return float3(0.f);
+}
+
+/** Lambert + GGX (height-correlated Smith, Schlick Fresnel to F90 1), times cos(theta_l): DeferredLighting's
+    evalLambertGGX, kept here so the header does not depend on the including pass's copy. */
+void skyEvalLambertGGX(const BSDFProperties p, const float3 N, const float3 V, const float3 L, out float3 diff, out float3 spec)
+{
+    diff = float3(0.f);
+    spec = float3(0.f);
+    const float NoL = dot(N, L);
+    const float NoV = dot(N, V);
+    if (NoL <= kMinCosTheta || NoV <= kMinCosTheta) return;
+    diff = p.diffuseReflectionAlbedo * (M_1_PI * NoL);
+    if (p.roughness <= 0.f) return;
+    const float3 H = normalize(V + L);
+    const float NoH = saturate(dot(N, H));
+    const float VoH = saturate(dot(V, H));
+    const float a = max(p.roughness * p.roughness, 0.0064f);
+    const float a2 = a * a;
+    const float dd = NoH * NoH * (a2 - 1.f) + 1.f;
+    const float D = a2 / (M_PI * dd * dd);
+    const float vis = 0.5f / (NoL * sqrt(NoV * NoV * (1.f - a2) + a2) + NoV * sqrt(NoL * NoL * (1.f - a2) + a2));
+    const float3 F = p.specularReflectance + (1.f - p.specularReflectance) * pow(1.f - VoH, 5.f);
+    spec = F * (D * vis * NoL);
+}
+
+/** Shadow test of a secondary shading point (fast 1-hit alpha-tested visibility; avoids nested 8-hit BLEND loops
+    inside GlassRefraction's sky-ray bounce kernel, which exceeded the L40S watchdog on Scene 20 in NEMO 8979629). */
+float skySecondaryVisibility(const float3 posW, const float3 faceN, const float3 dir, const float distance)
+{
+    SkyHitFilter filter;
+    uint instance, primitive;
+    float2 barycentrics;
+    float t;
+    const float3 origin = computeRayOrigin(posW, dot(faceN, dir) >= 0.f ? faceN : -faceN);
+    return !traverseBvhFiltered(Ray(origin, dir, 0.f, distance), true, filter, instance, primitive, barycentrics, t) ? 1.f : 0.f;
+}
+
+/** Light sample at a secondary point. Area and distant lights take the per-ray stratified u (unbiased over the rays). */
+bool skySecondaryLightSample(const float3 posW, const LightData light, const float2 u, out AnalyticLightSample ls)
+{
+#if HAS_FINITE_EMITTERS
+    if (light.type == uint(LightType::Rect)) return sampleRectAreaLight(posW, light, u, ls);
+    if (light.type == uint(LightType::Disc)) return sampleDiscAreaLight(posW, light, u, ls);
+    if (light.type == uint(LightType::Sphere)) return sampleSphereAreaLight(posW, light, u, ls);
+    if (light.type == uint(LightType::Distant)) return sampleDistantLight(posW, light, u, ls);
+#endif
+    return evalLightApproximate(posW, light, ls);
+}
+
+/** Lights evaluated per secondary hit: all of them up to this count, else one picked per ray (scaled by the count). */
+static const uint kSkySecondaryAllLights = 4u;
+
+/**
+ * render-fix P2: radiance leaving a secondary hit towards the receiver (direction -rayDir), shaded as the primary
+ * LambertGGX model (Principled energy terms when BRDF_MODEL != 0). Back faces are shaded with the reversed normal, as
+ * Cycles does for every back-facing hit. directOut: lights + emission; skyOut: the hit's unshadowed sky light, which the
+ * caller scales by its visibility estimate.
+ */
+void shadeSecondaryHit(const TriangleHit hit, const float3 rayDir, const uint seed, const float2 u, out float3 directOut, out float3 skyOut)
+{
+    directOut = float3(0.f);
+    skyOut = float3(0.f);
+    const VertexData v = gScene.getVertexData(hit);
+    const uint materialID = gScene.getMaterialID(hit.instanceID);
+    const ShadingData sh = gScene.materials.prepareShadingData(v, materialID, -rayDir);
+    let lod = ExplicitLodTextureSampler(0.f);
+    let mi = gScene.materials.getMaterialInstance(sh, lod);
+    BSDFProperties p = mi.getProperties(sh);
+#if BRDF_MODEL != 0
+    {
+        float3 plainAlbedo;
+        if (gScene.materials.getPrincipledDiffuseAlbedo(materialID, sh.uv, sh.uv1, lod, plainAlbedo)) p.diffuseReflectionAlbedo = plainAlbedo;
+    }
+#endif
+#if USE_EMISSIVE
+    directOut += p.emission;
+#endif
+    if (sh.mtl.getActiveLobes() == 0) return;
+    const float3 N = dot(sh.frame.N, sh.V) < 0.f ? -sh.frame.N : sh.frame.N;
+    const float3 faceN = sh.getOrientedFaceNormal();
+#if BRDF_MODEL != 0
+    float metallic = 0.f;
+    float3 base = float3(0.f), f0d = p.specularReflectance;
+    gScene.materials.getPrincipledLobes(materialID, sh.uv, sh.uv1, lod, metallic, base, f0d);
+    const PrincipledEnergy e = evalPrincipledEnergy(metallic, base, f0d, p.roughness, dot(N, sh.V));
+    const float diffuseWeight = e.diffuseWeight;
+    const float3 multiscatter = e.multiscatter, specularAlbedo = e.specularAlbedo;
+#else
+    const float diffuseWeight = 1.f;
+    const float3 multiscatter = float3(1.f), specularAlbedo = p.specularReflectionAlbedo;
+#endif
+#if USE_ANALYTIC_LIGHTS
+    const uint lightCount = gScene.getLightCount();
+    const bool all = lightCount <= kSkySecondaryAllLights;
+    const uint first = all ? 0u : seed % lightCount;
+    const uint count = all ? lightCount : 1u;
+    const float scale = all ? 1.f : float(lightCount);
+    for (uint k = 0u; k < count; ++k)
+    {
+        const LightData light = gScene.getLight(first + k);
+        AnalyticLightSample ls;
+        if (!skySecondaryLightSample(sh.posW, light, u, ls)) continue;
+        if (dot(faceN, ls.dir) <= kMinCosTheta) continue;
+        const float vis = light.shadowDisabled == 0u ? skySecondaryVisibility(sh.posW, faceN, ls.dir, ls.distance) : 1.f;
+        if (vis <= 0.f) continue;
+        float3 fd, fs;
+        skyEvalLambertGGX(p, N, sh.V, ls.dir, fd, fs);
+        directOut += (fd * diffuseWeight + fs * multiscatter) * ls.Li * (scale * vis);
+    }
+#endif
+    skyOut = p.diffuseReflectionAlbedo * shIrradiance(N) * (M_1_PI * diffuseWeight)
+        + gScene.envMap.eval(reflect(-sh.V, N), p.roughness * SKY_ENV_LOD_SCALE) * specularAlbedo;
+}
+
+/** Integrate the shading-normal hemisphere, restricted to the geometric face's oriented side. */
+SkyVisibilityResult sampleSkyVisibility(const ShadingData sd, const float3 shadingN, const uint2 pixel)
+{
+    return sampleSkyVisibilityGrid(sd, shadingN, pixel, kSkyGrid);
+}
+
+/** As sampleSkyVisibility with grid x grid rays (render-fix: fewer at hits seen through glass, which nest them). */
+SkyVisibilityResult sampleSkyVisibilityGrid(const ShadingData sd, const float3 shadingN, const uint2 pixel, const uint grid)
+{
+    const uint rayCount = grid * grid;
+    SkyVisibilityResult result = { float3(0.f), float3(0.f), float3(0.f), 0.f };
+    float3 bounceDirect = float3(0.f), bounceSky = float3(0.f);
+    const float3 faceN = sd.getOrientedFaceNormal();
+    const float3 origin = computeRayOrigin(sd.posW, faceN);
+    float visible = 0.f;
+    // One jittered sample in every stratum of the (u, v) square, jitter hashed from pixel and stratum: deterministic,
+    // and decorrelated across pixels (a fixed cell-centre set would trace the same directions everywhere).
+    const uint seed = skyHash(pixel.x ^ skyHash(pixel.y ^ 0x5bd1e995u));
+    for (uint y = 0u; y < grid; ++y)
+    for (uint x = 0u; x < grid; ++x)
+    {
+        const uint stratum = y * grid + x;
+        const uint hu = skyHash(seed ^ (2u * stratum));
+        const uint hv = skyHash(seed ^ (2u * stratum + 1u));
+        const float u = (float(x) + float(hu >> 8u) * (1.f / 16777216.f)) / float(grid);
+        const float v = (float(y) + float(hv >> 8u) * (1.f / 16777216.f)) / float(grid);
+        const float radius = sqrt(u);
+        const float3 local = float3(radius * cos(M_2PI * v), radius * sin(M_2PI * v), sqrt(1.f - u));
+        const float3 direction = sd.frame.fromLocal(dot(shadingN, sd.frame.N) < 0.f
+            ? float3(local.x, -local.y, -local.z) : local);
+        const float3 sky = max(gScene.envMap.eval(direction), float3(0.f));
+        result.irradianceUnoccluded += sky;
+        if (dot(direction, faceN) <= 0.f) continue;
+        bool hitFound;
+        TriangleHit hit;
+        float3 throughputToHit;
+        const float3 transmittance = skyPathTransmittance(origin, direction, hitFound, hit, throughputToHit);
+        result.irradianceVisible += sky * transmittance;
+        if (hitFound && any(throughputToHit > float3(0.f)))
+        {
+            float3 hd, hs;
+            shadeSecondaryHit(hit, direction, skyHash(seed ^ (2u * stratum + 0x9e3779b9u)), float2(u, v), hd, hs);
+            bounceDirect += throughputToHit * hd;
+            bounceSky += throughputToHit * hs;
+        }
+        visible += dot(transmittance, float3(0.2126f, 0.7152f, 0.0722f));
+    }
+    result.irradianceVisible *= M_PI / float(rayCount);
+    result.irradianceUnoccluded *= M_PI / float(rayCount);
+    result.visibility = saturate(visible / float(rayCount));
+    // One bounce: the hits' sky light is scaled by the receiver's sky visibility (their own is not traced).
+    result.irradianceBounce = (bounceDirect + bounceSky * result.visibility) * (M_PI / float(rayCount));
+    return result;
+}
+
+/**
+ * render-fix P4 (B2 skySpecularOcclusion, on): occluded env reflection. Broad lobes: Lagarde & de Rousiers (2014, Moving
+ * Frostbite to PBR, Listing 26) with r = alpha = perceptual^2, as Filament and HDRP pass it, of the traced cosine sky
+ * visibility. Sharp lobes: the traced mirror ray, open -> the env lookup, blocked -> the radiance of what it hits
+ * (shadeSecondaryHit: lights with shadow rays, emission, sky scaled by the receiver's visibility; never black), times the
+ * transmittance of interfaces before it. Blended by roughness with Filament's specular-cone fade smoothstep(0.01, 0.09,
+ * alpha), as EEVEE Next blends its ray-traced and horizon radiance: both measure the same occluder, so not a product.
+ * Lenv is the unoccluded env lookup for this lobe; returns the reflected radiance (before the lobe's albedo).
+ */
+/** Broad-lobe occlusion only (Lagarde of the traced sky visibility), at every roughness. */
+float3 skyReflectionBroad(const float3 Lenv, const float NoV, const float perceptualRoughness, const float visibility)
+{
+    const float alpha = perceptualRoughness * perceptualRoughness;
+    return Lenv * saturate(pow(NoV + visibility, exp2(-16.f * alpha - 1.f)) - 1.f + visibility);
+}
+
+float3 skyReflection(const ShadingData sd, const float3 R, const float3 Lenv, const float NoV, const float perceptualRoughness, const float visibility, const uint seed)
+{
+    const float alpha = perceptualRoughness * perceptualRoughness;
+    const float t = smoothstep(0.01f, 0.09f, alpha);
+    float3 broad = float3(0.f), sharp = float3(0.f);
+    if (t > 0.f)
+    {
+        const float lagarde = saturate(pow(NoV + visibility, exp2(-16.f * alpha - 1.f)) - 1.f + visibility);
+        broad = Lenv * lagarde;
+    }
+    if (t < 1.f)
+    {
+        const float3 faceN = sd.getOrientedFaceNormal();
+        const float3 origin = computeRayOrigin(sd.posW, dot(faceN, R) >= 0.f ? faceN : -faceN);
+        bool hitFound;
+        TriangleHit hit;
+        float3 throughputToHit;
+        sharp = Lenv * skyPathTransmittance(origin, R, hitFound, hit, throughputToHit);
+        if (hitFound && any(throughputToHit > float3(0.f)))
+        {
+            float3 hd, hs;
+            shadeSecondaryHit(hit, R, seed, float2(0.5f), hd, hs);
+            sharp += throughputToHit * (hd + hs * visibility);
+        }
+    }
+    return lerp(sharp, broad, t);
+}
+
+/**
+ * render-fix step 8: radiance leaving a ray hit (direction -rayDir) shaded exactly as DeferredLighting shades the same
+ * surface seen directly (its default sky model: traced sky visibility with one-bounce hits, the roughness-blended
+ * specular occlusion, P1 energy terms for BRDF_MODEL != 0, the material BSDF for BRDF_MODEL 0), so a surface seen
+ * through glass matches the surface seen directly. Analytic lights are shadowed by lightVisible (the caller's rule, e.g.
+ * GlassRefraction's shadowsThroughGlass). Simplified at such hits: 4 x 4 sky rays (SKY_HIT_GRID), the reflection without
+ * the traced sharp mirror hit (skyReflectionBroad). Not modelled: the clearcoat layer, sheen, normal maps.
+ */
+interface ISkyLightVisibility
+{
+    bool visible(const float3 posW, const float3 faceN, const float3 dir, const float distance);
+}
+
+float3 shadeHitLikePrimary<V : ISkyLightVisibility>(const TriangleHit hit, const float3 rayDir, const uint2 pixel, V lightVisible)
+{
+    const VertexData v = gScene.getVertexData(hit);
+    const uint materialID = gScene.getMaterialID(hit.instanceID);
+    const ShadingData sd = gScene.materials.prepareShadingData(v, materialID, -rayDir);
+    let lod = ExplicitLodTextureSampler(0.f);
+    let mi = gScene.materials.getMaterialInstance(sd, lod);
+    BSDFProperties p = mi.getProperties(sd);
+#if BRDF_MODEL != 0
+    {
+        float3 plainAlbedo;
+        if (gScene.materials.getPrincipledDiffuseAlbedo(materialID, sd.uv, sd.uv1, lod, plainAlbedo)) p.diffuseReflectionAlbedo = plainAlbedo;
+    }
+#endif
+    float3 diffuse = float3(0.f), specular = float3(0.f), other = float3(0.f);
+#if USE_EMISSIVE
+    other += p.emission;
+#endif
+    if (sd.mtl.getActiveLobes() == 0) return other;
+    const float3 N = (!sd.frontFacing && sd.mtl.isDoubleSided()) ? -sd.frame.N : sd.frame.N; // A1c
+#if BRDF_MODEL != 0
+    float metallic = 0.f;
+    float3 base = float3(0.f), f0d = p.specularReflectance;
+    gScene.materials.getPrincipledLobes(materialID, sd.uv, sd.uv1, lod, metallic, base, f0d);
+    const PrincipledEnergy e = evalPrincipledEnergy(metallic, base, f0d, p.roughness, dot(N, sd.V));
+#endif
+#if USE_ANALYTIC_LIGHTS
+    SampleGenerator sg = SampleGenerator(pixel, 0);
+    const uint lobeTypes = mi.getLobeTypes(sd);
+    const bool hasReflection = (lobeTypes & uint(LobeType::Reflection)) != 0;
+    const bool hasTransmission = (lobeTypes & uint(LobeType::Transmission)) != 0;
+    const float3 faceN = sd.getOrientedFaceNormal();
+    const uint lightCount = gScene.getLightCount();
+    for (uint i = 0; i < lightCount; i++)
+    {
+        AnalyticLightSample ls;
+        if (!skySecondaryLightSample(sd.posW, gScene.getLight(i), float2(0.5f), ls)) continue;
+        const float cosLight = dot(faceN, ls.dir);
+        if ((cosLight <= kMinCosTheta && !hasTransmission) || (cosLight >= -kMinCosTheta && !hasReflection)) continue;
+        if (gScene.getLight(i).shadowDisabled == 0u && !lightVisible.visible(sd.posW, sd.faceN, ls.dir, ls.distance)) continue;
+#if BRDF_MODEL == 0
+        diffuse += mi.eval(sd, ls.dir, sg) * ls.Li;
+#else
+        float3 fd, fs;
+        skyEvalLambertGGX(p, N, sd.V, ls.dir, fd, fs);
+        diffuse += fd * ls.Li;
+        specular += fs * e.multiscatter * ls.Li;
+#endif
+    }
+#endif
+#if USE_ENV_LIGHT
+    const float NoV = saturate(dot(N, sd.V));
+    const SkyVisibilityResult sky = sampleSkyVisibilityGrid(sd, N, pixel, SKY_HIT_GRID);
+    diffuse += p.diffuseReflectionAlbedo * (sky.irradianceVisible + sky.irradianceBounce) * M_1_PI;
+    const float3 R = reflect(-sd.V, N);
+    float3 Lspec = gScene.envMap.eval(R, p.roughness * SKY_ENV_LOD_SCALE);
+    if (dot(N, sd.V) <= kMinCosTheta) Lspec = float3(0.f);
+    // Hits already inside a glass ray: the broad term only (no traced sharp mirror hit). Tracing and shading that hit as
+    // well, nested with the bounce in the glass kernel, lost the GPU device on NEMO L40S (bisect 8975027). Never black.
+    Lspec = skyReflectionBroad(Lspec, NoV, p.roughness, sky.visibility);
+#if BRDF_MODEL == 0
+    specular += Lspec * p.specularReflectionAlbedo;
+#else
+    specular += Lspec * e.specularAlbedo;
+#endif
+#endif
+#if BRDF_MODEL != 0
+    diffuse *= e.diffuseWeight;
+#endif
+    return diffuse + specular + other;
+}

@@ -923,6 +923,10 @@
       "url": "/packages/render-passes/src/RasterLighting/EnvSpecOcclusion.slangh"
     },
     {
+      "path": "RenderPasses/RasterLighting/ForwardAlphaBlend.3d.slang",
+      "url": "/packages/render-passes/src/RasterLighting/ForwardAlphaBlend.3d.slang"
+    },
+    {
       "path": "RenderPasses/RasterLighting/InstanceClip.slangh",
       "url": "/packages/render-passes/src/RasterLighting/InstanceClip.slangh"
     },
@@ -931,8 +935,20 @@
       "url": "/packages/render-passes/src/RasterLighting/LightCookiePattern.cs.slang"
     },
     {
+      "path": "RenderPasses/RasterLighting/PrincipledEnergy.slangh",
+      "url": "/packages/render-passes/src/RasterLighting/PrincipledEnergy.slangh"
+    },
+    {
       "path": "RenderPasses/RasterLighting/ShadowMap.3d.slang",
       "url": "/packages/render-passes/src/RasterLighting/ShadowMap.3d.slang"
+    },
+    {
+      "path": "RenderPasses/RasterLighting/SkyVisibility.cs.slang",
+      "url": "/packages/render-passes/src/RasterLighting/SkyVisibility.cs.slang"
+    },
+    {
+      "path": "RenderPasses/RasterLighting/SkyVisibility.slangh",
+      "url": "/packages/render-passes/src/RasterLighting/SkyVisibility.slangh"
     },
     {
       "path": "RenderPasses/RasterLighting/Visibility.slangh",
