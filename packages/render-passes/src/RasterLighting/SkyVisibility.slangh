@@ -291,6 +291,10 @@ SkyVisibilityResult sampleSkyVisibilityGrid(const ShadingData sd, const float3 s
         float3 throughputToHit;
         const float3 transmittance = skyPathTransmittance(origin, direction, hitFound, hit, throughputToHit);
         result.irradianceVisible += sky * transmittance;
+#ifndef SKY_VISIBILITY_NO_BOUNCE
+#define SKY_VISIBILITY_NO_BOUNCE 0
+#endif
+#if !SKY_VISIBILITY_NO_BOUNCE
         if (hitFound && any(throughputToHit > float3(0.f)))
         {
             float3 hd, hs;
@@ -298,6 +302,7 @@ SkyVisibilityResult sampleSkyVisibilityGrid(const ShadingData sd, const float3 s
             bounceDirect += throughputToHit * hd;
             bounceSky += throughputToHit * hs;
         }
+#endif
         visible += dot(transmittance, float3(0.2126f, 0.7152f, 0.0722f));
     }
     result.irradianceVisible *= M_PI / float(rayCount);
