@@ -45,22 +45,24 @@ async function render(device: Device, materials: SceneMaterialDesc[], manager: T
     scene.camera.setPosition(new float3(0.5, 1, 3 * v.side));
     scene.camera.setTarget(new float3(0, 0, 0));
     scene.camera.setAspectRatio(1);
-    const graph = buildGraph(
-        device,
-        scene,
-        [
-            ["CascadedShadowMap", "CSM"],
-            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto", ...(v.skyVisibility !== undefined && { skyVisibility: v.skyVisibility }) }],
-        ],
-        [
-            ["G.vbuffer", "Light.vbuffer"],
-            ["G.viewW", "Light.viewW"],
-            ["CSM.shadowMap", "Light.shadowMap"],
-        ],
-        ["Light.color"],
-        kSize,
-        kSize,
-    );
+    const passes: [string, string, Record<string, unknown>?][] = [
+        ["CascadedShadowMap", "CSM"],
+        ...(v.skyVisibility ? ([["SkyVisibility", "SkyVis", { brdf: "LambertGGX" }]] as [string, string, Record<string, unknown>][]) : []),
+        ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto" }],
+    ];
+    const edges: [string, string][] = [
+        ["G.vbuffer", "Light.vbuffer"],
+        ["G.viewW", "Light.viewW"],
+        ["CSM.shadowMap", "Light.shadowMap"],
+        ...(v.skyVisibility
+            ? ([
+                  ["G.vbuffer", "SkyVis.vbuffer"],
+                  ["G.viewW", "SkyVis.viewW"],
+                  ["SkyVis.skyIndirect", "Light.skyIndirect"],
+              ] as [string, string][])
+            : []),
+    ];
+    const graph = buildGraph(device, scene, passes, edges, ["Light.color"], kSize, kSize);
     graph.execute(device.renderContext);
     const color = await readOutput(device, graph, "Light.color");
     return all ? Array.from(color) : [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
