@@ -870,13 +870,12 @@ async function deferredFrame(device: Device, scene: Scene): Promise<Float32Array
 }
 
 gpuTest("GlassRefraction.preservesLampEmission", async ({ device }) => {
-    const importOptions = { importTransmission: true };
-    const scene = await GltfImporter.importFromUrl(device, "/tests/gpu/assets/glass-lamp-emission.gltf", [], importOptions);
+    const scene = await GltfImporter.importFromUrl(device, "/tests/gpu/assets/glass-lamp-emission.gltf");
     scene.camera.setAspectRatio(1);
     const graph = new RenderGraph(device, "GlassLampEmission");
     graph.onResize(kSize, kSize);
     graph.addPass(createGBuffer(device), "G");
-    graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "None" }), "L");
+    graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "None", envLighting: false }), "L");
     graph.addPass(new GlassRefraction(device, new Properties({})), "Glass");
     graph.addEdge("G.vbuffer", "L.vbuffer");
     graph.addEdge("G.vbuffer", "Glass.vbuffer");
