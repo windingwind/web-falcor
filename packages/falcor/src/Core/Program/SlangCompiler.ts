@@ -228,6 +228,15 @@ export class SlangCompiler {
         if (!runtime && !defaultRuntime) throw new RuntimeError("Call initSlang() before constructing SlangCompiler");
         this.rt = runtime ?? defaultRuntime!;
         this.registeredFiles = filePaths;
+        for (const file of filePaths) {
+            let directory = "";
+            for (const part of file.split("/")) {
+                let children = this.shaderDirectories.get(directory);
+                if (!children) this.shaderDirectories.set(directory, (children = new Set()));
+                children.add(part);
+                directory = directory ? `${directory}/${part}` : part;
+            }
+        }
     }
 
     /**
@@ -287,16 +296,29 @@ export class SlangCompiler {
         this.fsOwnerKey = defines.key();
     }
 
+    /** Registered directory children before adding import aliases. */
+    private readonly shaderDirectories = new Map<string, Set<string>>();
+
     /** Links every top-level shader root into `dir`, so root-relative imports resolve from it. */
     private linkShaderRoots(dir: string): void {
-        const slang = this.rt.instance;
-        const roots = new Set(this.registeredFiles.map((f) => f.split("/")[0]!).filter((r) => !r.includes(".")));
-        for (const root of roots) {
-            try {
-                slang.FS.symlink(`/${root}`, `/${dir}/${root}`);
-            } catch {
-                // Path already exists (real directory or prior link) — fine.
+        for (const root of this.shaderDirectories.get("") ?? []) {
+            if (!root.includes(".")) this.linkShaderPath(root, `${dir}/${root}`);
+        }
+    }
+
+    private linkShaderPath(source: string, destination: string): void {
+        if (this.shaderDirectories.has(destination)) {
+            // A real directory such as WebFalcor/Scene can share a name with an import root.
+            // Link the root's children into it and keep existing local files.
+            for (const name of this.shaderDirectories.get(source) ?? []) {
+                this.linkShaderPath(`${source}/${name}`, `${destination}/${name}`);
             }
+            return;
+        }
+        try {
+            this.rt.instance.FS.symlink(`/${source}`, `/${destination}`);
+        } catch {
+            // A real file or an existing import alias already supplies the path.
         }
     }
 

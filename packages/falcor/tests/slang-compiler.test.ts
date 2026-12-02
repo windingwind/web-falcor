@@ -65,6 +65,23 @@ describe("SlangCompiler", () => {
         expect(wgsl).toContain("jenkinsHash");
     });
 
+    it("resolves shared modules alongside a local directory with the same name", () => {
+        const sources = new Map([
+            ["WebFalcor/RootImportTest.cs.slang", `
+import Scene.SharedImportProbe;
+import Scene.LocalImportProbe;
+RWStructuredBuffer<uint> gOut;
+[numthreads(1,1,1)]
+void csMain() { gOut[0] = sharedImportProbe() + localImportProbe(); }
+`],
+            ["WebFalcor/Scene/LocalImportProbe.slang", "public uint localImportProbe() { return 2u; }"],
+            ["Scene/SharedImportProbe.slang", "public uint sharedImportProbe() { return 3u; }"],
+        ]);
+        const compiler = new SlangCompiler((path) => sources.get(path), [...sources.keys()]);
+        const result = compiler.compile("WebFalcor/RootImportTest.cs.slang", [{ name: "csMain", type: ShaderType.Compute }]);
+        expect(result.entryPointCode[0]).toContain("@compute");
+    });
+
     it("exposes reflection parameters", () => {
         const compiler = makeCompiler();
         const result = compiler.compile("TestEntry.cs.slang", [{ name: "csMain", type: ShaderType.Compute }]);
