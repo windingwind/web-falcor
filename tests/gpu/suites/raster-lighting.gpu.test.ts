@@ -340,7 +340,7 @@ gpuTest("DeferredLighting.shadowMapModeShadowsLightsTheMapDoesNotCover", async (
         device,
         [
             { ...quad(0, 0, 0, 2), materialID: 0 },
-            ...(withBlocker ? [{ ...quad(0.2, 0.6, 0.1, 0.4), materialID: 1 }] : []),
+            { ...quad(0.2, 0.6, 0.1, 0.4), materialID: 1 },
         ],
         [
             { basic: { baseColor: new float4(0.8, 0.8, 0.8, 1), specular: new float4(0, 0.5, 0, 0) } },

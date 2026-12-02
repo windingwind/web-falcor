@@ -472,6 +472,20 @@ float computePrimaryRayConeLod(const uint2 pixel, const HitInfo hit, const Shadi
 #endif
 
 #ifdef SKY_SPECULAR_OCCLUSION
+// SkyReflection shades the surface hit by a sharp reflection with its own normal.
+StructuredBuffer<float4> gEnvSH;
+
+float3 shIrradiance(float3 n)
+{
+    // E(n) = sum_l A_l sum_m L_lm Y_lm(n); A0 = pi, A1 = 2pi/3, A2 = pi/4 (Ramamoorthi & Hanrahan 2001).
+    const float A0 = M_PI, A1 = 2.f * M_PI / 3.f, A2 = M_PI / 4.f;
+    float3 E = A0 * 0.282095f * gEnvSH[0].rgb;
+    E += A1 * 0.488603f * (n.y * gEnvSH[1].rgb + n.z * gEnvSH[2].rgb + n.x * gEnvSH[3].rgb);
+    E += A2 * (1.092548f * (n.x * n.y * gEnvSH[4].rgb + n.y * n.z * gEnvSH[5].rgb + n.x * n.z * gEnvSH[7].rgb)
+               + 0.315392f * (3.f * n.z * n.z - 1.f) * gEnvSH[6].rgb + 0.546274f * (n.x * n.x - n.y * n.y) * gEnvSH[8].rgb);
+    return max(E, float3(0.f));
+}
+
 // Shared secondary-hit include (V4): only for P4 sharp mirror hit shading when skyIndirect + envSpecularOcclusion are active.
 #include "RenderPasses/RasterLighting/SkyVisibility.slangh"
 #endif

@@ -25,6 +25,7 @@ import {
     ComputePass,
     FieldFlags,
     LightType,
+    MemoryType,
     Properties,
     RenderData,
     RenderPass,
@@ -51,6 +52,7 @@ import { PropertyReader } from "../Utils/PropertyReader.js";
 import { createPrincipledTablesBuffer } from "./PrincipledTables.js";
 
 const kShaderFile = "RenderPasses/RasterLighting/DeferredLighting.cs.slang";
+const kSHShaderFile = "RenderPasses/RasterLighting/EnvSH.cs.slang";
 
 // Per-axis sample count for finite emitters. Per-pixel jitter stays fixed across replays.
 const kDefaultAreaGrid = 16;
@@ -102,6 +104,9 @@ export class DeferredLighting extends RenderPass {
     private principledTables: Buffer | null = null;
     private pass: ComputePass | null = null;
     private passKey = "";
+    private shPass: ComputePass | null = null;
+    private shBuffer: Buffer | null = null;
+    private shSource: unknown = null;
     private sampleGenerator: SampleGenerator;
 
     private brdf: BrdfModel = "Material";
@@ -297,6 +302,7 @@ export class DeferredLighting extends RenderPass {
         super.setScene(scene);
         this.pass = null;
         this.passKey = "";
+        this.shSource = null;
     }
 
 
@@ -304,6 +310,29 @@ export class DeferredLighting extends RenderPass {
     private useEnvSpecOcclusion(): boolean {
         if (this.envSpecularOcclusion !== "Auto") return this.envSpecularOcclusion === "On";
         return !!this.scene && !!this.scene.getEnvMap() && this.scene.worldBounds !== null;
+    }
+
+    /** Projects the sky for secondary hits seen in sharp specular reflections. */
+    private updateEnvSH(ctx: RenderContext): void {
+        const env = this.scene!.getEnvMap();
+        if (this.shBuffer && this.shSource === env) return;
+        if (!this.shBuffer) {
+            this.shBuffer = new Buffer(this.device, {
+                size: 9 * 16,
+                structSize: 16,
+                bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess,
+                memoryType: MemoryType.DeviceLocal,
+                name: "DeferredLighting::envSH",
+            });
+        }
+        if (!this.shPass) {
+            this.shPass = ComputePass.create(this.device, { path: kSHShaderFile, defines: this.scene!.getSceneDefines() });
+        }
+        const root = this.shPass.getRootVar();
+        this.scene!.bindShaderData(root);
+        root["gSH"] = this.shBuffer;
+        this.shPass.execute(ctx, 64, 1);
+        this.shSource = env;
     }
 
     /** Index of the cookie light among the active lights, or -1 when there is none. */
@@ -366,6 +395,8 @@ export class DeferredLighting extends RenderPass {
             this.passKey = key;
         }
 
+        if (useSkySpecOcc) this.updateEnvSH(ctx);
+
         const root = this.pass.getRootVar();
         scene.bindShaderData(root);
         const cb = root["CB"];
@@ -407,6 +438,7 @@ export class DeferredLighting extends RenderPass {
             cb["gCascadeCount"] = 0;
         }
         if (useEnv) root["gSkyIndirect"] = renderData.getTexture("skyIndirect")!;
+        if (useSkySpecOcc) root["gEnvSH"] = this.shBuffer!;
         if (this.brdf === "LambertGGX") root["gPrincipledTables"] = (this.principledTables ??= createPrincipledTablesBuffer(this.device));
         if (clip) {
             root["InstanceClipCB"]["gClipCount"] = clipCount;
