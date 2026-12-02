@@ -876,7 +876,7 @@ gpuTest("GlassRefraction.preservesLampEmission", async ({ device }) => {
     const graph = new RenderGraph(device, "GlassLampEmission");
     graph.onResize(kSize, kSize);
     graph.addPass(createGBuffer(device), "G");
-    graph.addPass(createPass(device, "DeferredLighting", {}), "L");
+    graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "None" }), "L");
     graph.addPass(new GlassRefraction(device, new Properties({})), "Glass");
     graph.addEdge("G.vbuffer", "L.vbuffer");
     graph.addEdge("G.vbuffer", "Glass.vbuffer");
