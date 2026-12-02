@@ -205,11 +205,15 @@ export class Testbed {
         // Paths a script builds from __file__ point into Pyodide's file system: map them back to URLs.
         const local = path.startsWith(`${kTestbedFsRoot}/`) ? path.slice(kTestbedFsRoot.length) : path;
         const url = local.startsWith("/") ? normalizeUrl(local) : await AssetResolver.getDefaultResolver().resolvePath(local, AssetCategory.Scene);
+        if (!url) throw new RuntimeError(`Can't find scene file '${path}'`);
         const res = await fetch(url);
         if (!res.ok) throw new RuntimeError(`Can't find scene file '${path}' (tried '${url}', ${res.status})`);
+        if (res.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() === "text/html") {
+            throw new RuntimeError(`Expected scene source at '${url}' but received HTML`);
+        }
         const baseUrl = url.slice(0, url.lastIndexOf("/"));
-        this.sceneBaseUrl = baseUrl;
         this.scene = await runSceneScript(this.device, await res.text(), baseUrl, { flags: buildFlags, path: url });
+        this.sceneBaseUrl = baseUrl;
         if (this.renderGraph) {
             this.renderGraph.setScene(this.scene);
             this.graphNeedsInit = true;
