@@ -7,7 +7,21 @@
  * LODs (GBufferRT) and implicit LODs (GBufferRaster).
  */
 
-import { initScripting, runGraphScript, runSceneScript, type Device } from "@web-falcor/falcor";
+import {
+    RenderGraph,
+    Scene,
+    TextureHandleMode,
+    TextureManager,
+    createPass,
+    float2,
+    float3,
+    float4,
+    initScripting,
+    packTextureHandle,
+    runGraphScript,
+    runSceneScript,
+    type Device,
+} from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
 
@@ -75,3 +89,43 @@ for (const [name, pass, props] of [
         expectEq(worst <= 1e-5, true, `rendering changed when a larger texture joined the array (worst ${worst})`);
     });
 }
+
+// Exercise both gradient samplers on a textured triangle without depending on the native media pack.
+gpuTest("TextureArrayLOD.rayLodModesRenderProceduralTexture", async ({ device }) => {
+    const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray([
+        255, 0, 0, 255, 0, 255, 0, 255,
+        0, 255, 0, 255, 255, 0, 0, 255,
+    ]), 2, 2));
+    const textures = new TextureManager();
+    const texBaseColor = packTextureHandle(TextureHandleMode.Texture, textures.addTexture({ bitmap, srgb: false }));
+    const normal = new float3(0, 0, 1);
+    const tangent = new float4(1, 0, 0, 1);
+    const mesh = {
+        materialID: 0,
+        indices: new Uint32Array([0, 1, 2]),
+        vertices: [
+            { position: new float3(-2, -2, 0), normal, tangent, texCrd: new float2(0, 0) },
+            { position: new float3(2, -2, 0), normal, tangent, texCrd: new float2(1, 0) },
+            { position: new float3(0, 2, 0), normal, tangent, texCrd: new float2(0.5, 1) },
+        ],
+    };
+    const scene = new Scene(device, [mesh], [{ basic: { texBaseColor, specular: new float4(0, 1, 0, 0) } }], [], textures);
+    scene.camera.setPosition(new float3(0, 0, 3));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    for (const texLOD of ["RayCones", "RayDiffs"]) {
+        const graph = new RenderGraph(device, texLOD);
+        graph.onResize(32, 32);
+        graph.addPass(createPass(device, "GBufferRT", { samplePattern: "Center", texLOD }), "G");
+        graph.markOutput("G.diffuseOpacity");
+        graph.setScene(scene);
+        graph.execute(device.renderContext);
+        const bytes = await device.renderContext.readTextureSubresource(graph.getOutput("G.diffuseOpacity")!);
+        const pixels = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+        const center = (16 * 32 + 16) * 4;
+        expectEq(pixels.every(Number.isFinite), true, `${texLOD} writes finite pixels`);
+        expectEq(pixels[center + 3], 1, `${texLOD} traces the center of the triangle`);
+        expectEq(pixels[center]! + pixels[center + 1]! > 0.9, true, `${texLOD} samples the red-green texture`);
+    }
+    scene.destroy();
+});
