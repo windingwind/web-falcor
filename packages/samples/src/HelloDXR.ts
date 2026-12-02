@@ -123,11 +123,13 @@ export class HelloDXR extends SampleApp {
 
         // Update the controllers.
         const b = this.scene.worldBounds;
-        const radius = b ? 0.5 * Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]) : 1;
+        const boundsRadius = b ? 0.5 * Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]) : 0;
+        // A point-sized scene needs the same camera fallback as a scene without bounds.
+        const radius = Number.isFinite(boundsRadius) && boundsRadius > 0 ? boundsRadius : 1;
         this.scene.cameraSpeed = radius * 0.25;
         const nearZ = Math.max(0.1, radius / 750);
-        const farZ = radius * 10;
-        camera.setDepthRange(nearZ, farZ);
+        const scaledFarZ = radius * 10;
+        camera.setDepthRange(nearZ, scaledFarZ > nearZ ? scaledFarZ : 10);
         const fbo = this.getTargetFbo();
         camera.setAspectRatio(fbo.width / fbo.height);
 
