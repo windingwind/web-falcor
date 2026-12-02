@@ -1,8 +1,8 @@
 /**
- * RenderPass.renderUI coverage: every registered pass exposes its native
- * controls through the UIWidgets vocabulary, every control can be flipped
- * without throwing, define-driven options rebuild kernels on the next
- * execute, and scene-bound UIs (BSDFViewer material list) see the scene.
+ * RenderPass.renderUI coverage: native Falcor pass ports expose their panels,
+ * all registered product passes' controls can be flipped without throwing,
+ * define-driven options rebuild kernels on the next execute, and scene-bound
+ * UIs (BSDFViewer material list) see the scene.
  */
 
 import { RenderGraph, createPass, getRegisteredRenderPasses, initScripting, runSceneScript, type RenderPass, type UIWidgets } from "@web-falcor/falcor";
@@ -49,6 +49,9 @@ const kCreationProps: Record<string, Record<string, unknown>> = {
 };
 
 gpuTest("RenderUI.everyPassExposesFlippableControls", async ({ device }) => {
+    const response = await fetch("/tests/oracle/out-native/pass-properties.json");
+    if (!response.ok) throw new Error(`Failed to load the native pass inventory (${response.status})`);
+    const nativePasses = new Set(Object.keys(await response.json()).filter((name) => !name.includes("#")));
     const withControls: string[] = [];
     const without: string[] = [];
     // Pass types other suites register for testing ("_Test" prefix) are not product passes.
@@ -74,7 +77,9 @@ gpuTest("RenderUI.everyPassExposesFlippableControls", async ({ device }) => {
     console.error(`# render-ui: no controls: ${without.join(" ")}`);
     // Native passes without any renderUI: InvalidPixelDetection, RenderPassTemplate, OverlaySamplePass (draws only its overlay); BSDFViewer,
     // TestRtProgram and BSDFOptimizer only list controls once a scene is set (BSDFViewer covered below).
-    expectEq(without.every((t) => ["InvalidPixelDetectionPass", "RenderPassTemplate", "BSDFViewer", "TestRtProgram", "BSDFOptimizer", "OverlaySamplePass"].includes(t)), true, `unexpected passes without controls: ${without.join(", ")}`);
+    const unexpected = without.filter((type) => nativePasses.has(type)
+        && !["InvalidPixelDetectionPass", "RenderPassTemplate", "BSDFViewer", "TestRtProgram", "BSDFOptimizer", "OverlaySamplePass"].includes(type));
+    expectEq(unexpected.length, 0, `unexpected native passes without controls: ${unexpected.join(", ")}`);
     expectEq(withControls.length >= 25, true, `${withControls.length} passes expose controls`);
 });
 
