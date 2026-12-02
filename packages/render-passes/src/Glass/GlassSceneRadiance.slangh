@@ -68,12 +68,17 @@ float3 envIrradiance(const float3 n)
     return max(irradiance, float3(0.f));
 }
 
+#ifndef SKY_VISIBILITY
+#define SKY_VISIBILITY 1
+#endif
+#if USE_ENV_LIGHT && SKY_VISIBILITY
 // render-fix step 8: traced hits are shaded with DeferredLighting's sky model (SkyVisibility.slangh: traced sky with
 // one-bounce hits, roughness-blended specular occlusion, P1 energy terms for BRDF_MODEL != 0).
 float3 shIrradiance(float3 n) { return envIrradiance(n); }
 #define SKY_ENV_LOD_SCALE gEnvLodScale
 #include "RenderPasses/RasterLighting/PrincipledEnergy.slangh"
 #include "RenderPasses/RasterLighting/SkyVisibility.slangh"
+#endif
 #endif
 
 /**
@@ -171,7 +176,7 @@ float skyVisibility(const ShadingData sd, const GlassTraceSettings settings)
     return float(open) / float(kSkyVisibilityRays);
 }
 
-#if USE_ENV_LIGHT
+#if USE_ENV_LIGHT && SKY_VISIBILITY
 /** Shadow rule of traced hits for the shared shading: glass blocks light unless shadowsThroughGlass. */
 struct GlassLightVisibility : ISkyLightVisibility
 {
@@ -186,11 +191,11 @@ struct GlassLightVisibility : ISkyLightVisibility
 /** Radiance leaving an opaque hit back along `rayDirection` (see the file comment for the terms). */
 float3 shadeOpaqueHit(const TriangleHit hit, const float3 rayDirection, const GlassTraceSettings settings)
 {
-#if USE_ENV_LIGHT
-    // render-fix step 8: exactly DeferredLighting's shading of the same surface seen directly (shared sky model).
+#if USE_ENV_LIGHT && SKY_VISIBILITY
+    // render-fix step 8: traced hits shade with the shared SkyVisibility.slangh sky model (one-bounce sky + B2).
     GlassLightVisibility lightVisible = { settings.shadowsThroughGlass };
     return shadeHitLikePrimary(hit, rayDirection, settings.pixel, lightVisible);
-#endif
+#else
     const VertexData vertex = gScene.getVertexData(hit);
     const uint materialID = gScene.getMaterialID(hit.instanceID);
     const ShadingData sd = gScene.materials.prepareShadingData(vertex, materialID, -rayDirection);
@@ -229,6 +234,7 @@ float3 shadeOpaqueHit(const TriangleHit hit, const float3 rayDirection, const Gl
     radiance += gScene.envMap.eval(mirror, properties.roughness * settings.envLodScale) * properties.specularReflectionAlbedo * visible;
 #endif
     return radiance;
+#endif
 }
 
 /** Radiance arriving at `origin` from `direction` past every glass surface; see the file comment. */

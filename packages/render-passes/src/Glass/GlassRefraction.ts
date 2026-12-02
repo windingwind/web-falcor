@@ -335,6 +335,7 @@ export class GlassRefraction extends RenderPass {
             USE_ENV_MAP: environmentMap ? 1 : 0,
             TRACE_SCENE: tracesScene ? 1 : 0,
             USE_ENV_LIGHT: useEnvLight ? 1 : 0,
+            SKY_VISIBILITY: this.mSkyVisibility ? 1 : 0,
             USE_ANALYTIC_LIGHTS: tracesScene && scene.useAnalyticLights ? 1 : 0,
             // render-fix step 8: traced hits shade as DeferredLighting (shared SkyVisibility.slangh).
             BRDF_MODEL: this.mBrdf === "LambertGGX" ? 1 : 0,
@@ -379,7 +380,7 @@ export class GlassRefraction extends RenderPass {
         if (backgroundPosition) root["gBackgroundPosW"] = backgroundPosition;
         if (reflectionInput) root["gReflection"] = reflectionInput;
         if (useEnvLight) root["gEnvSH"] = this.mEnvShBuffer!;
-        if (useEnvLight && this.mBrdf === "LambertGGX") root["gPrincipledTables"] = (this.mPrincipledTables ??= createPrincipledTablesBuffer(this.device));
+        if (useEnvLight && this.mSkyVisibility && this.mBrdf === "LambertGGX") root["gPrincipledTables"] = (this.mPrincipledTables ??= createPrincipledTablesBuffer(this.device));
         root["gOutput"] = destination;
         for (const output of outputs) if (output.texture) root[output.texname] = output.texture;
         const blurTextures = screenSpace ? [] : this.blurTextures(destination.width, destination.height);
