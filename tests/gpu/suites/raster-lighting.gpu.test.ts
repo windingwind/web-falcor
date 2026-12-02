@@ -65,12 +65,12 @@ function strip(cx: number, hx: number, hz: number): { vertices: StaticVertex[]; 
     return { vertices, indices };
 }
 
-function makeScene(device: Device, sky: number[] | null, groundRoughness = 0.5, occluder = true): Scene {
+function makeScene(device: Device, sky: number[] | null, groundRoughness = 0.5): Scene {
     const scene = new Scene(
         device,
         [
             { ...quad(0, 0, 0, 2), materialID: 0 },
-            ...(occluder ? [{ ...quad(0.2, 0.6, 0.1, 0.4), materialID: 1 }] : []),
+            { ...quad(0.2, 0.6, 0.1, 0.4), materialID: 1 },
         ],
         [
             { basic: { baseColor: new float4(0.8, 0.8, 0.8, 1), specular: new float4(0, groundRoughness, 0, 0) } },
@@ -85,7 +85,7 @@ function makeScene(device: Device, sky: number[] | null, groundRoughness = 0.5, 
     return scene;
 }
 
-async function renderLighting(device: Device, scene: Scene, lightingProps: Record<string, unknown>, outputs: string[], withRef = false, withPosW = false, withSky = false) {
+async function renderLighting(device: Device, scene: Scene, lightingProps: Record<string, unknown>, outputs: string[], withRef = false, withPosW = false) {
     const graph = new RenderGraph(device, "RasterLightingTest");
     graph.onResize(size, size);
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
@@ -95,12 +95,6 @@ async function renderLighting(device: Device, scene: Scene, lightingProps: Recor
     graph.addEdge("GBuffer.viewW", "Lighting.viewW");
     graph.addEdge("CSM.shadowMap", "Lighting.shadowMap");
     graph.addEdge("CSM.cascadeData", "Lighting.cascadeData");
-    if (withSky) {
-        graph.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX", analyticLights: Boolean(lightingProps["analyticLights"] ?? true) }), "SkyVis");
-        graph.addEdge("GBuffer.vbuffer", "SkyVis.vbuffer");
-        graph.addEdge("GBuffer.viewW", "SkyVis.viewW");
-        graph.addEdge("SkyVis.skyIndirect", "Lighting.skyIndirect");
-    }
     if (withRef) {
         graph.addPass(createPass(device, "MinimalPathTracer", { maxBounces: 0 }), "Ref");
         graph.addEdge("GBuffer.vbuffer", "Ref.vbuffer");
@@ -154,9 +148,7 @@ gpuTest("CascadedShadowMap.visibilityMatchesRayTraced", async ({ device }) => {
 
 gpuTest("DeferredLighting.constantSkyIrradiance", async ({ device }) => {
     const sky = [0.4, 0.5, 0.6];
-    // No occluder: since render-fix P3 the sky light is traced, so an occluder really shadows the ground (exact values
-    // under it: sky-visibility.gpu.test.ts). On the open plane the cosine integral of a constant sky is exact.
-    const scene = makeScene(device, sky, 0.5, false);
+    const scene = makeScene(device, sky);
     const r = await renderLighting(device, scene, { brdf: "Material", analyticLights: false, envBackground: true }, ["diffuse", "color"]);
     // Ground pixels: diffuse = albedo (0.8) * L for a constant sky (SH9 is exact for constants).
     let n = 0, maxRel = 0;
@@ -200,19 +192,31 @@ gpuTest("DeferredLighting.envSpecOcclusionAutoInEveryShadowMode", async ({ devic
         expectEq(bitwiseDiff(spec[`${mode}/Off`]!, spec["RayTraced/Off"]!), 0, `${mode}: Off independent of shadow mode`);
         expectEq(bitwiseDiff(spec[`${mode}/Auto`]!, spec["RayTraced/Auto"]!), 0, `${mode}: Auto independent of shadow mode`);
     }
-    // render-fix P4 (B2 on): broad lobes (this ground, roughness 0.5) are occluded by Lagarde's term of the traced sky
-    // visibility, not by the single mirror ray (exact values: sky-visibility.gpu.test.ts). Here: occlusion is real and
-    // never raises the specular.
+    // CPU reference on the ground plane (y = 0, N = +y): the mirror ray is blocked iff it crosses the occluder quad
+    // (y = 0.6, x in [-0.2, 0.6], z in [-0.3, 0.5]) first.
     const on = spec["ShadowMap/Auto"]!, off = spec["ShadowMap/Off"]!;
-    let ground = 0, darkened = 0, raised = 0;
+    const eye = [0.8, 2.2, 2.4];
+    let ground = 0, blocked = 0, mismatch = 0, raised = 0;
     for (let i = 0; i < size * size; i++) {
-        if (mask![i] !== 1 || Math.abs(posW![i * 4 + 1]!) > 1e-4) continue;
+        if (mask![i] !== 1) continue;
+        const p = [posW![i * 4]!, posW![i * 4 + 1]!, posW![i * 4 + 2]!];
+        if (Math.abs(p[1]!) > 1e-4) continue;
         ground++;
-        if (on[i * 4 + 1]! < off[i * 4 + 1]!) darkened++;
-        for (let c = 0; c < 3; c++) if (on[i * 4 + c]! > off[i * 4 + c]!) raised++;
+        const v = [eye[0]! - p[0]!, eye[1]! - p[1]!, eye[2]! - p[2]!];
+        const l = Math.hypot(v[0]!, v[1]!, v[2]!);
+        const rd = [-v[0]! / l, v[1]! / l, -v[2]! / l];
+        const t = 0.6 / rd[1]!;
+        const hx = p[0]! + t * rd[0]!, hz = p[2]! + t * rd[2]!;
+        const edge = Math.min(Math.abs(hx + 0.2), Math.abs(hx - 0.6), Math.abs(hz + 0.3), Math.abs(hz - 0.5));
+        const cpuBlocked = hx > -0.2 && hx < 0.6 && hz > -0.3 && hz < 0.5;
+        const gpuBlocked = on[i * 4 + 1]! === 0 && off[i * 4 + 1]! > 0;
+        if (on[i * 4 + 1]! > off[i * 4 + 1]!) raised++;
+        if (cpuBlocked) blocked++;
+        if (cpuBlocked !== gpuBlocked && edge > 0.01) mismatch++;
     }
-    console.error(`# env-spec-occlusion: ground=${ground} darkened=${darkened} raised=${raised}`);
-    expectEq(ground > 1000 && darkened > 200, true, `ground ${ground}, occluded ${darkened}`);
+    console.error(`# env-spec-occlusion: ground=${ground} blocked(cpu)=${blocked} mismatch=${mismatch} raised=${raised}`);
+    expectEq(ground > 1000 && blocked > 200, true, `ground ${ground}, mirror-blocked ${blocked}`);
+    expectEq(mismatch, 0, "GPU occlusion == CPU mirror-ray test (away from the quad edges)");
     expectEq(raised, 0, "occlusion never raises the specular term");
 });
 
@@ -231,15 +235,13 @@ gpuTest("DeferredLighting.roughSurfaceDoesNotUseASingleMirrorRay", async ({ devi
     const scene = makeScene(device, [0.4, 0.5, 0.6]);
     const common = { brdf: "LambertGGX", analyticLights: false, shadowMode: "None" };
     const requested = ["specular"];
-    const on = await renderLighting(device, scene, { ...common, envSpecularOcclusion: "On" }, requested, false, false, true);
-    const off = await renderLighting(device, scene, { ...common, envSpecularOcclusion: "Off" }, requested, false, false, true);
+    const on = await renderLighting(device, scene, { ...common, envSpecularOcclusion: "On" }, requested);
+    const off = await renderLighting(device, scene, { ...common, envSpecularOcclusion: "Off" }, requested);
     const limited = await renderLighting(device, scene, {
         ...common, envSpecularOcclusion: "On", envSpecularOcclusionMaxRoughness: 0,
-    }, requested, false, false, true);
+    }, requested);
     expectEq(bitwiseDiff(on["specular"]!, off["specular"]!) > 0, true);
-    // render-fix P4: with sky visibility (env map + geometry) the occlusion is B2's roughness blend; the legacy mirror-ray
-    // properties (envSpecularOcclusionMaxRoughness / Fade) no longer apply, so the limited render is occluded as well.
-    expectEq(bitwiseDiff(limited["specular"]!, on["specular"]!), 0);
+    expectEq(bitwiseDiff(limited["specular"]!, off["specular"]!), 0);
 });
 
 /** CPU mirror-ray test on the ground plane (y = 0, N = +y): blocked iff the ray crosses the occluder quad
@@ -281,12 +283,15 @@ gpuTest("DeferredLighting.envSpecOcclusionDarkensRoughWalls", async ({ device })
                     blocked++;
                     if (o[i * 4 + 1]! > 0 && s[i * 4 + 1]! < o[i * 4 + 1]!) darkened++;
                     else leaked++;
+                } else if (s[i * 4] !== o[i * 4] || s[i * 4 + 1] !== o[i * 4 + 1] || s[i * 4 + 2] !== o[i * 4 + 2]) {
+                    openChanged++;
                 }
             }
             const tag = `roughness ${roughness}, ${mode}`;
             console.error(`# env-spec-rough-wall: ${tag} ground=${ground} blocked=${blocked} darkened=${darkened} leaked=${leaked} openChanged=${openChanged} raised=${raised}`);
             expectEq(ground > 1000 && blocked > 200, true, `${tag}: ground ${ground}, mirror-blocked ${blocked}`);
             expectEq(leaked, 0, `${tag}: every mirror-blocked ground pixel is darkened by the default occlusion`);
+            expectEq(openChanged, 0, `${tag}: open-ray ground pixels are unchanged`);
             expectEq(raised, 0, `${tag}: occlusion never raises the specular term`);
         }
     }
@@ -305,7 +310,6 @@ gpuTest("CascadedShadowMap.cascadeDataBufferEdgeMatchesDictionaryBitExact", asyn
     graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
     graph.addEdge("GBuffer.viewW", "Lighting.viewW");
     graph.addEdge("CSM.shadowMap", "Lighting.shadowMap");
-    graph.addEdge("CSM.cascadeData", "Lighting.cascadeData");
     graph.addEdge("CSM.cascadeData", "Lighting.cascadeData");
     graph.markOutput("Lighting.color");
     graph.markOutput("Lighting.visibility");
