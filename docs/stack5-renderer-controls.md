@@ -20,7 +20,7 @@ On the wide-panel check, the 99th-percentile error in the soft-shadow region was
 
 ## Materials and asset preflight
 
-Call `listMaterials` to obtain indices for the current scene, then `setMaterials` with a list of indexed edits. The editable glTF material factors are linear RGBA base color, metallic and roughness. An empty list restores the imported factors. Texture and material assignments stay in the asset. For an imported normal map with X and Y stored in red and green and an entirely zero blue channel, the importer reconstructs positive Z so direct lighting can use the map.
+Call `listMaterials` to obtain indices for the current scene, then `setMaterials` with a list of indexed edits. The editable glTF material factors are linear RGBA base color, metallic and roughness. An empty list restores the imported factors. Texture and material assignments stay in the asset. The glTF importer reads tangent-space X, Y and Z from the linear red, green and blue components, scales X and Y by the material’s normal scale, and normalizes the vector.
 
 Install the validator once with `npm --prefix v2r/validation/gltf ci`, then run:
 

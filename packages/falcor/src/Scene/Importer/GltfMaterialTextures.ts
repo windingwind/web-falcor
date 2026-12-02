@@ -229,14 +229,11 @@ export function convertGltfTexturePixels(
     opaque = false,
 ): Uint8ClampedArray<ArrayBuffer> {
     const output = new Uint8ClampedArray(source.length);
-    // Some exporters store only tangent X/Y and leave the entire blue channel at zero.
-    // A glTF tangent-space normal has positive Z, so this plane identifies packed RG.
-    const packedNormal = role === GltfTextureRole.Normal && !source.some((byte, index) => index % 4 === 2 && byte !== 0);
     for (let pixel = 0; pixel < source.length; pixel += 4) {
         if (role === GltfTextureRole.Normal) {
             let x = (source[pixel]! / kByteMaximum) * 2 - 1;
             let y = (source[pixel + 1]! / kByteMaximum) * 2 - 1;
-            let z = packedNormal ? Math.sqrt(Math.max(0, 1 - x * x - y * y)) : (source[pixel + 2]! / kByteMaximum) * 2 - 1;
+            let z = (source[pixel + 2]! / kByteMaximum) * 2 - 1;
             x *= normalScale;
             y *= normalScale;
             const length = Math.hypot(x, y, z);
