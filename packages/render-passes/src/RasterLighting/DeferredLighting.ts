@@ -21,7 +21,7 @@
  */
 
 import {
-    type Buffer,
+    Buffer,
     ComputePass,
     FieldFlags,
     LightType,
