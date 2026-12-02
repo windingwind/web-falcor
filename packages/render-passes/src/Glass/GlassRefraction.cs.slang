@@ -115,6 +115,7 @@ struct GlassSurface
     bool thin;
     bool body;              ///< Material model without the thin-surface flag: traced through its own back faces.
     float3 transmissionColor;
+    float3 emission;
     float3 absorption;      ///< Volume absorption coefficient per scene unit.
 };
 
@@ -149,6 +150,7 @@ bool loadGlassSurface(const HitInfo hit, inout GlassSurface glass)
     glass.normal = dot(properties.guideNormal, viewDir) >= 0.f ? properties.guideNormal : -properties.guideNormal;
     glass.weight = min(weight, 1.f);
     glass.roughness = properties.roughness;
+    glass.emission = properties.emission;
     glass.faceNormal = dot(sd.faceN, viewDir) >= 0.f ? sd.faceN : -sd.faceN;
     glass.thin = gThicknessModel == kThicknessThin || (gThicknessModel == kThicknessFromMaterial && header.isThinSurface());
     glass.body = gThicknessModel == kThicknessFromMaterial && !glass.thin;
@@ -540,11 +542,14 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
     const float fresnel = fresnelDielectric(cosIncident, glass.eta);
     const float3 transmission = transmittance * background;
     const float3 reflected = reflectedRadiance(pixel, glass);
-    const float3 glassRadiance = fresnel * reflected + (1.f - fresnel) * transmission;
+    // Transmission replaces part of the lit surface, including its emission. Add that same share back so the
+    // surface emits independently of how much light it reflects or transmits.
+    const float3 reflectedAndEmitted = fresnel * reflected + glass.emission;
+    const float3 glassRadiance = reflectedAndEmitted + (1.f - fresnel) * transmission;
     gOutput[pixel] = float4(color.rgb * (1.f - glass.weight) + glassRadiance * glass.weight, color.a);
 #if ROUGH_BLUR
     // Smooth glass keeps its own sharp result (sigma 0); rough glass is recomposed from these by GlassRoughBlur.
-    const float3 partial = color.rgb * (1.f - glass.weight) + fresnel * reflected * glass.weight;
+    const float3 partial = color.rgb * (1.f - glass.weight) + reflectedAndEmitted * glass.weight;
     gBlurPartial[pixel] = float4(partial, color.a);
     gBlurFactor[pixel] = float4((1.f - fresnel) * transmittance * glass.weight, glass.roughness * gRoughnessBlur);
     gBlurBackground[pixel] = float4(background, 1.f);

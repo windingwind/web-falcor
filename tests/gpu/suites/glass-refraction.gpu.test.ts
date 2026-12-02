@@ -17,6 +17,7 @@
  */
 import {
     EnvMap,
+    GltfImporter,
     LightType,
     MaterialType,
     Properties,
@@ -300,7 +301,7 @@ function rgbAt(image: Float32Array, index: number): GlassVector3 {
     return [image[index * 4]!, image[index * 4 + 1]!, image[index * 4 + 2]!];
 }
 
-function maxDifference(a: GlassVector3, b: GlassVector3): number {
+function maxDifference(a: GlassVector3, b: readonly [number, number, number]): number {
     return Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
 }
 
@@ -867,6 +868,50 @@ async function deferredFrame(device: Device, scene: Scene): Promise<Float32Array
     graph.execute(device.renderContext);
     return read(device, graph.getOutput("L.color")!);
 }
+
+gpuTest("GlassRefraction.preservesLampEmission", async ({ device }) => {
+    const importOptions = { importTransmission: true };
+    const scene = await GltfImporter.importFromUrl(device, "/tests/gpu/assets/glass-lamp-emission.gltf", [], importOptions);
+    scene.camera.setAspectRatio(1);
+    const graph = new RenderGraph(device, "GlassLampEmission");
+    graph.onResize(kSize, kSize);
+    graph.addPass(createGBuffer(device), "G");
+    graph.addPass(createPass(device, "DeferredLighting", {}), "L");
+    graph.addPass(new GlassRefraction(device, new Properties({})), "Glass");
+    graph.addEdge("G.vbuffer", "L.vbuffer");
+    graph.addEdge("G.vbuffer", "Glass.vbuffer");
+    graph.addEdge("L.color", "Glass.color");
+    for (const output of ["G.posW", "L.color", "Glass.dst", "Glass.transmission"]) graph.markOutput(output);
+    graph.setScene(scene);
+    graph.execute(device.renderContext);
+
+    const positions = await read(device, graph.getOutput("G.posW")!);
+    const lit = await read(device, graph.getOutput("L.color")!);
+    const composited = await read(device, graph.getOutput("Glass.dst")!);
+    const weights = await read(device, graph.getOutput("Glass.transmission")!);
+    const scenarios = [
+        { name: "exposed emissive bulb", x: -1.65, usesTransmission: false, surface: [4, 2, 1], result: [4, 2, 1] },
+        { name: "emissive bulb behind glass", x: -0.55, usesTransmission: true, surface: [0, 0, 0], result: [3.84, 1.92, 0.96] },
+        { name: "unlit bulb behind glass", x: 0.55, usesTransmission: true, surface: [0, 0, 0], result: [0.96, 0.48, 0.24] },
+        { name: "emissive transmissive bulb", x: 1.65, usesTransmission: true, surface: [4, 2, 1], result: [4, 2, 1] },
+    ] as const;
+    for (const { name, x, usesTransmission, surface, result } of scenarios) {
+        let pixels = 0;
+        let error = 0;
+        const mean = [0, 0, 0];
+        for (let i = 0; i < weights.length; ++i) {
+            if (positions[i * 4 + 3] !== 1 || Math.abs(positions[i * 4]! - x) > 0.1 || Math.abs(positions[i * 4 + 1]!) > 0.1) continue;
+            pixels++;
+            const actual = rgbAt(composited, i);
+            error = Math.max(error, maxDifference(rgbAt(lit, i), surface), maxDifference(actual, result));
+            expectEq(weights[i], usesTransmission ? 1 : 0, `${name} transmission`);
+            for (let channel = 0; channel < 3; channel++) mean[channel]! += actual[channel]!;
+        }
+        expectEq(pixels >= 16, true, `${name} covers the sample region`);
+        log(`${name}: mean linear RGB ${mean.map(value => (value / pixels).toFixed(4)).join(", ")}`);
+        expectEq(error < 0.01, true, `${name} matches expected radiance (max error ${error})`);
+    }
+});
 
 gpuTest("GlassRefraction.seeThroughShadesLikeDeferredLighting", async ({ device }) => {
     // Index-matched thin glass bends nothing and reflects nothing, so each glass pixel shows the traced ground point
