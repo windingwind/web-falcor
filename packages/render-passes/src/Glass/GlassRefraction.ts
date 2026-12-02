@@ -332,6 +332,10 @@ export class GlassRefraction extends RenderPass {
         // Lights and env light only shade the hits of traced rays; without tracing they stay out of the program.
         const useEnvLight = tracesScene && environmentMap !== null && scene.useEnvLight;
         const defines = scene.getSceneDefines().addAll({
+            // Keep secondary-hit SkyVisibility loops inside GlassRefraction free of the 8-hit BLEND texture-sampling
+            // loop so scenes with both BLEND and transmission (e.g. Scene 20) stay within Vulkan shader-compile budgets;
+            // primary SkyVisibility / DeferredLighting / ForwardAlphaBlend still run with full SCENE_HAS_ALPHA_BLEND.
+            SCENE_HAS_ALPHA_BLEND: 0,
             USE_ENV_MAP: environmentMap ? 1 : 0,
             TRACE_SCENE: tracesScene ? 1 : 0,
             USE_ENV_LIGHT: useEnvLight ? 1 : 0,
