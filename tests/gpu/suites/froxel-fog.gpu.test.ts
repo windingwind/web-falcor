@@ -28,10 +28,12 @@ const kLightI = 3;
 function fogGraph(device: Device, scene: Scene, props: Record<string, unknown>, outputs: string[], shadow = "ShadowMap"): RenderGraph {
     const passes: PassDecl[] = [
         ["CascadedShadowMap", "CSM", { cascadeCount: 2, mapSize: 1024 }],
+        ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
         ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: shadow }],
         ["FroxelFog", "F", props],
     ];
     const edges: [string, string][] = [
+        ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"],
         ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["CSM.shadowMap", "L.shadowMap"],
         ["L.color", "F.color"], ["G.posW", "F.posW"], ["CSM.shadowMap", "F.shadowMap"],
     ];

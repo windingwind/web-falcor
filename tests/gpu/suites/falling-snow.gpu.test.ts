@@ -219,9 +219,9 @@ function snowGraph(
     const edges: [string, string][] = connectPosW ? [["G.posW", "S.posW"]] : [];
     const outputs = [...kLayerOutputs];
     if (composite) {
-        passes.unshift(["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }]);
+        passes.unshift(["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }]);
         passes.push(["DepthComposite", "D", { alphaMode: "premultiplied" }]);
-        edges.push(["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["L.color", "D.src"], ["G.posW", "D.posW"]);
+        edges.push(["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"], ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["L.color", "D.src"], ["G.posW", "D.posW"]);
         edges.push(["S.color", "D.layer"], ["S.depth", "D.layerDepth"]);
         outputs.push("D.dst", "L.color");
     }

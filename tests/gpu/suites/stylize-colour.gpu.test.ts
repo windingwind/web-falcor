@@ -12,8 +12,8 @@ import {
 } from "./stylize-helpers.js";
 
 /** GBuffer + DeferredLighting (ray-traced shadows, constant sky) + ToneMapper (linear output) as the colour source "TM.dst". */
-const kLit: PassDecl[] = [["DeferredLighting", "L", { shadowMode: "RayTraced" }], ["ToneMapper", "TM", { operator: "Aces", autoExposure: false, exposureCompensation: 0, clamp: true, outputFormat: "RGBA32Float" }]];
-const kLitEdges: [string, string][] = [["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["L.color", "TM.src"]];
+const kLit: PassDecl[] = [["SkyVisibility", "Sky", { brdf: "Material" }], ["DeferredLighting", "L", { shadowMode: "RayTraced" }], ["ToneMapper", "TM", { operator: "Aces", autoExposure: false, exposureCompensation: 0, clamp: true, outputFormat: "RGBA32Float" }]];
+const kLitEdges: [string, string][] = [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"], ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["L.color", "TM.src"]];
 
 const rgb = (b: Float32Array, i: number): V3 => [b[i * 4]!, b[i * 4 + 1]!, b[i * 4 + 2]!];
 

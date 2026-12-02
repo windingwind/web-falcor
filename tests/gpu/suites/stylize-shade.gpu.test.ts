@@ -73,12 +73,12 @@ const kDlEdges: [string, string][] = [["G.vbuffer", "L.vbuffer"], ["G.viewW", "L
 
 async function identityCase(device: Device, scene: Scene, shadows: boolean, ssProps: Record<string, unknown>) {
     const passes: [string, string, Record<string, unknown>][] = [];
-    const edges = [...kDlEdges];
+    const edges: [string, string][] = [...kDlEdges, ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"], ["Sky.skyIndirect", "S.skyIndirect"]];
     if (shadows) {
         passes.push(["CascadedShadowMap", "CSM", { cascadeCount: 2, mapSize: 1024 }]);
         edges.push(["CSM.shadowMap", "L.shadowMap"], ["L.visibility", "S.visibility"]);
     }
-    passes.push(["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: shadows ? "ShadowMap" : "None" }], ["StyleShade", "S", ssProps]);
+    passes.push(["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: shadows ? "ShadowMap" : "None" }], ["StyleShade", "S", ssProps]);
     const outs = ["L.color", "S.color", "L.diffuse", "S.diffuse", "L.specular", "S.specular", "L.visibility"];
     const g = await runGraph(device, scene, passes, edges, outs);
     const [lc, sc, ld, sdf, ls, ss, vis] = await readAll(device, g, outs);

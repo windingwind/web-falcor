@@ -28,6 +28,7 @@ const kGraph = {
     ir: "v2r-graph/0",
     passes: [
         { id: "G", type: "GBufferRaster" },
+        { id: "Sky", type: "SkyVisibility", params: { brdf: "Material" } },
         { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced" } },
         {
             id: "Physics",
@@ -61,6 +62,7 @@ const kGraph = {
         { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces" } },
     ],
     edges: [
+        "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
         "G.vbuffer -> Light.vbuffer",
         "G.viewW -> Light.viewW",
         "Physics.records -> Draw.records",

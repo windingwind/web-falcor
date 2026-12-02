@@ -6,7 +6,7 @@ import { buildGraph, kPoseA, renderShot, warmUp } from "./fx-helpers.js";
 import { bitwiseEqual, kSize, makeScene, type PassDecl } from "./stylize-helpers.js";
 
 const kLighting: PassDecl = ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "RayTraced" }];
-const kLightingEdges: [string, string][] = [["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"]];
+const kLightingEdges: [string, string][] = [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"], ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"]];
 
 function changedPixels(first: Float32Array, second: Float32Array): number {
     let changed = 0;
@@ -21,7 +21,7 @@ gpuTest("Domains2.lightningIlluminationAndTiming", async ({ device }) => {
     await warmUp(device, scene);
     const outputs = ["L.color", "B.color", "B.flash", "F.dst", "F.illumination"];
     const graph = buildGraph(device, scene, [
-        kLighting,
+        kLighting, ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
         ["LightningLayer", "B", { start: [0, 3, 0], end: [0.2, 0.1, 0], width: 0.05, time: 0 }],
         ["LightningLight", "F", { position: [0, 3, 0], intensity: 20, radius: 4 }],
     ], [...kLightingEdges, ["G.posW", "B.posW"], ["L.color", "F.color"], ["G.posW", "F.posW"],
@@ -45,7 +45,7 @@ async function imageControl(graph: RenderGraph, device: Parameters<typeof render
 gpuTest("Domains2.paperIdentity", async ({ device }) => {
     const scene = makeScene(device, [0.15, 0.2, 0.25]);
     await warmUp(device, scene);
-    const graph = buildGraph(device, scene, [kLighting, ["PaperOverlay", "P", { strength: 0 }]],
+    const graph = buildGraph(device, scene, [kLighting, ["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["PaperOverlay", "P", { strength: 0 }]],
         [...kLightingEdges, ["L.color", "P.src"]], ["L.color", "P.dst"], kSize, kSize);
     await imageControl(graph, device, scene);
 });
@@ -54,7 +54,7 @@ gpuTest("Domains2.sensorNoiseIdentityAndResidual", async ({ device }) => {
     const scene = makeScene(device, [0.15, 0.2, 0.25]);
     await warmUp(device, scene);
     for (const amount of [0, 0.04]) {
-        const graph = buildGraph(device, scene, [kLighting, ["SensorNoise", "P", { readNoise: amount, shotNoise: 0 }]],
+        const graph = buildGraph(device, scene, [kLighting, ["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["SensorNoise", "P", { readNoise: amount, shotNoise: 0 }]],
             [...kLightingEdges, ["L.color", "P.src"]], ["L.color", "P.dst", "P.residual"], kSize, kSize);
         const [result] = await renderShot(device, scene, graph, kPoseA, 1, ["L.color", "P.dst", "P.residual"]);
         if (!result) throw new Error("Noise control did not render.");
@@ -68,7 +68,7 @@ gpuTest("Domains2.cloudFlashCoupling", async ({ device }) => {
     const scene = makeScene(device, [0.15, 0.2, 0.25]);
     await warmUp(device, scene);
     const render = async (strength: number, time: number): Promise<Float32Array> => {
-        const graph = buildGraph(device, scene, [kLighting, ["VolumetricClouds", "C", {
+        const graph = buildGraph(device, scene, [kLighting, ["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["VolumetricClouds", "C", {
             cloudBottom: 1, cloudTop: 5, planetRadius: 0, coverage: 0.9, density: 0.3,
             temporal: false, wind: [0, 0, 0], lightDir: [0.4, 0.7, 0.1],
             lightIntensity: 0.5, ambientTop: [0, 0, 0], ambientBottom: [0, 0, 0],
@@ -89,7 +89,7 @@ gpuTest("Domains2.fogFlashCoupling", async ({ device }) => {
     const scene = makeScene(device, [0.15, 0.2, 0.25]);
     await warmUp(device, scene);
     const graph = buildGraph(device, scene, [
-        ["SceneLighting", "S", { sunScale: 1, pulseStrength: 3, time: 0 }], kLighting,
+        ["SceneLighting", "S", { sunScale: 1, pulseStrength: 3, time: 0 }], kLighting, ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
         ["FroxelFog", "F", { density: 0.08, far: 15, temporal: false, visMode: "None", ambient: [0, 0, 0] }],
     ], [...kLightingEdges, ["S.state", "L.lightingState"], ["L.color", "F.color"], ["G.posW", "F.posW"]], ["F.fog"], kSize, kSize);
     const render = async (): Promise<Float32Array> => {

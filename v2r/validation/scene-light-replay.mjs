@@ -12,9 +12,11 @@ const outputs = ["Light.diffuse", "G.posW", "G.mvec"];
 const graph = {
     passes: [
         { id: "G", type: "GBufferRaster" },
+        { id: "Sky", type: "SkyVisibility", params: { brdf: "LambertGGX" } },
         { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced", brdf: "LambertGGX" } },
     ],
-    edges: ["G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW"],
+    edges: ["G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
+        "G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW"],
     outputs,
 };
 const camera = { origin: [2.25, 3.25, 3.7], target: [0, 0, 0], fov: 57 };

@@ -26,8 +26,9 @@ for (const model of ["TextureTransformTest", "TextureTransformMultiTest", "Multi
         const graph = buildGraph(
             device,
             scene,
-            [["DeferredLighting", "Light", { brdf: "Material", shadowMode: "None" }]],
+            [["SkyVisibility", "Sky", { brdf: "Material" }], ["DeferredLighting", "Light", { brdf: "Material", shadowMode: "None" }]],
             [
+                ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"],
                 ["G.vbuffer", "Light.vbuffer"],
                 ["G.viewW", "Light.viewW"],
             ],

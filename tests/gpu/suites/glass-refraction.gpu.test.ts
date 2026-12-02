@@ -532,6 +532,9 @@ gpuTest("GlassRefraction.coldVsConsecutive", async ({ device }) => {
             "Glass",
         );
         graph.addEdge("G.vbuffer", "L.vbuffer");
+        graph.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
+        graph.addEdge("G.vbuffer", "Sky.vbuffer");
+        graph.addEdge("Sky.skyIndirect", "L.skyIndirect");
         graph.addEdge("G.vbuffer", "Glass.vbuffer");
         graph.addEdge("L.color", "Glass.color");
         for (const output of [...outputs, "G.posW"]) graph.markOutput(output);
@@ -851,17 +854,16 @@ function shadedScene(device: Device, withGlass: boolean): Scene {
     if (withGlass) meshes.push(horizontalQuad(kSlabTop, kGlassHalfSize, 1));
     const lights = [{ type: LightType.Directional, dirW: new float3(...kLitLightDirection), intensity: new float3(3, 3, 3) }];
     const scene = new Scene(device, meshes, materials as never, lights);
-    scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([...kSkyColor, 1]) } as never));
     setCamera(scene, kSlabCamera);
     return scene;
 }
 
-/** DeferredLighting's frame of a scene: ray-traced shadows and env-specular occlusion (as the pass shades traced hits). */
+/** DeferredLighting's frame of a scene: direct lighting with ray-traced shadows. */
 async function deferredFrame(device: Device, scene: Scene): Promise<Float32Array> {
     const graph = new RenderGraph(device, "GlassSeeThroughReference");
     graph.onResize(kSize, kSize);
     graph.addPass(createGBuffer(device), "G");
-    graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", envSpecularOcclusion: "On" }), "L");
+    graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", skyLighting: "Off" }), "L");
     graph.addEdge("G.vbuffer", "L.vbuffer");
     graph.markOutput("L.color");
     graph.setScene(scene);
@@ -997,6 +999,9 @@ gpuTest("GlassRefraction.seeThroughColdVsConsecutive", async ({ device }) => {
         graph.addPass(createGBuffer(device), "G");
         graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "None" }), "L");
         graph.addPass(new GlassRefraction(device, new Properties({ thicknessModel: "Slab", thickness: 0.1 })), "Glass");
+        graph.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
+        graph.addEdge("G.vbuffer", "Sky.vbuffer");
+        graph.addEdge("Sky.skyIndirect", "L.skyIndirect");
         graph.addEdge("G.vbuffer", "L.vbuffer");
         graph.addEdge("G.vbuffer", "Glass.vbuffer");
         graph.addEdge("L.color", "Glass.color");

@@ -51,13 +51,17 @@ async function renderCenter(
         // recipes.base_program: CSM -> DeferredLighting(LambertGGX, ShadowMap, envSpecularOcclusion Auto) -> ToneMapper(Aces).
         passes = [
             ["CascadedShadowMap", "CSM"],
+            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
             ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto" }],
             ["ToneMapper", "T", { ...kProductionToneMapper, exposureCompensation: o.exposure ?? 0 }],
         ];
-        edges.push(["CSM.shadowMap", "Light.shadowMap"], ["Light.color", "T.src"]);
+        edges.push(["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["CSM.shadowMap", "Light.shadowMap"], ["Light.color", "T.src"]);
         output = "T.dst";
     } else if (o.graph === "PathTracer") passes = [["MinimalPathTracer", "Light", { maxBounces: 2 }]];
-    else passes = [["DeferredLighting", "Light", { brdf: "Material", shadowMode: "None" }]];
+    else {
+        passes = [["SkyVisibility", "Sky", { brdf: "Material" }], ["DeferredLighting", "Light", { brdf: "Material", shadowMode: "None" }]];
+        edges.push(["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"]);
+    }
     const graph = buildGraph(device, scene, passes, edges, ["Light.color", output], kSize, kSize);
     graph.execute(device.renderContext);
     const pixel = async (name: string) => {
@@ -162,9 +166,11 @@ async function renderLitSide(device: Device, materials: SceneMaterialDesc[], man
         scene,
         [
             ["CascadedShadowMap", "CSM"],
+            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
             ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto", ...lighting }],
         ],
         [
+            ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"],
             ["G.vbuffer", "Light.vbuffer"],
             ["G.viewW", "Light.viewW"],
             ["CSM.shadowMap", "Light.shadowMap"],
@@ -221,10 +227,12 @@ gpuTest("GltfKhrMaterials.glassIsSeeThroughAsAGraphNode", async ({ device }) => 
         scene,
         [
             ["CascadedShadowMap", "CSM"],
+            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
             ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto" }],
             ["GlassRefraction", "Glass", { brdf: "LambertGGX" }],
         ],
         [
+            ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"],
             ["G.vbuffer", "Light.vbuffer"],
             ["G.viewW", "Light.viewW"],
             ["CSM.shadowMap", "Light.shadowMap"],
@@ -257,9 +265,11 @@ async function renderPanelPoints(device: Device, materials: SceneMaterialDesc[],
         scene,
         [
             ["CascadedShadowMap", "CSM"],
+            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
             ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto" }],
         ],
         [
+            ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"],
             ["G.vbuffer", "Light.vbuffer"],
             ["G.viewW", "Light.viewW"],
             ["CSM.shadowMap", "Light.shadowMap"],
@@ -321,7 +331,7 @@ gpuTest("GltfKhrMaterials.specularScalesDielectricF0", async ({ device }) => {
         scene.camera.setPosition(new float3(0, 0, 3));
         scene.camera.setTarget(new float3(0, 0, 0));
         scene.camera.setAspectRatio(1);
-        const graph = buildGraph(device, scene, [["DeferredLighting", "Light", { brdf: "Material", shadowMode: "None", analyticLights: false }]], [["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.color"], kSize, kSize);
+        const graph = buildGraph(device, scene, [["SkyVisibility", "Sky", { brdf: "Material", analyticLights: false }], ["DeferredLighting", "Light", { brdf: "Material", shadowMode: "None", analyticLights: false }]], [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.color"], kSize, kSize);
         graph.execute(device.renderContext);
         const color = await readOutput(device, graph, "Light.color");
         return [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
@@ -343,7 +353,7 @@ async function shadePanel(device: Device, material: GltfMaterialInput, o: { brdf
     scene.camera.setPosition(o.eye);
     scene.camera.setTarget(new float3(0, 0, 0));
     scene.camera.setAspectRatio(1);
-    const graph = buildGraph(device, scene, [["DeferredLighting", "Light", { brdf: o.brdf, shadowMode: "None" }]], [["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.color"], kSize, kSize);
+    const graph = buildGraph(device, scene, [["SkyVisibility", "Sky", { brdf: o.brdf }], ["DeferredLighting", "Light", { brdf: o.brdf, shadowMode: "None" }]], [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.color"], kSize, kSize);
     graph.execute(device.renderContext);
     const color = await readOutput(device, graph, "Light.color");
     return [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
@@ -459,7 +469,7 @@ gpuTest("GltfKhrMaterials.anisotropyStretchesHighlight", async ({ device }) => {
         scene.camera.setPosition(new float3(0, 0, 1.6));
         scene.camera.setTarget(new float3(0, 0, 0));
         scene.camera.setAspectRatio(1);
-        const graph = buildGraph(device, scene, [["DeferredLighting", "Light", { brdf, shadowMode: "None" }]], [["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.color"], kSize, kSize);
+        const graph = buildGraph(device, scene, [["SkyVisibility", "Sky", { brdf: brdf }], ["DeferredLighting", "Light", { brdf, shadowMode: "None" }]], [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.color"], kSize, kSize);
         graph.execute(device.renderContext);
         const color = await readOutput(device, graph, "Light.color");
         let sum = 0, sx = 0, sy = 0, sxx = 0, syy = 0;
@@ -526,7 +536,7 @@ gpuTest("GltfKhrMaterials.anisotropyMatchesCyclesAlphasAndBentEnv", async ({ dev
         scene.camera.setPosition(new float3(2, 0, 1));
         scene.camera.setTarget(new float3(0, 0, 0));
         scene.camera.setAspectRatio(1);
-        const graph = buildGraph(device, scene, [["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }]], [["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.specular"], kSize, kSize);
+        const graph = buildGraph(device, scene, [["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }]], [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.specular"], kSize, kSize);
         graph.execute(device.renderContext);
         const spec = await readOutput(device, graph, "Light.specular");
         const c = ((kSize >> 1) * kSize + (kSize >> 1)) * 4;
@@ -569,10 +579,12 @@ gpuTest("GltfKhrMaterials.blendFiftyPercentQuadEqualsMix", async ({ device }) =>
         device,
         scene,
         [
+            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
             ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }],
             ["ForwardAlphaBlend", "Blend", { shadowMode: "None" }],
         ],
         [
+            ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"],
             ["G.vbuffer", "Light.vbuffer"],
             ["G.viewW", "Light.viewW"],
             ["Light.color", "Blend.color"],
@@ -600,10 +612,12 @@ gpuTest("GltfKhrMaterials.blendFiftyPercentQuadEqualsMix", async ({ device }) =>
         device,
         opaqueScene,
         [
+            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
             ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }],
             ["ForwardAlphaBlend", "Blend", { shadowMode: "None" }],
         ],
         [
+            ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"],
             ["G.vbuffer", "Light.vbuffer"],
             ["G.viewW", "Light.viewW"],
             ["Light.color", "Blend.color"],
@@ -648,7 +662,8 @@ gpuTest("GltfKhrMaterials.blendShadowTransmittance", async ({ device }) => {
         const passes: PassDecl[] = shadowMode === "ShadowMap"
             ? [["CascadedShadowMap", "CSM"], ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode }]]
             : [["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode }]];
-        const edges: [string, string][] = [["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]];
+        passes.push(["SkyVisibility", "Sky", { brdf: "LambertGGX" }]);
+        const edges: [string, string][] = [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]];
         if (shadowMode === "ShadowMap") edges.push(["CSM.shadowMap", "Light.shadowMap"], ["CSM.cascadeData", "Light.cascadeData"]);
         const graph = buildGraph(device, scene, passes, edges, ["Light.color"], kSize, kSize);
         graph.execute(device.renderContext);

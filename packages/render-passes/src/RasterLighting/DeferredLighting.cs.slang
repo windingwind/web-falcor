@@ -7,7 +7,7 @@
  *    shadowed by the cascaded shadow map (PCF), by ray-traced visibility, or not at all;
  *  - the env map / constant sky as ambient light: diffuse irradiance from order-2 SH
  *    (unshadowed), specular from the env map in the reflection direction, optionally
- *    occluded by one visibility ray along that direction (ENV_SPEC_OCCLUSION);
+ *    occluded using the explicit SkyVisibility input when enabled;
  *  - emission.
  *
  * Host defines:
@@ -17,11 +17,9 @@
  *  SHADOW_MODE         0 = none, 1 = shadow map (cascaded, PCF), 2 = ray traced (SceneRayQuery)
  *  RT_LIGHT_VISIBILITY (SHADOW_MODE 1 with scene geometry) every light the shadow map does not cover is ray traced
  *  USE_ANALYTIC_LIGHTS / USE_ENV_LIGHT / USE_ENV_BACKGROUND / USE_EMISSIVE  (0/1)
- *  ENV_SPEC_OCCLUSION  1 = the env specular term is dropped where the reflection ray hits scene
- *                          geometry (without it, glossy surfaces facing other geometry mirror the
- *                          env map's distant content, which reads as see-through windows/walls);
- *                      independent of SHADOW_MODE (the ray uses the scene BVH in every mode)
- *  INSTANCE_CLIP       (only while a clip buffer is bound, with SHADOW_MODE 2 or ENV_SPEC_OCCLUSION) visibility rays
+ *  SKY_SPECULAR_OCCLUSION  uses the connected sky visibility for broad reflections and traces sharp reflections.
+ *                          Independent of SHADOW_MODE.
+ *  INSTANCE_CLIP       (only while a clip buffer is bound, with SHADOW_MODE 2 or SKY_SPECULAR_OCCLUSION) visibility rays
  *                      ignore the clipped parts of clipped instances (InstanceClip.slangh, same clip as GBufferRaster;
  *                      dither mode at the receiving pixel), so clipped geometry casts no ray-traced shadow
  *  is_valid_gViewW, is_valid_gVisibility, is_valid_gDiffuse, is_valid_gSpecular  (optional I/O)
@@ -41,7 +39,7 @@
 #endif
 
 import Scene.Shading;
-#if SHADOW_MODE == 2 || ENV_SPEC_OCCLUSION || defined(SKY_SPECULAR_OCCLUSION) || RT_LIGHT_VISIBILITY
+#if SHADOW_MODE == 2 || defined(SKY_SPECULAR_OCCLUSION) || RT_LIGHT_VISIBILITY
 import Scene.RaytracingInline;
 #endif
 import Utils.Math.MathHelpers;
@@ -105,8 +103,8 @@ cbuffer CB
     int gPcfRadius;           ///< PCF kernel radius in texels (bilinear taps, (2r+1)^2 of them).
     float3 gCamForward;       ///< Camera forward (normalized) for cascade selection.
     float gEnvSpecLodScale;   ///< Env map lod = roughness * scale.
-    float gEnvSpecOcclusionMaxRoughness; ///< Single mirror ray omits broad reflection lobes above this roughness.
-    uint gEnvSpecOcclusionFade;          ///< 1 = fade the mirror-ray occlusion out toward the max roughness (EnvSpecOcclusion.slangh).
+    float gEnvSpecOcclusionMaxRoughness; ///< Specular occlusion is omitted above this roughness.
+    uint gEnvSpecOcclusionFade;          ///< 1 = fade occlusion out toward the max roughness (EnvSpecOcclusion.slangh).
 #ifdef USE_LIGHT_COOKIE
     int gCookieLightIndex;    ///< Light whose radiance the cookie modulates.
     float gCookieWorldSize;   ///< Directional lights: world size of one cookie tile.
@@ -121,8 +119,7 @@ Texture2D<float> gShadowMap;       // SHADOW_MODE == 1
 #ifdef USE_CSM_BUFFER
 StructuredBuffer<float4> gCascadeData; // 20 x float4 packed by CascadedShadowMap.cascadeData
 #endif
-StructuredBuffer<float4> gEnvSH;   // USE_ENV_LIGHT
-#ifdef SKY_INDIRECT_INPUT
+#if USE_ENV_LIGHT
 Texture2D<float4> gSkyIndirect;    // SkyVisibility.skyIndirect (.rgb = irradianceVisible + bounce, .a = visibility)
 #endif
 
@@ -444,17 +441,6 @@ float2 areaSamplePosition(uint2 pixel, uint lightIndex, uint sampleIndex)
 }
 #endif
 
-float3 shIrradiance(float3 n)
-{
-    // E(n) = sum_l A_l sum_m L_lm Y_lm(n); A0 = pi, A1 = 2pi/3, A2 = pi/4 (Ramamoorthi & Hanrahan 2001).
-    const float A0 = M_PI, A1 = 2.f * M_PI / 3.f, A2 = M_PI / 4.f;
-    float3 E = A0 * 0.282095f * gEnvSH[0].rgb;
-    E += A1 * 0.488603f * (n.y * gEnvSH[1].rgb + n.z * gEnvSH[2].rgb + n.x * gEnvSH[3].rgb);
-    E += A2 * (1.092548f * (n.x * n.y * gEnvSH[4].rgb + n.y * n.z * gEnvSH[5].rgb + n.x * n.z * gEnvSH[7].rgb)
-               + 0.315392f * (3.f * n.z * n.z - 1.f) * gEnvSH[6].rgb + 0.546274f * (n.x * n.x - n.y * n.y) * gEnvSH[8].rgb);
-    return max(E, float3(0.f));
-}
-
 // ---------------------------------------------------------------------------
 
 #ifdef D90_PRODUCTION_FRAME
@@ -505,23 +491,14 @@ ShadingData loadShadingData(const HitInfo hit, const float3 rayDir)
     return gScene.materials.prepareShadingData(v, materialID, -rayDir);
 }
 
-#if ENV_SPEC_OCCLUSION
-/** Env-specular occlusion: the visible share of the env reflection towards R. One mirror ray, weighted by
-    envSpecOcclusionWeight (EnvSpecOcclusion.slangh: UE4's max roughness and roughness fade). Shared by the base and the
-    clearcoat reflection, and the same rule as GlassSceneRadiance's hits behind glass. */
-float envReflectionVisibility(const ShadingData sd, const float3 R, const float roughness)
+#ifdef SKY_SPECULAR_OCCLUSION
+float3 occludeSkyReflection(const ShadingData sd, const float3 direction, const float3 radiance,
+                            const float NoV, const float roughness, const float skyVisibility, const uint seed)
 {
     const float weight = envSpecOcclusionWeight(roughness, gEnvSpecOcclusionMaxRoughness, gEnvSpecOcclusionFade != 0);
-    if (!(weight > 0.f)) return 1.f;
-    const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, R) >= 0.f ? sd.faceN : -sd.faceN);
-    const Ray ray = Ray(origin, R, 0.f, FLT_MAX);
-#ifdef INSTANCE_CLIP
-    const bool open = traceClippedVisibilityRay(ray);
-#else
-    SceneRayQuery<1> query;
-    const bool open = query.traceVisibilityRay(ray, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xff);
-#endif
-    return open ? 1.f : 1.f - weight;
+    if (!(weight > 0.f)) return radiance;
+    const float3 occluded = skyReflection(sd, direction, radiance, NoV, roughness, skyVisibility, seed);
+    return weight >= 1.f ? occluded : lerp(radiance, occluded, weight);
 }
 #endif
 
@@ -718,11 +695,9 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 #endif
 
 #if USE_ENV_LIGHT
-        // Unshadowed sky: diffuse irradiance (SH) and specular from the reflected direction.
+        // SkyVisibility supplies the diffuse irradiance and visibility for the reflection lobe.
         const float3 N = shadingN;
         const float NoV = saturate(dot(N, sd.V));
-#ifdef SKY_INDIRECT_INPUT
-        // V4: primary-hit sky visibility and one-bounce indirect irradiance arrive over the SkyVisibility.skyIndirect edge.
         const float4 skyIn = gSkyIndirect[pixel];
         const float3 indirectIrradiance = skyIn.rgb;
         const float skyVis = skyIn.a;
@@ -730,12 +705,6 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 #if BRDF_MODEL != 0
         // The sheen lobe is broad (normalised LTC): its env light is its albedo times the same irradiance / pi.
         if (hasSheen) sheenLight += sheenWeight * indirectIrradiance * M_1_PI;
-#endif
-#else
-        diffuse += props.diffuseReflectionAlbedo * shIrradiance(N) * M_1_PI;
-#if BRDF_MODEL != 0
-        if (hasSheen) sheenLight += sheenWeight * shIrradiance(N) * M_1_PI;
-#endif
 #endif
         // Bent-normal env reflection for KHR_materials_anisotropy (three.js / Khronos glTF-Sample-Renderer): bend N
         // towards V in the rougher T-N plane (orthogonal to the smoother bitangent B), leaving the B-N plane sharp.
@@ -761,13 +730,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         // render-fix P4 (B2 on): sharp lobes trace the mirror ray (open: the env; blocked: the hit's one-bounce radiance,
         // never black), broad lobes take Lagarde's term of the traced sky visibility, blended by roughness.
         const uint reflectionSeed = skyHash(pixel.x ^ skyHash(pixel.y ^ 0x2545f491u));
-        Lspec = skyReflection(sd, R, Lspec, NoV, props.roughness, skyVis, reflectionSeed);
-#elif ENV_SPEC_OCCLUSION
-        {
-            // Multiply only when occluded, so an open mirror ray leaves the term's arithmetic as before.
-            const float visible = envReflectionVisibility(sd, R, props.roughness);
-            if (visible < 1.f) Lspec *= visible;
-        }
+        Lspec = occludeSkyReflection(sd, R, Lspec, NoV, props.roughness, skyVis, reflectionSeed);
 #endif
 #if BRDF_MODEL == 0
         specular += Lspec * props.specularReflectionAlbedo;
@@ -790,13 +753,8 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
             coatEnv = gScene.envMap.eval(coatR, coatRoughness * gEnvSpecLodScale) * coatFresnel;
             if (dot(shadingN, sd.V) <= kMinCosTheta) coatEnv = float3(0.f); // same view-hemisphere rule as the base lobe
 #ifdef SKY_SPECULAR_OCCLUSION
-            coatEnv = skyReflection(sd, coatR, coatEnv / max(coatFresnel, 1e-6f), coatNoV, coatRoughness, skyVis,
-                                    skyHash(pixel.y ^ skyHash(pixel.x ^ 0x68bc21ebu))) * coatFresnel;
-#elif ENV_SPEC_OCCLUSION
-            {
-                const float visible = envReflectionVisibility(sd, coatR, coatRoughness);
-                if (visible < 1.f) coatEnv *= visible;
-            }
+            coatEnv = occludeSkyReflection(sd, coatR, coatEnv / max(coatFresnel, 1e-6f), coatNoV, coatRoughness, skyVis,
+                                             skyHash(pixel.y ^ skyHash(pixel.x ^ 0x68bc21ebu))) * coatFresnel;
 #endif
 #endif
             const float attenuation = 1.f - coatWeight * coatFresnel;

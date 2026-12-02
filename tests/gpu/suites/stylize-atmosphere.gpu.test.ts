@@ -8,8 +8,8 @@ import { gpuTest, expectEq } from "../harness/registry.js";
 import { bitwiseEqual, camInfo, compareRgb, dot3, kL, kSize, log, makeScene, readAll, readOut, runGraph, type PassDecl, type V3 } from "./stylize-helpers.js";
 
 const kSky: V3 = [0.9, 0.95, 1.1];
-const kLit: PassDecl[] = [["DeferredLighting", "L", { shadowMode: "RayTraced" }], ["ToneMapper", "TM", { operator: "Aces", autoExposure: false, exposureCompensation: 0, clamp: true, outputFormat: "RGBA32Float" }]];
-const kLitEdges: [string, string][] = [["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["L.color", "TM.src"]];
+const kLit: PassDecl[] = [["SkyVisibility", "Sky", { brdf: "Material" }], ["DeferredLighting", "L", { shadowMode: "RayTraced" }], ["ToneMapper", "TM", { operator: "Aces", autoExposure: false, exposureCompensation: 0, clamp: true, outputFormat: "RGBA32Float" }]];
+const kLitEdges: [string, string][] = [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"], ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["L.color", "TM.src"]];
 const rgb = (b: Float32Array, i: number): V3 => [b[i * 4]!, b[i * 4 + 1]!, b[i * 4 + 2]!];
 
 gpuTest("GradientFog.matchesCpuReference", async ({ device }) => {

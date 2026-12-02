@@ -600,6 +600,10 @@ gpuTest("TrueWideAngleProjection.galleryArtifacts", async ({ device }) => {
     perspective.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
     perspective.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced" }), "L");
     perspective.addEdge("G.vbuffer", "L.vbuffer");
+    perspective.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
+    perspective.addEdge("G.vbuffer", "Sky.vbuffer");
+    perspective.addEdge("G.viewW", "Sky.viewW");
+    perspective.addEdge("Sky.skyIndirect", "L.skyIndirect");
     perspective.addEdge("G.viewW", "L.viewW");
     perspective.markOutput("L.color");
     perspective.setScene(scene);

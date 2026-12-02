@@ -111,8 +111,9 @@ function difference(a: Float32Array, b: Float32Array, coverage: Float32Array): {
     return { mean: sum / Math.max(1, pixels * 3), max, pixels };
 }
 
-const kLighting: PassDecl[] = [["DeferredLighting", "Light", { brdf: "Material", shadowMode: "None" }]];
+const kLighting: PassDecl[] = [["SkyVisibility", "Sky", { brdf: "Material" }], ["DeferredLighting", "Light", { brdf: "Material", shadowMode: "None" }]];
 const kLightingEdges: [string, string][] = [
+    ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"],
     ["G.vbuffer", "Light.vbuffer"],
     ["G.viewW", "Light.viewW"],
 ];
@@ -164,6 +165,7 @@ gpuTest("GltfTextureSlots.maskCutoutFollowsSlotTransform", async ({ device }) =>
     const sun = new float3(0.2, -0.3, -1);
     const shadowed: PassDecl[] = [
         ["CascadedShadowMap", "CSM"],
+        ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
         ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap" }],
     ];
     const edges: [string, string][] = [...kLightingEdges, ["CSM.shadowMap", "Light.shadowMap"]];
@@ -187,7 +189,7 @@ gpuTest("GltfTextureSlots.envSpecularIsNeverNegative", async ({ device }) => {
     // goes slightly negative at high roughness. A material with F0 = 0 and F90 = 1 (KHR_materials_specular with a black
     // specularColorFactor) and black base colour isolates it under a bright sky; every radiance output must be >= 0
     // (readOutput's invalid-pixel assert), for a range of roughness and view angles.
-    const passes: PassDecl[] = [["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }]];
+    const passes: PassDecl[] = [["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }]];
     for (const roughness of [0.5, 0.85, 1]) {
         const material = { pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: roughness }, extensions: { KHR_materials_specular: { specularFactor: 1, specularColorFactor: [0, 0, 0] } } };
         for (const distance of [1.5, 4]) await render(device, await load(device, quadGltf(material, [], 1), new float3(0, 0, -1), 20), distance, passes, kLightingEdges, ["Light.color", "Light.specular"]);
@@ -214,7 +216,7 @@ gpuTest("GltfTextureSlots.normalMapLightsProductionGraph", async ({ device }) =>
     };
     const ratios: Record<string, number> = {};
     for (const brdf of ["Material", "LambertGGX"]) {
-        const passes: PassDecl[] = [["DeferredLighting", "Light", { brdf, shadowMode: "None" }]];
+        const passes: PassDecl[] = [["SkyVisibility", "Sky", { brdf: brdf }], ["DeferredLighting", "Light", { brdf, shadowMode: "None" }]];
         const [colorFlat, cover] = await render(device, await load(device, quadGltf(flat, [normal, white], 1), sun, 0), 3, passes, kLightingEdges, ["Light.color", "G.posW"]);
         const [colorMapped] = await render(device, await load(device, quadGltf(mapped, [normal, white], 1), sun, 0), 3, passes, kLightingEdges, ["Light.color", "G.posW"]);
         const a = mean(colorFlat!, cover!),
@@ -247,7 +249,7 @@ gpuTest("GltfTextureSlots.productionLodFiltersMinifiedTexture", async ({ device 
     const uniform = png(1, 1, () => [mean[0]!, mean[1]!, mean[2]!, 255]);
     const tiled = { index: 0, extensions: { KHR_texture_transform: { scale: [7, 7] } } };
     const material = { pbrMetallicRoughness: { baseColorTexture: tiled, metallicFactor: 0, roughnessFactor: 0.7 } };
-    const passes: PassDecl[] = [["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }]];
+    const passes: PassDecl[] = [["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }]];
     const sun = new float3(0.2, -0.3, -1);
     const [colorChecker, cover] = await render(device, await load(device, quadGltf(material, [checker], 1), sun, 0.5), 8, passes, kLightingEdges, ["Light.color", "G.posW"]);
     const [colorUniform] = await render(device, await load(device, quadGltf(material, [uniform], 1), sun, 0.5), 8, passes, kLightingEdges, ["Light.color", "G.posW"]);
@@ -278,7 +280,7 @@ gpuTest("GltfTextureSlots.productionNormalsLodIsOnWithoutASwitch", async ({ devi
     ];
     const same = (a: Float32Array, b: Float32Array) => a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
     const shadeOf = async (material: object, images: Uint8Array[], distance: number, extra: object) =>
-        (await render(device, await load(device, quadGltf(material, images, 1), new float3(0.3, -0.4, -1), 0.5), distance, [["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None", ...extra }]], kLightingEdges, ["Light.color"]))[0]!;
+        (await render(device, await load(device, quadGltf(material, images, 1), new float3(0.3, -0.4, -1), 0.5), distance, [["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None", ...extra }]], kLightingEdges, ["Light.color"]))[0]!;
     for (const [name, material, images] of cases)
         for (const distance of [3, -3]) {
             await shadeOf(material, images, distance, {});

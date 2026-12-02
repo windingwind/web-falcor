@@ -68,7 +68,7 @@ function openingFold(): WorldBend {
 function cityGraph(device: Device, scene: Scene): RenderGraph {
     const passes: PassDecl[] = [
         ["CascadedShadowMap", "CSM", { mapSize: 1024 }],
-        ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "ShadowMap" }],
+        ["DeferredLighting", "L", { brdf: "LambertGGX", skyLighting: "Off", shadowMode: "ShadowMap" }],
     ];
     const edges: [string, string][] = [
         ["G.vbuffer", "L.vbuffer"],

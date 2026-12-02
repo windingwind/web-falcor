@@ -132,12 +132,13 @@ const kWet: WetParams = {
 };
 
 const kWetEdges: [string, string][] = [
+    ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"],
     ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"],
     ["L.color", "W.color"], ["L.diffuse", "W.diffuse"], ["L.specular", "W.specular"], ["G.posW", "W.posW"], ["G.normW", "W.normW"], ["G.specRough", "W.specRough"],
 ];
 
 function wetGraph(device: Device, scene: Scene, props: Partial<WetParams>, outputs: string[]): RenderGraph {
-    return buildGraph(device, scene, [["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }], ["RainWetness", "W", props]], kWetEdges, outputs, kSize, kSize);
+    return buildGraph(device, scene, [["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }], ["RainWetness", "W", props]], kWetEdges, outputs, kSize, kSize);
 }
 
 gpuTest("RainWetness.cpuParity", async ({ device }) => {
@@ -283,9 +284,9 @@ function rainGraph(device: Device, scene: Scene, props: Record<string, unknown>,
     const passes: PassDecl[] = [["RainLayer", "R", props]];
     const edges: [string, string][] = [["G.posW", "R.posW"]];
     if (dc) {
-        passes.unshift(["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }]);
+        passes.unshift(["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }]);
         passes.push(["DepthComposite", "D", { alphaMode: "premultiplied" }]);
-        edges.push(["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["L.color", "D.src"], ["G.posW", "D.posW"], ["R.color", "D.layer"], ["R.depth", "D.layerDepth"]);
+        edges.push(["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"], ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["L.color", "D.src"], ["G.posW", "D.posW"], ["R.color", "D.layer"], ["R.depth", "D.layerDepth"]);
     }
     return buildGraph(device, scene, passes, edges, outputs, kSize, kSize);
 }
@@ -355,6 +356,7 @@ gpuTest("RainLayer.statelessTimeDrivenAndIdentity", async ({ device }) => {
 
 function rainyNight(device: Device, scene: Scene, ssrTemporal: boolean, outputs: string[]): RenderGraph {
     const passes: PassDecl[] = [
+        ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
         ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }],
         ["RainWetness", "W", kWet],
         ["HiZBuild", "Z", {}],

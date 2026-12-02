@@ -72,12 +72,12 @@ function mirrorScene(device: Device): Scene {
 }
 
 const kSsrEdges: [string, string][] = [
-    ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["G.depth", "Z.depth"],
+    ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"], ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["G.depth", "Z.depth"],
     ["L.color", "S.color"], ["G.depth", "S.depth"], ["G.normW", "S.normW"], ["G.specRough", "S.specRough"], ["Z.hiz", "S.hiz"], ["G.mvec", "S.mvec"],
 ];
 
 function ssrGraph(device: Device, scene: Scene, props: Record<string, unknown>, outputs: string[]) {
-    return buildGraph(device, scene, [["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }], ["HiZBuild", "Z", {}], ["SSR", "S", props]], kSsrEdges, outputs, kSize, kSize);
+    return buildGraph(device, scene, [["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }], ["HiZBuild", "Z", {}], ["SSR", "S", props]], kSsrEdges, outputs, kSize, kSize);
 }
 
 const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];

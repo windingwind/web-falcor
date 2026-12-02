@@ -10,9 +10,11 @@ const config = JSON.parse(await readFile(recipe, "utf8"));
 const size = { width: 96, height: 96 };
 const gbuffer = { id: "G", type: "GBufferRaster" };
 const deferred = {
-    passes: [gbuffer, { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced" } },
+    passes: [gbuffer, { id: "Sky", type: "SkyVisibility", params: { brdf: "Material" } },
+        { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced" } },
         { id: "Tone", type: "ToneMapper", params: { operator: "Aces", autoExposure: false, exposureCompensation: -4 } }],
-    edges: ["G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW", "Light.color -> Tone.src"],
+    edges: ["G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
+        "G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW", "Light.color -> Tone.src"],
     outputs: ["Light.color", "Tone.dst"],
 };
 const reference = {

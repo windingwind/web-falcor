@@ -16,10 +16,12 @@ const graph = {
         { id: "G", type: "GBufferRaster" },
         { id: "Ray", type: "GBufferRT" },
         { id: "Shadow", type: "CascadedShadowMap", params: { mapSize: 512 } },
+        { id: "Sky", type: "SkyVisibility", params: { brdf: "Material" } },
         { id: "Light", type: "DeferredLighting", params: { shadowMode: "ShadowMap" } },
         { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces" } },
     ],
     edges: [
+        "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
         "G.vbuffer -> Light.vbuffer",
         "G.viewW -> Light.viewW",
         "Shadow.shadowMap -> Light.shadowMap",

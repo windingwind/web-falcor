@@ -4,10 +4,7 @@
  * rebuilds the scene's ShadingData per pixel and evaluates, without stochastic sampling:
  *  - point / spot / directional analytic lights (Falcor's evalLightApproximate),
  *    shadowed by CascadedShadowMap (PCF), by ray-traced visibility, or not at all;
- *  - the env map / constant sky as ambient light (unshadowed SH9 diffuse irradiance +
- *    env lookup in the reflection direction; envSpecularOcclusion traces one visibility ray
- *    along it so glossy surfaces don't mirror the env map through nearby geometry; on by default
- *    whenever the scene has an env map, independent of shadowMode);
+ *  - sky irradiance and visibility from the connected SkyVisibility pass when sky lighting is enabled;
  *  - emission, and the env map as background.
  * Optional input `clipBuffer` (GBufferRaster's per-instance clip entries): with RayTraced shadows (and the env specular
  * occlusion ray) the visibility rays skip the clipped parts of clipped instances, so clipped / dissolving objects lose
@@ -24,11 +21,10 @@
  */
 
 import {
-    Buffer,
+    type Buffer,
     ComputePass,
     FieldFlags,
     LightType,
-    MemoryType,
     Properties,
     RenderData,
     RenderPass,
@@ -55,7 +51,6 @@ import { PropertyReader } from "../Utils/PropertyReader.js";
 import { createPrincipledTablesBuffer } from "./PrincipledTables.js";
 
 const kShaderFile = "RenderPasses/RasterLighting/DeferredLighting.cs.slang";
-const kSHShaderFile = "RenderPasses/RasterLighting/EnvSH.cs.slang";
 
 // Per-axis sample count for finite emitters. Per-pixel jitter stays fixed across replays.
 const kDefaultAreaGrid = 16;
@@ -63,17 +58,19 @@ const kMaxAreaGrid = 16;
 
 const kBrdfModels = ["Material", "LambertGGX"] as const;
 const kShadowModes = ["None", "ShadowMap", "RayTraced"] as const;
+const kSkyLightingModes = ["SkyVisibility", "Off"] as const;
 type BrdfModel = (typeof kBrdfModels)[number];
 type ShadowMode = (typeof kShadowModes)[number];
+type SkyLightingMode = (typeof kSkyLightingModes)[number];
 /**
  * Auto = on whenever the scene has an env map and geometry (i.e. a BVH to trace the reflection ray against), in every
  * shadow mode; the env specular visibility does not depend on how the analytic lights are shadowed. On / Off force it.
  */
 const kEnvOcclusionModes = ["Auto", "On", "Off"] as const;
 type EnvOcclusionMode = (typeof kEnvOcclusionModes)[number];
-/** Default max roughness of the env-specular mirror ray; mirrors kDefaultEnvSpecOcclusionMaxRoughness (EnvSpecOcclusion.slangh). */
+/** Default max roughness for environment specular occlusion. */
 export const kDefaultEnvOcclusionMaxRoughness = 1;
-/** Default fade of the mirror-ray occlusion; off (#44 rule: a blocked mirror ray occludes at every roughness). */
+/** Whether the occlusion strength fades out toward the maximum roughness. */
 export const kDefaultEnvOcclusionFade = false;
 // A1c back-face shading normal: always on since render-fix step 5 (old `backFaceShadingNormal` property accepted, ignored).
 // Transmission (glass seen through) is the GlassRefraction graph node after this pass (render-fix step 8, conductor rule
@@ -81,20 +78,7 @@ export const kDefaultEnvOcclusionFade = false;
 // D90 production frame: always on since render-fix step 7 (no switch; the old `productionNormalsLod` property is accepted
 // and ignored): shade with the material's normal-mapped frame (props.guideNormal, which also applies the A1c back-face
 // flip) and sample textures at the primary hit's ray-cone LOD, as Blender, three.js and Filament do by default.
-/**
- * SkyVisibility (6.1 A22, G3 option 1; on whenever the scene has an env map and geometry, no switch since render-fix P3):
- * the env diffuse term integrates the env radiance over jittered cosine rays around the shading normal, rejecting
- * directions below the oriented face normal (Cycles), with alpha masks and tinted transmission on the path; a ray that
- * ends on a surface carries that surface's one-bounce radiance (lights with shadow rays, emission, sky), the path-traced
- * term of the Cycles oracle. Graphs that still pass the old `skyVisibility` property are accepted; it has no effect.
- */
-/**
- * SkyVisibility specular occlusion (B2, on since render-fix P4, conductor 12-01; no switch): with sky visibility and
- * envSpecularOcclusion not Off, sharp lobes trace the mirror ray (a blocked ray shows the shaded hit, never black) and
- * broad lobes take Lagarde's term of the traced sky visibility, blended by roughness. The old `skySpecularOcclusion`
- * property is accepted and ignored.
- */
-/** Sky rays per pixel = grid^2 (the design's 64 vs 256 benchmark); the define is only emitted when not the default. */
+/** Sky sampling density for the dedicated SkyVisibility pass. */
 export const kDefaultSkyVisibilityGrid = 8;
 
 /** Removed properties (V3): fail loudly with a migration hint instead of silently ignoring. */
@@ -118,15 +102,12 @@ export class DeferredLighting extends RenderPass {
     private principledTables: Buffer | null = null;
     private pass: ComputePass | null = null;
     private passKey = "";
-    private shPass: ComputePass | null = null;
-    private shBuffer: Buffer | null = null;
-    private shSource: unknown = null;
     private sampleGenerator: SampleGenerator;
 
     private brdf: BrdfModel = "Material";
     private mAreaGrid: number = kDefaultAreaGrid;
     private shadowMode: ShadowMode = "ShadowMap";
-    private envLighting = true;
+    private skyLighting: SkyLightingMode = "SkyVisibility";
     private analyticLights = true;
     private emissive = true;
     private envBackground = true;
@@ -172,7 +153,17 @@ export class DeferredLighting extends RenderPass {
             return value as ShadowMode;
         });
         const areaGrid = reader.integer("areaLightGrid", this.mAreaGrid, 1, kMaxAreaGrid);
-        const envLighting = reader.boolean("envLighting", this.envLighting);
+        if (props.has("skyLighting") && props.has("envLighting")) {
+            throw new Error("DeferredLighting: specify 'skyLighting' or the legacy 'envLighting' boolean, not both");
+        }
+        // Keep explicit boolean callers on the same contract during graph migration.
+        const envLighting = reader.boolean("envLighting", this.skyLighting === "SkyVisibility");
+        const skyLighting = reader.structured<SkyLightingMode>("skyLighting", envLighting ? "SkyVisibility" : "Off", (value) => {
+            if (typeof value !== "string" || !(kSkyLightingModes as readonly string[]).includes(value)) {
+                throw new Error(`unknown skyLighting '${String(value)}' (${kSkyLightingModes.join(", ")})`);
+            }
+            return value as SkyLightingMode;
+        });
         const analyticLights = reader.boolean("analyticLights", this.analyticLights);
         const emissive = reader.boolean("emissive", this.emissive);
         const envBackground = reader.boolean("envBackground", this.envBackground);
@@ -202,7 +193,8 @@ export class DeferredLighting extends RenderPass {
         this.brdf = brdf;
         this.shadowMode = shadowMode;
         this.mAreaGrid = areaGrid;
-        this.envLighting = envLighting;
+        const skyModeChanged = this.skyLighting !== skyLighting;
+        this.skyLighting = skyLighting;
         this.analyticLights = analyticLights;
         this.emissive = emissive;
         this.envBackground = envBackground;
@@ -215,6 +207,7 @@ export class DeferredLighting extends RenderPass {
         this.cookieLight = cookieLight;
         this.cookieWorldSize = cookieWorldSize;
         this.cookieOffset = [...cookieOffset];
+        if (skyModeChanged) this.requestRecompile();
     }
 
     override getProperties(): Properties {
@@ -222,7 +215,7 @@ export class DeferredLighting extends RenderPass {
             brdf: this.brdf,
             shadowMode: this.shadowMode,
             areaLightGrid: this.mAreaGrid,
-            envLighting: this.envLighting,
+            skyLighting: this.skyLighting,
             analyticLights: this.analyticLights,
             emissive: this.emissive,
             envBackground: this.envBackground,
@@ -243,7 +236,7 @@ export class DeferredLighting extends RenderPass {
     override renderUI(ui: UIWidgets): void {
         ui.dropdown("BRDF", [...kBrdfModels], this.brdf, (v) => (this.brdf = v as BrdfModel));
         ui.dropdown("Shadows", [...kShadowModes], this.shadowMode, (v) => (this.shadowMode = v as ShadowMode));
-        ui.checkbox("Env / sky light", this.envLighting, (v) => (this.envLighting = v));
+        ui.dropdown("Sky lighting", kSkyLightingModes, this.skyLighting, (v) => this.setProperties(new Properties({ skyLighting: v })));
         ui.checkbox("Analytic lights", this.analyticLights, (v) => (this.analyticLights = v));
         ui.checkbox("Emission", this.emissive, (v) => (this.emissive = v));
         ui.checkbox("Env background", this.envBackground, (v) => (this.envBackground = v));
@@ -264,7 +257,9 @@ export class DeferredLighting extends RenderPass {
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
         r.addInput("cookie", "Light cookie (rgb multiplier projected from `cookieLight`)").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
+        // compile() validates the mode-dependent input and reports the missing edge with its source.
         r.addInput("skyIndirect", "SkyVisibility.skyIndirect (.rgb = irradianceVisible + bounce, .a = visibility)")
+            .format(ResourceFormat.RGBA32Float)
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
         r.addInput("lightingState", "SceneLighting ordering dependency").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
@@ -291,13 +286,17 @@ export class DeferredLighting extends RenderPass {
                 "DeferredLighting: shadowMode 'ShadowMap' requires a connected 'shadowMap' edge (from CascadedShadowMap); connect CSM.shadowMap (and CSM.cascadeData) or set shadowMode to 'RayTraced' or 'None'.",
             );
         }
+        if (this.skyLighting === "SkyVisibility" && !compileData.connectedResources?.getField("skyIndirect")) {
+            throw new Error(
+                "DeferredLighting: skyLighting 'SkyVisibility' requires the 'skyIndirect' input. Connect SkyVisibility.skyIndirect to DeferredLighting.skyIndirect or set skyLighting to 'Off'.",
+            );
+        }
     }
 
     override setScene(scene: typeof this.scene): void {
         super.setScene(scene);
         this.pass = null;
         this.passKey = "";
-        this.shSource = null;
     }
 
 
@@ -305,29 +304,6 @@ export class DeferredLighting extends RenderPass {
     private useEnvSpecOcclusion(): boolean {
         if (this.envSpecularOcclusion !== "Auto") return this.envSpecularOcclusion === "On";
         return !!this.scene && !!this.scene.getEnvMap() && this.scene.worldBounds !== null;
-    }
-
-    /** Projects the env map onto SH9 once per env map (GPU, one workgroup). */
-    private updateEnvSH(ctx: RenderContext): void {
-        const env = this.scene!.getEnvMap();
-        if (this.shBuffer && this.shSource === env) return;
-        if (!this.shBuffer) {
-            this.shBuffer = new Buffer(this.device, {
-                size: 9 * 16,
-                structSize: 16,
-                bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess,
-                memoryType: MemoryType.DeviceLocal,
-                name: "DeferredLighting::envSH",
-            });
-        }
-        if (!this.shPass) {
-            this.shPass = ComputePass.create(this.device, { path: kSHShaderFile, defines: this.scene!.getSceneDefines() });
-        }
-        const root = this.shPass.getRootVar();
-        this.scene!.bindShaderData(root);
-        root["gSH"] = this.shBuffer;
-        this.shPass.execute(ctx, 64, 1);
-        this.shSource = env;
     }
 
     /** Index of the cookie light among the active lights, or -1 when there is none. */
@@ -350,7 +326,7 @@ export class DeferredLighting extends RenderPass {
         const useShadowMap = this.shadowMode === "ShadowMap" && !!shadowMap && (!!cascadeBuf || !!csm);
         const useCsmBuffer = useShadowMap && !!cascadeBuf;
         const shadowMode = this.shadowMode === "RayTraced" ? 2 : useShadowMap ? 1 : 0;
-        const useEnv = this.envLighting && scene.useEnvLight;
+        const useEnv = this.skyLighting === "SkyVisibility" && scene.useEnvLight;
         const outputs = kOptionalOutputs.map((o) => ({ ...o, tex: renderData.getTexture(o.name) }));
 
         const envOcclusion = useEnv && this.useEnvSpecOcclusion();
@@ -363,7 +339,6 @@ export class DeferredLighting extends RenderPass {
             USE_ENV_LIGHT: useEnv ? 1 : 0,
             USE_ENV_BACKGROUND: this.envBackground && scene.useEnvBackground ? 1 : 0,
             USE_EMISSIVE: this.emissive ? 1 : 0,
-            ENV_SPEC_OCCLUSION: envOcclusion ? 1 : 0,
             is_valid_gViewW: renderData.getTexture("viewW") ? 1 : 0,
         });
         for (const o of outputs) defines.add(`is_valid_${o.texname}`, o.tex ? 1 : 0);
@@ -372,30 +347,24 @@ export class DeferredLighting extends RenderPass {
         const cookieLight = cookie && this.analyticLights && scene.useAnalyticLights ? this.resolveCookieLight() : -1;
         if (cookieLight >= 0) defines.add("USE_LIGHT_COOKIE", 1);
         // V4: primary-hit sky visibility + one-bounce indirect irradiance arrive over the SkyVisibility.skyIndirect edge.
-        const skyIndirect = renderData.getTexture("skyIndirect");
-        const useSkyIndirect = useEnv && skyIndirect !== undefined;
         // render-fix P9: in ShadowMap mode (with CSM edge connected, enforced at compile()), lights not covered by the
         // cascaded shadow map get ray-traced visibility when a BVH is present.
         const rtLights = this.shadowMode === "ShadowMap" && !!shadowMap && scene.worldBounds !== null && this.analyticLights && scene.useAnalyticLights;
         if (rtLights) defines.add("RT_LIGHT_VISIBILITY", 1);
-        const useSkySpecOcc = useSkyIndirect && envOcclusion && scene.worldBounds !== null;
+        const useSkySpecOcc = envOcclusion && scene.worldBounds !== null;
         const clipBuffer = renderData.getBuffer(kClipBuffer);
         const clipCount = clipBuffer ? Math.floor(clipBuffer.size / kClipStride) : 0;
-        const clip = clipBuffer !== undefined && clipCount > 0 && (shadowMode === 2 || rtLights || envOcclusion || useSkySpecOcc);
+        const clip = clipBuffer !== undefined && clipCount > 0 && (shadowMode === 2 || rtLights || useSkySpecOcc);
         if (clip) defines.add("INSTANCE_CLIP", 1);
         defines.add("D90_PRODUCTION_FRAME", 1); // D90 always on (render-fix step 7)
         if (useCsmBuffer) defines.add("USE_CSM_BUFFER", 1);
-        if (useSkyIndirect) {
-            defines.add("SKY_INDIRECT_INPUT", 1);
-            if (useSkySpecOcc) defines.add("SKY_SPECULAR_OCCLUSION", 1);
-        }
+        if (useSkySpecOcc) defines.add("SKY_SPECULAR_OCCLUSION", 1);
         defines.addAll(this.sampleGenerator.getDefines());
         const key = defines.key();
         if (!this.pass || key !== this.passKey) {
             this.pass = ComputePass.create(this.device, { path: kShaderFile, defines });
             this.passKey = key;
         }
-        if (useEnv) this.updateEnvSH(ctx);
 
         const root = this.pass.getRootVar();
         scene.bindShaderData(root);
@@ -408,7 +377,7 @@ export class DeferredLighting extends RenderPass {
         cb["gCamForward"] = fwd.map((x) => x / len);
         const env = scene.getEnvMap();
         cb["gEnvSpecLodScale"] = env ? Math.max(0, env.texture.mipCount - 1) : 0;
-        if (envOcclusion) {
+        if (useSkySpecOcc) {
             cb["gEnvSpecOcclusionMaxRoughness"] = this.envSpecularOcclusionMaxRoughness;
             cb["gEnvSpecOcclusionFade"] = this.envSpecularOcclusionFade ? 1 : 0;
         }
@@ -437,8 +406,7 @@ export class DeferredLighting extends RenderPass {
             cb["gShadowLightIndex"] = shadowMode === 2 ? lights.findIndex((l) => (l.type === LightType.Directional || l.type === LightType.Distant) && l.castShadow !== false) : -1;
             cb["gCascadeCount"] = 0;
         }
-        if (useEnv) root["gEnvSH"] = this.shBuffer!;
-        if (useSkyIndirect) root["gSkyIndirect"] = skyIndirect!;
+        if (useEnv) root["gSkyIndirect"] = renderData.getTexture("skyIndirect")!;
         if (this.brdf === "LambertGGX") root["gPrincipledTables"] = (this.principledTables ??= createPrincipledTablesBuffer(this.device));
         if (clip) {
             root["InstanceClipCB"]["gClipCount"] = clipCount;

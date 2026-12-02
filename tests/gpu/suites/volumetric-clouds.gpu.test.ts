@@ -36,8 +36,8 @@ const kHigh = { ...kLow, cloudBottom: 3, cloudTop: 5, planetRadius: 60, maxDista
 const kPoseUp: Pose = { pos: [0.5, 1.2, 4.5], target: [0.2, 3.2, 0.5] };
 
 function cloudGraph(device: Device, scene: Scene, props: Record<string, unknown>, outputs: string[]): RenderGraph {
-    const passes: PassDecl[] = [["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }], ["VolumetricClouds", "C", props]];
-    const edges: [string, string][] = [["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["L.color", "C.color"], ["G.posW", "C.posW"]];
+    const passes: PassDecl[] = [["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }], ["VolumetricClouds", "C", props]];
+    const edges: [string, string][] = [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"], ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["L.color", "C.color"], ["G.posW", "C.posW"]];
     return buildGraph(device, scene, passes, edges, outputs, kSize, kSize);
 }
 
@@ -177,9 +177,9 @@ gpuTest("VolumetricClouds.coldVsConsecutive", async ({ device }) => {
 gpuTest("VolumetricClouds.depthCompositeRoute", async ({ device }) => {
     const scene = makeScene(device, kSky);
     await warmUp(device, scene);
-    const passes: PassDecl[] = [["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }], ["VolumetricClouds", "C", { ...kLow, temporal: false }],
+    const passes: PassDecl[] = [["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }], ["VolumetricClouds", "C", { ...kLow, temporal: false }],
         ["DepthComposite", "D", { alphaMode: "premultiplied" }]];
-    const edges: [string, string][] = [["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["L.color", "C.color"], ["G.posW", "C.posW"],
+    const edges: [string, string][] = [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"], ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["L.color", "C.color"], ["G.posW", "C.posW"],
         ["L.color", "D.src"], ["G.posW", "D.posW"], ["C.layer", "D.layer"], ["C.layerDepth", "D.layerDepth"], ["C.transmittance", "D.transmittance"]];
     let worst = 0, n = 0;
     for (const pose of [kPoseA, kPoseX]) {

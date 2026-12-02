@@ -178,6 +178,12 @@ async function lit(device: Device, scene: Scene, cookie: Partial<LightCookiePatt
     g.addPass(createPass(device, "DeferredLighting", lightProps), "L");
     g.addEdge("G.vbuffer", "L.vbuffer");
     g.addEdge("G.viewW", "L.viewW");
+    if (lightProps["envLighting"] !== false) {
+        g.addPass(createPass(device, "SkyVisibility", { brdf: lightProps["brdf"] }), "Sky");
+        g.addEdge("G.vbuffer", "Sky.vbuffer");
+        g.addEdge("G.viewW", "Sky.viewW");
+        g.addEdge("Sky.skyIndirect", "L.skyIndirect");
+    }
     if (cookie) {
         g.addPass(createPass(device, "LightCookiePattern", cookie), "C");
         g.addEdge("C.dst", "L.cookie");

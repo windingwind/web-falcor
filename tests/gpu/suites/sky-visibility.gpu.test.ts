@@ -16,7 +16,7 @@
  *     mirror-ray visibility bitwise; broad lobes follow Lagarde's term of the cosine visibility alone, the same on
  *     mirror-blocked and mirror-open pixels (blend, not product), and never raise the unoccluded env specular.
  */
-import { EnvMap, LightType, RenderGraph, Scene, createPass, float2, float3, float4, generateTangents, type Device, type StaticVertex } from "@web-falcor/falcor";
+import { EnvMap, LightType, Properties, RenderGraph, Scene, createPass, float2, float3, float4, generateTangents, type Device, type StaticVertex } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { principledEnergy } from "./principled-energy-ref.js";
@@ -213,6 +213,30 @@ gpuTest("SkyVisibility.isOnWithoutASwitchAndRepeats", async ({ device }) => {
         compileThrew = String(e).includes("shadowMap");
     }
     expectEq(compileThrew, true, "DeferredLighting shadowMode 'ShadowMap' fails at compile without CSM.shadowMap edge");
+});
+
+gpuTest("DeferredLighting.requiresSkyVisibilityEdgeAtCompile", async ({ device }) => {
+    const graph = new RenderGraph(device, "SkyVisibilityMissingEdge");
+    graph.onResize(size, size);
+    graph.addPass(createPass(device, "GBufferRaster"), "G");
+    const lighting = createPass(device, "DeferredLighting", { shadowMode: "None", skyLighting: "Off" });
+    graph.addPass(lighting, "L");
+    graph.addEdge("G.vbuffer", "L.vbuffer");
+    graph.markOutput("L.color");
+
+    graph.compile(device.renderContext);
+    lighting.setProperties(new Properties({ skyLighting: "SkyVisibility" }));
+    let message = "";
+    try {
+        graph.execute(device.renderContext);
+    } catch (error) {
+        message = String(error);
+    }
+    expectEq(message.includes("Connect SkyVisibility.skyIndirect to DeferredLighting.skyIndirect"), true, message);
+    graph.addPass(createPass(device, "SkyVisibility"), "Sky");
+    graph.addEdge("G.vbuffer", "Sky.vbuffer");
+    graph.addEdge("Sky.skyIndirect", "L.skyIndirect");
+    graph.compile(device.renderContext);
 });
 
 gpuTest("SkyVisibility.withoutEnvMapIsNoOp", async ({ device }) => {

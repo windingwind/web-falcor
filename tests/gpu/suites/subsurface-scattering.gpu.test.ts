@@ -490,7 +490,7 @@ gpuTest("SubsurfaceScattering.albedoBelowFloorScattersUndemodulated", async ({ d
 const kSceneMaterials = ["Stage_Floor", "Body_SKIN", "Shirt_Cloth"];
 const kSceneProfiles = { profiles: [{ material: "skin", match: "NameContains", scatterDistance: [0.03, 0.012, 0.006] }] };
 const kLitPasses: [string, string, Record<string, unknown>][] = [
-    ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }],
+    ["DeferredLighting", "L", { brdf: "LambertGGX", skyLighting: "Off", shadowMode: "None" }],
     ["SubsurfaceScattering", "S", kSceneProfiles],
 ];
 const kLitEdges: [string, string][] = [

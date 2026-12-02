@@ -16,7 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { Properties, createPass, type Device, type PropertyValue } from "@web-falcor/falcor";
+import { Properties, RenderPassReflection, ResourceFormat, createPass, type CompileData, type Device, type PropertyValue, type RenderContext } from "@web-falcor/falcor";
 import "../src/index.js";
 
 const kStubDevice = {} as Device;
@@ -131,6 +131,25 @@ const kContractCases: readonly PassContractCase[] = [
 function propertiesToObject(props: Properties): Record<string, PropertyValue> {
     return Object.fromEntries([...props.entries()].sort(([a], [b]) => a.localeCompare(b)));
 }
+
+describe("DeferredLighting sky dependency", () => {
+    it("requires a sky input at compile time in the enabled mode", () => {
+        const pass = createPass(kStubDevice, "DeferredLighting", { shadowMode: "None", envLighting: true });
+        const ctx = {} as RenderContext;
+        const connectedResources = new RenderPassReflection();
+        const data: CompileData = { defaultTexDims: [4, 4], connectedResources };
+
+        expect(() => pass.compile(ctx, data)).toThrow(
+            "Connect SkyVisibility.skyIndirect to DeferredLighting.skyIndirect or set skyLighting to 'Off'.",
+        );
+
+        connectedResources.addInput("skyIndirect").format(ResourceFormat.RGBA32Float);
+        expect(() => pass.compile(ctx, data)).not.toThrow();
+
+        pass.setProperties(new Properties({ skyLighting: "Off" }));
+        expect(() => pass.compile(ctx, { defaultTexDims: [4, 4] })).not.toThrow();
+    });
+});
 
 describe("ArchConformance CPU: pass property contract (V3 / R3)", () => {
     for (const testCase of kContractCases) {

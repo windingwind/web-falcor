@@ -17,8 +17,11 @@ past the glass every transmissive triangle is skipped. Rough glass is a per-pixe
 ```ts
 // See-through glass in any raster graph: no second G-buffer, no clip buffer.
 graph.addPass(createPass(device, "GBufferRaster", {}), "G");
-graph.addPass(createPass(device, "DeferredLighting", {}), "L");
+graph.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
+graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "L");
 graph.addPass(new GlassRefraction(device, new Properties({})), "Glass");
+graph.addEdge("G.vbuffer", "Sky.vbuffer");
+graph.addEdge("Sky.skyIndirect", "L.skyIndirect");
 graph.addEdge("G.vbuffer", "L.vbuffer");
 graph.addEdge("G.vbuffer", "Glass.vbuffer");
 graph.addEdge("L.color", "Glass.color");
@@ -41,7 +44,7 @@ graph.addEdge("L.color", "Glass.color");
 | reflectionSource | RayTraced, EnvMap / RayTraced | RayTraced: trace the mirror ray past the glass and shade its hit, the env map on a miss. EnvMap: the env map only (batch 6). A `reflection` input overrides both |
 | roughRays | integer 1–16 / 4 | Rays per rough glass pixel and traced direction (a per-pixel turned cone, see Optics); 1 = one sharp ray |
 | shadowsThroughGlass | bool / false | Traced hits: false = glass stops shadow rays of analytic lights (as `DeferredLighting`'s shadows and `PathTracer`'s light samples); true = clear glass lets them through |
-| skyVisibility | bool / true | Traced hits: scale the SH sky light by the share of 4 cosine rays that escape (glass passed); false = unshadowed sky, as `DeferredLighting` |
+| skyVisibility | bool / true | Traced hits: scale the SH sky light by the share of 4 cosine rays that escape (glass passed); false = unshadowed sky |
 | thicknessModel | Material, Thin, Slab / Material | Thin: no displacement. Slab: parallel-sided slab of `thickness`. Material: Thin where the material has the thin-surface flag; otherwise `RayTraced` traces the body's back faces (Slab when it has none) and `ScreenSpace` uses Slab |
 | thickness | 0–100 / 0.05 | Slab thickness in scene units; also the absorption path scale in both models |
 | backgroundDistance | 0.001–10 000 / 2 | `ScreenSpace`: without `backgroundPosW`, the background is assumed this far behind the surface along the view ray |
@@ -54,19 +57,28 @@ graph.addEdge("L.color", "Glass.color");
 // ScreenSpace (batch 6): a glass-free background from a second G-buffer whose clip buffer hides the glass instances (GBufferRaster clipBuffer).
 graph.addPass(createPass(device, "GBufferRaster", {}), "G");
 graph.addPass(createPass(device, "GBufferRaster", {}), "GOpaque");
-graph.addPass(createPass(device, "DeferredLighting", {}), "L");
-graph.addPass(createPass(device, "DeferredLighting", {}), "LOpaque");
+graph.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
+graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "L");
+graph.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "SkyOpaque");
+graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "LOpaque");
 graph.addPass(
     new GlassRefraction(device, new Properties({ backgroundSource: "ScreenSpace", thicknessModel: "Slab", thickness: 0.02 })),
     "Glass",
 );
+graph.addEdge("G.vbuffer", "Sky.vbuffer");
+graph.addEdge("Sky.skyIndirect", "L.skyIndirect");
 graph.addEdge("G.vbuffer", "L.vbuffer");
+graph.addEdge("GOpaque.vbuffer", "SkyOpaque.vbuffer");
+graph.addEdge("SkyOpaque.skyIndirect", "LOpaque.skyIndirect");
 graph.addEdge("GOpaque.vbuffer", "LOpaque.vbuffer");
 graph.addEdge("G.vbuffer", "Glass.vbuffer");
 graph.addEdge("L.color", "Glass.color");
 graph.addEdge("LOpaque.color", "Glass.background");
 graph.addEdge("GOpaque.posW", "Glass.backgroundPosW");
-graph.setInput("GOpaque.clipBuffer", glassClipBuffer); // threshold 1, mode 1 for every glass instance
+// Threshold 1, mode 1 for every glass instance. Share the clip state with both lighting passes.
+graph.setInput("GOpaque.clipBuffer", glassClipBuffer);
+graph.setInput("SkyOpaque.clipBuffer", glassClipBuffer);
+graph.setInput("LOpaque.clipBuffer", glassClipBuffer);
 ```
 
 **Which pixels are glass.** The V-buffer hit is rebuilt into the scene's `ShadingData`, as in `DeferredLighting`. A

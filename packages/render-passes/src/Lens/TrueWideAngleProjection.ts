@@ -88,7 +88,11 @@ export interface WideAngleViewOutputs {
 function litFaceGraph(device: Device, view: DerivedView): RenderGraph {
     const graph = new RenderGraph(device, `${kPassName}:${view.name}`);
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
-    graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced" }), "Lighting");
+    graph.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
+    graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Lighting");
+    graph.addEdge("GBuffer.vbuffer", "Sky.vbuffer");
+    graph.addEdge("GBuffer.viewW", "Sky.viewW");
+    graph.addEdge("Sky.skyIndirect", "Lighting.skyIndirect");
     graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
     graph.addEdge("GBuffer.viewW", "Lighting.viewW");
     return graph;

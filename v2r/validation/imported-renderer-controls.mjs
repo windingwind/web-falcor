@@ -24,12 +24,14 @@ const graph = {
         { id: "Contact", type: "ContactAO", params: { radius: config.radius, samples: 64 } },
         { id: "Legacy", type: "SSAO", params: { radius: config.radius, power: 2, noise: true, maxPixelRadius: 64, ...config.legacy } },
         { id: "Sensor", type: "SensorAOV" },
+        { id: "Sky", type: "SkyVisibility", params: { brdf: "LambertGGX" } },
         { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced", brdf: "LambertGGX", areaLightGrid: config.area ? 16 : 4 } },
         { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces", exposureCompensation: config.exposure ?? 0 } },
     ],
     edges: [
         "G.vbuffer -> Contact.vbuffer", "G.posW -> Legacy.posW", "G.normW -> Legacy.normW",
         "G.vbuffer -> Sensor.vbuffer", "G.posW -> Sensor.posW",
+        "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
         "G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW", "Light.color -> Tone.src",
     ],
     outputs,
@@ -78,6 +80,7 @@ if (config.lens) {
             { id: "Bokeh", type: "ApertureBokeh", params: { maxCoC: 16 } },
         ],
         edges: [
+            "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
             "G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW",
             "G.posW -> Focus.posW", "Focus.cocField -> Bokeh.cocField",
             "Light.color -> Bokeh.color", "Bokeh.dst -> Tone.src",

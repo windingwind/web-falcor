@@ -35,7 +35,7 @@ function panel(winding: 1 | -1, nz: 1 | -1) {
     };
 }
 
-type View = { winding: 1 | -1; nz: 1 | -1; side: 1 | -1; sun: number; sky: number; skyVisibility?: boolean };
+type View = { winding: 1 | -1; nz: 1 | -1; side: 1 | -1; sun: number; sky: number; skyLighting?: "Off" | "SkyVisibility" };
 
 /** Production DeferredLighting (LambertGGX, ShadowMap), linear Light.color. Camera on `side` (+Z or -Z), sun from that side. */
 async function render(device: Device, materials: SceneMaterialDesc[], manager: TextureManager, v: View, all = false): Promise<number[]> {
@@ -45,24 +45,24 @@ async function render(device: Device, materials: SceneMaterialDesc[], manager: T
     scene.camera.setPosition(new float3(0.5, 1, 3 * v.side));
     scene.camera.setTarget(new float3(0, 0, 0));
     scene.camera.setAspectRatio(1);
-    const passes: [string, string, Record<string, unknown>?][] = [
-        ["CascadedShadowMap", "CSM"],
-        ...(v.skyVisibility ? ([["SkyVisibility", "SkyVis", { brdf: "LambertGGX" }]] as [string, string, Record<string, unknown>][]) : []),
-        ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto" }],
-    ];
-    const edges: [string, string][] = [
-        ["G.vbuffer", "Light.vbuffer"],
-        ["G.viewW", "Light.viewW"],
-        ["CSM.shadowMap", "Light.shadowMap"],
-        ...(v.skyVisibility
-            ? ([
-                  ["G.vbuffer", "SkyVis.vbuffer"],
-                  ["G.viewW", "SkyVis.viewW"],
-                  ["SkyVis.skyIndirect", "Light.skyIndirect"],
-              ] as [string, string][])
-            : []),
-    ];
-    const graph = buildGraph(device, scene, passes, edges, ["Light.color"], kSize, kSize);
+    const graph = buildGraph(
+        device,
+        scene,
+        [
+            ["CascadedShadowMap", "CSM"],
+            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
+            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto", skyLighting: v.skyLighting ?? "SkyVisibility" }],
+        ],
+        [
+            ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"],
+            ["G.vbuffer", "Light.vbuffer"],
+            ["G.viewW", "Light.viewW"],
+            ["CSM.shadowMap", "Light.shadowMap"],
+        ],
+        ["Light.color"],
+        kSize,
+        kSize,
+    );
     graph.execute(device.renderContext);
     const color = await readOutput(device, graph, "Light.color");
     return all ? Array.from(color) : [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
@@ -78,12 +78,12 @@ gpuTest("A1cQuads.consistentBackFaceShadesLikeFront", async ({ device }) => {
     // default DeferredLighting it shades exactly like Q0 (winding and normals +Z) seen from the front, sun and sky as for
     // Q0. Fails on main ee985a26 (A1c off: the -Z normal gets no direct light).
     const { manager, materials } = await greyMaterials();
-    // Both with the SH ambient and with the SkyVisibility module (the same rule must hold for the env transport).
-    for (const skyVisibility of [false, true])
+    // Both with direct light alone and with the SkyVisibility module (the same rule must hold for the env transport).
+    for (const skyLighting of ["Off", "SkyVisibility"] as const)
         for (const [sun, sky] of [[3, 0.5], [3, 0]] as const) {
-            const front = await render(device, materials, manager, { winding: 1, nz: 1, side: 1, sun, sky, skyVisibility });
-            const back = await render(device, materials, manager, { winding: -1, nz: -1, side: 1, sun, sky, skyVisibility });
-            const tag = `skyVisibility ${skyVisibility} sun ${sun} sky ${sky}`;
+            const front = await render(device, materials, manager, { winding: 1, nz: 1, side: 1, sun, sky, skyLighting });
+            const back = await render(device, materials, manager, { winding: -1, nz: -1, side: 1, sun, sky, skyLighting });
+            const tag = `skyVisibility ${skyLighting} sun ${sun} sky ${sky}`;
             expectEq(luminance(front) > 0.05, true, `${tag}: lit Q0 front ${front} is not dark`);
             expectEq(Math.abs(luminance(back) - luminance(front)) <= 1e-3 + 1e-3 * luminance(front), true, `${tag}: Q2 back face ${back} shades like Q0 front ${front}`);
         }
@@ -108,11 +108,11 @@ gpuTest("A1cQuads.inconsistentNormalsAreBlackUnderTheSky", async ({ device }) =>
     // The SkyVisibility module samples around the flipped shading normal and rejects directions below the oriented
     // geometric face normal; this is the Cycles rule without a quad-specific ambient branch.
     const { manager, materials } = await greyMaterials();
-    const lit = luminance(await render(device, materials, manager, { winding: 1, nz: 1, side: 1, sun: 0, sky: 0.5, skyVisibility: true }));
+    const lit = luminance(await render(device, materials, manager, { winding: 1, nz: 1, side: 1, sun: 0, sky: 0.5, skyLighting: "SkyVisibility" }));
     expectEq(lit > 0.05, true, `sky-lit Q0 front ${lit} is not dark`);
     for (const winding of [1, -1] as const)
         for (const side of [1, -1] as const) {
-            const c = await render(device, materials, manager, { winding, nz: winding === 1 ? -1 : 1, side, sun: 0, sky: 0.5, skyVisibility: true });
+            const c = await render(device, materials, manager, { winding, nz: winding === 1 ? -1 : 1, side, sun: 0, sky: 0.5, skyLighting: "SkyVisibility" });
             expectEq(luminance(c) <= 0.05 * lit, true, `winding ${winding} side ${side}: ${c} must be black under the sky (<= 5 % of ${lit})`);
         }
 });

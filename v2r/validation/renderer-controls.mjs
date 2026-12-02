@@ -17,10 +17,12 @@ const graph = {
     passes: [
         { id: "G", type: "GBufferRaster" },
         { id: "Sensor", type: "SensorAOV" },
+        { id: "Sky", type: "SkyVisibility", params: { brdf: "LambertGGX" } },
         { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced", brdf: "LambertGGX", areaLightGrid: Number(grid) } },
     ],
     edges: [
         "G.vbuffer -> Sensor.vbuffer", "G.posW -> Sensor.posW",
+        "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
         "G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW",
     ],
     outputs,
