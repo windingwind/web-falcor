@@ -82,6 +82,22 @@ void csMain() { gOut[0] = sharedImportProbe() + localImportProbe(); }
         expect(result.entryPointCode[0]).toContain("@compute");
     });
 
+    it("resolves a root import when a registered local shader is unavailable", () => {
+        const sources = new Map([
+            ["WebFalcor/RootImportTest.cs.slang", `
+import Scene.SharedImportProbe;
+RWStructuredBuffer<uint> gOut;
+[numthreads(1,1,1)]
+void csMain() { gOut[0] = sharedImportProbe(); }
+`],
+            ["Scene/SharedImportProbe.slang", "public uint sharedImportProbe() { return 3u; }"],
+        ]);
+        const paths = [...sources.keys(), "WebFalcor/Scene/LocalImportProbe.slang"];
+        const compiler = new SlangCompiler((path) => sources.get(path), paths);
+        const result = compiler.compile("WebFalcor/RootImportTest.cs.slang", [{ name: "csMain", type: ShaderType.Compute }]);
+        expect(result.entryPointCode[0]).toContain("@compute");
+    });
+
     it("exposes reflection parameters", () => {
         const compiler = makeCompiler();
         const result = compiler.compile("TestEntry.cs.slang", [{ name: "csMain", type: ShaderType.Compute }]);

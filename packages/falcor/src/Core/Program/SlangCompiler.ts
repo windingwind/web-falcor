@@ -228,15 +228,6 @@ export class SlangCompiler {
         if (!runtime && !defaultRuntime) throw new RuntimeError("Call initSlang() before constructing SlangCompiler");
         this.rt = runtime ?? defaultRuntime!;
         this.registeredFiles = filePaths;
-        for (const file of filePaths) {
-            let directory = "";
-            for (const part of file.split("/")) {
-                let children = this.shaderDirectories.get(directory);
-                if (!children) this.shaderDirectories.set(directory, (children = new Set()));
-                children.add(part);
-                directory = directory ? `${directory}/${part}` : part;
-            }
-        }
     }
 
     /**
@@ -273,9 +264,17 @@ export class SlangCompiler {
         const slang = this.rt.instance;
         const header = defines.toHeader();
         const dirs = new Set<string>();
+        this.shaderDirectories.clear();
         for (const path of this.registeredFiles) {
             const source = this.resolveSource(path);
             if (source === undefined) continue;
+            let directory = "";
+            for (const part of path.split("/")) {
+                let children = this.shaderDirectories.get(directory);
+                if (!children) this.shaderDirectories.set(directory, (children = new Set()));
+                children.add(part);
+                directory = directory ? `${directory}/${part}` : part;
+            }
             const dir = path.split("/").slice(0, -1).join("/");
             if (dir) {
                 slang.FS.createPath("/", dir, true, true);
@@ -386,6 +385,9 @@ export class SlangCompiler {
         const paths = list.map((m) => m.path);
         const slang = this.rt.instance;
         const header = defines.toHeader();
+        // Populate MEMFS and its directory index before linking any external
+        // module directory: a registered but unavailable file creates neither.
+        let session = this.getSession(defines);
         const prepared = list.map(({ path, name, sources }) => {
             // One translation unit per module: its files and strings in order (ProgramDesc::ShaderModule).
             const parts = sources.map((src) => {
@@ -411,7 +413,6 @@ export class SlangCompiler {
             return { path, moduleName, loadPath, source: `${header}${rewritten}` };
         });
         // Slang rejects reloading a module name with different source in one session: start a fresh one.
-        let session = this.getSession(defines);
         let loaded = this.loadedSources.get(session);
         if (loaded && prepared.some((m) => loaded!.has(m.moduleName) && loaded!.get(m.moduleName) !== m.source)) {
             this.evictSession(defines.key());
