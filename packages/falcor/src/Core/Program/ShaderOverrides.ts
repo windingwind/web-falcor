@@ -161,4 +161,6 @@ export const kShaderOverrides: Readonly<Record<string, string>> = {
     "RenderPasses/NRDPass/PackRadiance.cs.slang": "WebFalcor/Overrides/RenderPasses/NRDPass/PackRadiance.cs.slang",
     // UINT32_MAX as 0xffffffffu (the un-suffixed literal is i64, which WGSL lacks).
     "Utils/Math/MathConstants.slangh": "WebFalcor/Overrides/Utils/Math/MathConstants.slangh",
+    // Preserve the discarded f32 bits for directed binary16 conversion on WebGPU.
+    "Utils/Math/HalfUtils.slang": "WebFalcor/Overrides/Utils/Math/HalfUtils.slang",
 };
