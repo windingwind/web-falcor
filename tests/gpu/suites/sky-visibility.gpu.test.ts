@@ -16,7 +16,7 @@
  *     mirror-ray visibility bitwise; broad lobes follow Lagarde's term of the cosine visibility alone, the same on
  *     mirror-blocked and mirror-open pixels (blend, not product), and never raise the unoccluded env specular.
  */
-import { EnvMap, LightType, Properties, RenderGraph, Scene, createPass, float2, float3, float4, generateTangents, type Device, type StaticVertex } from "@web-falcor/falcor";
+import { EnvMap, LightType, RenderGraph, Scene, createPass, float2, float3, float4, generateTangents, type Device, type StaticVertex } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { principledEnergy } from "./principled-energy-ref.js";
@@ -58,18 +58,20 @@ function makeScene(device: Device, sky: number[] | null, occluder: boolean, grou
     return scene;
 }
 
-async function renderLighting(device: Device, scene: Scene, lightingProps: Record<string, unknown>, outputs: string[]) {
+async function renderLighting(device: Device, scene: Scene, lightingProps: Record<string, unknown>, outputs: string[], connectSky = true) {
     const graph = new RenderGraph(device, "SkyVisibilityTest");
     graph.onResize(size, size);
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
     graph.addPass(createPass(device, "CascadedShadowMap", { cascadeCount: 2, mapSize: 1024 }), "CSM");
-    graph.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX", analyticLights: Boolean(lightingProps["analyticLights"] ?? false) }), "SkyVis");
+    if (connectSky) graph.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX", analyticLights: Boolean(lightingProps["analyticLights"] ?? false) }), "SkyVis");
     graph.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", analyticLights: false, shadowMode: "None", ...lightingProps }), "Lighting");
-    graph.addEdge("GBuffer.vbuffer", "SkyVis.vbuffer");
-    graph.addEdge("GBuffer.viewW", "SkyVis.viewW");
+    if (connectSky) {
+        graph.addEdge("GBuffer.vbuffer", "SkyVis.vbuffer");
+        graph.addEdge("GBuffer.viewW", "SkyVis.viewW");
+    }
     graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
     graph.addEdge("GBuffer.viewW", "Lighting.viewW");
-    graph.addEdge("SkyVis.skyIndirect", "Lighting.skyIndirect");
+    if (connectSky) graph.addEdge("SkyVis.skyIndirect", "Lighting.skyIndirect");
     graph.addEdge("CSM.shadowMap", "Lighting.shadowMap");
     graph.addEdge("CSM.cascadeData", "Lighting.cascadeData");
     for (const o of outputs) graph.markOutput(`Lighting.${o}`);
@@ -215,28 +217,16 @@ gpuTest("SkyVisibility.isOnWithoutASwitchAndRepeats", async ({ device }) => {
     expectEq(compileThrew, true, "DeferredLighting shadowMode 'ShadowMap' fails at compile without CSM.shadowMap edge");
 });
 
-gpuTest("DeferredLighting.requiresSkyVisibilityEdgeAtCompile", async ({ device }) => {
-    const graph = new RenderGraph(device, "SkyVisibilityMissingEdge");
-    graph.onResize(size, size);
-    graph.addPass(createPass(device, "GBufferRaster"), "G");
-    const lighting = createPass(device, "DeferredLighting", { shadowMode: "None", skyLighting: "Off" });
-    graph.addPass(lighting, "L");
-    graph.addEdge("G.vbuffer", "L.vbuffer");
-    graph.markOutput("L.color");
-
-    graph.compile(device.renderContext);
-    lighting.setProperties(new Properties({ skyLighting: "SkyVisibility" }));
-    let message = "";
-    try {
-        graph.execute(device.renderContext);
-    } catch (error) {
-        message = String(error);
-    }
-    expectEq(message.includes("Connect SkyVisibility.skyIndirect to DeferredLighting.skyIndirect"), true, message);
-    graph.addPass(createPass(device, "SkyVisibility"), "Sky");
-    graph.addEdge("G.vbuffer", "Sky.vbuffer");
-    graph.addEdge("Sky.skyIndirect", "L.skyIndirect");
-    graph.compile(device.renderContext);
+gpuTest("DeferredLighting.optionalSkyIndirectPreservesConnectedPath", async ({ device }) => {
+    const scene = makeScene(device, [0.4, 0.5, 0.6], true);
+    const properties = { envSpecularOcclusion: "Off" };
+    const connectedBefore = await renderLighting(device, scene, properties, ["diffuse"]);
+    const fallback = await renderLighting(device, scene, properties, ["diffuse"], false);
+    const connectedAfter = await renderLighting(device, scene, properties, ["diffuse"]);
+    const values = fallback["diffuse"]!;
+    expectEq(values.some((value) => Number.isFinite(value) && value > 0), true, "unconnected sky renders nonzero diffuse");
+    expectEq(values.every(Number.isFinite), true, "unconnected sky readback is finite");
+    expectEq(bitwiseDiff(connectedBefore["diffuse"]!, connectedAfter["diffuse"]!), 0, "connected sky readback unchanged by fallback render");
 });
 
 gpuTest("SkyVisibility.withoutEnvMapIsNoOp", async ({ device }) => {

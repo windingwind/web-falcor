@@ -133,15 +133,13 @@ function propertiesToObject(props: Properties): Record<string, PropertyValue> {
 }
 
 describe("DeferredLighting sky dependency", () => {
-    it("requires a sky input at compile time in the enabled mode", () => {
+    it("accepts an optional sky input and keeps the explicit connected mode", () => {
         const pass = createPass(kStubDevice, "DeferredLighting", { shadowMode: "None", envLighting: true });
         const ctx = {} as RenderContext;
         const connectedResources = new RenderPassReflection();
         const data: CompileData = { defaultTexDims: [4, 4], connectedResources };
 
-        expect(() => pass.compile(ctx, data)).toThrow(
-            "Connect SkyVisibility.skyIndirect to DeferredLighting.skyIndirect or set skyLighting to 'Off'.",
-        );
+        expect(() => pass.compile(ctx, data)).not.toThrow();
 
         connectedResources.addInput("skyIndirect").format(ResourceFormat.RGBA32Float);
         expect(() => pass.compile(ctx, data)).not.toThrow();
