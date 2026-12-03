@@ -48,6 +48,9 @@ import Utils.Math.MathHelpers;
 import Utils.Geometry.GeometryHelpers;
 import Utils.Sampling.SampleGenerator;
 import Rendering.Lights.LightHelpers;
+#ifdef LEGACY_DIRECTIONAL_GLOSSY
+import Rendering.Materials.IsotropicGGX;
+#endif
 #ifdef D90_PRODUCTION_FRAME
 import Scene.Material.ShadingUtils;
 import Rendering.Materials.TexLODHelpers;
@@ -538,6 +541,69 @@ float envReflectionVisibility(const ShadingData sd, const float3 direction, cons
 }
 #endif
 
+#ifdef LEGACY_DIRECTIONAL_GLOSSY
+// The visible-normal PDF cancels D and the reflection Jacobian. Weight each sky direction by
+// Fresnel and Smith G2 / G1(V). Rejected or blocked samples still count in the integral.
+float3 integrateLegacyGlossySky(const ShadingData sd, const float3 N, const float roughness,
+                                const float3 F0, const float F90)
+{
+    const float NoV = dot(N, sd.V);
+    if (NoV <= kMinCosTheta) return float3(0.f);
+
+    const float3 up = abs(N.y) < 0.99f ? float3(0.f, 1.f, 0.f) : float3(1.f, 0.f, 0.f);
+    const float3 T = normalize(cross(up, N));
+    const float3 B = cross(N, T);
+    const float3 V = float3(dot(T, sd.V), dot(B, sd.V), NoV);
+    const float3 faceN = sd.getOrientedFaceNormal();
+    const float alpha = roughness * roughness;
+    const float a2 = alpha * alpha;
+    const float smithV = sqrt(NoV * NoV * (1.f - a2) + a2);
+    float3 radiance = float3(0.f);
+    static const uint kSamples = 512u;
+    for (uint i = 0u; i < kSamples; ++i)
+    {
+        const float2 u = float2((float(i) + 0.5f) / float(kSamples), frac((float(i) + 0.5f) * 0.61803398875f));
+        float pdf;
+        const float3 H = sampleGGX_VNDF(alpha, V, u, pdf);
+        const float3 L = reflect(-V, H);
+        if (L.z <= kMinCosTheta) continue;
+
+        const float smithL = sqrt(L.z * L.z * (1.f - a2) + a2);
+        const float weight = L.z * (NoV + smithV) / (L.z * smithV + NoV * smithL);
+        const float3 direction = L.x * T + L.y * B + L.z * N;
+        if (dot(faceN, direction) <= kMinCosTheta) continue;
+
+        const float3 fresnel = lerp(F0, float3(F90), pow(1.f - saturate(dot(V, H)), 5.f));
+#if ENV_SPEC_OCCLUSION
+        const float visibility = envReflectionVisibility(sd, direction, roughness);
+#else
+        const float visibility = 1.f;
+#endif
+        radiance += weight * visibility * fresnel * gScene.envMap.eval(direction, 0.f);
+    }
+    return radiance / float(kSamples);
+}
+
+float3 evalLegacyGlossySky(const ShadingData sd, const float3 N, const float3 R, const float roughness,
+                           const float3 F0, const float F90, const float3 directionalAlbedo, const float3 multiscatter)
+{
+    const float broadWeight = smoothstep(0.01f, 0.09f, roughness * roughness);
+    float3 sharp = float3(0.f);
+    if (broadWeight < 1.f)
+    {
+        sharp = gScene.envMap.eval(R, 0.f) * directionalAlbedo;
+#if ENV_SPEC_OCCLUSION
+        sharp *= envReflectionVisibility(sd, R, roughness);
+#endif
+    }
+    if (broadWeight <= 0.f) return sharp;
+
+    const float3 broad = integrateLegacyGlossySky(sd, N, roughness, F0, F90);
+    // The broad integral contains single-scatter GGX. Apply the same energy compensation as direct lighting.
+    return lerp(sharp, broad * multiscatter, broadWeight);
+}
+#endif
+
 [numthreads(16, 16, 1)]
 void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 {
@@ -765,25 +831,34 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         }
 #endif
         const float3 R = reflect(-sd.V, envSpecN);
-        float3 Lspec = gScene.envMap.eval(R, props.roughness * gEnvSpecLodScale);
-        // The env lobe obeys the same view hemisphere as the direct GGX lobe (evalLambertGGX: NoV <= kMinCosTheta gives
-        // 0) and Cycles' microfacet eval: a shading normal facing away from the viewer (A1c inconsistent normals, after
-        // the back-face flip) reflects no sky, instead of envBRDFApprox's grazing F90 at NoV = 0.
-        if (dot(N, sd.V) <= kMinCosTheta) Lspec = float3(0.f);
-#ifdef SKY_SPECULAR_OCCLUSION
-        // render-fix P4 (B2 on): sharp lobes trace the mirror ray (open: the env; blocked: the hit's one-bounce radiance,
-        // never black), broad lobes take Lagarde's term of the traced sky visibility, blended by roughness.
-        const uint reflectionSeed = skyHash(pixel.x ^ skyHash(pixel.y ^ 0x2545f491u));
-        Lspec = occludeSkyReflection(sd, R, Lspec, NoV, props.roughness, skyVis, reflectionSeed);
-#elif ENV_SPEC_OCCLUSION
-        const float visible = envReflectionVisibility(sd, R, props.roughness);
-        if (visible < 1.f) Lspec *= visible;
-#endif
 #if BRDF_MODEL == 0
-        specular += Lspec * props.specularReflectionAlbedo;
+        const float3 envAlbedo = props.specularReflectionAlbedo;
 #else
-        specular += Lspec * energy.specularAlbedo;
+        const float3 envAlbedo = energy.specularAlbedo;
 #endif
+        float3 envSpecular = float3(0.f);
+        // Keep the environment lobe on the visible shading hemisphere, as for direct GGX.
+        const bool frontEnvLobe = dot(N, sd.V) > kMinCosTheta;
+#ifdef LEGACY_DIRECTIONAL_GLOSSY
+        if (!hasAnisotropy)
+        {
+            if (frontEnvLobe)
+                envSpecular = evalLegacyGlossySky(sd, N, R, props.roughness, props.specularReflectance, specularF90,
+                                                  envAlbedo, energy.multiscatter);
+        }
+        else
+#endif
+        {
+            float3 radiance = frontEnvLobe ? gScene.envMap.eval(R, props.roughness * gEnvSpecLodScale) : float3(0.f);
+#ifdef SKY_SPECULAR_OCCLUSION
+            const uint reflectionSeed = skyHash(pixel.x ^ skyHash(pixel.y ^ 0x2545f491u));
+            radiance = occludeSkyReflection(sd, R, radiance, NoV, props.roughness, skyVis, reflectionSeed);
+#elif ENV_SPEC_OCCLUSION
+            radiance *= envReflectionVisibility(sd, R, props.roughness);
+#endif
+            envSpecular = radiance * envAlbedo;
+        }
+        specular += envSpecular;
 #endif
 #if BRDF_MODEL != 0
         // The dielectric specular layer over the diffuse (direct and env): Cycles' closure_layering_weight.
@@ -797,6 +872,10 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
             float3 coatEnv = float3(0.f);
 #if USE_ENV_LIGHT
             const float3 coatR = reflect(-sd.V, coatN);
+#ifdef LEGACY_DIRECTIONAL_GLOSSY
+            if (dot(shadingN, sd.V) > kMinCosTheta)
+                coatEnv = evalLegacyGlossySky(sd, coatN, coatR, coatRoughness, float3(0.04f), 1.f, float3(coatFresnel), float3(1.f));
+#else
             coatEnv = gScene.envMap.eval(coatR, coatRoughness * gEnvSpecLodScale) * coatFresnel;
             if (dot(shadingN, sd.V) <= kMinCosTheta) coatEnv = float3(0.f); // same view-hemisphere rule as the base lobe
 #ifdef SKY_SPECULAR_OCCLUSION
@@ -805,6 +884,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 #elif ENV_SPEC_OCCLUSION
             const float visible = envReflectionVisibility(sd, coatR, coatRoughness);
             if (visible < 1.f) coatEnv *= visible;
+#endif
 #endif
 #endif
             const float attenuation = 1.f - coatWeight * coatFresnel;

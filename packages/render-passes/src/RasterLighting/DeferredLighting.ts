@@ -376,8 +376,15 @@ export class DeferredLighting extends RenderPass {
         if (cookieLight >= 0) defines.add("USE_LIGHT_COOKIE", 1);
         // Connected V4 graphs keep their explicit sky path. Unconnected graphs
         // retain the SH diffuse and mirror-ray occlusion path from before A125.
+        const env = scene.getEnvMap();
         if (useSkyIndirect) defines.add("SKY_INDIRECT_INPUT", 1);
-        else if (useEnv) defines.add("LEGACY_SKY_FALLBACK", 1);
+        else if (useEnv) {
+            defines.add("LEGACY_SKY_FALLBACK", 1);
+            // The broad integral uses the LambertGGX closure and its Principled energy terms.
+            // A single texel retains the existing solid-color sky lookup and visibility.
+            if (this.brdf !== "Material" && env && (env.texture.width > 1 || env.texture.height > 1))
+                defines.add("LEGACY_DIRECTIONAL_GLOSSY", 1);
+        }
         if (legacyEnvSpecOcc) defines.add("ENV_SPEC_OCCLUSION", 1);
         // render-fix P9: in ShadowMap mode (with CSM edge connected, enforced at compile()), lights not covered by the
         // cascaded shadow map get ray-traced visibility when a BVH is present.
@@ -409,7 +416,6 @@ export class DeferredLighting extends RenderPass {
         const fwd = [t.x - p.x, t.y - p.y, t.z - p.z];
         const len = Math.hypot(fwd[0]!, fwd[1]!, fwd[2]!);
         cb["gCamForward"] = fwd.map((x) => x / len);
-        const env = scene.getEnvMap();
         cb["gEnvSpecLodScale"] = env ? Math.max(0, env.texture.mipCount - 1) : 0;
         if (useSkySpecOcc || legacyEnvSpecOcc) {
             cb["gEnvSpecOcclusionMaxRoughness"] = this.envSpecularOcclusionMaxRoughness;

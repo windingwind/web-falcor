@@ -390,3 +390,99 @@ gpuTest("SkyVisibility.blockedSharpReflectionShowsTheHit", async ({ device }) =>
     expectEq(Math.abs(sumB / blocked) < 0.02, true, `blocked: reflected radiance / sky = V * hit sky radiance (bias ${sumB / blocked})`);
     expectEq(Math.abs(sumO / open) < 1e-3, true, `open: the sky (bias ${sumO / open})`);
 });
+
+
+gpuTest("DeferredLighting.broadEnvironmentRejectsBelowHorizon", async ({ device }) => {
+    const scene = makeScene(device, null, false, 0.8);
+    scene.camera.setPosition(new float3(0, 0.55, 3));
+    const width = 64, height = 32;
+    const pixels = new Float32Array(width * height * 4);
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            const offset = (y * width + x) * 4;
+            if (y > height / 2) pixels[offset] = 4;
+            pixels[offset + 1] = 0.25;
+            pixels[offset + 3] = 1;
+        }
+    }
+    scene.setEnvMap(new EnvMap(device, { width, height, data: pixels }));
+    const props = { envSpecularOcclusion: "Off" };
+    const filtered = await renderLighting(device, scene, props, ["specular"], false);
+    for (let i = 0; i < pixels.length; i += 4) pixels[i] = 0;
+    scene.setEnvMap(new EnvMap(device, { width, height, data: pixels }));
+    const constant = await renderLighting(device, scene, props, ["specular"], false);
+    const ground = groundPixels(filtered);
+    expectEq(ground.length > 200, true, `grazing ground pixels ${ground.length}`);
+    let red = 0, green = 0, delta = 0;
+    for (const i of ground) {
+        const pixel = i * 4;
+        red = Math.max(red, Math.abs(filtered["specular"]![pixel]!));
+        green = Math.max(green, filtered["specular"]![pixel + 1]!);
+        delta = Math.max(delta, Math.abs(filtered["specular"]![pixel + 1]! - constant["specular"]![pixel + 1]!));
+    }
+    expectEq(red < 1e-6, true, `below-horizon red ${red}`);
+    expectEq(green > 1e-3 && delta < 1e-6, true, `constant green ${green}, delta ${delta}`);
+});
+gpuTest("DeferredLighting.broadEnvironmentTracesLobeVisibility", async ({ device }) => {
+    const scene = makeScene(device, sky, true, 0.8);
+    const props = { envSpecularOcclusion: "Off" };
+    const solidOff = await renderLighting(device, scene, props, ["specular"], false);
+    const solidOn = await renderLighting(device, scene, { envSpecularOcclusion: "On" }, ["specular"], false);
+    scene.setEnvMap(new EnvMap(device, { width: 2, height: 1, data: new Float32Array([...sky, 1, ...sky, 1]) }));
+    const off = await renderLighting(device, scene, props, ["specular"], false);
+    const on = await renderLighting(device, scene, { envSpecularOcclusion: "On" }, ["specular"], false);
+    let solidBlocked = 0, solidOpen = 0, solidChanged = 0;
+    let blockedWithSky = 0, openAttenuated = 0, raised = 0;
+    for (const i of groundPixels(on)) {
+        const offset = i * 4;
+        const x = on["posW"]![offset]!, z = on["posW"]![offset + 2]!;
+        const mirrorX = x - (eye[0] - x) * occ.y / eye[1];
+        const mirrorZ = z - (eye[2] - z) * occ.y / eye[1];
+        const blocked = mirrorX > occ.x0 + 0.02 && mirrorX < occ.x1 - 0.02
+                     && mirrorZ > occ.z0 + 0.02 && mirrorZ < occ.z1 - 0.02;
+        const open = mirrorX < occ.x0 - 0.02 || mirrorX > occ.x1 + 0.02
+                  || mirrorZ < occ.z0 - 0.02 || mirrorZ > occ.z1 + 0.02;
+        const skyOn = on["specular"]![offset + 1]!, skyOff = off["specular"]![offset + 1]!;
+        if (blocked && skyOn > skyOff * 0.05 && skyOff > 1e-5) blockedWithSky++;
+        if (open && skyOff - skyOn > skyOff * 0.05 && skyOff > 1e-5) openAttenuated++;
+        if (skyOn > skyOff + 1e-6) raised++;
+
+        const solidSkyOn = solidOn["specular"]![offset + 1]!, solidSkyOff = solidOff["specular"]![offset + 1]!;
+        if (solidSkyOff <= 1e-5) continue;
+        if (blocked && solidSkyOn === 0) solidBlocked++;
+        if (open) {
+            solidOpen++;
+            if (solidSkyOn !== solidSkyOff) solidChanged++;
+        }
+    }
+    expectEq(blockedWithSky > 100, true, `mirror-blocked pixels retaining sky ${blockedWithSky}`);
+    expectEq(openAttenuated > 100, true, `mirror-open pixels with partial occlusion ${openAttenuated}`);
+    expectEq(raised, 0, "visibility never adds distant radiance");
+    expectEq(solidBlocked > 100 && solidOpen > 100, true, "solid sky retains its legacy mirror-ray visibility");
+    expectEq(solidChanged, 0, "solid sky remains byte-identical on open mirror rays");
+});
+
+gpuTest("DeferredLighting.texturedSkyRetainsWhiteMetalEnergy", async ({ device }) => {
+    const scene = new Scene(device, [{ ...quad(0, 0, 0, 2), materialID: 0 }], [
+        { basic: { baseColor: new float4(1, 1, 1, 1), specular: new float4(0, 1, 1, 0) } },
+    ]);
+    scene.camera.setPosition(new float3(0, 3, 0));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setUpVector(new float3(0, 0, -1));
+    scene.camera.setAspectRatio(1);
+    const props = { envSpecularOcclusion: "Off" };
+    scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]) }));
+    const constant = await renderLighting(device, scene, props, ["specular"], false);
+    scene.setEnvMap(new EnvMap(device, { width: 16, height: 8, data: new Float32Array(16 * 8 * 4).fill(1) }));
+    const textured = await renderLighting(device, scene, props, ["specular"], false);
+    const visible = await renderLighting(device, scene, { envSpecularOcclusion: "On" }, ["specular"], false);
+    const center = (size / 2) * size + size / 2;
+    expectEq(textured["mask"]![center], 1, "center sample hits the rough white metal");
+    const plain = [...constant["specular"]!.subarray(center * 4, center * 4 + 3)];
+    const broad = [...textured["specular"]!.subarray(center * 4, center * 4 + 3)];
+    const traced = [...visible["specular"]!.subarray(center * 4, center * 4 + 3)];
+    console.error(`# rough-white-metal: solid=${plain.join(",")} textured=${broad.join(",")} traced=${traced.join(",")}`);
+    expectEq(traced.every((c, i) => Math.abs(c - broad[i]!) < 1e-6), true, "unblocked rays retain the textured-sky unit response");
+    expectEq(plain.every((c) => Math.abs(c - 1) < 0.002), true, "unit solid-sky control");
+    expectEq(broad.every((c) => Math.abs(c - 1) < 0.015), true, "rough white metal preserves unit radiance under textured sky");
+});
