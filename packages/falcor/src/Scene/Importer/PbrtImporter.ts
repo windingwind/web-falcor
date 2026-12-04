@@ -477,7 +477,7 @@ class PbrtScene {
     private cameraParams: Params | null = null;
     private warned = new Set<string>();
 
-    constructor(private device: Device, private baseUrl: string, flags: SceneBuilderFlags = SceneBuilderFlags.Default) {
+    constructor(private device: Device | null, private baseUrl: string, flags: SceneBuilderFlags = SceneBuilderFlags.Default) {
         this.builder = new SceneBuilderBridge(flags);
     }
 
@@ -488,12 +488,19 @@ class PbrtScene {
         }
     }
 
-    async load(source: string): Promise<Scene> {
+    /** Parses a pbrt scene into the SceneBuilderBridge without requiring a GPU Device (used by load() and CPU tests). */
+    async parseToBuilder(source: string): Promise<SceneBuilderBridge> {
         await this.run(tokenize(source));
         // Curves are aggregated while reading and emitted after all other shapes.
         this.emitCurveAggregates();
         // Apply the captured camera now that all transforms are known.
         if (this.cameraFromWorld && this.cameraParams) this.applyCamera(this.cameraFromWorld, this.cameraParams);
+        return this.builder;
+    }
+
+    async load(source: string): Promise<Scene> {
+        if (!this.device) throw new RuntimeError("pbrt: Device is required to resolve a Scene");
+        await this.parseToBuilder(source);
         return this.builder.resolve(this.device, this.baseUrl);
     }
 
@@ -702,6 +709,49 @@ class PbrtScene {
             light.intensity = new float3(L.x * scale, L.y * scale, L.z * scale);
             light.direction = dir;
             this.builder.addLight(light);
+        } else if (type === "point") {
+            // pbrt-v4 §12.3: point light at `from` (default origin), radiant intensity I * scale (or power / 4*pi).
+            const from = P.rgb(params, "from", new float3(0, 0, 0));
+            const scale = P.float(params, "scale", 1);
+            if (!Number.isFinite(scale) || scale < 0) throw new RuntimeError(`pbrt: point light scale must be finite and >= 0 (got ${scale})`);
+            let I = P.rgb(params, "I", new float3(1, 1, 1));
+            if (!P.has(params, "I") && P.has(params, "power")) {
+                const power = P.float(params, "power", 0);
+                if (!Number.isFinite(power) || power < 0) throw new RuntimeError(`pbrt: point light power must be finite and >= 0 (got ${power})`);
+                const rad = power / (4 * Math.PI);
+                I = new float3(rad, rad, rad);
+            }
+            const light = new LightBridge(LightType.Point, "PointLight");
+            light.position = transformPoint(this.state.ctm, from);
+            light.intensity = new float3(I.x * scale, I.y * scale, I.z * scale);
+            light.openingAngle = Math.PI;
+            this.builder.addLight(light);
+        } else if (type === "spot") {
+            // pbrt-v4 §12.3: spot light from `from` toward `to` with coneangle (total half-angle) and conedeltaangle (falloff).
+            const from = P.rgb(params, "from", new float3(0, 0, 0));
+            const to = P.rgb(params, "to", new float3(0, 0, 1));
+            const delta = sub3(to, from);
+            if (Math.hypot(delta.x, delta.y, delta.z) <= 1e-8) {
+                throw new RuntimeError("pbrt: spot light 'from' and 'to' must be distinct points");
+            }
+            const scale = P.float(params, "scale", 1);
+            const coneAngle = P.float(params, "coneangle", 30);
+            const coneDelta = P.float(params, "conedeltaangle", 5);
+            if (!Number.isFinite(scale) || scale < 0) throw new RuntimeError(`pbrt: spot light scale must be finite and >= 0 (got ${scale})`);
+            if (!Number.isFinite(coneAngle) || coneAngle <= 0 || coneAngle > 180) {
+                throw new RuntimeError(`pbrt: spot light coneangle must be in (0, 180] (got ${coneAngle})`);
+            }
+            if (!Number.isFinite(coneDelta) || coneDelta < 0 || coneDelta > coneAngle) {
+                throw new RuntimeError(`pbrt: spot light conedeltaangle must be in [0, coneangle] (got ${coneDelta})`);
+            }
+            const I = P.rgb(params, "I", new float3(1, 1, 1));
+            const light = new LightBridge(LightType.Point, "SpotLight");
+            light.position = transformPoint(this.state.ctm, from);
+            light.direction = normalize3(transformVector(this.state.ctm, delta));
+            light.intensity = new float3(I.x * scale, I.y * scale, I.z * scale);
+            light.openingAngle = radians(coneAngle);
+            light.penumbraAngle = radians(coneDelta);
+            this.builder.addLight(light);
         } else if (type === "infinite") {
             const filename = P.string(params, "filename", "");
             const scale = P.float(params, "scale", 1);
@@ -767,6 +817,27 @@ class PbrtScene {
             case "disk": {
                 // pbrt disk lies in the XY plane at z=height (Falcor uses XZ + kYtoZ).
                 mesh = this.makeDisk(P.float(params, "radius", 1), P.float(params, "height", 0));
+                break;
+            }
+            case "cylinder": {
+                mesh = this.makeCylinder(
+                    P.float(params, "radius", 1),
+                    P.float(params, "zmin", -1),
+                    P.float(params, "zmax", 1),
+                    P.float(params, "phimax", 360),
+                );
+                break;
+            }
+            case "cone": {
+                mesh = this.makeCone(
+                    P.float(params, "radius", 1),
+                    P.float(params, "height", 1),
+                    P.float(params, "phimax", 360),
+                );
+                break;
+            }
+            case "bilinear": {
+                mesh = this.makeBilinear(params);
                 break;
             }
             case "curve":
@@ -887,6 +958,88 @@ class PbrtScene {
         return assembleMesh(positions, indices, [], []);
     }
 
+    /** pbrt-v4 §6.2 cylinder along Z from zmin to zmax, swept over [0, phimax] degrees. */
+    private makeCylinder(radius: number, zmin: number, zmax: number, phimaxDeg: number): TriangleMeshDesc {
+        if (!Number.isFinite(radius) || radius <= 0) throw new RuntimeError(`pbrt: cylinder radius must be > 0 (got ${radius})`);
+        if (!Number.isFinite(zmin) || !Number.isFinite(zmax) || zmax <= zmin) {
+            throw new RuntimeError(`pbrt: cylinder requires zmax > zmin (got [${zmin}, ${zmax}])`);
+        }
+        if (!Number.isFinite(phimaxDeg) || phimaxDeg <= 0 || phimaxDeg > 360) {
+            throw new RuntimeError(`pbrt: cylinder phimax must be in (0, 360] (got ${phimaxDeg})`);
+        }
+        const segs = 64;
+        const phiMax = radians(phimaxDeg);
+        const positions: float3[] = [];
+        const normals: float3[] = [];
+        const uvs: float2[] = [];
+        const indices: number[] = [];
+        for (let i = 0; i <= segs; i++) {
+            const u = i / segs;
+            const phi = u * phiMax;
+            const c = Math.cos(phi);
+            const s = Math.sin(phi);
+            positions.push(new float3(radius * c, radius * s, zmin), new float3(radius * c, radius * s, zmax));
+            normals.push(new float3(c, s, 0), new float3(c, s, 0));
+            uvs.push(new float2(u, 0), new float2(u, 1));
+        }
+        for (let i = 0; i < segs; i++) {
+            const b = i * 2;
+            indices.push(b, b + 2, b + 3, b, b + 3, b + 1);
+        }
+        return assembleMesh(positions, indices, normals, uvs);
+    }
+
+    /** pbrt-v4 §6.3 cone with base at z=0 and apex at z=height, swept over [0, phimax] degrees. */
+    private makeCone(radius: number, height: number, phimaxDeg: number): TriangleMeshDesc {
+        if (!Number.isFinite(radius) || radius <= 0) throw new RuntimeError(`pbrt: cone radius must be > 0 (got ${radius})`);
+        if (!Number.isFinite(height) || height <= 0) throw new RuntimeError(`pbrt: cone height must be > 0 (got ${height})`);
+        if (!Number.isFinite(phimaxDeg) || phimaxDeg <= 0 || phimaxDeg > 360) {
+            throw new RuntimeError(`pbrt: cone phimax must be in (0, 360] (got ${phimaxDeg})`);
+        }
+        const segs = 64;
+        const phiMax = radians(phimaxDeg);
+        const slopeLen = Math.hypot(radius, height);
+        const nz = radius / slopeLen;
+        const nr = height / slopeLen;
+        const positions: float3[] = [];
+        const normals: float3[] = [];
+        const uvs: float2[] = [];
+        const indices: number[] = [];
+        for (let i = 0; i <= segs; i++) {
+            const u = i / segs;
+            const phi = u * phiMax;
+            const c = Math.cos(phi);
+            const s = Math.sin(phi);
+            const n = new float3(nr * c, nr * s, nz);
+            positions.push(new float3(radius * c, radius * s, 0), new float3(0, 0, height));
+            normals.push(n, n);
+            uvs.push(new float2(u, 0), new float2(u, 1));
+        }
+        for (let i = 0; i < segs; i++) {
+            const b = i * 2;
+            indices.push(b, b + 2, b + 1);
+        }
+        return assembleMesh(positions, indices, normals, uvs);
+    }
+
+    /** pbrt-v4 §6.4 bilinear patch: 4 control points [p00, p10, p01, p11] -> 2 triangles. */
+    private makeBilinear(params: Params): TriangleMeshDesc {
+        const P3 = P.floats(params, "P");
+        if (P3.length !== 12) throw new RuntimeError(`pbrt: bilinear shape requires 4 points (12 floats), got ${P3.length}`);
+        const positions: float3[] = [];
+        for (let i = 0; i < 12; i += 3) positions.push(new float3(P3[i]!, P3[i + 1]!, P3[i + 2]!));
+        const nFlat = P.floats(params, "N");
+        const normals: float3[] = [];
+        if (nFlat.length === 12) for (let i = 0; i < 12; i += 3) normals.push(new float3(nFlat[i]!, nFlat[i + 1]!, nFlat[i + 2]!));
+        const uvFlat = P.floats(params, "uv");
+        const uvs: float2[] =
+            uvFlat.length === 8
+                ? [new float2(uvFlat[0]!, uvFlat[1]!), new float2(uvFlat[2]!, uvFlat[3]!), new float2(uvFlat[4]!, uvFlat[5]!), new float2(uvFlat[6]!, uvFlat[7]!)]
+                : [new float2(0, 0), new float2(1, 0), new float2(0, 1), new float2(1, 1)];
+        // p00=0, p10=1, p01=2, p11=3 -> triangles (0, 1, 3) and (0, 3, 2)
+        return assembleMesh(positions, [0, 1, 3, 0, 3, 2], normals, uvs);
+    }
+
     /**
      * Mirrors getSpectrumTexture: a material parameter may name a `Texture`
      * instead of holding a constant. Image textures are bound to the material
@@ -932,7 +1085,33 @@ class PbrtScene {
             const imageScale = P.float(texture.params, "scale", 1);
             return { value: new float3(scale.x * imageScale, scale.y * imageScale, scale.z * imageScale), filename };
         }
-        // checkerboard/mix/noise textures have no Falcor equivalent (native warns too).
+        if (texture.textureClass === "mix") {
+            const amount = Math.min(Math.max(P.float(texture.params, "amount", 0.5), 0), 1);
+            const r1 = this.resolveTextureParam(texture.params, "tex1", new float3(0, 0, 0));
+            const r2 = this.resolveTextureParam(texture.params, "tex2", new float3(1, 1, 1));
+            const blended = new float3(
+                (r1.value.x * (1 - amount) + r2.value.x * amount) * scale.x,
+                (r1.value.y * (1 - amount) + r2.value.y * amount) * scale.y,
+                (r1.value.z * (1 - amount) + r2.value.z * amount) * scale.z,
+            );
+            const filename = amount <= 0 ? r1.filename : amount >= 1 ? r2.filename : (r1.filename ?? r2.filename);
+            return filename ? { value: blended, filename } : { value: blended };
+        }
+        if (texture.textureClass === "bilerp") {
+            const v00 = P.rgb(texture.params, "v00", new float3(0, 0, 0));
+            const v01 = P.rgb(texture.params, "v01", new float3(1, 1, 1));
+            const v10 = P.rgb(texture.params, "v10", new float3(0, 0, 0));
+            const v11 = P.rgb(texture.params, "v11", new float3(1, 1, 1));
+            this.warn(`pbrt bilerp texture '${v.values[0]}' folded to mean constant color`);
+            return {
+                value: new float3(
+                    (v00.x + v01.x + v10.x + v11.x) * 0.25 * scale.x,
+                    (v00.y + v01.y + v10.y + v11.y) * 0.25 * scale.y,
+                    (v00.z + v01.z + v10.z + v11.z) * 0.25 * scale.z,
+                ),
+            };
+        }
+        // checkerboard/noise textures have no Falcor equivalent (native warns too).
         this.warn(`pbrt texture class '${texture.textureClass}' is not supported (parameter '${name}')`);
         return { value: def };
     }
@@ -1061,6 +1240,115 @@ class PbrtScene {
                 m.transmissionColor = trans;
                 break;
             }
+            case "mix": {
+                // pbrt-v4 §9.5 mix material: blends two named materials by `amount` in [0, 1].
+                const matsParam = p.get("materials");
+                const matNames = matsParam ? matsParam.values : [];
+                if (matNames.length !== 2) {
+                    throw new RuntimeError(`pbrt: mix material '${def.name}' requires exactly 2 named materials`);
+                }
+                const amount = P.float(p, "amount", 0.5);
+                if (!Number.isFinite(amount) || amount < 0 || amount > 1) {
+                    throw new RuntimeError(`pbrt: mix material '${def.name}' amount must be in [0, 1] (got ${amount})`);
+                }
+                const m1Def = this.namedMaterials.get(matNames[0]!);
+                const m2Def = this.namedMaterials.get(matNames[1]!);
+                if (!m1Def || !m2Def) {
+                    throw new RuntimeError(`pbrt: mix material '${def.name}' references unknown material '${!m1Def ? matNames[0] : matNames[1]}'`);
+                }
+                if (amount === 0) return this.translateMaterial(m1Def, isAreaLight);
+                if (amount === 1) return this.translateMaterial(m2Def, isAreaLight);
+                const b1 = this.translateMaterial(m1Def, true);
+                const b2 = this.translateMaterial(m2Def, true);
+                const lerp = (a: number, b: number) => a * (1 - amount) + b * amount;
+                const c1 = b1.baseColor ?? new float4(0.5, 0.5, 0.5, 1);
+                const c2 = b2.baseColor ?? new float4(0.5, 0.5, 0.5, 1);
+                m.baseColor = new float4(lerp(c1.x, c2.x), lerp(c1.y, c2.y), lerp(c1.z, c2.z), lerp(c1.w, c2.w));
+                m.metallic = lerp(b1.metallic ?? 0, b2.metallic ?? 0);
+                m.roughness = lerp(typeof b1.roughness === "number" ? b1.roughness : 1, typeof b2.roughness === "number" ? b2.roughness : 1);
+                m.specularTransmission = lerp(b1.specularTransmission ?? 0, b2.specularTransmission ?? 0);
+                m.diffuseTransmission = lerp(b1.diffuseTransmission ?? 0, b2.diffuseTransmission ?? 0);
+                break;
+            }
+            // Official pbrt-v3 material aliases (per pbrt-v3 -> v4 migration spec)
+            case "matte": {
+                const kd = this.resolveTextureParam(p, "Kd", new float3(0.5, 0.5, 0.5));
+                if (kd.filename) m.loadTexture("BaseColor", kd.filename);
+                m.metallic = 0;
+                m.roughness = 1;
+                m.baseColor = new float4(kd.value.x, kd.value.y, kd.value.z, 1);
+                break;
+            }
+            case "mirror": {
+                const kr = this.resolveTextureParam(p, "Kr", new float3(0.9, 0.9, 0.9));
+                if (kr.filename) m.loadTexture("BaseColor", kr.filename);
+                m.metallic = 1;
+                m.roughness = 0;
+                m.baseColor = new float4(kr.value.x, kr.value.y, kr.value.z, 1);
+                break;
+            }
+            case "metal": {
+                const albedo = conductorSpecularAlbedo(p);
+                m.baseColor = new float4(albedo.x, albedo.y, albedo.z, 1);
+                m.metallic = 1;
+                m.roughness = Math.sqrt(scalarRoughnessAlpha(p));
+                break;
+            }
+            case "glass": {
+                m.metallic = 0;
+                m.roughness = Math.sqrt(scalarRoughnessAlpha(p));
+                m.indexOfRefraction = P.has(p, "index") ? P.float(p, "index", 1.5) : scalarEta(p);
+                m.specularTransmission = 1;
+                const kt = P.rgb(p, "Kt", new float3(1, 1, 1));
+                m.transmissionColor = kt;
+                break;
+            }
+            case "plastic":
+            case "substrate": {
+                const kd = this.resolveTextureParam(p, "Kd", new float3(0.25, 0.25, 0.25));
+                if (kd.filename) m.loadTexture("BaseColor", kd.filename);
+                m.metallic = 0;
+                m.roughness = Math.sqrt(scalarRoughnessAlpha(p));
+                m.baseColor = new float4(kd.value.x, kd.value.y, kd.value.z, 1);
+                break;
+            }
+            case "translucent": {
+                const kd = P.rgb(p, "Kd", new float3(0.25, 0.25, 0.25));
+                const reflect = P.rgb(p, "reflect", new float3(0.5, 0.5, 0.5));
+                const transmit = P.rgb(p, "transmit", new float3(0.5, 0.5, 0.5));
+                m.metallic = 0;
+                m.roughness = 1;
+                m.diffuseTransmission = 0.5;
+                m.baseColor = new float4(kd.x * reflect.x, kd.y * reflect.y, kd.z * reflect.z, 1);
+                m.transmissionColor = new float3(kd.x * transmit.x, kd.y * transmit.y, kd.z * transmit.z);
+                break;
+            }
+            case "uber": {
+                const kd = this.resolveTextureParam(p, "Kd", new float3(0.25, 0.25, 0.25));
+                if (kd.filename) m.loadTexture("BaseColor", kd.filename);
+                const kt = P.rgb(p, "Kt", new float3(0, 0, 0));
+                const ktMax = Math.max(kt.x, kt.y, kt.z);
+                m.metallic = 0;
+                m.roughness = Math.sqrt(scalarRoughnessAlpha(p));
+                m.baseColor = new float4(kd.value.x, kd.value.y, kd.value.z, 1);
+                if (P.has(p, "index")) m.indexOfRefraction = P.float(p, "index", 1.5);
+                if (ktMax > 0) {
+                    m.specularTransmission = Math.min(ktMax, 1);
+                    m.transmissionColor = kt;
+                }
+                break;
+            }
+            case "disney": {
+                const col = this.resolveTextureParam(p, "color", new float3(0.5, 0.5, 0.5));
+                if (col.filename) m.loadTexture("BaseColor", col.filename);
+                m.baseColor = new float4(col.value.x, col.value.y, col.value.z, 1);
+                m.metallic = Math.min(Math.max(P.float(p, "metallic", 0), 0), 1);
+                m.roughness = Math.min(Math.max(P.float(p, "roughness", 0.5), 0), 1);
+                m.indexOfRefraction = P.float(p, "eta", 1.5);
+                const specTrans = Math.min(Math.max(P.float(p, "specTrans", 0), 0), 1);
+                if (specTrans > 0) m.specularTransmission = specTrans;
+                break;
+            }
             default: {
                 this.warn(`unsupported material '${def.type}' -> diffuse`);
                 m.metallic = 0;
@@ -1088,6 +1376,13 @@ function lookAtLH(eye: float3, center: float3, up: float3): float4x4 {
     m.set(1, 3, -dot3(u, eye));
     m.set(2, 3, -dot3(f, eye));
     return m;
+}
+
+/**
+ * Parses a pbrt-v4 scene file into a SceneBuilderBridge (CPU-only, no Device required).
+ */
+export async function parsePbrtToBuilder(source: string, baseUrl = "", options: { flags?: SceneBuilderFlags } = {}): Promise<SceneBuilderBridge> {
+    return withScriptSearchPath(baseUrl, () => new PbrtScene(null, baseUrl, options.flags).parseToBuilder(source));
 }
 
 /**
