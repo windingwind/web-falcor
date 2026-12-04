@@ -137,6 +137,8 @@ interface AssimpModule {
     _ai_result_size(): number;
     _ai_mesh_blob(): number;
     _ai_mesh_blob_size(): number;
+    _ai_light_blob?(): number;
+    _ai_light_blob_size?(): number;
     _ai_error(): number;
     _ai_free_result(): void;
     UTF8ToString(ptr: number): string;
@@ -187,14 +189,26 @@ async function assimpImport(files: { name: string; bytes: Uint8Array }[], flags:
     ai._ai_clear_files();
     if (!ok) throw new RuntimeError(`${what}: assimp failed (${ai.UTF8ToString(ai._ai_error())})`);
     const json = new TextDecoder().decode(ai.HEAPU8.subarray(ai._ai_result(), ai._ai_result() + ai._ai_result_size()));
-    // Copy the mesh blob out of the wasm heap before freeing it.
+    // Copy the mesh (and optional light up/size) blobs out of the wasm heap before freeing it.
     const blob = new Uint32Array(ai.HEAPU8.buffer.slice(ai._ai_mesh_blob(), ai._ai_mesh_blob() + ai._ai_mesh_blob_size() * 4));
+    const lightBlob =
+        ai._ai_light_blob && ai._ai_light_blob_size && ai._ai_light_blob_size() > 0
+            ? new Float32Array(ai.HEAPU8.buffer.slice(ai._ai_light_blob(), ai._ai_light_blob() + ai._ai_light_blob_size() * 4))
+            : undefined;
     ai._ai_free_result();
     // Wasm memory never shrinks: after a large import drop the module so the heap is reclaimed
     // (a fresh instance serves the next import); otherwise several big scenes exhaust the tab.
     if (ai.HEAPU8.buffer.byteLength > kAssimpHeapRecycleBytes) assimpModule = null;
     const scene = JSON.parse(json) as AiScene;
     attachMeshArrays(scene, blob);
+    if (lightBlob && scene.lights) {
+        for (let i = 0; i < scene.lights.length && i * 5 + 4 < lightBlob.length; i++) {
+            const L = scene.lights[i]!;
+            const o = i * 5;
+            L.up = [lightBlob[o]!, lightBlob[o + 1]!, lightBlob[o + 2]!];
+            L.size = [lightBlob[o + 3]!, lightBlob[o + 4]!];
+        }
+    }
     return scene;
 }
 
@@ -269,38 +283,74 @@ export const aiTextureType = {
     TRANSMISSION: 21,
 } as const;
 
-/** True when an Assimp material carries explicit PBR Metallic-Roughness properties or textures (OBJ/MTL PBR or FBX PBR, A216). */
+/**
+ * True when an Assimp material carries explicitly authored PBR Metallic-Roughness properties (A216).
+ *
+ * - For OBJ/MTL (`isObj === true`): requires authored PBR MTL keywords (`Pr`, `Pm`, `Pc`, `Pcr`, `Ps`,
+ *   `map_Pr`, `map_Pm`, clearcoat/sheen/transmission/baseColor/emissiveColor/AO maps). Classic Phong
+ *   MTLs (`Kd`, `Ks`, `Ns`, `map_Kd`, `map_Bump`, `norm`) stay in `SpecGloss` mode.
+ * - For FBX / non-OBJ (`isObj === false`): Assimp's `FBXConverter` synthesizes `$mat.roughnessFactor`
+ *   from `ShininessExponent` and maps `ReflectionFactor` to `aiTextureType.METALNESS` on every legacy
+ *   Phong FBX, so those two keys alone MUST NOT trigger PBR (R6). Only keys Assimp emits exclusively
+ *   for authored PBR (`$clr.base`, clearcoat/sheen/transmission, PBR texture slots, or `$raw.*`
+ *   3dsMax Physical / StingrayPBS / Maya StandardSurface properties) select `MetalRough`.
+ */
 export function hasAssimpPbrProperties(mat: AiMaterial, isObj: boolean): boolean {
-    const pbrScalarKeys = [
+    // Exact Assimp 5.2.5 material.h keys (AI_MATKEY_CLEARCOAT*, AI_MATKEY_SHEEN*, AI_MATKEY_TRANSMISSION_FACTOR).
+    const sharedPbrKeys = [
         "$clr.base",
-        "$mat.metallicFactor",
-        "$mat.roughnessFactor",
-        "$mat.clearcoatFactor",
-        "$mat.clearcoatRoughnessFactor",
-        "$mat.sheenFactor",
-        "$clr.sheen",
-        "$mat.transmissionFactor",
+        "$mat.clearcoat.factor",
+        "$mat.clearcoat.roughnessFactor",
+        "$clr.sheen.factor",
+        "$mat.sheen.roughnessFactor",
+        "$mat.transmission.factor",
     ];
-    for (const key of pbrScalarKeys) {
+    for (const key of sharedPbrKeys) {
         if (findProp(mat, key) !== undefined) return true;
     }
-    // Assimp's OBJ loader always emits $mat.anisotropyFactor = 0 even on classic Phong MTLs; only treat > 0 as PBR.
-    const aniso = findProp(mat, "$mat.anisotropyFactor");
-    if (typeof aniso === "number" && aniso > 0) return true;
-    const pbrTexTypes: number[] = [
+    if (isObj) {
+        // Assimp's ObjFileImporter only emits $mat.metallicFactor / $mat.roughnessFactor when Pm/Pr are authored.
+        if (findProp(mat, "$mat.metallicFactor") !== undefined || findProp(mat, "$mat.roughnessFactor") !== undefined) {
+            return true;
+        }
+        // Assimp's OBJ loader always emits $mat.anisotropyFactor = 0 on classic Phong MTLs; only > 0 is authored.
+        const aniso = findProp(mat, "$mat.anisotropyFactor");
+        if (typeof aniso === "number" && aniso > 0) return true;
+        const objPbrTexTypes: number[] = [
+            aiTextureType.BASE_COLOR,
+            aiTextureType.NORMAL_CAMERA,
+            aiTextureType.EMISSION_COLOR,
+            aiTextureType.METALNESS,
+            aiTextureType.DIFFUSE_ROUGHNESS,
+            aiTextureType.AMBIENT_OCCLUSION,
+            aiTextureType.SHEEN,
+            aiTextureType.CLEARCOAT,
+            aiTextureType.TRANSMISSION,
+        ];
+        return objPbrTexTypes.some((t) => textureFile(mat, t) !== undefined);
+    }
+    // Non-OBJ (FBX, DAE, etc.): ignore synthesized $mat.roughnessFactor and ReflectionFactor->METALNESS.
+    const hasRawPbr = mat.properties.some(
+        (p) =>
+            p.key.startsWith("$raw.3dsMax|Parameters|base_color") ||
+            p.key.startsWith("$raw.3dsMax|Parameters|metalness") ||
+            p.key.startsWith("$raw.3dsMax|Parameters|roughness") ||
+            p.key.startsWith("$raw.StingrayPBS") ||
+            p.key.startsWith("$raw.Maya|baseColor") ||
+            p.key.startsWith("$raw.Maya|metalness"),
+    );
+    if (hasRawPbr) return true;
+    const fbxPbrTexTypes: number[] = [
         aiTextureType.BASE_COLOR,
         aiTextureType.NORMAL_CAMERA,
         aiTextureType.EMISSION_COLOR,
-        aiTextureType.METALNESS,
         aiTextureType.DIFFUSE_ROUGHNESS,
         aiTextureType.AMBIENT_OCCLUSION,
         aiTextureType.SHEEN,
         aiTextureType.CLEARCOAT,
         aiTextureType.TRANSMISSION,
     ];
-    // In Wavefront OBJ/MTL, `norm` (aiTextureType_NORMALS) is a PBR extension keyword (classic OBJ uses bump/map_Bump -> HEIGHT).
-    if (isObj) pbrTexTypes.push(aiTextureType.NORMALS);
-    return pbrTexTypes.some((t) => textureFile(mat, t) !== undefined);
+    return fbxPbrTexTypes.some((t) => textureFile(mat, t) !== undefined);
 }
 
 /**
@@ -340,19 +390,39 @@ export function buildAssimpLights(
             });
         } else if (L.type === 5) {
             // aiLightSource_AREA -> Falcor LightType.Rect (local [-1, 1] x [-1, 1], +Z emission, surfaceArea = 4 * rx * ry = w * h).
+            // Strict R7/P9 validation: never silently invent a 1x1 size when mSize is absent or non-positive.
+            if (
+                !L.size ||
+                L.size.length < 2 ||
+                !Number.isFinite(L.size[0]) ||
+                !Number.isFinite(L.size[1]) ||
+                L.size[0]! <= 0 ||
+                L.size[1]! <= 0
+            ) {
+                throw new RuntimeError(
+                    `FbxImporter: area light '${L.name}' is missing valid positive size [width, height] (got ${JSON.stringify(L.size)})`,
+                );
+            }
             const p = L.position ?? [0, 0, 0];
             const posW = transformPoint(nodeWorld, new float3(p[0]!, p[1]!, p[2]!));
             const localDir = vec(L.direction, isFbx ? new float3(0, -1, 0) : new float3(0, 0, -1));
             const dirW = normalize3(transformVector(nodeWorld, localDir));
             const fallbackUp = Math.abs(dirW.y) < 0.99 ? new float3(0, 1, 0) : new float3(1, 0, 0);
-            const rawUp = L.up && Math.hypot(L.up[0]!, L.up[1]!, L.up[2]!) > 0 ? normalize3(transformVector(nodeWorld, new float3(L.up[0]!, L.up[1]!, L.up[2]!))) : fallbackUp;
+            const rawUpVec =
+                L.up && Math.hypot(L.up[0]!, L.up[1]!, L.up[2]!) > 0
+                    ? transformVector(nodeWorld, new float3(L.up[0]!, L.up[1]!, L.up[2]!))
+                    : fallbackUp;
+            const rawUp = Math.hypot(rawUpVec.x, rawUpVec.y, rawUpVec.z) > 1e-6 ? normalize3(rawUpVec) : fallbackUp;
             const rightCross = cross(rawUp, dirW);
             const right = Math.hypot(rightCross.x, rightCross.y, rightCross.z) > 1e-6 ? normalize3(rightCross) : normalize3(cross(fallbackUp, dirW));
             const up = normalize3(cross(dirW, right));
-            const w = L.size && Number.isFinite(L.size[0]) && L.size[0]! > 0 ? L.size[0]! : 1;
-            const h = L.size && Number.isFinite(L.size[1]) && L.size[1]! > 0 ? L.size[1]! : 1;
-            const rx = w * 0.5;
-            const ry = h * 0.5;
+            // Preserve world-space node scale along the local right and up axes.
+            const worldRight = transformVector(nodeWorld, right);
+            const worldUp = transformVector(nodeWorld, up);
+            const scaleX = Math.hypot(worldRight.x, worldRight.y, worldRight.z) || 1;
+            const scaleY = Math.hypot(worldUp.x, worldUp.y, worldUp.z) || 1;
+            const rx = L.size[0]! * 0.5 * scaleX;
+            const ry = L.size[1]! * 0.5 * scaleY;
             const transMat = new float4x4();
             transMat.set(0, 0, right.x * rx); transMat.set(0, 1, up.x * ry); transMat.set(0, 2, dirW.x); transMat.set(0, 3, posW.x);
             transMat.set(1, 0, right.y * rx); transMat.set(1, 1, up.y * ry); transMat.set(1, 2, dirW.y); transMat.set(1, 3, posW.y);
@@ -464,36 +534,41 @@ export async function buildAssimpMaterialDesc(
         const baseFile = textureFile(mat, aiTextureType.BASE_COLOR) ?? textureFile(mat, aiTextureType.DIFFUSE);
         const roughFile = textureFile(mat, aiTextureType.DIFFUSE_ROUGHNESS);
         const metalFile = textureFile(mat, aiTextureType.METALNESS);
-        const legacySpecFile = !roughFile && !metalFile ? textureFile(mat, aiTextureType.SPECULAR) : undefined;
         const emissiveFile = textureFile(mat, aiTextureType.EMISSION_COLOR) ?? textureFile(mat, aiTextureType.EMISSIVE);
+        // Normal map priority matches native "later wins": DISPLACEMENT -> HEIGHT -> NORMALS -> NORMAL_CAMERA.
         const normalFile =
             textureFile(mat, aiTextureType.NORMAL_CAMERA) ??
             textureFile(mat, aiTextureType.NORMALS) ??
-            textureFile(mat, aiTextureType.HEIGHT) ??
-            textureFile(mat, aiTextureType.DISPLACEMENT);
+            textureFile(mat, aiTextureType.DISPLACEMENT) ??
+            textureFile(mat, aiTextureType.HEIGHT);
         const aoFile = textureFile(mat, aiTextureType.AMBIENT_OCCLUSION);
 
         const baseId = baseFile !== undefined ? await loadSlotTexture(baseFile, true) : undefined;
         const specId =
-            roughFile !== undefined || metalFile !== undefined
-                ? await packMetalRoughFiles(roughFile, metalFile)
-                : legacySpecFile !== undefined
-                  ? await loadSlotTexture(legacySpecFile, false)
-                  : undefined;
+            roughFile !== undefined || metalFile !== undefined ? await packMetalRoughFiles(roughFile, metalFile) : undefined;
         const emissiveId = emissiveFile !== undefined ? await loadSlotTexture(emissiveFile, true) : undefined;
         const normalId = normalFile !== undefined ? await loadSlotTexture(normalFile, false) : undefined;
         const aoId = aoFile !== undefined ? await loadSlotTexture(aoFile, false) : undefined;
 
         const roughProp = findProp(mat, "$mat.roughnessFactor") as number | undefined;
+        const shininessForFallback = findProp(mat, "$mat.shininess") as number | undefined;
         const metalProp = findProp(mat, "$mat.metallicFactor") as number | undefined;
-        const roughness = Math.min(Math.max(roughProp ?? (roughFile !== undefined ? 1 : 0.5), 0), 1);
+        // When Pr is absent: if a roughness texture is present use factor 1.0 (unfactored), else derive from Ns if > 0, else 1.0 (glTF/PBR spec default).
+        const defaultRoughness =
+            roughFile !== undefined
+                ? 1
+                : shininessForFallback !== undefined && shininessForFallback > 0
+                  ? convertSpecPowerToRoughness(shininessForFallback)
+                  : 1;
+        const roughness = Math.min(Math.max(roughProp ?? defaultRoughness, 0), 1);
         const metallic = Math.min(Math.max(metalProp ?? (metalFile !== undefined ? 1 : 0), 0), 1);
 
         // Per OBJ/MTL and FBX convention, an emissive texture without an explicit non-zero Ke still emits at factor 1.
         const emissiveHasColor = emissiveRaw.some((c) => c !== 0);
         const emissive = emissiveId !== undefined && !emissiveHasColor ? [1, 1, 1] : emissiveRaw;
 
-        const transFactorProp = findProp(mat, "$mat.transmissionFactor") as number | undefined;
+        // Exact Assimp 5.2.5 material.h keys (AI_MATKEY_TRANSMISSION_FACTOR, AI_MATKEY_CLEARCOAT*, AI_MATKEY_SHEEN*).
+        const transFactorProp = findProp(mat, "$mat.transmission.factor") as number | undefined;
         const specTransmission = Math.min(
             Math.max(transFactorProp !== undefined && transFactorProp > 0 ? transFactorProp : opacity < 1 ? 1 - opacity : 0, 0),
             1,
@@ -502,17 +577,14 @@ export async function buildAssimpMaterialDesc(
         const transColor =
             transColorProp && transColorProp.some((c) => c > 0) ? new float3(transColorProp[0]!, transColorProp[1]!, transColorProp[2]!) : undefined;
 
-        const coatFactor = (findProp(mat, "$mat.clearcoatFactor") as number | undefined) ?? 0;
-        const coatRoughness = (findProp(mat, "$mat.clearcoatRoughnessFactor") as number | undefined) ?? 0;
-        const sheenColorProp = findProp(mat, "$clr.sheen") as number[] | undefined;
-        const sheenFactorProp = findProp(mat, "$mat.sheenFactor") as number | undefined;
-        const sheenRoughness = (findProp(mat, "$mat.sheenRoughnessFactor") as number | undefined) ?? 0.5;
+        const coatFactor = (findProp(mat, "$mat.clearcoat.factor") as number | undefined) ?? 0;
+        const coatRoughness = (findProp(mat, "$mat.clearcoat.roughnessFactor") as number | undefined) ?? 0;
+        const sheenColorProp = findProp(mat, "$clr.sheen.factor") as number[] | undefined;
+        const sheenRoughness = (findProp(mat, "$mat.sheen.roughnessFactor") as number | undefined) ?? 0;
         const sheenColor: [number, number, number] | undefined =
             sheenColorProp && sheenColorProp.some((c) => c > 0)
                 ? [sheenColorProp[0]!, sheenColorProp[1]!, sheenColorProp[2]!]
-                : sheenFactorProp !== undefined && sheenFactorProp > 0
-                  ? [sheenFactorProp, sheenFactorProp, sheenFactorProp]
-                  : undefined;
+                : undefined;
 
         const extension: MaterialExtensionDesc | undefined =
             aoId !== undefined || coatFactor > 0 || sheenColor !== undefined
@@ -532,7 +604,6 @@ export async function buildAssimpMaterialDesc(
                     doubleSided,
                     emissive: emissiveHasColor || emissiveId !== undefined,
                     ...(refracti !== undefined && Number.isFinite(refracti) && refracti >= 1 ? { ior: refracti } : {}),
-                    ...(specTransmission > 0 ? { thinSurface: true } : {}),
                 },
                 basic: {
                     baseColor: new float4(diffuse[0]!, diffuse[1]!, diffuse[2]!, opacity),
@@ -543,7 +614,7 @@ export async function buildAssimpMaterialDesc(
                     texBaseColor: baseId !== undefined ? packTextureHandle(TextureHandleMode.Texture, baseId) : undefined,
                     ...(baseId !== undefined ? { applyBaseColorFactor: true } : {}),
                     texSpecular: specId !== undefined ? packTextureHandle(TextureHandleMode.Texture, specId) : undefined,
-                    ...(specId !== undefined && (roughFile !== undefined || metalFile !== undefined) ? { applyMetalRoughFactors: true } : {}),
+                    ...(specId !== undefined ? { applyMetalRoughFactors: true } : {}),
                     texEmissive: emissiveId !== undefined ? packTextureHandle(TextureHandleMode.Texture, emissiveId) : undefined,
                     ...(emissiveId !== undefined ? { applyEmissiveFactor: true } : {}),
                     texNormalMap: normalId !== undefined ? packTextureHandle(TextureHandleMode.Texture, normalId) : undefined,

@@ -129,7 +129,7 @@ export * from "./Scene/Volume/VDBLoader.js";
 export * from "./Rendering/RTXDI/RTXDI.js";
 export * from "./Scene/SceneBuilder.js";
 export * from "./Scene/Importer/GltfImporter.js";
-export * from "./Scene/Importer/FbxImporter.js";
+export { FbxImporter, buildAssimpLights, kAssimpSceneExtensions, objMaterialLibraries, type ImportedCamera, type AiLight } from "./Scene/Importer/FbxImporter.js";
 export * from "./Scene/Importer/GltfAnimationPointer.js";
 export * from "./Scene/Animation/LightAnimation.js";
 export * from "./Scene/Importer/UsdImporter.js";

@@ -21,6 +21,7 @@ namespace
 std::map<std::string, std::vector<uint8_t>> gFiles;
 std::string gResult, gError;
 std::vector<uint32_t> gMeshBlob;
+std::vector<float> gLightBlob; // per aiLight: mUp.x, mUp.y, mUp.z, mSize.x, mSize.y (assjson omits mUp/mSize)
 
 // Lower-cased file name without directories (assets reference sidecars by relative paths).
 std::string baseName(std::string path)
@@ -127,6 +128,20 @@ void packMeshes(const aiScene* scene)
                     gMeshBlob.push_back(mesh->mFaces[f].mIndices[k]);
     }
 }
+void packLights(const aiScene* scene)
+{
+    gLightBlob.clear();
+    gLightBlob.reserve(size_t(scene->mNumLights) * 5);
+    for (unsigned i = 0; i < scene->mNumLights; i++)
+    {
+        const aiLight* L = scene->mLights[i];
+        gLightBlob.push_back(L->mUp.x);
+        gLightBlob.push_back(L->mUp.y);
+        gLightBlob.push_back(L->mUp.z);
+        gLightBlob.push_back(L->mSize.x);
+        gLightBlob.push_back(L->mSize.y);
+    }
+}
 } // namespace
 
 extern "C"
@@ -150,6 +165,7 @@ int ai_import(const char* mainFile, unsigned flags, int removeComponents)
         return 0;
     }
     packMeshes(scene);
+    packLights(scene);
     // Export everything else as assjson, with the mesh arrays cut to one element (restored afterwards;
     // empty meshes corrupt the exporter's scene copy).
     aiScene* mutableScene = const_cast<aiScene*>(scene);
@@ -187,9 +203,12 @@ int ai_result_size() { return (int)gResult.size(); }
 const char* ai_error() { return gError.c_str(); }
 const uint32_t* ai_mesh_blob() { return gMeshBlob.data(); }
 int ai_mesh_blob_size() { return (int)gMeshBlob.size(); }
+const float* ai_light_blob() { return gLightBlob.data(); }
+int ai_light_blob_size() { return (int)gLightBlob.size(); }
 void ai_free_result()
 {
     std::string().swap(gResult);
     std::vector<uint32_t>().swap(gMeshBlob);
+    std::vector<float>().swap(gLightBlob);
 }
 }

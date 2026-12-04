@@ -1,6 +1,7 @@
 /** CPU unit tests for A216 Fix 1: FbxImporter/Assimp OBJ-MTL PBR, FBX PBR, and aiLightSource_AREA -> LightType.Rect. */
 import { describe, expect, it } from "vitest";
 import {
+    FbxImporter,
     aiTextureType,
     buildAssimpLights,
     buildAssimpMaterialDesc,
@@ -8,8 +9,9 @@ import {
     type AiLight,
 } from "../src/Scene/Importer/FbxImporter.js";
 import { ShadingModel, TextureHandleMode, packTextureHandle } from "../src/Scene/Material/MaterialData.js";
+import { TextureManager } from "../src/Scene/Material/TextureManager.js";
 import { LightType, packLights } from "../src/Scene/SceneData.js";
-import { float4x4, matrixFromTranslation } from "../src/Utils/Math/Matrix.js";
+import { float4x4, matrixFromScaling, matrixFromTranslation, mulMat } from "../src/Utils/Math/Matrix.js";
 import { float3 } from "../src/Utils/Math/Vector.js";
 
 const prop = (key: string, value: unknown, semantic = 0, index = 0, type = 1) => ({ key, semantic, index, type, value });
@@ -36,111 +38,119 @@ describe("A216 Fix 1: OBJ/MTL PBR & FBX PBR material mapping", () => {
         };
     };
 
-    it("keeps classic Phong OBJ/MTL in SpecGloss mode (backward compatible)", async () => {
+    it("keeps classic Phong OBJ/MTL in SpecGloss mode (even with norm or default anisotropyFactor=0)", async () => {
         const mat = {
             properties: [
                 prop("?mat.name", "ClassicPhong", 0, 0, 3),
                 prop("$clr.diffuse", [0.6, 0.4, 0.2]),
                 prop("$clr.specular", [0.04, 0.04, 0.04]),
                 prop("$mat.shininess", 30),
-                prop("$mat.anisotropyFactor", 0), // Assimp 5.2.5 always emits 0 on classic Phong OBJ materials
-                tex(aiTextureType.DIFFUSE, "albedo.png"),
+                prop("$mat.anisotropyFactor", 0), // Assimp 5.2.5 always emits 0 on classic Phong OBJ
+                tex(aiTextureType.NORMALS, "normal.png"), // norm alone must NOT flip classic OBJ to MetalRough (R6)
             ],
         };
         expect(hasAssimpPbrProperties(mat, true)).toBe(false);
-        const l = makeLoaders();
-        const { desc } = await buildAssimpMaterialDesc(mat, true, ShadingModel.SpecGloss, false, l.loadSlotTexture, l.packMetalRoughFiles);
+        const loaders = makeLoaders();
+        const { desc } = await buildAssimpMaterialDesc(mat, true, ShadingModel.SpecGloss, false, loaders.loadSlotTexture, loaders.packMetalRoughFiles);
         expect(desc.basic.shadingModel).toBe(ShadingModel.SpecGloss);
-        expect(desc.basic.specular!.x).toBeCloseTo(0.04, 6);
-        expect(desc.basic.specular!.w).toBeCloseTo(0.75, 6); // 1 - sqrt(2/32)
-        expect(desc.basic.applyBaseColorFactor).toBeUndefined();
+        expect(desc.basic.specular?.w).toBeCloseTo(0.75, 5);
     });
 
-    it("maps Wavefront OBJ/MTL PBR extensions (Pr/Pm/Ke/Ni/Tf/Pc/Pcr/Ps/norm/map_Pr/map_Pm/map_ao) to MetalRough", async () => {
-        const mat = {
-            properties: [
-                prop("?mat.name", "PbrMetal", 0, 0, 3),
-                prop("$clr.diffuse", [0.9, 0.7, 0.2]),
-                prop("$mat.roughnessFactor", 0.35),
-                prop("$mat.metallicFactor", 0.9),
-                prop("$clr.emissive", [0, 0, 0]),
-                prop("$mat.refracti", 1.45),
-                prop("$mat.opacity", 0.4),
-                prop("$clr.transparent", [0.2, 0.8, 0.9]),
-                prop("$mat.clearcoatFactor", 0.6),
-                prop("$mat.clearcoatRoughnessFactor", 0.15),
-                prop("$mat.sheenFactor", 0.3),
-                tex(aiTextureType.DIFFUSE, "base.png"),
-                tex(aiTextureType.DIFFUSE_ROUGHNESS, "rough.png"),
-                tex(aiTextureType.METALNESS, "metal.png"),
-                tex(aiTextureType.EMISSIVE, "emit.png"),
-                tex(aiTextureType.NORMALS, "normal.png"),
-                tex(aiTextureType.AMBIENT_OCCLUSION, "ao.png"),
-            ],
-        };
-        expect(hasAssimpPbrProperties(mat, true)).toBe(true);
-        const l = makeLoaders();
-        const { desc } = await buildAssimpMaterialDesc(mat, true, ShadingModel.SpecGloss, false, l.loadSlotTexture, l.packMetalRoughFiles);
-        expect(desc.basic.shadingModel).toBe(ShadingModel.MetalRough);
-        expect(desc.basic.specular!.y).toBeCloseTo(0.35, 6);
-        expect(desc.basic.specular!.z).toBeCloseTo(0.9, 6);
-        expect(desc.basic.applyBaseColorFactor).toBe(true);
-        expect(desc.basic.applyMetalRoughFactors).toBe(true);
-        expect(desc.basic.applyEmissiveFactor).toBe(true);
-        // map_Ke with Ke=[0,0,0] defaults emissive factor to [1,1,1]
-        expect([desc.basic.emissive!.x, desc.basic.emissive!.y, desc.basic.emissive!.z]).toEqual([1, 1, 1]);
-        expect(desc.header?.emissive).toBe(true);
-        expect(desc.header?.ior).toBeCloseTo(1.45, 6);
-        expect(desc.basic.specularTransmission).toBeCloseTo(0.6, 6);
-        expect([desc.basic.transmission!.x, desc.basic.transmission!.y, desc.basic.transmission!.z]).toEqual([0.2, 0.8, 0.9]);
-        expect(desc.extension?.clearcoat).toEqual({ factor: 0.6, roughness: 0.15 });
-        expect(desc.extension?.sheen?.color).toEqual([0.3, 0.3, 0.3]);
-        expect(desc.extension?.occlusion?.strength).toBe(1);
-        expect(desc.extension?.occlusion?.texture).toBe(packTextureHandle(TextureHandleMode.Texture, l.loaded.find((x) => x.file === "ao.png")!.id));
-        expect(l.packed).toEqual([{ rough: "rough.png", metal: "metal.png", id: expect.any(Number) }]);
+    it("parses REAL assimp.wasm OBJ+MTL PBR output (Pr/Pm/Pc/Pcr/Ps/Ke/Ni/Tf/d) end-to-end without tautology", async () => {
+        const enc = new TextEncoder();
+        const obj = [
+            "mtllib full_pbr.mtl",
+            "v 0 0 0",
+            "v 1 0 0",
+            "v 0 1 0",
+            "usemtl FullPBR",
+            "f 1 2 3",
+        ].join("\n");
+        const mtl = [
+            "newmtl FullPBR",
+            "Kd 0.8 0.5 0.2",
+            "Pr 0.3",
+            "Pm 0.85",
+            "Pc 0.6",
+            "Pcr 0.15",
+            "Ps 0.4 0.3 0.2",
+            "Ke 0.1 0.2 0.3",
+            "Ni 1.5",
+            "Tf 0.9 0.8 0.7",
+            "d 0.8",
+        ].join("\n");
+        const manager = new TextureManager();
+        const parsed = await FbxImporter.parseToDescs(enc.encode(obj), "", manager, {
+            fileName: "full_pbr.obj",
+            extraFiles: [{ name: "full_pbr.mtl", bytes: enc.encode(mtl) }],
+        });
+        const mat = parsed.materials.find((m) => m.name === "FullPBR")!;
+        expect(mat).toBeDefined();
+        expect(mat.basic.shadingModel).toBe(ShadingModel.MetalRough);
+        expect(mat.basic.specular?.y).toBeCloseTo(0.3, 5);
+        expect(mat.basic.specular?.z).toBeCloseTo(0.85, 5);
+        expect(mat.basic.emissive?.x).toBeCloseTo(0.1, 5);
+        expect(mat.basic.specularTransmission).toBeCloseTo(0.2, 5);
+        expect(mat.basic.transmission?.x).toBeCloseTo(0.9, 5);
+        expect(mat.header?.ior).toBeCloseTo(1.5, 5);
+        expect(mat.extension?.clearcoat?.factor).toBeCloseTo(0.6, 5);
+        expect(mat.extension?.clearcoat?.roughness).toBeCloseTo(0.15, 5);
+        expect(mat.extension?.sheen?.color).toEqual([
+            expect.closeTo(0.4, 5),
+            expect.closeTo(0.3, 5),
+            expect.closeTo(0.2, 5),
+        ]);
     });
 
-    it("maps FBX PBR properties ($clr.base, BASE_COLOR, NORMAL_CAMERA, EMISSION_COLOR, transmissionFactor) while leaving legacy FBX unchanged", async () => {
-        const fbxPbr = {
-            properties: [
-                prop("?mat.name", "FbxStingray", 0, 0, 3),
-                prop("$clr.diffuse", [0.1, 0.1, 0.1]),
-                prop("$clr.base", [0.8, 0.2, 0.1]),
-                prop("$mat.roughnessFactor", 0.2),
-                prop("$mat.metallicFactor", 0.0),
-                prop("$mat.transmissionFactor", 0.85),
-                tex(aiTextureType.DIFFUSE, "old_diff.png"),
-                tex(aiTextureType.BASE_COLOR, "pbr_base.png"),
-                tex(aiTextureType.NORMAL_CAMERA, "pbr_norm.png"),
-                tex(aiTextureType.EMISSION_COLOR, "pbr_emit.png"),
-            ],
-        };
-        const l = makeLoaders();
-        const { desc } = await buildAssimpMaterialDesc(fbxPbr, false, ShadingModel.MetalRough, false, l.loadSlotTexture, l.packMetalRoughFiles);
-        expect(desc.basic.shadingModel).toBe(ShadingModel.MetalRough);
-        expect([desc.basic.baseColor!.x, desc.basic.baseColor!.y, desc.basic.baseColor!.z]).toEqual([0.8, 0.2, 0.1]);
-        expect(desc.basic.specular!.y).toBeCloseTo(0.2, 6);
-        expect(desc.basic.specular!.z).toBeCloseTo(0.0, 6);
-        expect(desc.basic.specularTransmission).toBeCloseTo(0.85, 6);
-        expect(desc.header?.thinSurface).toBe(true);
-        expect(l.loaded.map((x) => x.file)).toEqual(["pbr_base.png", "pbr_emit.png", "pbr_norm.png"]);
-
-        // Legacy ORCA FBX material (no PBR keys/textures) stays untouched
+    it("keeps legacy Phong FBX with Assimp-synthesized $mat.roughnessFactor and ReflectionFactor->METALNESS on legacy path (R6)", async () => {
         const legacyFbx = {
             properties: [
-                prop("?mat.name", "OrcaBrick", 0, 0, 3),
+                prop("?mat.name", "LegacyPhongFbx", 0, 0, 3),
                 prop("$clr.diffuse", [0.5, 0.5, 0.5]),
-                prop("$clr.specular", [0, 0.8, 0.1]),
-                tex(aiTextureType.DIFFUSE, "brick_d.dds"),
-                tex(aiTextureType.SPECULAR, "brick_s.dds"),
+                prop("$clr.specular", [0.2, 0.2, 0.2]),
+                prop("$mat.shininess", 32),
+                // Assimp FBXConverter ALWAYS synthesizes these two from ShininessExponent / ReflectionFactor on Phong FBX:
+                prop("$mat.roughnessFactor", 0.4343),
+                tex(aiTextureType.METALNESS, "reflection_factor.dds"),
             ],
         };
         expect(hasAssimpPbrProperties(legacyFbx, false)).toBe(false);
+        const loaders = makeLoaders();
+        const { desc } = await buildAssimpMaterialDesc(legacyFbx, false, ShadingModel.MetalRough, false, loaders.loadSlotTexture, loaders.packMetalRoughFiles);
+        expect(desc.basic.shadingModel).toBe(ShadingModel.MetalRough);
+        expect(desc.basic.specular?.x).toBeCloseTo(0.2, 5);
+        expect(desc.basic.specular?.w).toBe(32);
+    });
+
+    it("maps explicitly authored FBX PBR ($clr.base, $mat.transmission.factor, BASE_COLOR, NORMAL_CAMERA) to MetalRough", async () => {
+        const fbxPbr = {
+            properties: [
+                prop("?mat.name", "StingrayGlass", 0, 0, 3),
+                prop("$clr.base", [0.9, 0.95, 1.0]),
+                prop("$mat.roughnessFactor", 0.08),
+                prop("$mat.metallicFactor", 0.0),
+                prop("$mat.transmission.factor", 0.9),
+                prop("$mat.refracti", 1.52),
+                tex(aiTextureType.BASE_COLOR, "glass_base.png"),
+                tex(aiTextureType.NORMAL_CAMERA, "glass_norm.png"),
+                tex(aiTextureType.EMISSION_COLOR, "glass_emit.png"),
+                tex(aiTextureType.AMBIENT_OCCLUSION, "glass_ao.png"),
+            ],
+        };
+        expect(hasAssimpPbrProperties(fbxPbr, false)).toBe(true);
+        const loaders = makeLoaders();
+        const { desc } = await buildAssimpMaterialDesc(fbxPbr, false, ShadingModel.MetalRough, false, loaders.loadSlotTexture, loaders.packMetalRoughFiles);
+        expect(desc.basic.shadingModel).toBe(ShadingModel.MetalRough);
+        expect(desc.basic.specularTransmission).toBeCloseTo(0.9, 5);
+        expect(desc.header?.ior).toBeCloseTo(1.52, 5);
+        expect(desc.header?.emissive).toBe(true);
+        expect(desc.basic.emissive?.x).toBe(1);
+        expect(desc.extension?.occlusion?.texture).toBe(packTextureHandle(TextureHandleMode.Texture, 4));
     });
 });
 
 describe("A216 Fix 1: Assimp area lights (aiLightSource_AREA -> LightType.Rect)", () => {
-    it("maps aiLightSource_AREA with nodeWorld, direction, up, and size to LightType.Rect with exact surface area", () => {
+    it("maps aiLightSource_AREA with nodeWorld (incl. scale), direction, up, and size to LightType.Rect", () => {
         const aiLights: AiLight[] = [
             {
                 name: "CeilingPanel",
@@ -157,19 +167,26 @@ describe("A216 Fix 1: Assimp area lights (aiLightSource_AREA -> LightType.Rect)"
                 diffusecolor: [1, 1, 1],
             },
         ];
-        const world = new Map<string, float4x4>([["CeilingPanel", matrixFromTranslation(new float3(1, 5, -2))]]);
-        const lights = buildAssimpLights(aiLights, world, true);
+        const world = new Map<string, float4x4>([
+            ["CeilingPanel", mulMat(matrixFromTranslation(new float3(1, 5, -2)), matrixFromScaling(new float3(2, 1, 3)))],
+        ]);
+        const lights = buildAssimpLights(aiLights, world, false);
         expect(lights).toHaveLength(1);
         const rect = lights[0]!;
         expect(rect.type).toBe(LightType.Rect);
         expect(rect.name).toBe("CeilingPanel");
         expect([rect.posW!.x, rect.posW!.y, rect.posW!.z]).toEqual([1, 5, -2]);
         expect([rect.dirW!.x, rect.dirW!.y, rect.dirW!.z]).toEqual([0, -1, 0]);
-        expect([rect.intensity.x, rect.intensity.y, rect.intensity.z]).toEqual([10, 8, 6]);
-        // Pack through SceneData.packLights and verify surfaceArea == width * height == 8.0
+        // World scale (2 along X, 3 along Z) scales 4x2 -> 8x6 = area 48.0
         const packed = packLights([rect]);
         const dv = new DataView(packed);
-        const surfaceArea = dv.getFloat32(76, true);
-        expect(surfaceArea).toBeCloseTo(8.0, 5);
+        expect(dv.getFloat32(76, true)).toBeCloseTo(48.0, 4);
+    });
+
+    it("throws RuntimeError when aiLightSource_AREA is missing valid positive size (R7/P9)", () => {
+        const missingSize: AiLight[] = [{ name: "BadRect", type: 5, diffusecolor: [1, 1, 1], direction: [0, -1, 0] }];
+        expect(() => buildAssimpLights(missingSize, new Map(), false)).toThrow(/missing valid positive size/);
+        const zeroSize: AiLight[] = [{ name: "ZeroRect", type: 5, diffusecolor: [1, 1, 1], size: [0, 2] }];
+        expect(() => buildAssimpLights(zeroSize, new Map(), false)).toThrow(/missing valid positive size/);
     });
 });

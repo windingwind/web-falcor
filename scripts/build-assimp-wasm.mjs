@@ -50,7 +50,7 @@ run(`${env} emcmake cmake ${src} ${cmakeOptions.join(" ")}`, build);
 run(`${env} emmake make -j8 assimp`, build);
 mkdirSync(join(build, "out"), { recursive: true });
 
-const exported = ["clear_files", "add_file", "import", "result", "result_size", "mesh_blob", "mesh_blob_size", "error", "free_result"].map((f) => `_ai_${f}`);
+const exported = ["clear_files", "add_file", "import", "result", "result_size", "mesh_blob", "mesh_blob_size", "light_blob", "light_blob_size", "error", "free_result"].map((f) => `_ai_${f}`);
 run(
     [
         env,
