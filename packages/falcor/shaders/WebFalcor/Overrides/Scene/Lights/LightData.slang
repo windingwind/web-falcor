@@ -43,6 +43,12 @@ enum class LightType : uint32_t
     Sphere,         ///< Spherical area light source
 };
 
+enum class SpotFalloff : uint32_t
+{
+    Falcor,
+    Khronos,
+};
+
 /** This is a host/device structure that describes analytic light sources.
 */
 struct LightData
@@ -62,7 +68,7 @@ struct LightData
     float3   tangent            = float3(0);        ///< Tangent vector of the light shape
     float    surfaceArea        = 0.f;              ///< Surface area of the light shape
     float3   bitangent          = float3(0);        ///< Bitangent vector of the light shape
-    float    _pad1;
+    uint32_t spotFalloff        = uint(SpotFalloff::Falcor); ///< Spot angular falloff model.
     float4x4 transMat           = {};               ///< Transformation matrix of the light shape, from local to world space.
     float4x4 transMatIT         = {};               ///< Inverse-transpose of transformation matrix of the light shape
 };

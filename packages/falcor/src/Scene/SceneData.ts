@@ -226,6 +226,11 @@ export enum LightType {
     Sphere = 5,
 }
 
+export enum SpotFalloff {
+    Falcor = 0,
+    Khronos = 1,
+}
+
 export interface AnalyticLight {
     type: LightType;
     /** Light::isActive / Animatable::isAnimated (default true). */
@@ -248,6 +253,8 @@ export interface AnalyticLight {
     openingAngle?: number;
     /** Point/spot light: penumbra half-angle (radians) for soft cutoff. */
     penumbraAngle?: number;
+    /** Spot angular attenuation model. Native lights default to Falcor. */
+    readonly spotFalloff?: SpotFalloff;
     /** Area lights (Rect/Disc/Sphere): local->world transform incl. scaling.
      *  Local shapes live in the z=0 xy-plane ([-1,1]^2), unit disc, or unit sphere. */
     transMat?: float4x4;
@@ -273,6 +280,7 @@ export class SceneLight implements AnalyticLight {
     animated = true;
     /** Keyframed color/intensity/cone; applied while `animated` is true. */
     readonly propertyAnimation?: LightPropertyAnimation;
+    readonly spotFalloff: SpotFalloff;
     private _active = true;
     private _posW?: float3;
     private _dirW?: float3;
@@ -289,6 +297,7 @@ export class SceneLight implements AnalyticLight {
         this.range = desc.range;
         this.castShadow = desc.castShadow;
         this.propertyAnimation = desc.propertyAnimation;
+        this.spotFalloff = desc.spotFalloff ?? SpotFalloff.Falcor;
         this._posW = desc.posW;
         this._dirW = desc.dirW;
         this._intensity = desc.intensity;
@@ -375,6 +384,12 @@ export function packLights(lights: AnalyticLight[]): ArrayBuffer {
 
         dv.setFloat32(base + 56, light.range ?? 0, true);
         dv.setUint32(base + 60, light.castShadow === false ? 1 : 0, true);
+
+        const spotFalloff = light.spotFalloff ?? SpotFalloff.Falcor;
+        if (spotFalloff !== SpotFalloff.Falcor && spotFalloff !== SpotFalloff.Khronos) {
+            throw new RangeError(`Unknown spot falloff model: ${spotFalloff}`);
+        }
+        dv.setUint32(base + 92, spotFalloff, true);
 
         // Area-light shape params (tangent/bitangent are the local axes; surfaceArea
         // per Light.cpp {Rect,Disc,Sphere}Light::update using the transformed axes).

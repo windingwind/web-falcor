@@ -5,6 +5,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { GltfImporter } from "../src/Scene/Importer/GltfImporter.js";
+import { kLightDataSize, LightType, packLights, SceneLight, SpotFalloff } from "../src/Scene/SceneData.js";
 import { parseAnimationPointer } from "../src/Scene/Importer/GltfAnimationPointer.js";
 import {
     AnimatedLightProperty,
@@ -115,6 +116,28 @@ describe("sampleLightProperties", () => {
 describe("GltfImporter light animation", () => {
     const tiltedAim = multiplyQuaternions(axisAngleQuaternion([0, 0, 1], Math.PI / 6), kAimDown);
 
+    it("marks only imported spots and preserves the native packed layout", async () => {
+        const { lights } = await GltfImporter.parseToDescs(buildLightAnimationGltf({
+            lights: [{ type: "spot", spot: kSpot }, { type: "point" }, { type: "directional" }, { type: "spot" }],
+            nodes: [{ light: 0 }, { light: 1 }, { light: 2 }, { light: 3 }],
+            channels: [],
+        }));
+        expect(lights.map(light => light.type)).toEqual([LightType.Point, LightType.Point, LightType.Directional, LightType.Point]);
+        expect(lights.map(light => light.spotFalloff)).toEqual([SpotFalloff.Khronos, undefined, undefined, SpotFalloff.Khronos]);
+        expect(lights[3]).toMatchObject({ openingAngle: Math.PI / 4, penumbraAngle: Math.PI / 4 });
+
+        const imported = new SceneLight(lights[0]!);
+        const native = new SceneLight({ ...lights[0]!, spotFalloff: undefined });
+        const packed = packLights([native, imported]);
+        expect(native.spotFalloff).toBe(SpotFalloff.Falcor);
+        expect(packed.byteLength).toBe(2 * kLightDataSize);
+        const rows = new DataView(packed);
+        expect(rows.getUint32(92, true)).toBe(SpotFalloff.Falcor);
+        expect(rows.getUint32(kLightDataSize + 92, true)).toBe(SpotFalloff.Khronos);
+        rows.setUint32(kLightDataSize + 92, SpotFalloff.Falcor, true);
+        expect(new Uint8Array(packed, kLightDataSize)).toEqual(new Uint8Array(packed, 0, kLightDataSize));
+    });
+
     it("attaches pointer tracks to the light and keeps node rotation as an ordinary channel", async () => {
         const bytes = buildLightAnimationGltf({
             lights: [{ type: "spot", color: [1, 1, 1], intensity: 2, spot: kSpot }],
@@ -131,7 +154,16 @@ describe("GltfImporter light animation", () => {
         expect(light.nodeID).toBe(0);
         expect(light.propertyAnimation?.tracks.map((entry) => entry.property)).toEqual([AnimatedLightProperty.Intensity]);
         expect(light.propertyAnimation?.spot).toEqual(kSpot);
-        expect(sampleLightProperties(light.propertyAnimation!, 0.5).intensity.x).toBeCloseTo(5, 6);
+        const sampled = sampleLightProperties(light.propertyAnimation!, 0.5);
+        expect(sampled.intensity.x).toBeCloseTo(5, 6);
+
+        const sceneLight = new SceneLight(light);
+        sceneLight.openingAngle = sampled.openingAngle;
+        sceneLight.penumbraAngle = sampled.penumbraAngle;
+        const row = new DataView(packLights([sceneLight]));
+        expect(row.getFloat32(28, true)).toBeCloseTo(kSpot.outerConeAngle, 6);
+        expect(row.getFloat32(52, true)).toBeCloseTo(kSpot.outerConeAngle - kSpot.innerConeAngle, 6);
+        expect(row.getUint32(92, true)).toBe(SpotFalloff.Khronos);
     });
 
     it("reads a node pointer exactly like the equivalent node/path channel", async () => {

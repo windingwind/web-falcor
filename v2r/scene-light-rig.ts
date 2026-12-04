@@ -81,7 +81,7 @@ function capturedLight(light: AnalyticLight): AnalyticLight {
     return {
         type: light.type, name: light.name, active: light.active, animated: light.animated,
         intensity: light.intensity.clone(), posW: light.posW?.clone(), dirW: light.dirW?.clone(),
-        angle: light.angle, openingAngle: light.openingAngle, penumbraAngle: light.penumbraAngle,
+        angle: light.angle, openingAngle: light.openingAngle, penumbraAngle: light.penumbraAngle, spotFalloff: light.spotFalloff,
         range: light.range, castShadow: light.castShadow, transMat: light.transMat?.clone(),
         nodeID: light.nodeID, propertyAnimation: light.propertyAnimation,
     };

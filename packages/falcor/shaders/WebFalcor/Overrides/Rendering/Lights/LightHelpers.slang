@@ -230,7 +230,20 @@ bool samplePointLight(const float3 shadingPosW, const LightData light, out Analy
     // Calculate the falloff for spot-lights.
     float cosTheta = -dot(ls.dir, light.dirW);
     float falloff = 1.f;
-    if (cosTheta < light.cosOpeningAngle)
+    if (light.spotFalloff == uint(SpotFalloff::Khronos))
+    {
+        const float innerAngle = max(0.f, light.openingAngle - light.penumbraAngle);
+        const float coneSpan = cos(innerAngle) - light.cosOpeningAngle;
+        // A degenerate ramp is a hard cone, as in the A202 reference.
+        if (coneSpan < 1e-6f)
+            falloff = cosTheta > light.cosOpeningAngle ? 1.f : 0.f;
+        else
+        {
+            const float ramp = saturate((cosTheta - light.cosOpeningAngle) / coneSpan);
+            falloff = ramp * ramp;
+        }
+    }
+    else if (cosTheta < light.cosOpeningAngle)
     {
         falloff = 0.f;
     }

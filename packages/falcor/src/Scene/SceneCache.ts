@@ -143,7 +143,8 @@ function decodeValue(v: unknown): unknown {
 
 /** Cache key: SHA-256 of the scene source text. */
 export async function sceneCacheKey(source: string): Promise<string> {
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+    // Reimport scripts cached before glTF spot lights recorded their falloff model.
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`spot-falloff:1\n${source}`));
     return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 

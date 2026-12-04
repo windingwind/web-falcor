@@ -5,7 +5,7 @@ import { float4x4 } from "../src/Utils/Math/Matrix.js";
 import { quatf } from "../src/Utils/Math/Quaternion.js";
 import { AnimationBehavior } from "../src/Scene/Animation/SceneAnimation.js";
 import { MaterialType } from "../src/Scene/Material/MaterialData.js";
-import { LightType } from "../src/Scene/SceneData.js";
+import { LightType, SpotFalloff } from "../src/Scene/SceneData.js";
 
 /** One of every v4 scene class with distinctive payloads. */
 function makeScene(): CacheableScene {
@@ -30,7 +30,7 @@ function makeScene(): CacheableScene {
             { vertices: [vert(3), vert(4), vert(5)], indices: new Uint32Array([2, 1, 0]), materialID: 0, transform: new float4x4(new Float32Array([2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1])) },
         ],
         materials: [{ name: "m", header: { materialType: MaterialType.Standard, ior: 1.5 }, basic: { baseColor: new float4(0.3, 0.8, 0.9, 1) } }] as CacheableScene["materials"],
-        lights: [{ type: LightType.Point, name: "l", posW: new float3(0, 2, 0), dirW: new float3(0, -1, 0), intensity: new float3(3, 3, 3) }] as CacheableScene["lights"],
+        lights: [{ type: LightType.Point, name: "l", spotFalloff: SpotFalloff.Khronos, openingAngle: 0.8, penumbraAngle: 0.25, posW: new float3(0, 2, 0), dirW: new float3(0, -1, 0), intensity: new float3(3, 3, 3) }] as CacheableScene["lights"],
         nodes: [
             { parent: -1, t: new float3(0, 0, 0), r: new quatf(0, 0, 0, 1), s: new float3(1, 1, 1) },
             { parent: 0, t: new float3(1, 0, 0), r: new quatf(0, 0.7071, 0, 0.7071), s: new float3(1, 2, 1) },

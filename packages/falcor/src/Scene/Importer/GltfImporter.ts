@@ -24,7 +24,7 @@ import { float4x4, mulMat, matrixFromTranslation, matrixFromScaling, transformPo
 import { matrixFromQuat, quatf } from "../../Utils/Math/Quaternion.js";
 import { RuntimeError } from "../../Core/Error.js";
 import { Logger } from "../../Utils/Logger.js";
-import { LightType, createPackedVertices, kPackedVertexFloats, type AnalyticLight, type StaticVertex } from "../SceneData.js";
+import { LightType, SpotFalloff, createPackedVertices, kPackedVertexFloats, type AnalyticLight, type StaticVertex } from "../SceneData.js";
 import { decomposeTRS, type SceneNode, type AnimationChannel, type AnimationPath, type SkinDesc, type MorphDesc, type WeightTrack } from "../Animation/SceneAnimation.js";
 import { validateLightPropertyTrack, type LightPropertyAnimation, type LightPropertyTrack } from "../Animation/LightAnimation.js";
 import { parseAnimationPointer } from "./GltfAnimationPointer.js";
@@ -427,10 +427,12 @@ export class GltfImporter {
                     // point and spot are both Falcor PointLight (spot = cone cutoff).
                     const light: AnalyticLight = { type: LightType.Point, name: L.name, range: L.range, posW: transformPoint(world, new float3(0, 0, 0)), dirW, intensity, nodeID: nodeIndex, propertyAnimation };
                     if (L.type === "spot") {
-                        light.openingAngle = L.spot?.outerConeAngle ?? Math.PI / 4;
-                        light.penumbraAngle = Math.max(0, (L.spot?.outerConeAngle ?? Math.PI / 4) - (L.spot?.innerConeAngle ?? 0));
+                        const openingAngle = L.spot?.outerConeAngle ?? Math.PI / 4;
+                        const penumbraAngle = Math.max(0, openingAngle - (L.spot?.innerConeAngle ?? 0));
+                        lights.push({ ...light, openingAngle, penumbraAngle, spotFalloff: SpotFalloff.Khronos });
+                    } else {
+                        lights.push(light);
                     }
-                    lights.push(light);
                 }
             }
             if (node.camera !== undefined && cameraNodeID === undefined) {

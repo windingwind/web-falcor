@@ -3,7 +3,7 @@
  * intensity and color follow KHR_animation_pointer tracks. Lighting is rendered with GBufferRaster + DeferredLighting
  * and measured in world space through posW, so the expectations follow from the authored animation.
  */
-import { GltfImporter, RenderGraph, SceneBuilderBridge, createPass, float3, type Device, type Scene } from "@web-falcor/falcor";
+import { GltfImporter, RenderGraph, SceneBuilderBridge, SceneLight, createPass, float3, type Device, type Scene } from "@web-falcor/falcor";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { bitwiseEqual, read } from "./stylize-helpers.js";
 import {
@@ -182,4 +182,47 @@ gpuTest("GltfAnimatedLights.builderImportKeepsLightAnimation", async ({ device }
         true,
         "imported light follows its pointer tracks",
     );
+});
+
+gpuTest("A229.importedAndNativeSpotFalloff", async ({ device }) => {
+    const scene = await GltfImporter.importFromBytes(device, fixtureBytes([]));
+    poseCamera(scene);
+    const graph = lightingGraph(device, scene);
+    const imported = scene.getLight(0);
+    const khronos = await renderAt(device, scene, graph, 0);
+    const point = { type: imported.type, posW: imported.posW, dirW: imported.dirW, intensity: imported.intensity };
+    scene.analyticLights[0] = new SceneLight({
+        ...point,
+        openingAngle: kSpot.outerConeAngle,
+        penumbraAngle: kSpot.outerConeAngle - kSpot.innerConeAngle,
+    });
+    scene.updateLights();
+    const falcor = await renderAt(device, scene, graph, 0);
+
+    // Divide by the same light with no cone. BRDF, distance falloff and
+    // the receiver cosine then cancel from the two measured ratios.
+    scene.analyticLights[0] = new SceneLight(point);
+    scene.updateLights();
+    const open = await renderAt(device, scene, graph, 0);
+    const inner = Math.cos(kSpot.innerConeAngle);
+    const outer = Math.cos(kSpot.outerConeAngle);
+    let penumbraPixels = 0;
+    let khronosError = 0;
+    let falcorError = 0;
+    for (let i = 0; i < open.color.length; i += 4) {
+        const denominator = open.color[i]!;
+        if (!(denominator > 0) || open.position[i + 3] === 0) continue;
+        const x = open.position[i]!;
+        const z = open.position[i + 2]!;
+        const cosine = kLightHeight / Math.hypot(x, kLightHeight, z);
+        const ramp = Math.max(0, Math.min(1, (cosine - outer) / (inner - outer)));
+        const native = Math.max(0, Math.min(1,
+            (kSpot.outerConeAngle - Math.acos(cosine)) / (kSpot.outerConeAngle - kSpot.innerConeAngle)));
+        if (ramp > 0 && ramp < 1) penumbraPixels++;
+        khronosError = Math.max(khronosError, Math.abs(khronos.color[i]! / denominator - ramp ** 2));
+        falcorError = Math.max(falcorError, Math.abs(falcor.color[i]! / denominator - native ** 2 * (3 - 2 * native)));
+    }
+    expectEq(penumbraPixels > 20, true, "the fixture samples the two spot cones' penumbras");
+    expectEq(khronosError < 0.01, true, `imported spot follows the squared cosine ramp (max error ${khronosError})`);
+    expectEq(falcorError < 0.01, true, `native spot keeps Falcor's angle smoothstep (max error ${falcorError})`);
 });
