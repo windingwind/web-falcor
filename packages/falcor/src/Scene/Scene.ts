@@ -478,6 +478,7 @@ export interface SceneMaterialDesc {
 /** The textureID of a Texture-mode handle, else undefined (uniform and invalid handles have none). */
 const textureIDOf = (handle: number | undefined): number | undefined =>
     handle !== undefined && ((handle >>> 29) & 0x3) === TextureHandleMode.Texture ? handle & 0x1fffffff : undefined;
+
 /**
  * Mirrors StandardMaterial::updateDeltaSpecularFlag: a material is delta
  * specular when it has no rough lobe and nothing diffuse (or is fully
@@ -486,13 +487,12 @@ const textureIDOf = (handle: number | undefined): number | undefined =>
  */
 function isDeltaSpecularStandard(header: MaterialHeaderDesc, basic: BasicMaterialDesc): boolean {
     if ((header.materialType ?? MaterialType.Standard) !== MaterialType.Standard) return false;
-    const hasTexture = (handle: number | undefined) => handle !== undefined && ((handle >>> 29) & 0x3) === TextureHandleMode.Texture;
     const base = basic.baseColor;
-    let isNonDiffuse = !hasTexture(basic.texBaseColor) && (base ? base.x === 0 && base.y === 0 && base.z === 0 : false) && (basic.diffuseTransmission ?? 0) === 0;
+    let isNonDiffuse = textureIDOf(basic.texBaseColor) === undefined && (base ? base.x === 0 && base.y === 0 && base.z === 0 : false) && (basic.diffuseTransmission ?? 0) === 0;
     // A transmission-weight texture can make parts of the surface opaque, so only an untextured weight of 1 counts.
-    const isFullyTransmissive = (basic.specularTransmission ?? 0) >= 1 && !hasTexture(basic.texSpecularTransmission);
+    const isFullyTransmissive = (basic.specularTransmission ?? 0) >= 1 && textureIDOf(basic.texSpecularTransmission) === undefined;
     let isDelta = false;
-    if ((basic.shadingModel ?? ShadingModel.MetalRough) === ShadingModel.MetalRough && !hasTexture(basic.texSpecular)) {
+    if ((basic.shadingModel ?? ShadingModel.MetalRough) === ShadingModel.MetalRough && textureIDOf(basic.texSpecular) === undefined) {
         // Specular green is roughness and blue is metallic in metal-rough mode.
         const spec = basic.specular ?? new float4(0, 0.5, 0, 0);
         isDelta = f16Round(spec.y) === 0;
@@ -989,9 +989,19 @@ export class Scene {
         const materialID = this.meshMaterialIDs[instanceID];
         return materialID !== undefined && this.materialDescs[materialID]?.header?.alphaBlend === true;
     }
+    /** A mesh that needs forward specular transmission, even when some of its texels are opaque. */
+    isSpecularTransmissionInstance(instanceID: number): boolean {
+        const materialID = this.meshMaterialIDs[instanceID];
+        const material = materialID === undefined ? undefined : this.materialDescs[materialID];
+        if (!material || (material.header?.materialType ?? MaterialType.Standard) !== MaterialType.Standard) return false;
+        const { basic } = material;
+        return (basic.specularTransmission ?? 0) > 0
+            || (!basic.applyTransmissionWeightFactor && textureIDOf(basic.texSpecularTransmission) !== undefined);
+    }
     /** Alpha-blended mesh draws sorted back-to-front by world-space AABB center distance to `eyeW`. */
-    getAlphaBlendDrawsSorted(eyeW: { x: number; y: number; z: number }): { indexCount: number; firstIndex: number; baseVertex: number; firstInstance: number }[] {
-        const blendDraws = this.drawList.filter((d) => this.isAlphaBlendInstance(d.firstInstance));
+    getAlphaBlendDrawsSorted(eyeW: { x: number; y: number; z: number }, includeTransmission = false): { indexCount: number; firstIndex: number; baseVertex: number; firstInstance: number }[] {
+        const blendDraws = this.drawList.filter((d) => this.isAlphaBlendInstance(d.firstInstance)
+            || (includeTransmission && this.isSpecularTransmissionInstance(d.firstInstance)));
         if (blendDraws.length <= 1) return blendDraws;
         const dist2 = (i: number) => {
             const c = this.meshWorldCenters[i] ?? [0, 0, 0];

@@ -58,11 +58,11 @@ export function readGBufferBase(reader: PropertyReader, props: Properties, curre
     return { outputSize, fixedOutputSize, samplePattern, sampleCount, useAlphaTest, adjustShadingNormals, forceCullMode, cullMode, useTraceRayInline, useDOF };
 }
 
-export type AlphaBlendPolicy = "Include" | "Exclude";
+export type SurfacePolicy = "Include" | "Exclude";
 
 /** BLEND surfaces can write the closest hit, or be omitted for a later transparent draw. */
-export function readAlphaBlendPolicy(reader: PropertyReader, current: AlphaBlendPolicy): AlphaBlendPolicy {
-    return reader.structured("alphaBlendPolicy", current, (value) => {
+export function readSurfacePolicy(reader: PropertyReader, name: string, current: SurfacePolicy): SurfacePolicy {
+    return reader.structured(name, current, (value) => {
         if (value === "Include" || value === "Exclude") return value;
         throw new Error("must be Include or Exclude");
     });

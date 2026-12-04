@@ -610,3 +610,22 @@ describe("G/V-buffer alpha blend policy", () => {
         }
     });
 });
+
+describe("Forward translucency graph properties", () => {
+    it("validates the live slab thickness and requires a complete opaque color pyramid", () => {
+        const glass = createPass(kStubDevice, "ForwardTranslucency", { slabThickness: 0.1 });
+        glass.setProperties(new Properties({ slabThickness: 0.4 }));
+        const properties = glass.getProperties();
+        expect(properties.getOpt("slabThickness")).toBe(0.4);
+        expect(createPass(kStubDevice, "ForwardTranslucency", properties).getProperties().toJSON()).toEqual(properties.toJSON());
+        expect(() => glass.setProperties(new Properties({ twoSidedSort: false, slabThickness: -1 }))).toThrow(/slabThickness/);
+        expect(() => glass.setProperties(new Properties({ unknown: 1 }))).toThrow(/unknown property/);
+        expect(glass.getProperties().toJSON()).toEqual(properties.toJSON());
+        expect(() => glass.compile({} as RenderContext, { defaultTexDims: [8, 8] })).toThrow(/mip pyramid/);
+        const mip = createPass(kStubDevice, "SceneColorPyramid", {}).reflect({ defaultTexDims: [8, 8] });
+        expect(mip.getField("pyramid")?.mipCount).toBe(4);
+        const connectedResources = new RenderPassReflection();
+        connectedResources.addConnectedField("color", mip.getField("pyramid")!);
+        expect(() => glass.compile({} as RenderContext, { defaultTexDims: [8, 8], connectedResources })).not.toThrow();
+    });
+});

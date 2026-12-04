@@ -19,6 +19,9 @@ import Scene.Shading;
 import Scene.Material.ShadingUtils;
 import Rendering.Lights.LightHelpers;
 import Rendering.Materials.TexLODHelpers;
+#ifdef FORWARD_TRANSMISSION
+import Rendering.Materials.Fresnel;
+#endif
 import Utils.Math.MathHelpers;
 import Utils.Geometry.GeometryHelpers;
 #if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY || ENV_SPEC_OCCLUSION
@@ -35,6 +38,10 @@ cbuffer PerFrameCB
     float gEnvSpecOcclusionMaxRoughness;
     uint gEnvSpecOcclusionFade;
     uint3 _pad0;
+#ifdef FORWARD_TRANSMISSION
+    float gSlabThickness;
+    uint gOpaqueMipCount;
+#endif
 };
 
 #if SKY_LIGHTING_MODE == 2
@@ -45,6 +52,77 @@ StructuredBuffer<float4> gEnvSH;
 #if SHADOW_MODE == 1
 Texture2D<float> gShadowMap;
 StructuredBuffer<float4> gCascadeData;
+#endif
+
+#ifdef FORWARD_TRANSMISSION
+Texture2D<float4> gOpaqueRadiance;
+
+/** Bilinear color-pyramid sampling that also supports unfilterable RGBA32Float views. */
+float3 sampleOpaqueMip(float2 uv, uint mip)
+{
+    uint width, height, levels;
+    gOpaqueRadiance.GetDimensions(mip, width, height, levels);
+    const int2 last = int2(width, height) - 1;
+    const float2 texel = uv * float2(width, height) - 0.5f;
+    const int2 base = int2(floor(texel));
+    const float2 f = frac(texel);
+    const float3 a = gOpaqueRadiance.Load(int3(clamp(base, int2(0), last), mip)).rgb;
+    const float3 b = gOpaqueRadiance.Load(int3(clamp(base + int2(1, 0), int2(0), last), mip)).rgb;
+    const float3 c = gOpaqueRadiance.Load(int3(clamp(base + int2(0, 1), int2(0), last), mip)).rgb;
+    const float3 d = gOpaqueRadiance.Load(int3(clamp(base + int2(1, 1), int2(0), last), mip)).rgb;
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+float3 sampleOpaqueRadiance(const float2 uv, const float lod)
+{
+    const uint low = uint(lod);
+    const uint high = min(low + 1u, gOpaqueMipCount - 1u);
+    return lerp(sampleOpaqueMip(uv, low), sampleOpaqueMip(uv, high), frac(lod));
+}
+
+float3 evalForwardTransmission<L : ITextureSampler>(const ShadingData sd, const BSDFProperties props, L lod)
+{
+    float metallic;
+    float3 baseColor, dielectricF0;
+    if (!gScene.materials.getPrincipledLobes(sd.materialID, sd.uv, sd.uv1, lod, metallic, baseColor, dielectricF0)) return float3(0.f);
+    const BasicMaterialData data = gScene.materials.getBasicMaterialData(sd.materialID);
+    let s = gScene.materials.getTextureSampler(sd.mtl.getDefaultTextureSamplerID());
+    const float weight = saturate(gScene.materials.getSpecularTransmission(data, s, sd.uv, sd.uv1, lod) * (1.f - metallic));
+    if (weight <= 0.f) return float3(0.f);
+
+    const float3 normal = faceforward(props.guideNormal, -sd.V, props.guideNormal);
+    const bool thin = sd.mtl.isThinSurface();
+    const float ior = max(float(sd.mtl.getIoR()), 1e-4f);
+    const float eta = thin || sd.frontFacing ? 1.f / ior : ior;
+    const float singleInterface = evalFresnelDielectric(eta, saturate(dot(normal, sd.V)));
+    const float reflection = thin ? 2.f * singleInterface / (1.f + singleInterface) : singleInterface;
+    const float3 direction = thin ? -sd.V : refract(-sd.V, normal, eta);
+    float3 result = float3(0.f);
+
+#if FORWARD_HAS_ENV && SKY_LIGHTING_MODE != 0
+    const float3 reflected = reflect(-sd.V, normal);
+    result += reflection * gScene.envMap.eval(reflected, props.roughness * gEnvSpecLodScale);
+#endif
+    if (reflection < 1.f && any(direction != 0.f))
+    {
+        const float distance = thin ? 0.f : gSlabThickness / max(abs(dot(direction, normal)), 0.01f);
+        const float3 exit = sd.posW + distance * direction;
+        const float4 clip = mul(gScene.camera.getViewProj(), float4(exit, 1.f));
+        float3 radiance = float3(0.f);
+#if FORWARD_HAS_ENV
+        radiance = gScene.envMap.eval(direction, props.roughness * gEnvSpecLodScale);
+#endif
+        if (clip.w > 0.f)
+        {
+            const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+            if (all(uv >= 0.f) && all(uv <= 1.f))
+                radiance = sampleOpaqueRadiance(uv, props.roughness * float(gOpaqueMipCount - 1u));
+        }
+        const float3 tint = gScene.materials.getTransmissionColor(data, s, sd.uv, sd.uv1, lod);
+        result += (1.f - reflection) * radiance * tint * exp(-float3(data.volumeAbsorption) * distance);
+    }
+    return result * weight;
+}
 #endif
 
 struct PullVSIn
@@ -373,7 +451,12 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
     if (faceMode == 2u && !sd.frontFacing) discard;
 
     let lod = ExplicitGradientTextureSampler(texCdx, texCdy);
+#ifdef FORWARD_TRANSMISSION
+    if (!sd.mtl.isAlphaBlend() && gScene.materials.alphaTest(v, pIn.materialID, lod)) discard;
+    const float alpha = sd.mtl.isAlphaBlend() ? saturate(gScene.materials.getBaseColorAlpha(v, pIn.materialID, lod)) : 1.f;
+#else
     const float alpha = gScene.materials.getBaseColorAlpha(v, pIn.materialID, lod);
+#endif
     if (alpha <= 1e-5f) discard;
 
     uint hints = 0u;
@@ -535,6 +618,9 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
         }
     }
 
+#ifdef FORWARD_TRANSMISSION
+    if (sd.mtl.getActiveLobes() != 0) other += evalForwardTransmission(sd, props, lod);
+#endif
     return float4(diffuse + specular + other, alpha);
 }
 

@@ -63,7 +63,7 @@ import {
 } from "@web-falcor/falcor";
 
 import { PropertyReader } from "../Utils/PropertyReader.js";
-import { parseIOSizeStrict, parseFixedOutputSize, parseSamplePattern, parseCullModeStrict, readAlphaBlendPolicy, type AlphaBlendPolicy } from "./GBufferProperties.js";
+import { parseIOSizeStrict, parseFixedOutputSize, parseSamplePattern, parseCullModeStrict, readSurfacePolicy, type SurfacePolicy } from "./GBufferProperties.js";
 
 const kShaderFile = "RenderPasses/GBuffer/GBuffer/GBufferRaster.3d.slang";
 /** [output name, shader texture name, format] — kGBufferChannels followed by kGBufferExtraChannels (GBufferRaster.cpp). */
@@ -119,7 +119,8 @@ export class GBufferRaster extends RenderPass {
     private samplePattern = "Center";
     private motionReset = false;
     private useAlphaTest = true;
-    private alphaBlendPolicy: AlphaBlendPolicy = "Exclude";
+    private alphaBlendPolicy: SurfacePolicy = "Exclude";
+    private transmissionPolicy: SurfacePolicy = "Include";
     private adjustShadingNormals = true;
     /** Native GBufferBase forceCullMode/cull; web default without forcing is None (raster == software-RT coverage). */
     private forceCullMode = false;
@@ -139,7 +140,8 @@ export class GBufferRaster extends RenderPass {
         const sampleCount = reader.roundedInteger("sampleCount", this.sampleCount, 1, 65536);
         const samplePattern = reader.structured("samplePattern", this.samplePattern, parseSamplePattern);
         const useAlphaTest = reader.boolean("useAlphaTest", this.useAlphaTest);
-        const alphaBlendPolicy = readAlphaBlendPolicy(reader, this.alphaBlendPolicy);
+        const alphaBlendPolicy = readSurfacePolicy(reader, "alphaBlendPolicy", this.alphaBlendPolicy);
+        const transmissionPolicy = readSurfacePolicy(reader, "transmissionPolicy", this.transmissionPolicy);
         const adjustShadingNormals = reader.boolean("adjustShadingNormals", this.adjustShadingNormals);
         const forceCullMode = reader.boolean("forceCullMode", this.forceCullMode);
         const cullMode = reader.structured("cull", this.cullMode, parseCullModeStrict);
@@ -160,6 +162,7 @@ export class GBufferRaster extends RenderPass {
             this.samplePattern = samplePattern;
             this.useAlphaTest = useAlphaTest;
             this.alphaBlendPolicy = alphaBlendPolicy;
+            this.transmissionPolicy = transmissionPolicy;
             this.adjustShadingNormals = adjustShadingNormals;
             this.forceCullMode = forceCullMode;
             this.cullMode = cullMode;
@@ -205,6 +208,7 @@ export class GBufferRaster extends RenderPass {
             sampleCount: this.sampleCount,
             useAlphaTest: this.useAlphaTest,
             alphaBlendPolicy: this.alphaBlendPolicy,
+            transmissionPolicy: this.transmissionPolicy,
             adjustShadingNormals: this.adjustShadingNormals,
             forceCullMode: this.forceCullMode,
             cull: CullMode[this.cullMode]!,
@@ -215,6 +219,9 @@ export class GBufferRaster extends RenderPass {
     override renderUI(ui: UIWidgets): void {
         ui.dropdown("Alpha blend policy", ["Exclude", "Include"], this.alphaBlendPolicy, (value) => {
             this.setProperties(new Properties({ alphaBlendPolicy: value }));
+        });
+        ui.dropdown("Transmission policy", ["Include", "Exclude"], this.transmissionPolicy, (value) => {
+            this.setProperties(new Properties({ transmissionPolicy: value }));
         });
         // Native GBufferBase/ImageLoader/ToneMapper/... "Output size" controls: I/O size changes recompile the graph.
         ui.dropdown("Output size", ["Default", "Fixed", "Full", "Half", "Quarter", "Double"], IOSize[this.outputSize]!, (v) => {
@@ -375,8 +382,14 @@ export class GBufferRaster extends RenderPass {
 
     /** The draws of one geometry pass (opaque/masked scene meshes; BLEND meshes render in ForwardAlphaBlend). */
     protected getDraws(): readonly { indexCount: number; firstIndex: number; baseVertex: number; firstInstance: number }[] {
-        const draws = this.scene!.getMeshDrawData().draws;
-        return this.alphaBlendPolicy === "Exclude" && this.scene!.hasAlphaBlend() ? draws.filter((d) => !this.scene!.isAlphaBlendInstance(d.firstInstance)) : draws;
+        const scene = this.scene!;
+        const draws = scene.getMeshDrawData().draws;
+        const excludeBlend = this.alphaBlendPolicy === "Exclude" && scene.hasAlphaBlend();
+        const excludeTransmission = this.transmissionPolicy === "Exclude";
+        if (!excludeBlend && !excludeTransmission) return draws;
+        return draws.filter(({ firstInstance }) =>
+            !(excludeBlend && scene.isAlphaBlendInstance(firstInstance))
+            && !(excludeTransmission && scene.isSpecularTransmissionInstance(firstInstance)));
     }
 
     override execute(ctx: RenderContext, renderData: RenderData): void {

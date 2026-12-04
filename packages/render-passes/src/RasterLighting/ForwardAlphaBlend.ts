@@ -57,6 +57,7 @@ import { PropertyReader } from "../Utils/PropertyReader.js";
 import { kCascadeDataBytes, kCascadeDataField } from "./CascadedShadowMap.js";
 import { kDefaultEnvOcclusionFade, kDefaultEnvOcclusionMaxRoughness } from "./DeferredLighting.js";
 import { createPrincipledTablesBuffer } from "./PrincipledTables.js";
+import { mipPyramidLevels } from "./SceneColorPyramid.js";
 
 const kShaderFile = "RenderPasses/RasterLighting/ForwardAlphaBlend.3d.slang";
 const kSHShaderFile = "RenderPasses/RasterLighting/EnvSH.cs.slang";
@@ -82,6 +83,7 @@ export class ForwardAlphaBlend extends RenderPass {
     private depthBias = 0.002;
     private normalBias = 1.5;
     private pcfRadius = 1;
+    private slabThickness = 0.05;
 
     private vars: ParameterBlock | null = null;
     private root: ShaderVar | null = null;
@@ -97,17 +99,23 @@ export class ForwardAlphaBlend extends RenderPass {
     private shSource: EnvMap | null = null;
     private principledTables: Buffer | null = null;
 
-    constructor(device: Device, props: Properties = new Properties()) {
+    constructor(device: Device, props: Properties = new Properties(), private readonly includeTransmission = false) {
         super(device);
+        if (includeTransmission) {
+            this.shadowMode = "None";
+            this.skyLighting = "Off";
+        }
         this.setProperties(props);
     }
+
+    private get passName(): string { return this.includeTransmission ? "ForwardTranslucency" : "ForwardAlphaBlend"; }
 
     /** Validates the whole update atomically; unknown keys or invalid values throw without mutating state. */
     override setProperties(props: Properties): void {
         if (props.has("skyLighting") && props.has("useEnvLight")) {
             throw new Error("ForwardAlphaBlend: specify 'skyLighting' or the legacy 'useEnvLight' boolean, not both");
         }
-        const reader = new PropertyReader("ForwardAlphaBlend", props);
+        const reader = new PropertyReader(this.passName, props);
         const shadowMode = reader.structured<ShadowMode>("shadowMode", this.shadowMode, (value) => {
             if (typeof value !== "string" || !(kShadowModes as readonly string[]).includes(value)) {
                 throw new Error(`unknown shadowMode '${String(value)}' (${kShadowModes.join(", ")})`);
@@ -115,7 +123,7 @@ export class ForwardAlphaBlend extends RenderPass {
             return value as ShadowMode;
         });
         const useAnalyticLights = reader.boolean("useAnalyticLights", this.useAnalyticLights);
-        const fallbackSky: SkyLightingMode = props.has("useEnvLight")
+        const fallbackSky: SkyLightingMode = !this.includeTransmission && props.has("useEnvLight")
             ? reader.boolean("useEnvLight", this.skyLighting !== "Off")
                 ? "SH"
                 : "Off"
@@ -123,6 +131,9 @@ export class ForwardAlphaBlend extends RenderPass {
         const skyLighting = reader.structured<SkyLightingMode>("skyLighting", fallbackSky, (value) => {
             if (typeof value !== "string" || !(kSkyLightingModes as readonly string[]).includes(value)) {
                 throw new Error(`unknown skyLighting '${String(value)}' (${kSkyLightingModes.join(", ")})`);
+            }
+            if (this.includeTransmission && value === "SH") {
+                throw new Error("ForwardTranslucency requires a skyIndirect edge for diffuse environment lighting. Select SkyVisibility or Off.");
             }
             return value as SkyLightingMode;
         });
@@ -144,6 +155,7 @@ export class ForwardAlphaBlend extends RenderPass {
         const depthBias = reader.number("depthBias", this.depthBias, -Infinity, Infinity);
         const normalBias = reader.number("normalBias", this.normalBias, -Infinity, Infinity);
         const pcfRadius = reader.integer("pcfRadius", this.pcfRadius, 0, 16);
+        const slabThickness = this.includeTransmission ? reader.number("slabThickness", this.slabThickness, 0, 1e6) : this.slabThickness;
         reader.rejectUnknown();
         const skyModeChanged = this.skyLighting !== skyLighting;
         const shadowModeChanged = this.shadowMode !== shadowMode;
@@ -158,14 +170,26 @@ export class ForwardAlphaBlend extends RenderPass {
         this.depthBias = depthBias;
         this.normalBias = normalBias;
         this.pcfRadius = pcfRadius;
+        this.slabThickness = slabThickness;
         if (skyModeChanged || shadowModeChanged) this.requestRecompile();
     }
 
     override compile(_ctx: RenderContext, compileData: CompileData): void {
+        if (this.includeTransmission) {
+            const color = compileData.connectedResources?.getField("color");
+            const [w, h] = compileData.defaultTexDims;
+            if (!color || color.mipCount !== mipPyramidLevels(w, h)) {
+                throw new Error("ForwardTranslucency: color must provide the full opaque scene mip pyramid.");
+            }
+        }
+
         if (this.shadowMode === "ShadowMap" && !compileData.connectedResources?.getField("shadowMap")) {
             throw new Error(
                 "ForwardAlphaBlend: shadowMode 'ShadowMap' requires a connected 'shadowMap' edge (from CascadedShadowMap); connect CSM.shadowMap (and CSM.cascadeData) or set shadowMode to 'RayTraced' or 'None'.",
             );
+        }
+        if (this.includeTransmission && this.shadowMode === "ShadowMap" && !compileData.connectedResources?.getField(kCascadeDataField)) {
+            throw new Error("ForwardTranslucency: ShadowMap requires the cascadeData edge alongside shadowMap.");
         }
         if (this.skyLighting === "SkyVisibility" && !compileData.connectedResources?.getField("skyIndirect")) {
             throw new Error(
@@ -187,14 +211,20 @@ export class ForwardAlphaBlend extends RenderPass {
             depthBias: this.depthBias,
             normalBias: this.normalBias,
             pcfRadius: this.pcfRadius,
+            ...(this.includeTransmission ? { slabThickness: this.slabThickness } : {}),
         });
     }
 
     override reflect(compileData: CompileData): RenderPassReflection {
         const r = new RenderPassReflection();
         const [w, h] = compileData.defaultTexDims;
-        r.addInput("color", "Lit opaque/glass scene radiance").bindFlags(ResourceBindFlags.ShaderResource);
-        r.addInput("depth", "Opaque scene depth buffer (D32Float)").bindFlags(ResourceBindFlags.DepthStencil);
+        const color = r.addInput("color", this.includeTransmission ? "Opaque scene radiance mip pyramid" : "Lit opaque/glass scene radiance")
+            .bindFlags(ResourceBindFlags.ShaderResource);
+        const depth = r.addInput("depth", "Opaque scene depth buffer (D32Float)").bindFlags(ResourceBindFlags.DepthStencil);
+        if (this.includeTransmission) {
+            color.texture2D(w, h, 1, mipPyramidLevels(w, h)).format(ResourceFormat.RGBA32Float);
+            depth.texture2D(w, h).format(ResourceFormat.D32Float);
+        }
         r.addInput("skyIndirect", "SkyVisibility.skyIndirect (RGBA32Float: .rgb = irradianceVisible + bounce, .a = visibility)")
             .format(ResourceFormat.RGBA32Float)
             .bindFlags(ResourceBindFlags.ShaderResource)
@@ -264,12 +294,17 @@ export class ForwardAlphaBlend extends RenderPass {
 
     private ensureProgram(effectiveShadowMode: number, rtLightVis: boolean, skyLightingMode: number, envSpecOcc: boolean): void {
         const useAnalytic = this.useAnalyticLights && this.scene!.useAnalyticLights;
-        const key = `${effectiveShadowMode}|${rtLightVis ? 1 : 0}|${useAnalytic ? 1 : 0}|${skyLightingMode}|${envSpecOcc ? 1 : 0}|${this.adjustShadingNormals ? 1 : 0}`;
+        const hasEnv = this.includeTransmission && this.scene!.getEnvMap() !== null;
+        const key = `${effectiveShadowMode}|${rtLightVis ? 1 : 0}|${useAnalytic ? 1 : 0}|${skyLightingMode}|${envSpecOcc ? 1 : 0}|${this.adjustShadingNormals ? 1 : 0}|${hasEnv ? 1 : 0}`;
         if (this.vars && this.programKey === key) return;
 
         const scene = this.scene!;
         const defines = scene.getSceneDefines();
         defines.add("SHADOW_MODE", effectiveShadowMode);
+        if (this.includeTransmission) {
+            defines.add("FORWARD_TRANSMISSION", 1);
+            defines.add("FORWARD_HAS_ENV", hasEnv ? 1 : 0);
+        }
         defines.add("RT_LIGHT_VISIBILITY", rtLightVis ? 1 : 0);
         defines.add("USE_ANALYTIC_LIGHTS", useAnalytic ? 1 : 0);
         defines.add("SKY_LIGHTING_MODE", skyLightingMode);
@@ -345,9 +380,9 @@ export class ForwardAlphaBlend extends RenderPass {
         // Always start from the lit opaque/glass scene; scenes without BLEND materials end here (byte-identical).
         if (color.format === dst.format) ctx.copyTexture(dst, color);
         else ctx.blit(color, dst);
-        if (!this.scene || !this.scene.hasAlphaBlend()) return;
+        if (!this.scene || (!this.includeTransmission && !this.scene.hasAlphaBlend())) return;
 
-        const draws = this.scene.getAlphaBlendDrawsSorted(this.scene.camera.getPosition());
+        const draws = this.scene.getAlphaBlendDrawsSorted(this.scene.camera.getPosition(), this.includeTransmission);
         if (draws.length === 0) return;
 
         const shadowMap = renderData.getTexture("shadowMap");
@@ -396,6 +431,11 @@ export class ForwardAlphaBlend extends RenderPass {
         cb["gEnvSpecOcclusionFade"] = this.envSpecularOcclusionFade ? 1 : 0;
 
         root["gPrincipledTables"] = this.principledTables;
+        if (this.includeTransmission) {
+            root["gOpaqueRadiance"] = color;
+            cb["gSlabThickness"] = this.slabThickness;
+            cb["gOpaqueMipCount"] = color.mipCount;
+        }
         if (skyLightingMode === 2) root["gSkyIndirect"] = skyIndirect!;
         else if (skyLightingMode === 1) root["gEnvSH"] = this.shBuffer!;
         if (effectiveShadowMode === 1) {
@@ -438,3 +478,12 @@ export class ForwardAlphaBlend extends RenderPass {
 }
 
 registerRenderPass("ForwardAlphaBlend", (device, props) => new ForwardAlphaBlend(device, props));
+
+/** Single forward draw stage for BLEND and transmissive meshes. */
+export class ForwardTranslucency extends ForwardAlphaBlend {
+    constructor(device: Device, props: Properties) {
+        super(device, props, true);
+    }
+}
+
+registerRenderPass("ForwardTranslucency", (device, props) => new ForwardTranslucency(device, props));

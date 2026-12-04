@@ -48,7 +48,7 @@ import {
 } from "@web-falcor/falcor";
 
 import { PropertyReader } from "../Utils/PropertyReader.js";
-import { parseIOSizeStrict, parseFixedOutputSize, parseSamplePattern, parseCullModeStrict, readAlphaBlendPolicy, type AlphaBlendPolicy } from "./GBufferProperties.js";
+import { parseIOSizeStrict, parseFixedOutputSize, parseSamplePattern, parseCullModeStrict, readSurfacePolicy, type SurfacePolicy } from "./GBufferProperties.js";
 
 const kShaderFile = "RenderPasses/GBuffer/VBuffer/VBufferRaster.3d.slang";
 /** Optional extra channels (kVBufferExtraChannels): [output name, shader texture name, format]. */
@@ -71,7 +71,8 @@ export class VBufferRaster extends RenderPass {
     private sampleCount = 16;
     private sampleGenerator: CPUSampleGenerator | null = null;
     private useAlphaTest = true;
-    private alphaBlendPolicy: AlphaBlendPolicy = "Exclude";
+    private alphaBlendPolicy: SurfacePolicy = "Exclude";
+    private transmissionPolicy: SurfacePolicy = "Include";
     /** GBufferBase::mAdjustShadingNormals: serialized; the V-buffer has no shading normals to adjust. */
     private adjustShadingNormals = true;
     private samplePattern = "Center";
@@ -90,7 +91,8 @@ export class VBufferRaster extends RenderPass {
         const fixedOutputSize = reader.structured("fixedOutputSize", this.fixedOutputSize, parseFixedOutputSize);
         const sampleCount = reader.roundedInteger("sampleCount", this.sampleCount, 1, 65536);
         const useAlphaTest = reader.boolean("useAlphaTest", this.useAlphaTest);
-        const alphaBlendPolicy = readAlphaBlendPolicy(reader, this.alphaBlendPolicy);
+        const alphaBlendPolicy = readSurfacePolicy(reader, "alphaBlendPolicy", this.alphaBlendPolicy);
+        const transmissionPolicy = readSurfacePolicy(reader, "transmissionPolicy", this.transmissionPolicy);
         const adjustShadingNormals = reader.boolean("adjustShadingNormals", this.adjustShadingNormals);
         const samplePattern = reader.structured("samplePattern", this.samplePattern, parseSamplePattern);
         const forceCullMode = reader.boolean("forceCullMode", this.forceCullMode);
@@ -111,6 +113,7 @@ export class VBufferRaster extends RenderPass {
         this.sampleCount = sampleCount;
         this.useAlphaTest = useAlphaTest;
         this.alphaBlendPolicy = alphaBlendPolicy;
+        this.transmissionPolicy = transmissionPolicy;
         this.adjustShadingNormals = adjustShadingNormals;
         this.samplePattern = samplePattern;
         this.forceCullMode = forceCullMode;
@@ -144,6 +147,7 @@ export class VBufferRaster extends RenderPass {
             sampleCount: this.sampleCount,
             useAlphaTest: this.useAlphaTest,
             alphaBlendPolicy: this.alphaBlendPolicy,
+            transmissionPolicy: this.transmissionPolicy,
             adjustShadingNormals: this.adjustShadingNormals,
             forceCullMode: this.forceCullMode,
             cull: CullMode[this.cullMode]!,
@@ -154,6 +158,9 @@ export class VBufferRaster extends RenderPass {
     override renderUI(ui: UIWidgets): void {
         ui.dropdown("Alpha blend policy", ["Exclude", "Include"], this.alphaBlendPolicy, (value) => {
             this.setProperties(new Properties({ alphaBlendPolicy: value }));
+        });
+        ui.dropdown("Transmission policy", ["Include", "Exclude"], this.transmissionPolicy, (value) => {
+            this.setProperties(new Properties({ transmissionPolicy: value }));
         });
         // Native GBufferBase/ImageLoader/ToneMapper/... "Output size" controls: I/O size changes recompile the graph.
         ui.dropdown("Output size", ["Default", "Fixed", "Full", "Half", "Quarter", "Double"], IOSize[this.outputSize]!, (v) => {
@@ -318,6 +325,7 @@ export class VBufferRaster extends RenderPass {
         // Non-indexed: vertexID counts 0..3*triCount per draw (vertex pulling).
         for (const draw of this.scene.getMeshDrawData().draws) {
             if (this.alphaBlendPolicy === "Exclude" && this.scene.isAlphaBlendInstance(draw.firstInstance)) continue;
+            if (this.transmissionPolicy === "Exclude" && this.scene.isSpecularTransmissionInstance(draw.firstInstance)) continue;
             pass.draw(draw.indexCount, 1, 0, draw.firstInstance);
         }
         pass.end();

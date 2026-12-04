@@ -32,7 +32,7 @@ import {
     type RenderContext,
     type UIWidgets, kRenderPassGBufferAdjustShadingNormals
 } from "@web-falcor/falcor";
-import { readAlphaBlendPolicy, readGBufferBase, type AlphaBlendPolicy, type GBufferBaseState } from "./GBufferProperties.js";
+import { readSurfacePolicy, readGBufferBase, type SurfacePolicy, type GBufferBaseState } from "./GBufferProperties.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/GBuffer/VBuffer/VBufferRT.cs.slang";
@@ -48,7 +48,7 @@ export class VBufferRT extends RenderPass {
     private pass: ComputePass | null = null;
     private frameCount = 0;
     private useAlphaTest = true;
-    private alphaBlendPolicy: AlphaBlendPolicy = "Include";
+    private alphaBlendPolicy: SurfacePolicy = "Include";
     private adjustShadingNormals = true;
     private forceCullMode = false;
     private cullMode = CullMode.Back;
@@ -87,7 +87,7 @@ export class VBufferRT extends RenderPass {
     override setProperties(props: Properties): void {
         const reader = new PropertyReader("VBufferRT", props);
         const base = readGBufferBase(reader, props, this.baseState());
-        const alphaBlendPolicy = readAlphaBlendPolicy(reader, this.alphaBlendPolicy);
+        const alphaBlendPolicy = readSurfacePolicy(reader, "alphaBlendPolicy", this.alphaBlendPolicy);
         reader.rejectUnknown();
 
         if (base.outputSize !== this.outputSize || base.fixedOutputSize[0] !== this.fixedOutputSize[0] || base.fixedOutputSize[1] !== this.fixedOutputSize[1]) {
