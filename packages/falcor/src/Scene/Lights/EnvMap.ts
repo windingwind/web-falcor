@@ -1,16 +1,12 @@
 /**
  * Environment map mirroring Falcor/Scene/Lights/EnvMap.{h,cpp}: a lat-long
- * radiance texture plus EnvMapData (rotation transform, tint, intensity).
- *
- * v1 loads Radiance .hdr (RGBE) images into an rgba32float texture with a
- * single mip level. Native generates a full mip chain, but EnvMap.eval
- * samples at lod 0 so results match; mip chains come with the texture-LOD
- * work.
+ * radiance texture with full mip chain plus EnvMapData (rotation transform,
+ * tint, intensity).
  */
 
 import { WorkerPool } from "../../Utils/Threading/WorkerPool.js";
 import type { Device } from "../../Core/API/Device.js";
-import { Texture } from "../../Core/API/Texture.js";
+import { Texture, kMaxPossible } from "../../Core/API/Texture.js";
 import { Sampler, TextureAddressingMode, TextureFilteringMode } from "../../Core/API/Sampler.js";
 import { ResourceBindFlags, ResourceType } from "../../Core/API/Types.js";
 import { ResourceFormat } from "../../Core/API/Formats.js";
@@ -87,9 +83,9 @@ export class EnvMap {
             width: image.width,
             height: image.height,
             arraySize: 1,
-            mipLevels: 1,
+            mipLevels: kMaxPossible,
             format: ResourceFormat.RGBA32Float,
-            bindFlags: ResourceBindFlags.ShaderResource,
+            bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.RenderTarget,
             name: "EnvMap::texture",
         });
         device.renderContext.submitBeforeQueueWrite();
@@ -99,6 +95,9 @@ export class EnvMap {
             { bytesPerRow: image.width * 16 },
             { width: image.width, height: image.height, depthOrArrayLayers: 1 },
         );
+        if (this.texture.mipCount > 1) {
+            this.texture.generateMips(device.renderContext);
+        }
         // The lat-long map wraps around horizontally, but not vertically (EnvMap.cpp).
         this.sampler = new Sampler(device, {
             magFilter: TextureFilteringMode.Linear,

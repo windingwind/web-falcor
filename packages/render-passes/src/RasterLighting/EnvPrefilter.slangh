@@ -1,0 +1,130 @@
+/*
+ * Copyright (C) 2015 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// Adapted from Google Filament (Apache-2.0):
+//   filament/shaders/src/surface_light_indirect.fs (perceptualRoughnessToLod, getSpecularDominantDirection)
+//   tools/cmgen/src/cmgen.cpp (lodToPerceptualRoughness)
+//   libs/ibl/src/Cubemap.cpp (areaElement solid angle)
+// See THIRD-PARTY-NOTICES.md and licenses/Filament-Apache-2.0.txt.
+#pragma once
+#include "Utils/Math/MathConstants.slangh"
+
+/**
+ * Maps a cubemap face index [0..5] (+X, -X, +Y, -Y, +Z, -Z) and face NDC coordinates
+ * uv in [-1, 1]^2 (u left->right, v top->bottom) to a unit world direction matching
+ * WebGPU / Vulkan / D3D12 TextureCube sampling coordinates.
+ */
+float3 envCubeFaceUvToDir(const uint face, const float2 uv)
+{
+    float3 d;
+    if (face == 0u)      d = float3( 1.f, -uv.y, -uv.x);
+    else if (face == 1u) d = float3(-1.f, -uv.y,  uv.x);
+    else if (face == 2u) d = float3( uv.x,  1.f,  uv.y);
+    else if (face == 3u) d = float3( uv.x, -1.f, -uv.y);
+    else if (face == 4u) d = float3( uv.x, -uv.y,  1.f);
+    else                 d = float3(-uv.x, -uv.y, -1.f);
+    return normalize(d);
+}
+
+/** Filament Cubemap.cpp areaElement: antiderivative of cubemap face differential solid angle. */
+float envCubeAreaElement(const float x, const float y)
+{
+    return atan2(x * y, sqrt(x * x + y * y + 1.f));
+}
+
+/** Exact spherical solid angle of cubemap texel (x, y) on a face of width/height `dim`. */
+float envCubeTexelSolidAngle(const uint x, const uint y, const uint dim)
+{
+    const float invDim = 1.f / float(dim);
+    const float u0 = 2.f * (float(x) * invDim) - 1.f;
+    const float u1 = 2.f * (float(x + 1u) * invDim) - 1.f;
+    const float v0 = 2.f * (float(y) * invDim) - 1.f;
+    const float v1 = 2.f * (float(y + 1u) * invDim) - 1.f;
+    return envCubeAreaElement(u0, v0) - envCubeAreaElement(u0, v1) - envCubeAreaElement(u1, v0) + envCubeAreaElement(u1, v1);
+}
+
+/**
+ * Filament perceptualRoughnessToLod (surface_light_indirect.fs):
+ * quadratic fit allocating finer mip resolution to low roughnesses where GGX lobe width changes rapidly.
+ */
+float envPerceptualRoughnessToLod(const float perceptualRoughness, const float maxLod)
+{
+    const float r = saturate(perceptualRoughness);
+    return maxLod * r * (2.f - r);
+}
+
+/** Inverse of envPerceptualRoughnessToLod (Filament cmgen lodToPerceptualRoughness). */
+float envLodToPerceptualRoughness(const float lod, const float maxLod)
+{
+    if (maxLod <= 0.f || lod <= 0.f) return 0.f;
+    const float u = saturate(lod / maxLod);
+    return saturate(1.f - sqrt(max(0.f, 1.f - u)));
+}
+
+/**
+ * Specular dominant reflection direction (Lagarde & de Rousiers 2014 / Filament):
+ * bends R toward N as roughness grows, keeping sharp reflections exact while avoiding
+ * grazing below-horizon contamination on rough surfaces.
+ */
+float3 envSpecularDominantDirection(const float3 N, const float3 R, const float perceptualRoughness)
+{
+    const float alpha = perceptualRoughness * perceptualRoughness;
+    const float smoothness = saturate(1.f - alpha);
+    const float lerpFactor = smoothness * (sqrt(smoothness) + alpha);
+    return normalize(lerp(N, R, lerpFactor));
+}
+
+/** Samples the prefiltered GGX specular cubemap at Filament's quadratic perceptual-roughness LOD. */
+float3 evalEnvPrefiltered(TextureCube<float4> cube, SamplerState s, const float3 dir, const float perceptualRoughness, const float maxLod)
+{
+    const float lod = envPerceptualRoughnessToLod(perceptualRoughness, maxLod);
+    return max(cube.SampleLevel(s, dir, lod).rgb, float3(0.f));
+}
+
+/** Evaluates L2 diffuse irradiance E(n) from 9 radiance SH coefficients (Ramamoorthi & Hanrahan 2001). */
+float3 evalEnvIrradianceSH(StructuredBuffer<float4> sh, const float3 n)
+{
+    const float A0 = M_PI, A1 = 2.f * M_PI / 3.f, A2 = M_PI / 4.f;
+    float3 E = A0 * 0.282095f * sh[0].rgb;
+    E += A1 * 0.488603f * (n.y * sh[1].rgb + n.z * sh[2].rgb + n.x * sh[3].rgb);
+    E += A2 * (1.092548f * (n.x * n.y * sh[4].rgb + n.y * n.z * sh[5].rgb + n.x * n.z * sh[7].rgb)
+               + 0.315392f * (3.f * n.z * n.z - 1.f) * sh[6].rgb + 0.546274f * (n.x * n.x - n.y * n.y) * sh[8].rgb);
+    return max(E, float3(0.f));
+}
+
+/**
+ * Spherical-cap intersection specular visibility from a bent normal and cosine sky visibility
+ * (Jimenez et al. 2016, "Practical Realtime Strategies for Accurate Indirect Occlusion").
+ */
+float evalEnvBentNormalSpecularVisibility(const float3 R, const float3 bentNormal, const float perceptualRoughness, const float visibility)
+{
+    if (visibility <= 0.f || visibility >= 1.f) return saturate(visibility);
+    const float alpha = perceptualRoughness * perceptualRoughness;
+    const float cosVis = sqrt(saturate(1.f - visibility));
+    const float cosSpec = exp2(-3.321928f * alpha * alpha);
+    const float cosSep = clamp(dot(R, bentNormal), -1.f, 1.f);
+    if (cosSpec >= 1.f - 1e-7f) return cosSep >= cosVis ? 1.f : 0.f;
+    const float sinVis = sqrt(saturate(visibility));
+    const float sinSpec = sqrt(max(0.f, 1.f - cosSpec * cosSpec));
+    if (cosSep <= cosVis * cosSpec - sinVis * sinSpec) return 0.f;
+    if (cosSep >= cosVis * cosSpec + sinVis * sinSpec)
+        return saturate((1.f - max(cosVis, cosSpec)) / max(1.f - cosSpec, 1e-7f));
+    const float sinSep = sqrt(max(1e-12f, 1.f - cosSep * cosSep));
+    const float a0 = acos(clamp((cosSpec - cosVis * cosSep) / (sinVis * sinSep), -1.f, 1.f));
+    const float a1 = acos(clamp((cosVis - cosSpec * cosSep) / (sinSpec * sinSep), -1.f, 1.f));
+    const float a2 = acos(clamp((cosSep - cosVis * cosSpec) / (sinVis * sinSpec), -1.f, 1.f));
+    // Numerator is half the overlap solid angle; divide by half the reflection cap solid angle pi * (1 - cosSpec).
+    return saturate((M_PI - a2 - cosVis * a0 - cosSpec * a1) / (M_PI * (1.f - cosSpec)));
+}

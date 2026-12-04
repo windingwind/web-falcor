@@ -122,6 +122,15 @@ const kContractCases: readonly PassContractCase[] = [
         },
     },
     {
+        type: "EnvPrefilterPass",
+        nonDefault: {
+            resolution: 128,
+            mipLevels: 5,
+            sampleCount: 64,
+            updatePolicy: "Always",
+        },
+    },
+    {
         type: "PhysicalSky",
         nonDefault: {
             sunDir: [0.1, 0.8, 0.5],

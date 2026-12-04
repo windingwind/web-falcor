@@ -46,6 +46,7 @@ export * from "./BSDFOptimizer/BSDFOptimizer.js";
 export * from "./NRDPass/NRDPass.js";
 export * from "./RasterLighting/CascadedShadowMap.js";
 export * from "./RasterLighting/DeferredLighting.js";
+export * from "./RasterLighting/EnvPrefilterPass.js";
 export * from "./RasterLighting/ForwardAlphaBlend.js";
 export * from "./RasterLighting/SkyVisibility.js";
 export * from "./RasterLighting/VisibilityService.js";

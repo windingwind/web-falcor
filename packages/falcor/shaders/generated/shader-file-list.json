@@ -925,6 +925,26 @@
       "url": "/packages/render-passes/src/RasterLighting/DeferredLighting.cs.slang"
     },
     {
+      "path": "RenderPasses/RasterLighting/EnvPrefilter.slangh",
+      "url": "/packages/render-passes/src/RasterLighting/EnvPrefilter.slangh"
+    },
+    {
+      "path": "RenderPasses/RasterLighting/EnvPrefilterCapture.cs.slang",
+      "url": "/packages/render-passes/src/RasterLighting/EnvPrefilterCapture.cs.slang"
+    },
+    {
+      "path": "RenderPasses/RasterLighting/EnvPrefilterDownsample.cs.slang",
+      "url": "/packages/render-passes/src/RasterLighting/EnvPrefilterDownsample.cs.slang"
+    },
+    {
+      "path": "RenderPasses/RasterLighting/EnvPrefilterSH.cs.slang",
+      "url": "/packages/render-passes/src/RasterLighting/EnvPrefilterSH.cs.slang"
+    },
+    {
+      "path": "RenderPasses/RasterLighting/EnvPrefilterSpecular.cs.slang",
+      "url": "/packages/render-passes/src/RasterLighting/EnvPrefilterSpecular.cs.slang"
+    },
+    {
       "path": "RenderPasses/RasterLighting/EnvSH.cs.slang",
       "url": "/packages/render-passes/src/RasterLighting/EnvSH.cs.slang"
     },

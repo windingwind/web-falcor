@@ -190,6 +190,34 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
   wall pressure also evaluates equal-volume stationary samples in the solid.
 
 
+## Google Filament
+
+- Project: https://github.com/google/filament
+- Revision: `91f3ea0fff085d780cd13a7d5a3c93802efae611`
+- Copyright (C) 2015 The Android Open Source Project (adapted IBL and SH sources)
+- Copyright 2023 The Android Open Source Project (repository licence notice)
+- License: [Apache-2.0](licenses/Filament-Apache-2.0.txt)
+- `packages/render-passes/src/RasterLighting/EnvPrefilter.slangh`,
+  `EnvPrefilterCapture.cs.slang`, `EnvPrefilterDownsample.cs.slang`,
+  `EnvPrefilterSpecular.cs.slang`, `EnvPrefilterSH.cs.slang`, and
+  `EnvPrefilterPass.ts` adapt Filament's IBL prefiltering algorithms:
+  - PMREM GGX filtered importance sampling (`omegaP`, `omegaS`, `K = 4` mip
+    level selection after Křivánek & Colbert 2007) from
+    `libs/ibl/src/CubemapIBL.cpp` and `libs/iblprefilter/`
+    (`Copyright (C) 2015 The Android Open Source Project`).
+  - Quadratic perceptual-roughness-to-LOD mapping
+    (`perceptualRoughnessToLod` / `lodToPerceptualRoughness`) and specular
+    dominant reflection direction (`getSpecularDominantDirection`) from
+    `shaders/src/surface_light_indirect.fs` and `tools/cmgen/src/cmgen.cpp`
+    (`Copyright (C) 2015 The Android Open Source Project`).
+  - Exact spherical cubemap texel solid angle (`areaElement`) and L2 spherical
+    harmonics irradiance projection from `libs/ibl/src/Cubemap.cpp` and
+    `libs/ibl/src/CubemapSH.cpp`
+    (`Copyright (C) 2015 The Android Open Source Project`).
+- The Slang/TypeScript adaptation runs as a WebGPU `RenderPass` node outputting
+  a filterable HDR cubemap mip chain (`envPrefiltered`) and a 9×`float4` L2 SH
+  radiance buffer (`envIrradianceSH`) over explicit `RenderGraph` edges.
+
 ## Smoke detail references
 
 - The vorticity confinement force is based on the equation in [Visual
