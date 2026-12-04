@@ -240,7 +240,7 @@ struct PathGenerator
         float3 color = float3(0.f);
         if (kUseEnvLight)
         {
-            color = gScene.envMap.eval(dir);
+            color = clampPathContribution(gScene.envMap.eval(dir), gSampleClampDirect);
         }
 
         // Write color and denoising guide data for all samples in pixel.

@@ -31,6 +31,7 @@ const kReservoirBlockSize = 16; // RTXDI_RESERVOIR_BLOCK_SIZE
 const kNeighborOffsetCount = 8192;
 
 // Packed struct strides (PackedTypes.slang / Reservoir.hlsli; all 4-byte fields).
+const kPackedLightTileEntrySize = 8;
 const kPackedPolymorphicLightSize = 32;
 
 /**
@@ -113,6 +114,34 @@ export function serializeRTXDIOptions(o: RTXDIOptions): Record<string, unknown> 
     const out: Record<string, unknown> = {};
     for (const k of Object.keys(kDefaultRTXDIOptions) as (keyof RTXDIOptions)[]) out[k] = k === "biasCorrection" ? kRTXDIBiasCorrections[o.biasCorrection] : o[k];
     return out;
+}
+
+/**
+ * Sizes the two RIS buffers. Property validation reserves the minimum scene-light
+ * region. Allocation checks the full size again once the scene light count is known.
+ */
+export function getRTXDITileLayout(
+    { presampledTileCount, presampledTileSize }: Pick<RTXDIOptions, "presampledTileCount" | "presampledTileSize">,
+    limits: Pick<GPUSupportedLimits, "maxBufferSize" | "maxStorageBufferBindingSize">,
+    sceneLightCount = 0,
+    limitName = "device",
+): { lightTileBytes: number; lightInfoBytes: number } {
+    // RIS stores one region apiece for local and environment lights.
+    const risEntries = Math.max(presampledTileCount * presampledTileSize * 2, 1);
+    const compactLightOffset = Math.max(sceneLightCount, 1);
+    const layout = `RTXDIOptions presampledTileCount × presampledTileSize (${presampledTileCount} × ${presampledTileSize})`;
+    if (compactLightOffset + risEntries - 1 > 0xffffffff) {
+        throw new Error(`${layout} exceeds the 32-bit shader index range`);
+    }
+
+    const lightTileBytes = risEntries * kPackedLightTileEntrySize;
+    const lightInfoBytes = rtxdiLightInfoBytes(sceneLightCount, presampledTileCount, presampledTileSize);
+    const maxBytes = Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize);
+    if (lightInfoBytes > maxBytes) {
+        const limit = limitName === "device" ? "this device" : limitName;
+        throw new Error(`${layout} needs ${lightInfoBytes} bytes; ${limit} binds at most ${maxBytes}. Lower RTXDIOptions.presampledTileCount or presampledTileSize.`);
+    }
+    return { lightTileBytes, lightInfoBytes };
 }
 
 /** 32-bit Jenkins hash (rtxdi-sdk). */
@@ -328,9 +357,6 @@ export class RTXDI {
 
     /** Mirrors RTXDI::prepareResources + rtxdi::Context construction. */
     private prepareResources(ctx: RenderContext): void {
-        const tileCount = this.options.presampledTileCount;
-        const tileSize = this.options.presampledTileSize;
-
         // rtxdi::Context: reservoir pitches (checkerboard off).
         const widthBlocks = Math.ceil(this.frameDim[0] / kReservoirBlockSize);
         const heightBlocks = Math.ceil(this.frameDim[1] / kReservoirBlockSize);
@@ -343,10 +369,8 @@ export class RTXDI {
             return buf;
         };
 
-        // RIS light tiles (env tiles use the same count/size like Falcor).
-        // Compact light info lives in the lightInfo buffer (see updateLights).
-        const risElements = Math.max(tileCount * tileSize * 2, 1);
-        this.lightTileBuffer = makeBuffer("RTXDI::lightTile", risElements * 8, 8);
+        const { lightTileBytes } = getRTXDITileLayout(this.options, this.device.gpuDevice.limits);
+        this.lightTileBuffer = makeBuffer("RTXDI::lightTile", lightTileBytes, kPackedLightTileEntrySize);
         this.reservoirBuffer = makeBuffer("RTXDI::reservoirs", this.reservoirArrayPitch * kMaxReservoirs * kPackedReservoirSize, kPackedReservoirSize);
         ctx.clearBuffer(this.reservoirBuffer);
         this.surfaceDataBuffer = makeBuffer("RTXDI::surfaceData", 2 * this.frameDim[0] * this.frameDim[1] * kPackedSurfaceDataSize, kPackedSurfaceDataSize);
@@ -397,11 +421,11 @@ export class RTXDI {
         // for the presampled tiles (same 32-byte struct; 16-storage-buffer
         // budget — see the RTXDI.slang override). Checked before any state changes.
         const totalLightCount = emissiveLightCount + localIDs.length + infiniteIDs.length + (envLightPresent ? 1 : 0);
-        const lightInfoBytes = rtxdiLightInfoBytes(totalLightCount, this.options.presampledTileCount, this.options.presampledTileSize);
-        const limits = this.device.gpuDevice.limits;
-        const maxBinding = Math.min(limits.maxStorageBufferBindingSize, limits.maxBufferSize);
-        if (lightInfoBytes > maxBinding) {
-            throw new RuntimeError(`RTXDI: light info for ${totalLightCount} lights and ${this.options.presampledTileCount} x ${this.options.presampledTileSize} presampled tiles needs ${lightInfoBytes} bytes; this device binds at most ${maxBinding}. Lower RTXDIOptions.presampledTileCount or presampledTileSize.`);
+        let lightInfoBytes: number;
+        try {
+            ({ lightInfoBytes } = getRTXDITileLayout(this.options, this.device.gpuDevice.limits, totalLightCount));
+        } catch (error) {
+            throw new RuntimeError(`RTXDI: ${error instanceof Error ? error.message : String(error)}`);
         }
 
         assignCounts();

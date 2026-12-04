@@ -19,18 +19,19 @@ import {
     Buffer,
     ComputePass,
     FieldFlags,
+    FieldType,
+    bindEnvImportanceMap,
+    createEnvImportanceSampler,
     EmissivePowerSampler,
     EnvMapSampler,
     LightBVHSampler,
     RTXDI,
     kDefaultLightBVHSamplerOptions,
-    kDefaultLightBVHOptions,
-    kSolidAngleBoundMethods,
-    kMaxLeafTriangleCount,
     kDefaultRTXDIOptions,
+    kMaxLeafTriangleCount,
     kRTXDIBiasCorrections,
-    parseRTXDIOptions,
-    rtxdiLightInfoBytes,
+    getRTXDITileLayout,
+    kSolidAngleBoundMethods,
     serializeRTXDIOptions,
     MemoryType,
     Properties,
@@ -46,8 +47,12 @@ import {
     Texture,
     registerRenderPass,
     type CompileData,
-    type LightBVHSamplerOptions,
     type Device,
+    type EnvMap,
+    type LightBVHOptions,
+    type LightBVHSamplerOptions,
+    type PropertyValue,
+    type RTXDIOptions,
     type RenderContext,
     type ShaderVar,
     type UIWidgets,
@@ -56,15 +61,15 @@ import {
     Logger,
     MaterialType,
     calculateIOSize,
-    parseIOSize, kRenderPassGBufferAdjustShadingNormals
+    kRenderPassGBufferAdjustShadingNormals
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
+import { pathLightBufferSize } from "./PathLightSampler.js";
 import {
     GridVolumeTracing,
     gridVolumeDefines,
     gridVolumeTracing,
     kDefaultUseGridVolumes,
-    kUseGridVolumesProperty,
     readUseGridVolumes,
     reportGridVolumeLimits,
     useGridVolumesProperties,
@@ -76,125 +81,6 @@ const kResolvePassFile = "RenderPasses/PathTracer/ResolvePass.cs.slang";
 
 /** Mirrors EmissiveLightSamplerType (EmissiveLightSamplerType.slangh). */
 const kEmissiveSamplerTypes: Record<string, number> = { Uniform: 0, LightBVH: 1, Power: 2 };
-
-const kRTXDIModes = ["NoResampling", "SpatialResampling", "TemporalResampling", "SpatiotemporalResampling"] as const;
-/** Integer RTXDIOptions fields and their minimum. */
-const kRTXDIIntMin: Record<string, number> = {
-    presampledTileCount: 1, presampledTileSize: 1, localLightCandidateCount: 0, infiniteLightCandidateCount: 0,
-    envLightCandidateCount: 0, brdfCandidateCount: 0, spatialSampleCount: 0, spatialIterations: 0, maxHistoryLength: 0,
-};
-/** Float RTXDIOptions fields in [0, max] (RTXDI.h documents brdfCutoff, normalThreshold and boilingFilterStrength as 0..1). */
-const kRTXDIFloatMax: Record<string, number> = {
-    brdfCutoff: 1, depthThreshold: Infinity, normalThreshold: 1, samplingRadius: Infinity, boilingFilterStrength: 1, rayEpsilon: Infinity,
-};
-
-const ownKey = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
-
-/** RTXDI.slang stores the integer options as uint and the real ones as float. */
-const kUint32Max = 0xffffffff;
-const kFloat32Max = 3.4028234663852886e38;
-/** LightBVH builder: bins per axis are allocated per split; beyond this the build cost/memory has no use (web limit). */
-const kMaxLightBVHBinCount = 1 << 16;
-
-/**
- * Limits RTXDIOptions are validated against: the WebGPU spec's default limits, which every adapter supports
- * (https://www.w3.org/TR/webgpu/#limit-default). Validation is the same on every device and without one, so a graph
- * accepted on one machine is accepted on all; the default options use 16 MiB of the 128 MiB binding limit.
- */
-const kRTXDIValidationLimits = {
-    /** min(maxStorageBufferBindingSize, maxBufferSize) */
-    maxBuffer: 134217728,
-    maxWorkgroups: 65535, // maxComputeWorkgroupsPerDimension
-} as const;
-type RTXDILimits = typeof kRTXDIValidationLimits;
-
-function requireObject(v: unknown, path: string): Record<string, unknown> {
-    if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error(`PathTracer: ${path} must be an object, got ${JSON.stringify(v)}`);
-    return v as Record<string, unknown>;
-}
-
-function checkBool(v: unknown, path: string): boolean {
-    if (typeof v !== "boolean") throw new Error(`PathTracer: ${path} must be a boolean, got ${JSON.stringify(v)}`);
-    return v;
-}
-
-function checkNumber(v: unknown, path: string, min: number, max: number, integer: boolean): number {
-    if (typeof v !== "number" || !Number.isFinite(v) || v < min || v > max || (integer && !Number.isInteger(v))) {
-        const range = max === Infinity ? `>= ${min}` : `in [${min}, ${max}]`;
-        throw new Error(`PathTracer: ${path} must be ${integer ? "an integer" : "a finite number"} ${range}, got ${JSON.stringify(v)}`);
-    }
-    return v;
-}
-
-/** Validates RTXDIOptions (own keys only, typed, enums by name or index); returns the given keys with biasCorrection by name. */
-function validateRTXDIOptions(raw: unknown, limits: RTXDILimits): Record<string, unknown> {
-    const o = requireObject(raw, "RTXDIOptions");
-    const out: Record<string, unknown> = {};
-    for (const k of Object.keys(o)) {
-        const path = `RTXDIOptions.${k}`, v = o[k];
-        if (!ownKey(kDefaultRTXDIOptions, k)) throw new Error(`PathTracer: unknown key '${path}'`);
-        if (k === "mode") {
-            if (typeof v !== "string" || !(kRTXDIModes as readonly string[]).includes(v)) throw new Error(`PathTracer: invalid ${path} ${JSON.stringify(v)} (expected ${kRTXDIModes.join(", ")})`);
-            out[k] = v;
-        } else if (k === "biasCorrection") {
-            if (typeof v === "string" && (kRTXDIBiasCorrections as readonly string[]).includes(v)) out[k] = v;
-            else if (typeof v === "number" && Number.isInteger(v) && v >= 0 && v < kRTXDIBiasCorrections.length) out[k] = kRTXDIBiasCorrections[v];
-            else throw new Error(`PathTracer: invalid ${path} ${JSON.stringify(v)} (expected ${kRTXDIBiasCorrections.join(", ")})`);
-        } else if (ownKey(kRTXDIIntMin, k)) {
-            // presampled tiles are dispatched as (tileSize, tileCount) threads.
-            const max = k === "presampledTileCount" || k === "presampledTileSize" ? limits.maxWorkgroups : kUint32Max;
-            out[k] = checkNumber(v, path, kRTXDIIntMin[k]!, max, true);
-        } else if (ownKey(kRTXDIFloatMax, k)) {
-            out[k] = checkNumber(v, path, 0, Math.min(kRTXDIFloatMax[k]!, kFloat32Max), false);
-        } else {
-            out[k] = checkBool(v, path);
-        }
-    }
-    const merged = parseRTXDIOptions(out);
-    // The light records come first in the same buffer: at least one here; RTXDI re-checks with the scene's count.
-    const bytes = rtxdiLightInfoBytes(1, merged.presampledTileCount, merged.presampledTileSize);
-    if (bytes > limits.maxBuffer) {
-        throw new Error(`PathTracer: RTXDIOptions presampledTileCount x presampledTileSize (${merged.presampledTileCount} x ${merged.presampledTileSize}) needs ${bytes} bytes of RTXDI light info; the WebGPU default storage binding limit is ${limits.maxBuffer}`);
-    }
-    return out;
-}
-
-/** Validates lightBVHOptions (native serialization keys, own keys only, typed) and returns the full options over the defaults. */
-function validateLightBVHOptions(raw: unknown): LightBVHSamplerOptions {
-    const o = requireObject(raw, "lightBVHOptions");
-    const out: LightBVHSamplerOptions = { ...kDefaultLightBVHSamplerOptions, buildOptions: { ...kDefaultLightBVHOptions } };
-    for (const k of Object.keys(o)) {
-        const path = `lightBVHOptions.${k}`, v = o[k];
-        if (!ownKey(kDefaultLightBVHSamplerOptions, k)) throw new Error(`PathTracer: unknown key '${path}'`);
-        if (k === "buildOptions") {
-            const b = requireObject(v, path);
-            const build = out.buildOptions as unknown as Record<string, unknown>;
-            for (const bk of Object.keys(b)) {
-                const bpath = `${path}.${bk}`, bv = b[bk];
-                if (!ownKey(kDefaultLightBVHOptions, bk)) throw new Error(`PathTracer: unknown key '${bpath}'`);
-                if (bk === "splitHeuristicSelection") {
-                    if (bv !== "Equal" && bv !== "BinnedSAH" && bv !== "BinnedSAOH") throw new Error(`PathTracer: invalid ${bpath} '${String(bv)}'`);
-                    build[bk] = bv;
-                } else if (bk === "binCount") {
-                    build[bk] = checkNumber(bv, bpath, 2, kMaxLightBVHBinCount, true); // binned splits evaluate binCount-1 planes
-                } else if (bk === "maxTriangleCountPerLeaf") {
-                    build[bk] = checkNumber(bv, bpath, 1, kMaxLeafTriangleCount, true); // packed leaf triangle count (LightBVHTypes)
-                } else if (bk === "volumeEpsilon") {
-                    build[bk] = checkNumber(bv, bpath, 0, Infinity, false);
-                } else {
-                    build[bk] = checkBool(bv, bpath);
-                }
-            }
-        } else if (k === "solidAngleBoundMethod") {
-            if (typeof v === "string" && ownKey(kSolidAngleBoundMethods, v)) out.solidAngleBoundMethod = kSolidAngleBoundMethods[v]!;
-            else if (typeof v === "number" && Number.isInteger(v) && Object.values(kSolidAngleBoundMethods).includes(v)) out.solidAngleBoundMethod = v;
-            else throw new Error(`PathTracer: invalid ${path} '${String(v)}'`);
-        } else {
-            (out as unknown as Record<string, unknown>)[k] = checkBool(v, path);
-        }
-    }
-    return out;
-}
 
 const kScreenTileDim = 16;
 
@@ -239,9 +125,110 @@ function serializeLightBVHOptions(o: typeof kDefaultLightBVHSamplerOptions): Rec
     return { ...o, buildOptions: { ...o.buildOptions }, solidAngleBoundMethod: bound };
 }
 const kColorFormats = ["RGBA32F", "LogLuvHDR"] as const;
-const kTexLODModes = ["Mip0", "RayCones", "RayDiffs"] as const;
-/** parseProperties' keys (anything else is rejected per V3). */
-const kPropertyKeys = ["samplesPerPixel", "maxSurfaceBounces", "maxDiffuseBounces", "maxSpecularBounces", "maxTransmissionBounces", "sampleGenerator", "fixedSeed", "useBSDFSampling", "useRussianRoulette", "useNEE", "useMIS", "misHeuristic", "misPowerExponent", "emissiveSampler", "lightBVHOptions", "useRTXDI", "RTXDIOptions", "useAlphaTest", "adjustShadingNormals", "maxNestedMaterials", "useLightsInDielectricVolumes", "disableCaustics", "specularRoughnessThreshold", "primaryLodMode", "lodBias", "useNRDDemodulation", "useSER", "outputSize", "fixedOutputSize", "colorFormat", kUseGridVolumesProperty];
+// Preserve the native enum index for RayDiffs. RayCones (index 1) is unsupported.
+const kTexLODModes = ["Mip0", "", "RayDiffs"] as const;
+const kMaxUint32 = 0xffffffff;
+const kMaxFloat32 = 3.402823466e38;
+const kDefaultRTXDIBufferLimits = {
+    maxBufferSize: 268435456,
+    maxStorageBufferBindingSize: 134217728,
+};
+function readEnumIndex(reader: PropertyReader, key: string, current: number, names: readonly string[]): number {
+    return reader.structured(key, current, (value) => {
+        const index = typeof value === "string" ? names.indexOf(value) : value;
+        if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || !names[index]) {
+            throw new Error(`expected one of ${names.filter(Boolean).join(", ")}`);
+        }
+        return index;
+    });
+}
+
+function readRecord(value: unknown): Record<string, unknown> {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("expected an object");
+    return value as Record<string, unknown>;
+}
+
+function readOptionSet(name: string, value: unknown): PropertyReader {
+    return new PropertyReader(name, new Properties(readRecord(value) as Record<string, PropertyValue>));
+}
+
+function readOptionName<T extends string>(reader: PropertyReader, key: string, current: T, names: readonly T[]): T {
+    return reader.structured(key, current, (value) => {
+        const name = names.find((candidate) => candidate === value);
+        if (name === undefined) throw new Error(`expected one of ${names.join(", ")}`);
+        return name;
+    });
+}
+
+function readRTXDIOptions(value: unknown, current: RTXDIOptions): RTXDIOptions {
+    const reader = readOptionSet("RTXDIOptions", value);
+    const next = {
+        mode: readOptionName(reader, "mode", current.mode, ["NoResampling", "SpatialResampling", "TemporalResampling", "SpatiotemporalResampling"]),
+        presampledTileCount: reader.integer("presampledTileCount", current.presampledTileCount, 1, kMaxUint32),
+        presampledTileSize: reader.integer("presampledTileSize", current.presampledTileSize, 1, kMaxUint32),
+        storeCompactLightInfo: reader.boolean("storeCompactLightInfo", current.storeCompactLightInfo),
+        localLightCandidateCount: reader.integer("localLightCandidateCount", current.localLightCandidateCount, 0, kMaxUint32),
+        infiniteLightCandidateCount: reader.integer("infiniteLightCandidateCount", current.infiniteLightCandidateCount, 0, kMaxUint32),
+        envLightCandidateCount: reader.integer("envLightCandidateCount", current.envLightCandidateCount, 0, kMaxUint32),
+        brdfCandidateCount: reader.integer("brdfCandidateCount", current.brdfCandidateCount, 0, kMaxUint32),
+        brdfCutoff: reader.number("brdfCutoff", current.brdfCutoff, 0, 1),
+        testCandidateVisibility: reader.boolean("testCandidateVisibility", current.testCandidateVisibility),
+        biasCorrection: readEnumIndex(reader, "biasCorrection", current.biasCorrection, kRTXDIBiasCorrections),
+        depthThreshold: reader.number("depthThreshold", current.depthThreshold, 0, kMaxFloat32),
+        normalThreshold: reader.number("normalThreshold", current.normalThreshold, 0, 1),
+        samplingRadius: reader.number("samplingRadius", current.samplingRadius, 0, kMaxFloat32),
+        spatialSampleCount: reader.integer("spatialSampleCount", current.spatialSampleCount, 0, kMaxUint32),
+        spatialIterations: reader.integer("spatialIterations", current.spatialIterations, 0, kMaxUint32),
+        maxHistoryLength: reader.integer("maxHistoryLength", current.maxHistoryLength, 0, kMaxUint32),
+        boilingFilterStrength: reader.number("boilingFilterStrength", current.boilingFilterStrength, 0, 1),
+        rayEpsilon: reader.number("rayEpsilon", current.rayEpsilon, 0, kMaxFloat32),
+        useEmissiveTextures: reader.boolean("useEmissiveTextures", current.useEmissiveTextures),
+        enableVisibilityShortcut: reader.boolean("enableVisibilityShortcut", current.enableVisibilityShortcut),
+        enablePermutationSampling: reader.boolean("enablePermutationSampling", current.enablePermutationSampling),
+    };
+    reader.rejectUnknown();
+    return next;
+}
+
+function readBVHBuildOptions(value: unknown, current: LightBVHOptions): LightBVHOptions {
+    const reader = readOptionSet("buildOptions", value);
+    const next = {
+        splitHeuristicSelection: readOptionName(reader, "splitHeuristicSelection", current.splitHeuristicSelection, ["Equal", "BinnedSAH", "BinnedSAOH"]),
+        maxTriangleCountPerLeaf: reader.integer("maxTriangleCountPerLeaf", current.maxTriangleCountPerLeaf, 1, kMaxLeafTriangleCount),
+        binCount: reader.integer("binCount", current.binCount, 2, 65536),
+        volumeEpsilon: reader.number("volumeEpsilon", current.volumeEpsilon, 0, kMaxFloat32),
+        splitAlongLargest: reader.boolean("splitAlongLargest", current.splitAlongLargest),
+        useVolumeOverSA: reader.boolean("useVolumeOverSA", current.useVolumeOverSA),
+        useLeafCreationCost: reader.boolean("useLeafCreationCost", current.useLeafCreationCost),
+        createLeavesASAP: reader.boolean("createLeavesASAP", current.createLeavesASAP),
+        allowRefitting: reader.boolean("allowRefitting", current.allowRefitting),
+        usePreintegration: reader.boolean("usePreintegration", current.usePreintegration),
+        useLightingCones: reader.boolean("useLightingCones", current.useLightingCones),
+    };
+    reader.rejectUnknown();
+    return next;
+}
+
+function readBVHOptions(value: unknown, current: LightBVHSamplerOptions): LightBVHSamplerOptions {
+    const reader = readOptionSet("lightBVHOptions", value);
+    const next = {
+        buildOptions: reader.structured("buildOptions", current.buildOptions, (value) => readBVHBuildOptions(value, current.buildOptions)),
+        useBoundingCone: reader.boolean("useBoundingCone", current.useBoundingCone),
+        useLightingCone: reader.boolean("useLightingCone", current.useLightingCone),
+        disableNodeFlux: reader.boolean("disableNodeFlux", current.disableNodeFlux),
+        useUniformTriangleSampling: reader.boolean("useUniformTriangleSampling", current.useUniformTriangleSampling),
+        solidAngleBoundMethod: reader.structured("solidAngleBoundMethod", current.solidAngleBoundMethod, (value) => {
+            const method = typeof value === "string" && Object.hasOwn(kSolidAngleBoundMethods, value)
+                ? kSolidAngleBoundMethods[value] : value;
+            if (typeof method !== "number" || !Object.values(kSolidAngleBoundMethods).includes(method)) {
+                throw new Error(`expected one of ${Object.keys(kSolidAngleBoundMethods).join(", ")}`);
+            }
+            return method;
+        }),
+    };
+    reader.rejectUnknown();
+    return next;
+}
 
 export class PathTracer extends RenderPass {
     private generatePass: ComputePass | null = null;
@@ -275,7 +262,7 @@ export class PathTracer extends RenderPass {
     private frameCount = 0;
     /** The runtime PathTracerParams members native's Debugging UI and Python edit. */
     private readonly params = { useFixedSeed: false, fixedSeed: 1, specularRoughnessThreshold: 0.25, lodBias: 0 };
-    private sampleGenerator: SampleGenerator;
+    private sampleGenerator!: SampleGenerator;
     // Dummies for optional members that survive dead-code elimination
     // (viewDir/sampleCount/... are only live for other configurations).
     private dummyTexFloat: Texture | null = null;
@@ -285,15 +272,22 @@ export class PathTracer extends RenderPass {
     private dummyBufferB: Buffer | null = null;
     private dummySampler: Sampler | null = null;
     private envMapSampler: EnvMapSampler | null = null;
+    private automaticEnvSource: EnvMap | null = null;
+    private envImportanceSampler?: Sampler;
+    private hasLightDistribution = false;
 
     // StaticParams (defaults mirror PathTracer.h).
     private samplesPerPixel = 1;
-    private maxSurfaceBounces = 3;
+    private maxSurfaceBounces = 10;
     private maxDiffuseBounces = 3;
     private maxSpecularBounces = 3;
     private maxTransmissionBounces = 10;
     private useBSDFSampling = true;
-    private useRussianRoulette = false;
+    private useRussianRoulette = true;
+    private rrStartBounce = 3;
+    private rrMaxSurvival = 0.95;
+    private sampleClampDirect = 0;
+    private sampleClampIndirect = 10;
     private useNEE = true;
     private useMIS = true;
     private misHeuristic = 0; // Balance
@@ -312,13 +306,14 @@ export class PathTracer extends RenderPass {
     private fixedOutputSize: [number, number] = [512, 512];
     private emissiveSampler = "LightBVH"; // native default (PathTracer.h)
     private powerSampler: EmissivePowerSampler | null = null;
+    private powerSamplerVersion = -1;
     private lightBVHSampler: LightBVHSampler | null = null;
     /** Scene.emissiveVersion the LightBVH was built/refit for (native LightCollection update flags). */
     private lightBVHVersion = -1;
     private lightBVHOptions = kDefaultLightBVHSamplerOptions;
     private primaryLodMode = 0; // TexLODMode::Mip0
     private useRTXDI = false;
-    private rtxdiOptions: Record<string, unknown> = {};
+    private rtxdiOptions: RTXDIOptions = kDefaultRTXDIOptions;
     private rtxdi: RTXDI | null = null;
     private dummyMvec: import("@web-falcor/falcor").Texture | null = null;
     /** Trace the scene's first grid volume (web addition, PathTracedGridVolume.ts). */
@@ -326,200 +321,114 @@ export class PathTracer extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        // PathTracer defaults to TinyUniform (unlike MinimalPathTracer).
-        this.sampleGenerator = SampleGenerator.create(device, this.sampleGeneratorType);
         this.applyProperties(props, true);
     }
 
-    /** Validates and applies property updates atomically (V3: unknown keys and invalid values throw without mutating state). */
     override setProperties(props: Properties): void {
-        const prevOutputSize = this.outputSize;
-        const prevFixedOutputSize: [number, number] = [this.fixedOutputSize[0], this.fixedOutputSize[1]];
-        const prevEmissiveSampler = this.emissiveSampler;
-        const prevUseRTXDI = this.useRTXDI;
-        const prevRTXDIOptions = JSON.stringify(serializeRTXDIOptions(parseRTXDIOptions(this.rtxdiOptions)));
-        const prevLightBVHOptions = JSON.stringify(this.lightBVHOptions);
         this.applyProperties(props, false);
-        // Live samplers are built from the options: a changed option rebuilds them at the next execute.
-        if (this.emissiveSampler !== prevEmissiveSampler || JSON.stringify(this.lightBVHOptions) !== prevLightBVHOptions) {
-            this.lightBVHSampler = null;
-            this.powerSampler = null;
-        }
-        if ((!this.useRTXDI && prevUseRTXDI) || JSON.stringify(serializeRTXDIOptions(parseRTXDIOptions(this.rtxdiOptions))) !== prevRTXDIOptions) {
-            this.rtxdi = null;
-        }
-        this.recreatePrograms();
-        if (
-            this.outputSize !== prevOutputSize ||
-            this.fixedOutputSize[0] !== prevFixedOutputSize[0] ||
-            this.fixedOutputSize[1] !== prevFixedOutputSize[1]
-        ) {
-            this.requestRecompile();
-        }
     }
 
     private applyProperties(props: Properties, isConstructor: boolean): void {
-        for (const [key] of props.entries()) {
-            if (!kPropertyKeys.includes(key)) {
-                throw new Error(`PathTracer: unknown property '${key}'`);
-            }
-        }
         const reader = new PropertyReader("PathTracer", props);
-        const samplesPerPixel = reader.integer("samplesPerPixel", this.samplesPerPixel, 1, 16);
-        const useNRDDemodulation = reader.boolean("useNRDDemodulation", this.useNRDDemodulation);
-        let maxSurfaceBounces = reader.integer("maxSurfaceBounces", this.maxSurfaceBounces, 0, kMaxBounces);
-        let maxDiffuseBounces = reader.integer("maxDiffuseBounces", this.maxDiffuseBounces, 0, kMaxBounces);
-        let maxSpecularBounces = reader.integer("maxSpecularBounces", this.maxSpecularBounces, 0, kMaxBounces);
-        const maxTransmissionBounces = reader.integer("maxTransmissionBounces", this.maxTransmissionBounces, 0, kMaxBounces);
-
-        // A186: the shader caps diffuse + specular bounces by maxSurfaceBounces and transmission by its own budget
-        // (native counts transmission in the surface cap too). An omitted maxSurfaceBounces is inferred from diffuse and
-        // specular alone, as their sum: the longest non-transmission path the per-type limits allow, so the inferred cap
-        // adds no truncation (native's default of 10 never truncated 3 diffuse + 3 specular either). As in native's
-        // validateOptions, the surface cap is never below the larger per-type limit.
-        if (isConstructor) {
-            if (props.has("maxSurfaceBounces")) {
-                if (!props.has("maxDiffuseBounces")) maxDiffuseBounces = maxSurfaceBounces;
-                if (!props.has("maxSpecularBounces")) maxSpecularBounces = maxSurfaceBounces;
-            } else {
-                maxSurfaceBounces = Math.min(kMaxBounces, maxDiffuseBounces + maxSpecularBounces);
-            }
-        } else if (props.has("maxSurfaceBounces")) {
-            if (!props.has("maxDiffuseBounces")) maxDiffuseBounces = Math.min(maxDiffuseBounces, maxSurfaceBounces);
-            if (!props.has("maxSpecularBounces")) maxSpecularBounces = Math.min(maxSpecularBounces, maxSurfaceBounces);
-        }
-        maxSurfaceBounces = Math.max(maxSurfaceBounces, maxDiffuseBounces, maxSpecularBounces);
-
-        // Native: a 'fixedSeed' property also turns useFixedSeed on.
-        const fixedSeedRaw = props.getOpt<number>("fixedSeed");
-        if (fixedSeedRaw !== undefined && (typeof fixedSeedRaw !== "number" || !Number.isFinite(fixedSeedRaw))) {
-            throw new Error(`PathTracer: property 'fixedSeed' must be a finite number, got ${JSON.stringify(fixedSeedRaw)}`);
-        }
-        const useBSDFSampling = reader.boolean("useBSDFSampling", this.useBSDFSampling);
-        const useRussianRoulette = reader.boolean("useRussianRoulette", this.useRussianRoulette);
-        const useNEE = reader.boolean("useNEE", this.useNEE);
-        const useMIS = reader.boolean("useMIS", this.useMIS);
-        const useAlphaTest = reader.boolean("useAlphaTest", this.useAlphaTest);
-        const emissiveSampler = props.get("emissiveSampler", this.emissiveSampler);
-        if (typeof emissiveSampler !== "string" || !ownKey(kEmissiveSamplerTypes, emissiveSampler)) {
-            throw new Error(`PathTracer: unknown emissiveSampler '${emissiveSampler}'`);
-        }
-        const enumValue = (key: string, names: readonly string[], fallback: number) => {
-            const v = props.getOpt<string | number>(key);
-            if (v === undefined) return fallback;
-            const i = typeof v === "string" ? names.indexOf(v) : typeof v === "number" && Number.isInteger(v) && v >= 0 && v < names.length ? v : -1;
-            if (i < 0) throw new Error(`PathTracer: invalid ${key} '${String(v)}'`);
-            return i;
+        const explicitSurface = props.has("maxSurfaceBounces");
+        let surface = reader.integer("maxSurfaceBounces", this.maxSurfaceBounces, 0, kMaxBounces);
+        // The surface budget counts diffuse and specular events. Transmission has its own budget.
+        const diffuseDefault = explicitSurface
+            ? (isConstructor ? surface : Math.min(this.maxDiffuseBounces, surface))
+            : this.maxDiffuseBounces;
+        const specularDefault = explicitSurface
+            ? (isConstructor ? surface : Math.min(this.maxSpecularBounces, surface))
+            : this.maxSpecularBounces;
+        const diffuse = reader.integer("maxDiffuseBounces", diffuseDefault, 0, kMaxBounces);
+        const specular = reader.integer("maxSpecularBounces", specularDefault, 0, kMaxBounces);
+        const transmission = reader.integer("maxTransmissionBounces", this.maxTransmissionBounces, 0, kMaxBounces);
+        if (isConstructor && !explicitSurface) surface = Math.min(kMaxBounces, diffuse + specular);
+        const fixedSeed = reader.integer("fixedSeed", this.params.fixedSeed, 0, 0xffffffff);
+        const nextParams = {
+            useFixedSeed: this.params.useFixedSeed || props.has("fixedSeed"),
+            fixedSeed,
+            specularRoughnessThreshold: reader.number("specularRoughnessThreshold", this.params.specularRoughnessThreshold, 0, 1),
+            lodBias: reader.number("lodBias", this.params.lodBias, -16, 16),
         };
-        const misHeuristic = enumValue("misHeuristic", kMISHeuristics, this.misHeuristic);
-        const misPowerExponent = reader.number("misPowerExponent", this.misPowerExponent, 0, Infinity);
-        const sampleGeneratorType = reader.integer("sampleGenerator", this.sampleGeneratorType, 0, 1);
-        const nextSampleGenerator =
-            sampleGeneratorType !== this.sampleGeneratorType
-                ? SampleGenerator.create(this.device, sampleGeneratorType)
-                : this.sampleGenerator;
-        const adjustShadingNormals = reader.boolean("adjustShadingNormals", this.adjustShadingNormals);
-        const maxNestedMaterials = reader.integer("maxNestedMaterials", this.maxNestedMaterials, 1, 4);
-        const useLightsInDielectricVolumes = reader.boolean("useLightsInDielectricVolumes", this.useLightsInDielectricVolumes);
-        const disableCaustics = reader.boolean("disableCaustics", this.disableCaustics);
-        const specularRoughnessThreshold = reader.number("specularRoughnessThreshold", this.params.specularRoughnessThreshold, 0, 1);
-        const lodBias = reader.number("lodBias", this.params.lodBias, -16, 16);
-        const useSER = reader.boolean("useSER", this.useSER);
-        const useGridVolumes = readUseGridVolumes(reader, this.mUseGridVolumes);
-        const colorFormat = enumValue("colorFormat", kColorFormats, this.colorFormat);
+        const next = {
+            samplesPerPixel: reader.integer("samplesPerPixel", this.samplesPerPixel, 1, 16),
+            maxSurfaceBounces: Math.max(surface, diffuse, specular),
+            maxDiffuseBounces: diffuse,
+            maxSpecularBounces: specular,
+            maxTransmissionBounces: transmission,
+            useBSDFSampling: reader.boolean("useBSDFSampling", this.useBSDFSampling),
+            useRussianRoulette: reader.boolean("useRussianRoulette", this.useRussianRoulette),
+            rrStartBounce: reader.integer("rrStartBounce", this.rrStartBounce, 1, kMaxBounces),
+            rrMaxSurvival: reader.number("rrMaxSurvival", this.rrMaxSurvival, 0.01, 1),
+            sampleClampDirect: reader.number("sampleClampDirect", this.sampleClampDirect, 0, kMaxFloat32),
+            sampleClampIndirect: reader.number("sampleClampIndirect", this.sampleClampIndirect, 0, kMaxFloat32),
+            useNEE: reader.boolean("useNEE", this.useNEE),
+            useMIS: reader.boolean("useMIS", this.useMIS),
+            useAlphaTest: reader.boolean("useAlphaTest", this.useAlphaTest),
+            emissiveSampler: reader.structured("emissiveSampler", this.emissiveSampler, (value) => {
+                if (typeof value !== "string" || !Object.hasOwn(kEmissiveSamplerTypes, value)) throw new Error("expected a registered sampler name");
+                return value;
+            }),
+            misHeuristic: readEnumIndex(reader, "misHeuristic", this.misHeuristic, kMISHeuristics),
+            misPowerExponent: reader.number("misPowerExponent", this.misPowerExponent, 0, Number.MAX_VALUE),
+            sampleGeneratorType: reader.integer("sampleGenerator", this.sampleGeneratorType, 0, 1),
+            adjustShadingNormals: reader.boolean("adjustShadingNormals", this.adjustShadingNormals),
+            maxNestedMaterials: reader.integer("maxNestedMaterials", this.maxNestedMaterials, 1, 4),
+            useLightsInDielectricVolumes: reader.boolean("useLightsInDielectricVolumes", this.useLightsInDielectricVolumes),
+            disableCaustics: reader.boolean("disableCaustics", this.disableCaustics),
+            useSER: reader.boolean("useSER", this.useSER),
+            useNRDDemodulation: reader.boolean("useNRDDemodulation", this.useNRDDemodulation),
+            mUseGridVolumes: readUseGridVolumes(reader, this.mUseGridVolumes),
+            colorFormat: readEnumIndex(reader, "colorFormat", this.colorFormat, kColorFormats),
+            outputSize: readEnumIndex(reader, "outputSize", this.outputSize, ["Default", "Fixed", "Full", "Half", "Quarter", "Double"]),
+            fixedOutputSize: reader.structured("fixedOutputSize", this.fixedOutputSize, (value) => {
+                const size = Array.isArray(value) ? undefined : readRecord(value);
+                const dims = Array.isArray(value) ? value : [size?.x, size?.y];
+                if (dims.length !== 2 || !dims.every((dim) => typeof dim === "number" && Number.isInteger(dim) && dim > 0)) {
+                    throw new Error("expected two positive integer dimensions");
+                }
+                return [dims[0] as number, dims[1] as number];
+            }),
+            useRTXDI: reader.boolean("useRTXDI", this.useRTXDI),
+            rtxdiOptions: reader.structured("RTXDIOptions", this.rtxdiOptions, (value) => readRTXDIOptions(value, this.rtxdiOptions)),
+            primaryLodMode: readEnumIndex(reader, "primaryLodMode", this.primaryLodMode, kTexLODModes),
+            lightBVHOptions: reader.structured("lightBVHOptions", this.lightBVHOptions, (value) => readBVHOptions(value, this.lightBVHOptions)),
+        };
+        reader.rejectUnknown();
+        if (next.useRTXDI || props.has("RTXDIOptions")) {
+            const deviceLimits = this.device.gpuDevice?.limits;
+            if (deviceLimits) getRTXDITileLayout(next.rtxdiOptions, deviceLimits);
+            const { presampledTileCount, presampledTileSize } = next.rtxdiOptions;
+            if (presampledTileCount > 65535 || presampledTileSize > 65535) {
+                throw new Error("RTXDIOptions presampledTileCount and presampledTileSize must fit the WebGPU default dispatch limits");
+            }
+            getRTXDITileLayout(next.rtxdiOptions, kDefaultRTXDIBufferLimits, 0, "WebGPU default");
+        }
 
-        const rawOutputSize = (props.getOpt("outputSize") as unknown);
-        let outputSize = this.outputSize;
-        if (rawOutputSize !== undefined) {
-            if (typeof rawOutputSize === "string" && typeof IOSize[rawOutputSize as keyof typeof IOSize] === "number") {
-                outputSize = IOSize[rawOutputSize as keyof typeof IOSize];
-            } else if (typeof rawOutputSize === "number" && Number.isInteger(rawOutputSize) && typeof IOSize[rawOutputSize] === "string") {
-                outputSize = rawOutputSize as IOSize;
-            } else {
-                throw new Error(`PathTracer: invalid outputSize '${String(rawOutputSize)}'`);
-            }
+        if (!this.sampleGenerator || next.sampleGeneratorType !== this.sampleGeneratorType) {
+            this.sampleGenerator = SampleGenerator.create(this.device, next.sampleGeneratorType);
         }
-        let fixedOutputSize: [number, number] = [this.fixedOutputSize[0], this.fixedOutputSize[1]];
-        const rawFixed = (props.getOpt("fixedOutputSize") as unknown);
-        if (rawFixed !== undefined) {
-            let w: unknown, h: unknown;
-            if (Array.isArray(rawFixed) && rawFixed.length === 2) {
-                [w, h] = rawFixed;
-            } else if (rawFixed && typeof rawFixed === "object" && "x" in rawFixed && "y" in rawFixed) {
-                w = (rawFixed as { x: unknown }).x;
-                h = (rawFixed as { y: unknown }).y;
-            } else {
-                throw new Error(`PathTracer: invalid fixedOutputSize ${JSON.stringify(rawFixed)}`);
-            }
-            if (typeof w !== "number" || typeof h !== "number" || !Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0) {
-                throw new Error(`PathTracer: fixedOutputSize must be two positive integers, got ${JSON.stringify(rawFixed)}`);
-            }
-            fixedOutputSize = [w, h];
+        if (JSON.stringify(next.lightBVHOptions) !== JSON.stringify(this.lightBVHOptions) || next.emissiveSampler !== this.emissiveSampler) {
+            this.lightBVHSampler = null;
+            this.powerSampler = null;
         }
-        const useRTXDI = reader.boolean("useRTXDI", this.useRTXDI);
-        const rawRtxdi = (props.getOpt("RTXDIOptions") as unknown);
-        let rtxdiOptions = this.rtxdiOptions;
-        if (rawRtxdi !== undefined) rtxdiOptions = validateRTXDIOptions(rawRtxdi, kRTXDIValidationLimits);
-        // Mirrors kPrimaryLodMode (TexLODMode): Mip0 or RayDiffs; native also
-        // rejects RayCones with a warning ("Unsupported tex lod mode. Defaulting to Mip0.").
-        let primaryLodMode = this.primaryLodMode;
-        const rawLod = (props.getOpt("primaryLodMode") as unknown);
-        if (rawLod !== undefined) {
-            const parsed = enumValue("primaryLodMode", kTexLODModes, this.primaryLodMode);
-            if (parsed === 1) {
-                console.warn("PathTracer: unsupported tex lod mode. Defaulting to Mip0.");
-                primaryLodMode = 0;
-            } else {
-                primaryLodMode = parsed;
-            }
-        }
-        // Mirrors kLightBVHOptions: nested dict following the native serialization keys.
-        let lightBVHOptions = this.lightBVHOptions;
-        const rawBvh = (props.getOpt("lightBVHOptions") as unknown);
-        if (rawBvh !== undefined) lightBVHOptions = validateLightBVHOptions(rawBvh);
-
-        // All validations succeeded: commit state atomically.
-        this.samplesPerPixel = samplesPerPixel;
-        this.useNRDDemodulation = useNRDDemodulation;
-        this.maxSurfaceBounces = maxSurfaceBounces;
-        this.maxDiffuseBounces = maxDiffuseBounces;
-        this.maxSpecularBounces = maxSpecularBounces;
-        this.maxTransmissionBounces = maxTransmissionBounces;
-        if (fixedSeedRaw !== undefined) {
-            this.params.fixedSeed = fixedSeedRaw >>> 0;
-            this.params.useFixedSeed = true;
-        }
-        this.useBSDFSampling = useBSDFSampling;
-        this.useRussianRoulette = useRussianRoulette;
-        this.useNEE = useNEE;
-        this.useMIS = useMIS;
-        this.useAlphaTest = useAlphaTest;
-        this.emissiveSampler = emissiveSampler;
-        this.misHeuristic = misHeuristic;
-        this.misPowerExponent = misPowerExponent;
-        this.sampleGeneratorType = sampleGeneratorType;
-        this.sampleGenerator = nextSampleGenerator;
-        this.adjustShadingNormals = adjustShadingNormals;
-        this.maxNestedMaterials = maxNestedMaterials;
-        this.useLightsInDielectricVolumes = useLightsInDielectricVolumes;
-        this.disableCaustics = disableCaustics;
-        this.params.specularRoughnessThreshold = specularRoughnessThreshold;
-        this.params.lodBias = lodBias;
-        this.useSER = useSER;
-        this.mUseGridVolumes = useGridVolumes;
-        this.colorFormat = colorFormat;
-        this.outputSize = outputSize;
-        this.fixedOutputSize = fixedOutputSize;
-        this.useRTXDI = useRTXDI;
-        this.rtxdiOptions = rtxdiOptions;
-        this.primaryLodMode = primaryLodMode;
-        this.lightBVHOptions = lightBVHOptions;
+        if (next.useRTXDI !== this.useRTXDI || JSON.stringify(next.rtxdiOptions) !== JSON.stringify(this.rtxdiOptions)) this.rtxdi = null;
+        const resized = next.outputSize !== this.outputSize || next.fixedOutputSize !== this.fixedOutputSize;
+        Object.assign(this, next);
+        Object.assign(this.params, nextParams);
+        this.recreatePrograms();
+        if (resized) this.requestRecompile();
     }
 
     override reflect(compileData: CompileData): RenderPassReflection {
         const r = new RenderPassReflection();
         const [w, h] = calculateIOSize(this.outputSize, this.fixedOutputSize, compileData.defaultTexDims);
         r.addInput("vbuffer", "Fullscreen V-buffer for the primary hits").bindFlags(ResourceBindFlags.ShaderResource);
+        r.addInput("lightDistribution", "Optional PathLightSampler distribution. Unwired graphs use uniform next-event selection")
+            .rawBuffer(0).bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
+        r.addInput("environmentImportance", "PathLightSampler environment luminance hierarchy")
+            .texture2D(0, 0, 1, 0).format(ResourceFormat.R32Float)
+            .bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
         r.addInput("viewW", "World-space view direction (xyz float format)")
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
@@ -568,11 +477,31 @@ export class PathTracer extends RenderPass {
         this.lightBVHSampler = null;
         this.powerSampler = null;
         this.envMapSampler = null;
+        this.automaticEnvSource = null;
     }
 
     /** Mirrors PathTracer::reset (script binding): restarts the frame count. */
     reset(): void {
         this.frameCount = 0;
+    }
+
+    override compile(_ctx: RenderContext, data: CompileData): void {
+        const input = data.connectedResources?.getField("lightDistribution");
+        if (input && (input.type_ !== FieldType.RawBuffer || input.width !== pathLightBufferSize(this.scene?.getLightCount() ?? 0))) {
+            throw new Error("PathTracer: lightDistribution must match the scene's PathLightSampler buffer layout");
+        }
+        const environment = data.connectedResources?.getField("environmentImportance");
+        if (input && this.scene?.useEnvLight && !environment) {
+            throw new Error("PathTracer: weighted environment sampling requires the environmentImportance edge");
+        }
+        if (environment) {
+            const levels = Math.log2(environment.width) + 1;
+            if (environment.type_ !== FieldType.Texture2D || environment.format_ !== ResourceFormat.R32Float ||
+                environment.width !== environment.height || !Number.isInteger(levels) ||
+                environment.sampleCount !== 1 || environment.arraySize !== 1 || environment.mipCount !== levels) {
+                throw new Error("PathTracer: environmentImportance expects a square R32Float mip hierarchy");
+            }
+        }
     }
 
     /** Mirrors PathTracer::getProperties (StaticParams + sampler options). */
@@ -588,6 +517,10 @@ export class PathTracer extends RenderPass {
             ...(this.params.useFixedSeed ? { fixedSeed: this.params.fixedSeed } : {}),
             useBSDFSampling: this.useBSDFSampling,
             useRussianRoulette: this.useRussianRoulette,
+            rrStartBounce: this.rrStartBounce,
+            rrMaxSurvival: this.rrMaxSurvival,
+            sampleClampDirect: this.sampleClampDirect,
+            sampleClampIndirect: this.sampleClampIndirect,
             useNEE: this.useNEE,
             useMIS: this.useMIS,
             misHeuristic: kMISHeuristics[this.misHeuristic]!,
@@ -596,14 +529,14 @@ export class PathTracer extends RenderPass {
             // Native exports these only with LightBVH selected; explicit options set under another sampler are kept too.
             ...(this.emissiveSampler === "LightBVH" || JSON.stringify(this.lightBVHOptions) !== JSON.stringify(kDefaultLightBVHSamplerOptions) ? { lightBVHOptions: serializeLightBVHOptions(this.lightBVHOptions) as Record<string, never> } : {}),
             useRTXDI: this.useRTXDI,
-            RTXDIOptions: serializeRTXDIOptions(parseRTXDIOptions(this.rtxdiOptions)) as Record<string, never>,
+            RTXDIOptions: serializeRTXDIOptions(this.rtxdiOptions) as Record<string, never>,
             useAlphaTest: this.useAlphaTest,
             adjustShadingNormals: this.adjustShadingNormals,
             maxNestedMaterials: this.maxNestedMaterials,
             useLightsInDielectricVolumes: this.useLightsInDielectricVolumes,
             disableCaustics: this.disableCaustics,
             specularRoughnessThreshold: this.params.specularRoughnessThreshold,
-            primaryLodMode: kTexLODModes[this.primaryLodMode] ?? this.primaryLodMode,
+            primaryLodMode: kTexLODModes[this.primaryLodMode]!,
             lodBias: this.params.lodBias,
             useNRDDemodulation: this.useNRDDemodulation,
             useSER: this.useSER,
@@ -741,6 +674,7 @@ export class PathTracer extends RenderPass {
             USE_NEE: this.useNEE ? 1 : 0,
             USE_MIS: this.useMIS ? 1 : 0,
             USE_RUSSIAN_ROULETTE: this.useRussianRoulette ? 1 : 0,
+            USE_PATH_LIGHT_DISTRIBUTION: this.hasLightDistribution ? 1 : 0,
             USE_RTXDI: this.rtxdi ? 1 : 0,
             USE_ALPHA_TEST: this.useAlphaTest ? 1 : 0,
             USE_LIGHTS_IN_DIELECTRIC_VOLUMES: this.useLightsInDielectricVolumes ? 1 : 0,
@@ -902,6 +836,15 @@ export class PathTracer extends RenderPass {
         if (!this.scene) return;
         const color = renderData.getTexture("color")!;
         const vbuffer = renderData.getTexture("vbuffer")!;
+        const lightDistribution = renderData.getBuffer("lightDistribution");
+        const envImportance = renderData.getTexture("environmentImportance");
+        if (lightDistribution && this.scene.useEnvLight && !envImportance) {
+            throw new Error("PathTracer: weighted environment sampling requires the environmentImportance edge");
+        }
+        if (this.hasLightDistribution !== Boolean(lightDistribution)) {
+            this.hasLightDistribution = Boolean(lightDistribution);
+            this.recreatePrograms();
+        }
         const frameDim: [number, number] = [color.width, color.height];
         const tiles = [Math.ceil(frameDim[0] / kScreenTileDim), Math.ceil(frameDim[1] / kScreenTileDim)];
         this.pixelDebug.beginFrame(ctx, frameDim);
@@ -1079,6 +1022,9 @@ export class PathTracer extends RenderPass {
             this.scene.bindShaderData(root);
             if (this.rtxdi) this.rtxdi.setShaderData(root, mvec);
             this.bindStats(root, frameDim);
+            if (this.scene.useEnvLight) {
+                this.trySet(root["PathSamplingControls"] as ShaderVar, "gSampleClampDirect", this.sampleClampDirect);
+            }
             this.bindPathTracerData(root["CB"]["gPathGenerator"] as ShaderVar, vbuffer, color, frameDim);
             this.bindNRD(root, (root["CB"]["gPathGenerator"] as ShaderVar), "outputNRD", frameDim);
             // One thread per pixel, padded to whole tiles (numthreads(256,1,1)).
@@ -1096,18 +1042,38 @@ export class PathTracer extends RenderPass {
             if (this.rtxdi) this.rtxdi.setShaderData(root, mvec);
             this.bindStats(root, frameDim);
             const block = root["gPathTracer"] as ShaderVar;
+            if (lightDistribution) this.trySet(root, "gPathLightDistribution", lightDistribution);
+            const controls = root["PathSamplingControls"] as ShaderVar;
+            if (this.useRussianRoulette) {
+                this.trySet(controls, "gRRStartBounce", this.rrStartBounce);
+                this.trySet(controls, "gRRMaxSurvival", this.rrMaxSurvival);
+            }
+            controls["gSampleClampDirect"] = this.sampleClampDirect;
+            controls["gSampleClampIndirect"] = this.sampleClampIndirect;
             this.bindPathTracerData(block, vbuffer, color, frameDim);
             this.bindNRD(root, block, "outputNRD", frameDim);
             this.pixelDebug.prepareProgram(root, pass);
             if (this.emissiveSampler === "Power" && this.scene!.useEmissiveLights) {
-                if (!this.powerSampler) this.powerSampler = new EmissivePowerSampler(this.device, this.scene!.getEmissiveFluxes());
+                if (!this.powerSampler || this.powerSamplerVersion !== this.scene!.emissiveVersion) {
+                    this.powerSampler = new EmissivePowerSampler(this.device, this.scene!.getEmissiveFluxes());
+                    this.powerSamplerVersion = this.scene!.emissiveVersion;
+                }
                 this.powerSampler.bindShaderData(block["emissiveSampler"] as ShaderVar);
             }
             if (this.lightBVHSampler) this.lightBVHSampler.bindShaderData(block["emissiveSampler"] as ShaderVar);
             const envSampler = block["envMapSampler"] as ShaderVar;
             if (this.scene!.useEnvLight) {
-                if (!this.envMapSampler) this.envMapSampler = new EnvMapSampler(this.device, ctx, this.scene!.getEnvMap()!);
-                this.envMapSampler.bindShaderData(envSampler);
+                if (envImportance) {
+                    this.envImportanceSampler ??= createEnvImportanceSampler(this.device);
+                    bindEnvImportanceMap(envSampler, envImportance, this.envImportanceSampler);
+                } else {
+                    const env = this.scene!.getEnvMap()!;
+                    if (!this.envMapSampler || this.automaticEnvSource !== env) {
+                        this.envMapSampler = new EnvMapSampler(this.device, ctx, env);
+                        this.automaticEnvSource = env;
+                    }
+                    this.envMapSampler.bindShaderData(envSampler);
+                }
             } else {
                 // Env map sampler members can survive DCE with env light off.
                 envSampler["importanceSampler"] = this.dummySampler!;

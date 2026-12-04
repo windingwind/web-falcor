@@ -36,14 +36,7 @@ export class EnvMapSampler {
         dimension = kDefaultDimension,
         samples = kDefaultSpp,
     ) {
-        this.importanceSampler = new Sampler(device, {
-            magFilter: TextureFilteringMode.Point,
-            minFilter: TextureFilteringMode.Point,
-            mipFilter: TextureFilteringMode.Point,
-            addressModeU: TextureAddressingMode.Clamp,
-            addressModeV: TextureAddressingMode.Clamp,
-            addressModeW: TextureAddressingMode.Clamp,
-        });
+        this.importanceSampler = createEnvImportanceSampler(device);
 
         // log2(N)+1 mips from NxN ... 1x1.
         const mips = Math.log2(dimension) + 1;
@@ -58,26 +51,49 @@ export class EnvMapSampler {
             name: "EnvMapSampler::importanceMap",
         });
 
-        const setup = ComputePass.create(device, { path: kShaderFilenameSetup });
-        const root = setup.getRootVar();
-        root["gEnvMap"] = envMap.texture;
-        root["gEnvSampler"] = envMap.sampler;
-        root["gImportanceMap"] = this.importanceMap;
-        const samplesX = Math.max(1, Math.floor(Math.sqrt(samples)));
-        const samplesY = Math.floor(samples / samplesX);
-        root["CB"]["outputDim"] = [dimension, dimension];
-        root["CB"]["outputDimInSamples"] = [dimension * samplesX, dimension * samplesY];
-        root["CB"]["numSamples"] = [samplesX, samplesY];
-        root["CB"]["invSamples"] = 1 / (samplesX * samplesY);
-        setup.execute(ctx, dimension, dimension);
-
-        this.importanceMap.generateMips(ctx);
+        buildEnvImportanceMap(createEnvImportanceSetup(device), ctx, envMap, this.importanceMap, samples);
     }
 
     bindShaderData(var_: ShaderVar): void {
-        var_["importanceBaseMip"] = this.importanceMap.mipCount - 1; // 1x1 mip
-        var_["importanceInvDim"] = [1 / this.importanceMap.width, 1 / this.importanceMap.height];
-        var_["importanceMap"] = this.importanceMap;
-        var_["importanceSampler"] = this.importanceSampler;
+        bindEnvImportanceMap(var_, this.importanceMap, this.importanceSampler);
     }
+}
+
+/** Sampler for the equal-area importance hierarchy, whose levels contain cell averages. */
+export function createEnvImportanceSampler(device: Device): Sampler {
+    return new Sampler(device, {
+        magFilter: TextureFilteringMode.Point,
+        minFilter: TextureFilteringMode.Point,
+        mipFilter: TextureFilteringMode.Point,
+        addressModeU: TextureAddressingMode.Clamp,
+        addressModeV: TextureAddressingMode.Clamp,
+        addressModeW: TextureAddressingMode.Clamp,
+    });
+}
+
+export function createEnvImportanceSetup(device: Device): ComputePass {
+    return ComputePass.create(device, { path: kShaderFilenameSetup });
+}
+
+/** Builds the native hierarchy into a caller-owned graph resource. */
+export function buildEnvImportanceMap(setup: ComputePass, ctx: RenderContext, envMap: EnvMap, target: Texture, samples = kDefaultSpp): void {
+    const root = setup.getRootVar();
+    root["gEnvMap"] = envMap.texture;
+    root["gEnvSampler"] = envMap.sampler;
+    root["gImportanceMap"] = target;
+    const samplesX = Math.max(1, Math.floor(Math.sqrt(samples)));
+    const samplesY = Math.floor(samples / samplesX);
+    root["CB"]["outputDim"] = [target.width, target.height];
+    root["CB"]["outputDimInSamples"] = [target.width * samplesX, target.height * samplesY];
+    root["CB"]["numSamples"] = [samplesX, samplesY];
+    root["CB"]["invSamples"] = 1 / (samplesX * samplesY);
+    setup.execute(ctx, target.width, target.height);
+    target.generateMips(ctx);
+}
+
+export function bindEnvImportanceMap(var_: ShaderVar, map: Texture, sampler: Sampler): void {
+    var_["importanceBaseMip"] = map.mipCount - 1;
+    var_["importanceInvDim"] = [1 / map.width, 1 / map.height];
+    var_["importanceMap"] = map;
+    var_["importanceSampler"] = sampler;
 }

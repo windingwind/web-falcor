@@ -36,6 +36,8 @@ function toRows3x4(m: float4x4): number[] {
 export class EnvMap {
     readonly texture: Texture;
     readonly sampler: Sampler;
+    /** Solid-angle integral of the unscaled RGB lat-long radiance. */
+    readonly integratedRadiance: readonly [number, number, number];
     intensity = 1;
     /** Source file (EnvMap::getPath); "" when built from memory. */
     path = "";
@@ -67,6 +69,19 @@ export class EnvMap {
     }
 
     constructor(device: Device, image: HdrImage) {
+        const integral: [number, number, number] = [0, 0, 0];
+        for (let y = 0; y < image.height; y++) {
+            const solidAngle = (2 * Math.PI / image.width) *
+                (Math.cos(Math.PI * y / image.height) - Math.cos(Math.PI * (y + 1) / image.height));
+            for (let x = 0; x < image.width; x++) {
+                const offset = (y * image.width + x) * 4;
+                const r = image.data[offset]!, g = image.data[offset + 1]!, b = image.data[offset + 2]!;
+                if (r > 0 && Number.isFinite(r)) integral[0] += r * solidAngle;
+                if (g > 0 && Number.isFinite(g)) integral[1] += g * solidAngle;
+                if (b > 0 && Number.isFinite(b)) integral[2] += b * solidAngle;
+            }
+        }
+        this.integratedRadiance = integral;
         this.texture = new Texture(device, {
             type: ResourceType.Texture2D,
             width: image.width,

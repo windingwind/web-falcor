@@ -3093,11 +3093,14 @@ export class Scene {
      * config is in it too, since it changes the scene defines as well (UpdateFlags::SDFGridConfigChanged).
      */
     getRenderSettingsKey(): string {
+        // Graph producers of analytic distributions must see the same active
+        // ordering and revision as the scene's GPU light buffer.
+        if (this.lightsDirty) this.updateLights();
         const r = this.renderSettings;
         const c = this.sdfGridConfig;
         // useEnvLight: an env map set or cleared at runtime (UpdateFlags::EnvMapChanged) changes the passes' defines;
         // the scene defines' own key covers UpdateFlags::RecompileNeeded (any scene define that changed).
-        return `${+r.useEnvLight}${+r.useAnalyticLights}${+r.useEmissiveLights}${+r.useGridVolumes}|${r.diffuseAlbedoMultiplier}|${c.intersectionMethod}${c.gradientEvaluationMethod}${c.solverMaxIterations}${+c.optimizeVisibilityRays}|${+this.useEnvLight}|${this.getSceneDefines().key()}`;
+        return `${+r.useEnvLight}${+r.useAnalyticLights}${+r.useEmissiveLights}${+r.useGridVolumes}|${r.diffuseAlbedoMultiplier}|${c.intersectionMethod}${c.gradientEvaluationMethod}${c.solverMaxIterations}${+c.optimizeVisibilityRays}|${+this.useEnvLight}${+this.useAnalyticLights}${+this.useEmissiveLights}|${this.getSceneDefines().key()}`;
     }
 
     /** Mirrors Scene::SDFGridConfig (native defaults for every grid type); the UI edits it, the defines follow. */

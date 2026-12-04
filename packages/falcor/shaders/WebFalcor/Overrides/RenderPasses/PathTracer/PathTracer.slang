@@ -53,6 +53,31 @@ __exported import PathState;
 __exported import Params;
 import Rendering.RTXDI.RTXDI;
 
+#if USE_PATH_LIGHT_DISTRIBUTION
+// Host layout: PathLightSampler.ts. Header = three source probabilities and the
+// active row count. Rows contain CDF upper bound, interval width, and scene light index.
+ByteAddressBuffer gPathLightDistribution;
+#endif
+
+cbuffer PathSamplingControls
+{
+    uint gRRStartBounce;
+    float gRRMaxSurvival;
+    float gSampleClampDirect;
+    float gSampleClampIndirect;
+};
+
+// Limits the mean absolute RGB contribution, preserving chromaticity.
+float3 clampPathContribution(float3 contribution, float limit)
+{
+    if (!all(isfinite(contribution))) return float3(0.f);
+    if (limit == 0.f) return contribution;
+    const float peak = max(abs(contribution.x), max(abs(contribution.y), abs(contribution.z)));
+    if (peak <= limit) return contribution;
+    const float relativeMean = dot(abs(contribution) / peak, float3(1.f / 3.f));
+    return contribution * min(1.f, (limit / peak) / relativeMean);
+}
+
 /** Interface for querying visibility in the scene.
     This is used in `handleHit`.
 */
@@ -337,7 +362,7 @@ struct PathTracer
         bool computesEmissive = false;         ///< handleHit() will compute emission.
 
         // Determines if handleHit() will return early due to russian roulette.
-        if (kUseRussianRoulette)
+        if (usesRouletteAtVertex(path))
         {
             // This is under the assumption that the first random number drawn from the sample generator is used for russian roulette.
             // Keep in sync with handleHit().
@@ -383,9 +408,11 @@ struct PathTracer
         \param[in,out] path Path state.
         \param[in] radiance Vertex radiance.
     */
-    void addToPathContribution(inout PathState path, const float3 radiance)
+    float3 addToPathContribution(inout PathState path, const float3 radiance, const bool direct)
     {
-        path.L += path.thp * radiance;
+        const float3 contribution = clampPathContribution(path.thp * radiance, direct ? gSampleClampDirect : gSampleClampIndirect);
+        path.L += contribution;
+        return contribution;
     }
 
     /** Generates a new scatter ray using BSDF importance sampling.
@@ -628,9 +655,25 @@ struct PathTracer
         uint lightCount = gScene.getLightCount();
         if (!kUseAnalyticLights || lightCount == 0) return false;
 
-        // Sample analytic light source selected uniformly from the light list.
-        // TODO: Sample based on estimated contributions as pdf.
-        uint lightIndex = min(uint(sampleNext1D(sg) * lightCount), lightCount - 1);
+        const float u = sampleNext1D(sg);
+#if USE_PATH_LIGHT_DISTRIBUTION
+        uint begin = 0;
+        uint end = gPathLightDistribution.Load(12);
+        if (end == 0) return false;
+        while (begin < end)
+        {
+            const uint mid = begin + (end - begin) / 2;
+            if (u < asfloat(gPathLightDistribution.Load(16 + 16 * mid))) end = mid;
+            else begin = mid + 1;
+        }
+        if (begin == gPathLightDistribution.Load(12)) return false;
+        const uint row = 16 + 16 * begin;
+        const uint lightIndex = gPathLightDistribution.Load(row + 8);
+        const float selectionPdf = asfloat(gPathLightDistribution.Load(row + 4));
+        if (lightIndex >= lightCount || selectionPdf <= 0.f) return false;
+#else
+        const uint lightIndex = min(uint(u * lightCount), lightCount - 1);
+#endif
 
         // Sample local light source.
         AnalyticLightSample lightSample;
@@ -639,8 +682,13 @@ struct PathTracer
         ls.shadowDisabled = light.shadowDisabled != 0u;
 
         // Setup returned sample.
+#if USE_PATH_LIGHT_DISTRIBUTION
+        ls.pdf = lightSample.pdf * selectionPdf;
+        ls.Li = lightSample.Li / selectionPdf;
+#else
         ls.pdf = lightSample.pdf / lightCount;
         ls.Li = lightSample.Li * lightCount;
+#endif
         // Offset shading position to avoid self-intersection.
         ls.origin = vertex.getRayOrigin(lightSample.dir);
         // Analytic lights do not currently have a geometric representation in the scene.
@@ -656,11 +704,15 @@ struct PathTracer
     */
     void getLightTypeSelectionProbabilities(out float p[3])
     {
-        // Set relative probabilities of the different sampling techniques.
-        // TODO: These should use estimated irradiance from each light type. Using equal probabilities for now.
+#if USE_PATH_LIGHT_DISTRIBUTION
+        p[0] = kUseEnvLight ? asfloat(gPathLightDistribution.Load(0)) : 0.f;
+        p[1] = kUseEmissiveLights ? asfloat(gPathLightDistribution.Load(4)) : 0.f;
+        p[2] = kUseAnalyticLights ? asfloat(gPathLightDistribution.Load(8)) : 0.f;
+#else
         p[0] = kUseEnvLight ? 1.f : 0.f;
         p[1] = kUseEmissiveLights ? 1.f : 0.f;
         p[2] = kUseAnalyticLights ? 1.f : 0.f;
+#endif
 
         // Normalize probabilities. Early out if zero.
         float sum = p[0] + p[1] + p[2];
@@ -786,6 +838,12 @@ struct PathTracer
         return true;
     }
 
+    bool usesRouletteAtVertex(const PathState path)
+    {
+        // Vertex 1 is the first scattering event after the camera.
+        return kUseRussianRoulette && path.getVertexIndex() >= gRRStartBounce;
+    }
+
     /** Apply russian roulette to terminate paths early.
         \param[in,out] path Path.
         \param[in] u Uniform random number in [0,1).
@@ -793,14 +851,18 @@ struct PathTracer
     */
     bool terminatePathByRussianRoulette(inout PathState path, float u)
     {
-        const float rrVal = luminance(path.thp);
-        const float prob = max(0.f, 1.f - rrVal);
-        if (u < prob)
+        const float3 magnitude = abs(path.thp);
+        // Refractive transport changes radiance by a squared index ratio. The
+        // factors telescope along the nested medium stack, so use the current
+        // index only for the survival decision and leave the estimator untouched.
+        const float mediumIoR = path.interiorList.isEmpty() ? 1.f : gScene.materials.evalIoR(path.interiorList.getTopMaterialID());
+        const float continuation = min(gRRMaxSurvival, mediumIoR * sqrt(max(magnitude.x, max(magnitude.y, magnitude.z))));
+        if (!(u < continuation))
         {
             path.terminate();
             return true;
         }
-        path.thp /= 1.f - prob;
+        path.thp /= continuation;
         return false;
     }
 
@@ -939,9 +1001,7 @@ struct PathTracer
             }
 
             // Accumulate emitted radiance weighted by path throughput and MIS weight.
-            addToPathContribution(path, misWeight * bsdfProperties.emission);
-
-            attenuatedEmission = path.thp * misWeight * bsdfProperties.emission;
+            attenuatedEmission = addToPathContribution(path, misWeight * bsdfProperties.emission, path.getVertexIndex() <= 2);
         }
 
         // Terminate after scatter ray on last vertex has been processed.
@@ -1038,13 +1098,13 @@ struct PathTracer
                         logTraceRay(PixelStatsRayType::Visibility);
                         visible = vq.traceVisibilityRay(ray);
                     }
-                    if (visible) addToPathContribution(path, Lr);
+                    if (visible) addToPathContribution(path, Lr, isPrimaryHit);
                 }
             }
         }
 
         // Russian roulette to terminate paths early.
-        if (kUseRussianRoulette)
+        if (usesRouletteAtVertex(path))
         {
             if (terminatePathByRussianRoulette(path, sampleNext1D(path.sg))) return;
         }
@@ -1115,7 +1175,7 @@ struct PathTracer
         // that RTXDI cannot handle, such as transmission, delta or volume scattering events.
         if (kUseRTXDI && path.getVertexIndex() == 2 && !path.isTransmission() && !path.isDelta()) computeEnv = false;
 
-        float3 emitterRadiance = 0.f;
+        float3 emitterContribution = 0.f;
 
         if (computeEnv)
         {
@@ -1136,8 +1196,7 @@ struct PathTracer
             }
 
             float3 Le = envMapSampler.eval(path.dir);
-            emitterRadiance = misWeight * Le;
-            addToPathContribution(path, emitterRadiance);
+            emitterContribution = addToPathContribution(path, misWeight * Le, path.getVertexIndex() <= 2);
 
             if (kOutputGuideData && path.getVertexIndex() == 2
                 && (path.getBounces(BounceType::Specular) == 1
@@ -1164,7 +1223,7 @@ struct PathTracer
 #if defined(DELTA_REFLECTION_PASS)
         if (path.isDeltaReflectionPrimaryHit())
         {
-            writeNRDDeltaReflectionGuideBuffers(outputNRD, kUseNRDDemodulation, path.getPixel(), 0.f, path.thp * emitterRadiance, -path.dir, 0.f, kNRDInvalidPathLength, kNRDInvalidPathLength);
+            writeNRDDeltaReflectionGuideBuffers(outputNRD, kUseNRDDemodulation, path.getPixel(), 0.f, emitterContribution, -path.dir, 0.f, kNRDInvalidPathLength, kNRDInvalidPathLength);
         }
         else
         {
@@ -1173,7 +1232,7 @@ struct PathTracer
 #elif defined(DELTA_TRANSMISSION_PASS)
         if (path.isDeltaTransmissionPath())
         {
-            writeNRDDeltaTransmissionGuideBuffers(outputNRD, kUseNRDDemodulation, path.getPixel(), 0.f, path.thp * emitterRadiance, -path.dir, 0.f, kNRDInvalidPathLength, path.origin + path.dir * kNRDInvalidPathLength);
+            writeNRDDeltaTransmissionGuideBuffers(outputNRD, kUseNRDDemodulation, path.getPixel(), 0.f, emitterContribution, -path.dir, 0.f, kNRDInvalidPathLength, path.origin + path.dir * kNRDInvalidPathLength);
         }
         else
         {

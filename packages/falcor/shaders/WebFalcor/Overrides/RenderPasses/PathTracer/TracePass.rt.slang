@@ -228,7 +228,7 @@ struct Scheduler
     bool traceGridVolumeSegment(inout PathState path, const float tMin, const float tMax)
     {
         const GridVolumeSegment segment = PathTracedGridVolume::trackSegment(path.origin, path.dir, tMin, tMax, path.sg);
-        gPathTracer.addToPathContribution(path, segment.emission);
+        gPathTracer.addToPathContribution(path, segment.emission, path.getVertexIndex() <= 2);
         if (!segment.scattered) return false;
 
         path.clearHit();
@@ -278,12 +278,15 @@ struct Scheduler
                     if (sceneRayQuery.traceVisibilityRay(ray))
                     {
                         const float transmittance = PathTracedGridVolume::evalTransmittance(ray.origin, ray.dir, ray.tMin, ray.tMax, path.sg);
-                        gPathTracer.addToPathContribution(path, Lr * transmittance);
+                        gPathTracer.addToPathContribution(path, Lr * transmittance, path.getVertexIndex() <= 1);
                     }
                 }
             }
             path.setLightSampled(true, true);
         }
+
+        if (gPathTracer.usesRouletteAtVertex(path) &&
+            gPathTracer.terminatePathByRussianRoulette(path, sampleNext1D(path.sg))) return;
 
         // Henyey-Greenstein sampling is exact, so its weight is 1 and the throughput stays.
         float3 wo;
