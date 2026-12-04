@@ -401,6 +401,21 @@ export async function buildGltfMaterials(
         const key = `${reference.index}:${srgb ? 1 : 0}:${forceOpaque ? 1 : 0}`;
         const cached = cache.get(key);
         if (cached !== undefined) return cached;
+        const compressed = source.compressed?.(srgb);
+        if (compressed) {
+            const handle = packTextureHandle(
+                TextureHandleMode.Texture,
+                manager.addTexture({
+                    bitmap: source.bitmap,
+                    srgb,
+                    compressed,
+                    ...(source.rawBytes && { bytes: source.rawBytes }),
+                    ...(source.isDds && { dds: true }),
+                }),
+            );
+            cache.set(key, handle);
+            return handle;
+        }
         let bitmap = source.bitmap;
         if (forceOpaque) {
             const copy = new Uint8ClampedArray(source.pixels);

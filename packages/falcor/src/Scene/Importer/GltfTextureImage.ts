@@ -4,12 +4,34 @@
  * for OPAQUE, normal, metallic/roughness and emissive textures.
  */
 import { convertIndexedToRgb, decode, hasPngSignature } from "fast-png";
+import type { ResourceFormat } from "../../Core/API/Formats.js";
 import { Logger } from "../../Utils/Logger.js";
+import { ddsCompressedPayload, decodeDDSToRGBA, parseDDS } from "./DDSLoader.js";
+import { decodeKTX2ToRGBA, hasKtx2Signature, ktx2CompressedPayload, parseKTX2 } from "./KTX2Loader.js";
+
+/** GPU block-compressed mip payload (DDS / KTX2). */
+export interface GltfCompressedPayload {
+    readonly format: ResourceFormat;
+    readonly width: number;
+    readonly height: number;
+    readonly levels: Uint8Array[];
+}
 
 /** The bitmap supports material upload; original pixels support exact role baking. */
 export interface GltfDecodedTexture {
     readonly bitmap: ImageBitmap;
     readonly pixels: Uint8Array<ArrayBuffer>;
+    /** Returns the GPU-native BC1–BC7 mip chain for the given sRGB slot semantics, when backed by DDS or KTX2. */
+    readonly compressed?: (srgb: boolean) => GltfCompressedPayload | undefined;
+    /** Raw DDS/KTX2 file bytes (retained for SceneCache lossless persistence). */
+    readonly rawBytes?: Uint8Array;
+    /** True when backed by a DirectDraw Surface (.dds) file. */
+    readonly isDds?: boolean;
+}
+
+/** True when `bytes` begins with the 4-byte DirectDraw Surface magic ("DDS "). */
+export function hasDdsSignature(bytes: Uint8Array): boolean {
+    return bytes.byteLength >= 4 && bytes[0] === 0x44 && bytes[1] === 0x44 && bytes[2] === 0x53 && bytes[3] === 0x20;
 }
 
 const kRgbaChannels = 4;
@@ -63,9 +85,42 @@ export function decodeGltfPngPixels(bytes: Uint8Array): { width: number; height:
     return { width: png.width, height: png.height, pixels };
 }
 
-/** Core glTF images are PNG or JPEG; JPEG has no source alpha to preserve. */
+/** Decodes glTF material images: core PNG/JPEG plus DDS (MSFT_texture_dds / .dds) and KTX2 (KHR_texture_basisu / .ktx2). */
 export async function decodeGltfTextureImage(blob: Blob, label = "<unnamed>"): Promise<GltfDecodedTexture> {
     const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (hasDdsSignature(bytes)) {
+        const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        parseDDS(buf, false); // validate header eagerly
+        const preview = decodeDDSToRGBA(buf, false, 512);
+        const pixels = new Uint8Array(preview.rgba);
+        const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(pixels), preview.width, preview.height), {
+            premultiplyAlpha: "none",
+            colorSpaceConversion: "none",
+        });
+        return {
+            bitmap,
+            pixels,
+            compressed: (srgb) => ddsCompressedPayload(buf, srgb),
+            rawBytes: bytes,
+            isDds: true,
+        };
+    }
+    if (hasKtx2Signature(bytes)) {
+        const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        const parsed = await parseKTX2(buf, false);
+        const preview = decodeKTX2ToRGBA(parsed, 512);
+        const pixels = new Uint8Array(preview.rgba);
+        const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(pixels), preview.width, preview.height), {
+            premultiplyAlpha: "none",
+            colorSpaceConversion: "none",
+        });
+        return {
+            bitmap,
+            pixels,
+            compressed: (srgb) => ktx2CompressedPayload(parsed, srgb),
+            rawBytes: bytes,
+        };
+    }
     if (hasPngSignature(bytes)) {
         let decoded: { width: number; height: number; pixels: Uint8Array<ArrayBuffer> } | undefined;
         try {
@@ -88,7 +143,7 @@ export async function decodeGltfTextureImage(blob: Blob, label = "<unnamed>"): P
         }
     } else if (bytes[0] !== 0xff || bytes[1] !== 0xd8) {
         // JPEG's start-of-image marker is independent of the server's MIME type.
-        throw new Error("glTF core material images must be PNG or JPEG");
+        throw new Error(`glTF material image '${label}' must be PNG, JPEG, DDS, or KTX2`);
     }
     const bitmap = await createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
     const frame = new VideoFrame(bitmap, { timestamp: 0 });

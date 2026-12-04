@@ -9,6 +9,7 @@
 
 import { selectGltfAnimationIndices, type GltfAnimationSelection } from "./GltfAnimationSelection.js";
 import { decodeGltfTextureImage, type GltfDecodedTexture } from "./GltfTextureImage.js";
+import { KTX2UnsupportedError } from "./KTX2Loader.js";
 import {
     buildGltfMaterials,
     planGltfMaterialUv,
@@ -69,7 +70,14 @@ interface GltfJson {
     bufferViews?: { buffer: number; byteOffset?: number; byteLength: number; byteStride?: number }[];
     buffers?: { uri?: string; byteLength: number }[];
     materials?: GltfMaterialInput[];
-    textures?: { source?: number; sampler?: number }[];
+    textures?: {
+        source?: number;
+        sampler?: number;
+        extensions?: {
+            MSFT_texture_dds?: { source?: number };
+            KHR_texture_basisu?: { source?: number };
+        };
+    }[];
     images?: { uri?: string; bufferView?: number; mimeType?: string }[];
     cameras?: { type?: string; perspective?: { yfov?: number; aspectRatio?: number; znear?: number } }[];
 }
@@ -282,29 +290,49 @@ export class GltfImporter {
         // Each image is an independent fetch + decode, so they run concurrently;
         // registration stays in declaration order, which keeps texture IDs (and
         // the material handles built from them) independent of completion order.
-        const decodeTexture = async (t: number): Promise<GltfDecodedTexture | null> => {
-            const tex = json.textures![t]!;
-            if (tex.source === undefined) return null;
-            const img = json.images![tex.source]!;
+        const loadImageBlob = async (imgIndex: number, texIndex: number): Promise<{ blob: Blob; label: string }> => {
+            const img = json.images![imgIndex]!;
             let blob: Blob;
             if (img.uri?.startsWith("data:")) {
                 const b64 = img.uri.slice(img.uri.indexOf(",") + 1);
                 const bin = atob(b64);
                 const bytesArr = new Uint8Array(bin.length);
                 for (let i = 0; i < bin.length; i++) bytesArr[i] = bin.charCodeAt(i);
-                blob = new Blob([bytesArr], { type: img.mimeType ?? "image/png" });
+                blob = new Blob([bytesArr], { type: img.mimeType ?? "application/octet-stream" });
             } else if (img.bufferView !== undefined) {
                 const view = json.bufferViews![img.bufferView]!;
                 const buf = buffers[view.buffer]!;
-                blob = new Blob([buf.slice(view.byteOffset ?? 0, (view.byteOffset ?? 0) + view.byteLength) as Uint8Array<ArrayBuffer>], { type: img.mimeType ?? "image/png" });
+                blob = new Blob([buf.slice(view.byteOffset ?? 0, (view.byteOffset ?? 0) + view.byteLength) as Uint8Array<ArrayBuffer>], {
+                    type: img.mimeType ?? "application/octet-stream",
+                });
             } else {
                 const imgUrl = new URL(img.uri!, new URL(baseUrl, "http://x/")).pathname;
-                blob = await (await fetch(imgUrl)).blob();
+                const res = await fetch(imgUrl);
+                if (!res.ok) throw new RuntimeError(`GltfImporter: failed to fetch image '${imgUrl}' (${res.status})`);
+                blob = await res.blob();
             }
             const label =
                 (img as { name?: string }).name ??
-                (img.uri && !img.uri.startsWith("data:") ? img.uri : `texture[${t}]/image[${tex.source}]`);
-            return decodeGltfTextureImage(blob, label);
+                (img.uri && !img.uri.startsWith("data:") ? img.uri : `texture[${texIndex}]/image[${imgIndex}]`);
+            return { blob, label };
+        };
+        const decodeTexture = async (t: number): Promise<GltfDecodedTexture | null> => {
+            const tex = json.textures![t]!;
+            const basisuSource = tex.extensions?.KHR_texture_basisu?.source;
+            const ddsSource = tex.extensions?.MSFT_texture_dds?.source;
+            const primarySource = basisuSource ?? ddsSource ?? tex.source;
+            if (primarySource === undefined) return null;
+            const { blob, label } = await loadImageBlob(primarySource, t);
+            try {
+                return await decodeGltfTextureImage(blob, label);
+            } catch (err) {
+                if (err instanceof KTX2UnsupportedError && basisuSource !== undefined && tex.source !== undefined && tex.source !== basisuSource) {
+                    Logger.warning(`GltfImporter: KHR_texture_basisu image '${label}' unsupported (${err.message}); using glTF fallback source[${tex.source}]`);
+                    const fallback = await loadImageBlob(tex.source, t);
+                    return decodeGltfTextureImage(fallback.blob, fallback.label);
+                }
+                throw err;
+            }
         };
         const decoded = await Promise.all(Array.from({ length: (json.textures ?? []).length }, (_v, t) => decodeTexture(t)));
         const importNotes: Record<string, number> = {};

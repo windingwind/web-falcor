@@ -137,6 +137,7 @@ export * from "./Scene/Importer/UsdaScene.js";
 export * from "./Scene/Importer/PbrtImporter.js";
 export * from "./Scene/Importer/MitsubaImporter.js";
 export * from "./Scene/Importer/DDSLoader.js";
+export * from "./Scene/Importer/KTX2Loader.js";
 export * from "./Scene/Material/TextureManager.js";
 export * from "./Scene/Lights/EnvMap.js";
 export * from "./Scene/TangentSpace.js";
