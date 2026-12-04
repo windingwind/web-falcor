@@ -1,8 +1,10 @@
 import {
     AlphaMode, EnvMap, MaterialType, Properties, RenderGraph, ResourceBindFlags, ResourceFormat, ResourceType, Scene, Texture,
-    createPass, float2, float3, float4, type Device, type SceneMaterialDesc,
+    createPass, float2, float3, float4, float4x4, packTextureHandle, TextureHandleMode, TextureManager,
+    type Device, type SceneMaterialDesc, type SceneMeshDesc,
 } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
+import { TextureSlot, kIdentitySlotMapping, type TextureSlotMapping } from "../../../packages/falcor/src/Scene/Material/MaterialExtension.js";
 import { expectClose, expectEq, gpuTest } from "../harness/registry.js";
 import { readOutput } from "./gltf-finite-read.js";
 
@@ -28,6 +30,8 @@ interface Optics {
     angle?: number;
     thickness?: number;
     authoredThickness?: number;
+    texturedVolume?: boolean;
+    instanceScale?: readonly [number, number, number];
     absorption?: number;
     sky?: boolean;
     extent?: number;
@@ -38,9 +42,19 @@ async function render(device: Device, blend: boolean, weight: number, blocked = 
     const size = furnace?.extent ?? defaultExtent;
     const centerPixel = Math.floor(size / 2);
     const center = (centerPixel * size + centerPixel) * 4;
+    const manager = new TextureManager();
+    const textureSlots: (TextureSlotMapping | undefined)[] = [];
+    let thicknessTexture: number | undefined;
+    if (furnace?.texturedVolume) {
+        const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray([
+            255, 0, 0, 255, 255, 192, 0, 255,
+        ]), 2, 1));
+        thicknessTexture = packTextureHandle(TextureHandleMode.Texture, manager.addTexture({ bitmap, srgb: false }));
+        textureSlots[TextureSlot.VolumeThickness] = { ...kIdentitySlotMapping, uvSet: 1 };
+    }
     const glass: SceneMaterialDesc = {
         ...(furnace?.authoredThickness !== undefined && {
-            extension: { volumeThickness: { factor: furnace.authoredThickness } },
+            extension: { textureSlots, volumeThickness: { factor: furnace.authoredThickness, texture: thicknessTexture } },
         }),
         header: { materialType: MaterialType.Standard, thinSurface: furnace?.thin ?? true, ior: furnace ? 1.5 : 1, alphaMode: AlphaMode.Opaque, alphaBlend: blend },
         basic: {
@@ -50,7 +64,18 @@ async function render(device: Device, blend: boolean, weight: number, blocked = 
             ...(furnace?.absorption !== undefined && { volumeAbsorption: new float3(furnace.absorption, furnace.absorption, furnace.absorption) }),
         },
     };
-    const scene = new Scene(device, [plane(1, 0), plane(blocked ? 1.5 : 0, 1)], [glass, { basic: {} }], []);
+    const glassMesh: SceneMeshDesc = plane(1, 0);
+    if (furnace?.texturedVolume) glassMesh.texCrd1 = new Float32Array([0.75, 0.5, 0.75, 0.5, 0.75, 0.5, 0.75, 0.5]);
+    if (furnace?.instanceScale) {
+        const [x, y, z] = furnace.instanceScale;
+        const transform = float4x4.identity();
+        transform.set(0, 0, x);
+        transform.set(1, 1, y);
+        transform.set(2, 2, z);
+        transform.set(2, 3, 1 - z);
+        glassMesh.transform = transform;
+    }
+    const scene = new Scene(device, [glassMesh, plane(blocked ? 1.5 : 0, 1)], [glass, { basic: {} }], [], manager);
     const useSky = furnace && furnace.sky !== false;
     if (useSky) scene.setEnvMap(new EnvMap(device, {
         width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]),
@@ -189,6 +214,31 @@ gpuTest("A217.ForwardTranslucency.authoredVolumeSetsRefractionDistance", async (
     expectEq(Math.abs(expectedU - 0.5) > 0.04, true, "authored refraction visibly shifts the ramp");
     expectClose(clear[0]!, expected, 0.01, "authored distance replaces the graph slab thickness");
     expectClose(absorbed[0]! / clear[0]!, beer, 0.01, "absorption uses the authored ray length");
+});
+
+gpuTest("A217.ForwardTranslucency.scalesTexturedAuthoredVolume", async ({ device }) => {
+    const angle = Math.PI / 4;
+    const thickness = 0.9;
+    const absorption = 0.7;
+    const instanceScale = [2, 1, 0.5] as const;
+    const opts = {
+        thin: false, angle, thickness: 0.01, authoredThickness: thickness, texturedVolume: true, instanceScale,
+        sky: false, background: (x: number) => (x + 0.5) / defaultExtent,
+    };
+    const refractedAngle = Math.asin(Math.sin(angle) / 1.5);
+    const sampledThickness = thickness * 192 / 255;
+    const deltaX = -sampledThickness * Math.sin(refractedAngle) * instanceScale[0];
+    const deltaZ = -sampledThickness * Math.cos(refractedAngle) * instanceScale[2];
+    let expectedU = NaN;
+    const clear = await render(device, false, 1, false, opts, scene => {
+        const matrix = scene.camera.getViewProjMatrix();
+        const clip = (row: number) => matrix.get(row, 0) * deltaX + matrix.get(row, 2) * (1 + deltaZ) + matrix.get(row, 3);
+        expectedU = 0.5 + 0.5 * clip(0) / clip(3);
+    });
+    const absorbed = await render(device, false, 1, false, { ...opts, absorption });
+    expectClose(clear[0]!, (1 - fresnel(angle)) * expectedU, 0.01, "displacement uses instance scale and the UV1 green sample");
+    expectClose(absorbed[0]! / clear[0]!, Math.exp(-absorption * Math.hypot(deltaX, deltaZ)), 0.01,
+        "absorption uses the scaled textured displacement");
 });
 
 gpuTest("A217.ForwardTranslucency.roughnessSelectsCoarserColorMips", async ({ device }) => {
