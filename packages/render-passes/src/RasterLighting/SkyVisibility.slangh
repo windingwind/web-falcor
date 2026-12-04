@@ -127,9 +127,8 @@ float3 skyPathTransmittance(const float3 origin, const float3 direction, out boo
         const float weight = saturate(gScene.materials.getSpecularTransmission(data,
             gScene.materials.getDefaultTextureSampler(materialID), vertex.texC, vertex.getTexC1(), lod));
         if (!(weight > 0.f)) { hitFound = true; opaqueHit = hit; throughputToHit = throughput; return float3(0.f); }
-        const float3 tint = saturate(gScene.materials.sampleTexture(data.texTransmission,
-            gScene.materials.getDefaultTextureSampler(materialID), vertex.texC,
-            float4(float3(data.transmission), 0.f), lod).rgb);
+        const float3 tint = saturate(gScene.materials.getTransmissionColor(data,
+            gScene.materials.getDefaultTextureSampler(materialID), vertex.texC, vertex.getTexC1(), lod));
         const float ior = max(1.f, float(header.getIoR()));
 
         const float3 Ng = normalize(vertex.faceNormalW);

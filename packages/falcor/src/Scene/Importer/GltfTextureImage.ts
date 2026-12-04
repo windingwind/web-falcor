@@ -4,6 +4,7 @@
  * for OPAQUE, normal, metallic/roughness and emissive textures.
  */
 import { convertIndexedToRgb, decode, hasPngSignature } from "fast-png";
+import { Logger } from "../../Utils/Logger.js";
 
 /** The bitmap supports material upload; original pixels support exact role baking. */
 export interface GltfDecodedTexture {
@@ -63,18 +64,32 @@ export function decodeGltfPngPixels(bytes: Uint8Array): { width: number; height:
 }
 
 /** Core glTF images are PNG or JPEG; JPEG has no source alpha to preserve. */
-export async function decodeGltfTextureImage(blob: Blob): Promise<GltfDecodedTexture> {
+export async function decodeGltfTextureImage(blob: Blob, label = "<unnamed>"): Promise<GltfDecodedTexture> {
     const bytes = new Uint8Array(await blob.arrayBuffer());
     if (hasPngSignature(bytes)) {
-        const decoded = decodeGltfPngPixels(bytes);
-        const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(decoded.pixels), decoded.width, decoded.height), {
-            premultiplyAlpha: "none",
-            colorSpaceConversion: "none",
-        });
-        return { bitmap, pixels: decoded.pixels };
+        let decoded: { width: number; height: number; pixels: Uint8Array<ArrayBuffer> } | undefined;
+        try {
+            decoded = decodeGltfPngPixels(bytes);
+        } catch (err) {
+            // Only catch fast-png's specific indexed-palette bounds bug (e.g. sub-8-bit palette PNG in Khronos SheenChair);
+            // rethrow all other PNG decode / CRC errors (A199 B3).
+            if (err instanceof Error && err.message === "Incorrect index of palette color") {
+                Logger.warning(`GltfImporter: fast-png indexed-palette error on PNG '${label}'; falling back to browser PNG decoder`);
+            } else {
+                throw err;
+            }
+        }
+        if (decoded) {
+            const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(decoded.pixels), decoded.width, decoded.height), {
+                premultiplyAlpha: "none",
+                colorSpaceConversion: "none",
+            });
+            return { bitmap, pixels: decoded.pixels };
+        }
+    } else if (bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+        // JPEG's start-of-image marker is independent of the server's MIME type.
+        throw new Error("glTF core material images must be PNG or JPEG");
     }
-    // JPEG's start-of-image marker is independent of the server's MIME type.
-    if (bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new Error("glTF core material images must be PNG or JPEG");
     const bitmap = await createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
     const frame = new VideoFrame(bitmap, { timestamp: 0 });
     try {

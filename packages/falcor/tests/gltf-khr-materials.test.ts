@@ -14,9 +14,22 @@ import {
 import { AlphaMode, MaterialType, packBasicMaterialBlob, packMaterialHeader } from "../src/Scene/Material/MaterialData.js";
 import { float16ToFloat32 } from "../src/Utils/Math/Float16.js";
 import { float3, float4 } from "../src/Utils/Math/Vector.js";
-import { TextureSlot, kTextureSlotCount, packMaterialExtension, textureSlotAffine } from "../src/Scene/Material/MaterialExtension.js";
+import {
+    TextureSlot,
+    kAnisotropySectionBytes,
+    kAnisotropySectionOffset,
+    kClearcoatSectionOffset,
+    kMaterialExtensionNormalScale,
+    kMaterialExtensionOcclusion,
+    kOcclusionSectionBytes,
+    kOcclusionSectionOffset,
+    kTextureSlotCount,
+    packMaterialExtension,
+    textureSlotAffine,
+} from "../src/Scene/Material/MaterialExtension.js";
 import { kBasicMaterialPackedBytes, kBasicMaterialSpareBytes } from "../src/Scene/Material/MaterialData.js";
 import { TextureManager } from "../src/Scene/Material/TextureManager.js";
+import { optimizeMaterialTextures } from "../src/Scene/Material/MaterialOptimizer.js";
 
 const build = (materials: readonly GltfMaterialInput[]) => buildGltfMaterials(materials, [], new TextureManager());
 /** KHR_materials_transmission / volume / ior are always mapped (render-fix step 8). */
@@ -64,7 +77,7 @@ describe("KHR_materials_unlit (UnlitTest)", () => {
 const byName = (materials: readonly GltfMaterialInput[], name: string): GltfMaterialInput => {
     const material = materials.find((candidate) => candidate.name === name)!;
     const { baseColorTexture: _b, metallicRoughnessTexture: _m, ...factors } = material.pbrMetallicRoughness ?? {};
-    return { ...material, pbrMetallicRoughness: factors, normalTexture: undefined, emissiveTexture: undefined };
+    return { ...material, pbrMetallicRoughness: factors, normalTexture: undefined, occlusionTexture: undefined, emissiveTexture: undefined };
 };
 const xyz = (value: { x: number; y: number; z: number } | undefined) => (value ? [value.x, value.y, value.z] : undefined);
 
@@ -443,5 +456,194 @@ describe("alphaMode BLEND (render-fix step 11)", () => {
         expect(hasEffectiveGltfAlphaBlend(matWithTex, [1, 1, 1, 0.99], [opaqueTex])).toBe(true);
         expect(hasEffectiveGltfAlphaBlend(matWithTex, [1, 1, 1, 1], [cutoutTex])).toBe(true);
         expect(hasEffectiveGltfAlphaBlend(matWithTex, [1, 1, 1, 1], [partialTex])).toBe(true);
+    });
+});
+
+describe("P0-11 glTF occlusionTexture and shader-constant coefficients (A199)", () => {
+    const fakeTexture = (id: number) => ({
+        bitmap: { width: 2, height: 2, close() {}, _id: id } as unknown as ImageBitmap,
+        pixels: new Uint8Array(16).fill(255),
+    });
+
+    it("reads occlusionTexture and strength, packs occlusion section, and validates strength range", async () => {
+        const manager = new TextureManager();
+        const textures = [fakeTexture(0)];
+        const [full, half, zero] = await buildGltfMaterials(
+            [
+                { occlusionTexture: { index: 0 } },
+                { occlusionTexture: { index: 0, strength: 0.5 } },
+                { occlusionTexture: { index: 0, strength: 0 } },
+            ],
+            textures,
+            manager,
+        );
+        expect(full!.extension?.occlusion?.strength).toBe(1);
+        expect(full!.extension?.occlusion?.texture).toBeDefined();
+        expect(half!.extension?.occlusion?.strength).toBe(0.5);
+        expect(half!.extension?.occlusion?.texture).toBe(full!.extension!.occlusion!.texture);
+        expect(zero!.extension).toBeUndefined();
+
+        const record = packMaterialExtension(half!.extension)!;
+        const view = new DataView(record.buffer);
+        expect(view.getUint16(2, true) & kMaterialExtensionOcclusion).toBe(kMaterialExtensionOcclusion);
+        expect(kOcclusionSectionOffset).toBe(kAnisotropySectionOffset + kAnisotropySectionBytes);
+        expect(record.byteLength).toBe(kOcclusionSectionOffset + kOcclusionSectionBytes);
+        expect(view.getFloat32(kOcclusionSectionOffset, true)).toBeCloseTo(0.5, 6);
+        expect(view.getUint32(kOcclusionSectionOffset + 4, true)).toBe(half!.extension!.occlusion!.texture);
+
+        await expect(buildGltfMaterials([{ occlusionTexture: { index: 0, strength: 1.5 } }], textures, manager)).rejects.toThrow("occlusionTexture strength");
+        await expect(buildGltfMaterials([{ occlusionTexture: { index: 0, strength: -0.1 } }], textures, manager)).rejects.toThrow("occlusionTexture strength");
+    });
+
+    it("shares one GPU texture handle for ORM-packed metallicRoughnessTexture + occlusionTexture", async () => {
+        const manager = new TextureManager();
+        const [mat] = await buildGltfMaterials(
+            [
+                {
+                    pbrMetallicRoughness: {
+                        roughnessFactor: 0.4,
+                        metallicFactor: 0.8,
+                        metallicRoughnessTexture: { index: 0 },
+                    },
+                    occlusionTexture: { index: 0, strength: 0.75 },
+                },
+            ],
+            [fakeTexture(0)],
+            manager,
+        );
+        expect(mat!.basic.applyMetalRoughFactors).toBe(true);
+        expect(mat!.basic.texSpecular).toBeDefined();
+        expect(mat!.extension?.occlusion?.texture).toBe(mat!.basic.texSpecular);
+        expect(mat!.basic.unfactoredMetalRough).toBe(mat!.basic.texSpecular);
+        expect(manager.count).toBe(1);
+    });
+
+    it("maps SheenChair occlusionTexture on TEXCOORD_1 and normalTexture.scale without CPU baking", async () => {
+        const chair = samples.SheenChair as GltfMaterialInput[];
+        const mangoRaw = chair.find((m) => m.name === "fabric Mystere Mango Velvet")!;
+        const textures = Array.from({ length: 7 }, (_, i) => fakeTexture(i));
+        const manager = new TextureManager();
+        const [mango] = await buildGltfMaterials([mangoRaw], textures, manager);
+
+        expect(mango!.extension?.occlusion?.strength).toBe(1);
+        expect(mango!.extension?.occlusion?.texture).toBeDefined();
+        expect(mango!.extension?.textureSlots?.[TextureSlot.Occlusion]?.uvSet).toBe(1);
+        expect(mango!.extension?.normalScale).toBeCloseTo(0.6, 6);
+        expect(mango!.basic.applyBaseColorFactor).toBe(true);
+
+        const record = packMaterialExtension(mango!.extension)!;
+        const view = new DataView(record.buffer);
+        expect(view.getUint16(2, true) & kMaterialExtensionNormalScale).toBe(kMaterialExtensionNormalScale);
+        expect(view.getFloat32(8, true)).toBeCloseTo(0.6, 6);
+    });
+
+    it("reuses raw unfactored GPU textures across materials with different shader-constant factors", async () => {
+        const manager = new TextureManager();
+        const textures = [fakeTexture(0), fakeTexture(1), fakeTexture(2)];
+        const [matA, matB] = await buildGltfMaterials(
+            [
+                {
+                    pbrMetallicRoughness: {
+                        baseColorFactor: [0.02, 0.01, 0.005, 1],
+                        roughnessFactor: 0.05,
+                        metallicFactor: 0.9,
+                        baseColorTexture: { index: 0 },
+                        metallicRoughnessTexture: { index: 1 },
+                    },
+                    emissiveFactor: [0.1, 0.2, 0.3],
+                    emissiveTexture: { index: 2 },
+                    extensions: {
+                        KHR_materials_emissive_strength: { emissiveStrength: 10 },
+                        KHR_materials_clearcoat: {
+                            clearcoatFactor: 0.3,
+                            clearcoatRoughnessFactor: 0.15,
+                            clearcoatTexture: { index: 1 },
+                            clearcoatRoughnessTexture: { index: 1 },
+                            clearcoatNormalTexture: { index: 1, scale: 0.4 },
+                        },
+                    },
+                },
+                {
+                    pbrMetallicRoughness: {
+                        baseColorFactor: [0.9, 0.8, 0.7, 1],
+                        roughnessFactor: 0.85,
+                        metallicFactor: 0.1,
+                        baseColorTexture: { index: 0 },
+                        metallicRoughnessTexture: { index: 1 },
+                    },
+                    emissiveFactor: [0.8, 0.6, 0.4],
+                    emissiveTexture: { index: 2 },
+                },
+            ],
+            textures,
+            manager,
+        );
+        // Same raw image handles reused across both materials (no per-factor 8-bit CPU baking duplicates).
+        expect(matA!.basic.texBaseColor).toBe(matB!.basic.texBaseColor);
+        expect(matA!.basic.texSpecular).toBe(matB!.basic.texSpecular);
+        expect(matA!.basic.texEmissive).toBe(matB!.basic.texEmissive);
+        expect(matA!.basic.applyBaseColorFactor).toBe(true);
+        expect(matA!.basic.applyMetalRoughFactors).toBe(true);
+        expect(matA!.basic.applyEmissiveFactor).toBe(true);
+        // Only 3 textures total (index 0 sRGB, index 1 linear, index 2 sRGB), shared by all slots.
+        expect(manager.count).toBe(3);
+
+        // Clearcoat normalScale packs into kClearcoatSectionOffset + 8.
+        const record = packMaterialExtension(matA!.extension)!;
+        const view = new DataView(record.buffer);
+        expect(view.getFloat32(kClearcoatSectionOffset + 8, true)).toBeCloseTo(0.4, 6);
+    });
+
+    it("drops occlusionTexture on TEXCOORD_2+ and counts it in droppedTextureSlots", async () => {
+        const notes: Record<string, number> = {};
+        const [mat] = await buildGltfMaterials(
+            [{ occlusionTexture: { index: 0, texCoord: 2 } }],
+            [fakeTexture(0)],
+            new TextureManager(),
+            false,
+            notes,
+        );
+        expect(mat!.extension?.occlusion).toBeUndefined();
+        expect(notes.droppedTextureSlots).toBe(1);
+    });
+
+    it("preserves baseColorFactor on transmission tint when MaterialOptimizer folds a constant baseColorTexture (B2)", async () => {
+        const manager = new TextureManager();
+        const [mat] = await buildGltfMaterials(
+            [
+                {
+                    pbrMetallicRoughness: {
+                        baseColorFactor: [0.5, 0.25, 1, 1],
+                        baseColorTexture: { index: 0 },
+                        metallicFactor: 0,
+                        roughnessFactor: 0.1,
+                    },
+                    extensions: { KHR_materials_transmission: { transmissionFactor: 1 } },
+                },
+            ],
+            [fakeTexture(0)],
+            manager,
+        );
+        // Stub TextureManager.analyze to return a constant texel [0.8, 0.4, 0.2, 1.0].
+        const texel: [number, number, number, number] = [0.8, 0.4, 0.2, 1];
+        manager.analyze = () => ({
+            value: texel,
+            minAlpha: 1,
+            maxAlpha: 1,
+            hasAlpha: false,
+            isConstant: () => true,
+        });
+        const removed = optimizeMaterialTextures([mat!], manager);
+        expect(removed).toBe(2); // both texBaseColor and texTransmission folded
+        expect(mat!.basic.texBaseColor).toBeUndefined();
+        expect(mat!.basic.texTransmission).toBeUndefined();
+        expect(mat!.basic.applyBaseColorFactor).toBe(false);
+        expect(mat!.basic.baseColor!.x).toBeCloseTo(0.8 * 0.5, 6);
+        expect(mat!.basic.baseColor!.y).toBeCloseTo(0.4 * 0.25, 6);
+        expect(mat!.basic.baseColor!.z).toBeCloseTo(0.2 * 1.0, 6);
+        // Transmission tint MUST equal texel * baseColorFactor (not bare texel!).
+        expect(mat!.basic.transmission!.x).toBeCloseTo(0.8 * 0.5, 6);
+        expect(mat!.basic.transmission!.y).toBeCloseTo(0.4 * 0.25, 6);
+        expect(mat!.basic.transmission!.z).toBeCloseTo(0.2 * 1.0, 6);
     });
 });

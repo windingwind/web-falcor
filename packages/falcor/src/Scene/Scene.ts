@@ -2214,6 +2214,7 @@ export class Scene {
                     radiance: [(em?.x ?? 0) * factor, (em?.y ?? 0) * factor, (em?.z ?? 0) * factor] as [number, number, number],
                     emissiveTexture,
                     emissiveFactor: factor,
+                    ...(m.basic.applyEmissiveFactor && em && { emissiveColorFactor: [em.x, em.y, em.z] as [number, number, number] }),
                     emissiveUv: emissiveSlot && { uvSet: emissiveSlot.uvSet, affine: textureSlotAffine(emissiveSlot) },
                 };
             }),

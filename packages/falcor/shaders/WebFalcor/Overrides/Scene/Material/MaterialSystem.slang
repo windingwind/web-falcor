@@ -249,7 +249,10 @@ struct MaterialSystem
             BasicMaterialData md = getBasicMaterialData(materialID);
             SamplerState s = getDefaultTextureSampler(materialID);
             ExplicitLodTextureSampler lod = { 0.f };
-            return sampleTexture(md.texEmissive, s, uv, float4(md.emissive, 1.f), lod).rgb * md.emissiveFactor;
+            const float3 tex = md.usesEmissiveFactor()
+                ? sampleTexture(md.texEmissive, s, uv, float4(1.f), lod).rgb * md.emissive
+                : sampleTexture(md.texEmissive, s, uv, float4(md.emissive, 1.f), lod).rgb;
+            return tex * md.emissiveFactor;
         }
         return float3(0.f);
     }
@@ -404,7 +407,7 @@ struct MaterialSystem
     static const uint kMaterialExtensionHeaderBytes = 16;
     static const uint kMaterialExtensionTextureSlots = 0x1;
     static const uint kTextureSlotBytes = 32;
-    static const uint kTextureSlotCount = 13;
+    static const uint kTextureSlotCount = 14;
     static const uint kMaterialExtensionSpecular = 0x2;
     static const uint kSpecularSectionOffset = kMaterialExtensionHeaderBytes + kTextureSlotCount * kTextureSlotBytes;
     static const uint kMaterialExtensionClearcoat = 0x4;
@@ -413,6 +416,9 @@ struct MaterialSystem
     static const uint kSheenSectionOffset = kClearcoatSectionOffset + 32;
     static const uint kMaterialExtensionAnisotropy = 0x10;
     static const uint kAnisotropySectionOffset = kSheenSectionOffset + 32;
+    static const uint kMaterialExtensionOcclusion = 0x20;
+    static const uint kOcclusionSectionOffset = kAnisotropySectionOffset + 16;
+    static const uint kMaterialExtensionNormalScale = 0x40;
 
     /** True when the basic material has an extension record with a texture-slot section. */
     bool hasTextureSlotMapping(const BasicMaterialData data)
@@ -463,8 +469,8 @@ struct MaterialSystem
         const uint at = base + kSpecularSectionOffset;
         const float4 constants = asfloat(materialBuffer0.Load4(at)); // factor, colour rgb
         const uint2 handles = materialBuffer0.Load2(at + 16);
-        factor = sampleTextureSlot(data, 5 /* TextureSlot.SpecularFactor */, TextureHandle(handles.x), s, uv, uv1, float4(constants.x), lod).r;
-        // The colour texture is baked without its factor (which may exceed 1); multiply it here.
+        // Unfactored raw textures: specularTexture carries weight in A, specularColorTexture in RGB; multiply by shader constants (A199).
+        factor = sampleTextureSlot(data, 5 /* TextureSlot.SpecularFactor */, TextureHandle(handles.x), s, uv, uv1, float4(1.f), lod).a * constants.x;
         color = sampleTextureSlot(data, 6 /* TextureSlot.SpecularColor */, TextureHandle(handles.y), s, uv, uv1, float4(1.f), lod).rgb * constants.yzw;
         return true;
     }
@@ -472,7 +478,7 @@ struct MaterialSystem
     /** WebFalcor: KHR_materials_clearcoat of a basic material at uv, when its extension record has the section.
         \param[out] factor clearcoatFactor (times clearcoatTexture R).
         \param[out] roughness clearcoatRoughnessFactor (times clearcoatRoughnessTexture G).
-        \param[out] encodedNormal clearcoatNormalTexture texel ([0,1]-encoded RGB) when hasNormal.
+        \param[out] encodedNormal clearcoatNormalTexture texel ([0,1]-encoded RGB, scaled by clearcoatNormalScale) when hasNormal.
         \return False without a coat.
     */
     bool getClearcoatExtension<L:ITextureSampler>(const BasicMaterialData data, SamplerState s, const float2 uv, const float2 uv1, L lod, out float factor, out float roughness, out bool hasNormal, out float3 encodedNormal)
@@ -485,17 +491,28 @@ struct MaterialSystem
         const uint base = (data.extensionIndex - 1) * 16;
         if (((materialBuffer0.Load(base) >> 16) & kMaterialExtensionClearcoat) == 0) return false;
         const uint at = base + kClearcoatSectionOffset;
-        const float2 constants = asfloat(materialBuffer0.Load2(at));
+        const float3 constants = asfloat(materialBuffer0.Load3(at)); // factor, roughness, normalScale
         const uint3 handles = materialBuffer0.Load3(at + 16);
-        factor = sampleTextureSlot(data, 7 /* TextureSlot.ClearcoatFactor */, TextureHandle(handles.x), s, uv, uv1, float4(constants.x), lod).r;
-        roughness = sampleTextureSlot(data, 8 /* TextureSlot.ClearcoatRoughness */, TextureHandle(handles.y), s, uv, uv1, float4(constants.y), lod).r;
+        factor = sampleTextureSlot(data, 7 /* TextureSlot.ClearcoatFactor */, TextureHandle(handles.x), s, uv, uv1, float4(1.f), lod).r * constants.x;
+        roughness = sampleTextureSlot(data, 8 /* TextureSlot.ClearcoatRoughness */, TextureHandle(handles.y), s, uv, uv1, float4(1.f), lod).g * constants.y;
         hasNormal = getResolvedTextureHandle(TextureHandle(handles.z)).getMode() == TextureHandle::Mode::Texture;
-        if (hasNormal) encodedNormal = sampleTextureSlot(data, 9 /* TextureSlot.ClearcoatNormal */, TextureHandle(handles.z), s, uv, uv1, float4(0.f), lod).rgb;
+        if (hasNormal)
+        {
+            encodedNormal = sampleTextureSlot(data, 9 /* TextureSlot.ClearcoatNormal */, TextureHandle(handles.z), s, uv, uv1, float4(0.f), lod).rgb;
+            if (constants.z != 1.f)
+            {
+                float3 n = encodedNormal * 2.f - 1.f;
+                n.xy *= constants.z;
+                const float len2 = dot(n, n);
+                n = len2 > 0.f ? n * rsqrt(len2) : float3(0.f, 0.f, 1.f);
+                encodedNormal = n * 0.5f + 0.5f;
+            }
+        }
         return factor > 0.f;
     }
 
     /** WebFalcor: KHR_materials_sheen of a basic material at uv, when its extension record has the section.
-        \param[out] color sheenColorFactor (times sheenColorTexture).
+        \param[out] color sheenColorFactor (times sheenColorTexture RGB).
         \param[out] roughness sheenRoughnessFactor (times sheenRoughnessTexture A).
         \return False without sheen.
     */
@@ -509,8 +526,8 @@ struct MaterialSystem
         const uint at = base + kSheenSectionOffset;
         const float4 constants = asfloat(materialBuffer0.Load4(at)); // colour rgb, roughness
         const uint2 handles = materialBuffer0.Load2(at + 16);
-        color = sampleTextureSlot(data, 10 /* TextureSlot.SheenColor */, TextureHandle(handles.x), s, uv, uv1, float4(constants.xyz, 1.f), lod).rgb;
-        roughness = sampleTextureSlot(data, 11 /* TextureSlot.SheenRoughness */, TextureHandle(handles.y), s, uv, uv1, float4(constants.w), lod).r;
+        color = sampleTextureSlot(data, 10 /* TextureSlot.SheenColor */, TextureHandle(handles.x), s, uv, uv1, float4(1.f), lod).rgb * constants.xyz;
+        roughness = sampleTextureSlot(data, 11 /* TextureSlot.SheenRoughness */, TextureHandle(handles.y), s, uv, uv1, float4(1.f), lod).a * constants.w;
         return any(color > 0.f);
     }
 
@@ -615,9 +632,51 @@ struct MaterialSystem
         return true;
     }
 
+    /** WebFalcor: glTF 2.0 normalTexture.scale (1.0 when unset, A199). */
+    float getNormalScale(const BasicMaterialData data)
+    {
+        if (data.extensionIndex == 0) return 1.f;
+        const uint base = (data.extensionIndex - 1) * 16;
+        if (((materialBuffer0.Load(base) >> 16) & kMaterialExtensionNormalScale) == 0) return 1.f;
+        return asfloat(materialBuffer0.Load(base + 8));
+    }
+
+    /** WebFalcor: glTF 2.0 occlusionTexture factor at uv: lerp(1, occ.r, strength), 1.0 when absent (A199). */
+    float getOcclusion<L:ITextureSampler>(const uint materialID, const float2 uv, const float2 uv1, L lod)
+    {
+        if (!isBasicMaterial(materialID)) return 1.f;
+        const BasicMaterialData data = getBasicMaterialData(materialID);
+        if (data.extensionIndex == 0) return 1.f;
+        const uint base = (data.extensionIndex - 1) * 16;
+        if (((materialBuffer0.Load(base) >> 16) & kMaterialExtensionOcclusion) == 0) return 1.f;
+        const uint at = base + kOcclusionSectionOffset;
+        const float strength = asfloat(materialBuffer0.Load(at));
+        const TextureHandle handle = TextureHandle(materialBuffer0.Load(at + 4));
+        SamplerState s = getTextureSampler(materialData[materialID].header.getDefaultTextureSamplerID());
+        const float occ = sampleTextureSlot(data, 13 /* TextureSlot.Occlusion */, handle, s, uv, uv1, float4(1.f), lod).r;
+        return lerp(1.f, saturate(occ), saturate(strength));
+    }
+
+    /** Lagarde & de Rousiers 2014 (Moving Frostbite to PBR, eq. 74) specular AO from scalar material AO,
+        using GGX alpha = roughness^2 (matching SkyVisibility.slangh).
+        Returns 1.0 exactly when ao >= 1.0; approaches ao at roughness = 1.0; preserves grazing specular at low roughness. */
+    float computeMaterialSpecularAO(const float NoV, const float ao, const float roughness)
+    {
+        const float alpha = roughness * roughness;
+        return ao >= 1.f ? 1.f : saturate(pow(NoV + ao, exp2(-16.f * alpha - 1.f)) - 1.f + ao);
+    }
+
+    /** WebFalcor: transmission color of a basic material at uv (applies shader-constant factor when usesBaseColorFactor, A199). */
+    float3 getTransmissionColor<L:ITextureSampler>(const BasicMaterialData data, SamplerState s, const float2 uv, const float2 uv1, L lod)
+    {
+        return data.usesBaseColorFactor()
+            ? sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texTransmission, s, uv, uv1, float4(1.f), lod).rgb * float3(data.transmission)
+            : sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texTransmission, s, uv, uv1, float4(float3(data.transmission), 0.f), lod).rgb;
+    }
+
     /** WebFalcor: the specular transmission weight of a basic material at uv. The R channel of its transmission-weight
-        texture (glTF transmissionTexture times the factor) when it has one, else the constant specularTransmission.
-        StandardMaterial and GlassRefraction share this so a masked frame is opaque everywhere it is shaded.
+        texture (times the shader-constant specularTransmission when usesTransmissionWeightFactor, A199) when it has one,
+        else the constant specularTransmission. StandardMaterial and GlassRefraction share this.
     */
     float getSpecularTransmission<L:ITextureSampler>(const BasicMaterialData data, SamplerState s, const float2 uv, L lod)
     {
@@ -627,7 +686,9 @@ struct MaterialSystem
     /// Same, with the second UV set for a transmission-weight slot mapped onto TEXCOORD_1.
     float getSpecularTransmission<L:ITextureSampler>(const BasicMaterialData data, SamplerState s, const float2 uv, const float2 uv1, L lod)
     {
-        return sampleTextureSlot(data, 4 /* TextureSlot.TransmissionWeight */, data.texSpecularTransmission, s, uv, uv1, float4(data.specularTransmission), lod).r;
+        return data.usesTransmissionWeightFactor()
+            ? sampleTextureSlot(data, 4 /* TextureSlot.TransmissionWeight */, data.texSpecularTransmission, s, uv, uv1, float4(1.f), lod).r * float(data.specularTransmission)
+            : sampleTextureSlot(data, 4 /* TextureSlot.TransmissionWeight */, data.texSpecularTransmission, s, uv, uv1, float4(data.specularTransmission), lod).r;
     }
 
     /** Sample data from a texture.

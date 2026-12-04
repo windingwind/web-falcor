@@ -76,7 +76,7 @@ struct StandardMaterial : MaterialBase, IMaterial
         d.specularTransmission = ms.getSpecularTransmission(data, s, sd.uv, sd.uv1, lod);
         if (d.diffuseTransmission > 0.f || d.specularTransmission > 0.f)
         {
-            d.transmission = ms.sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texTransmission, s, sd.uv, sd.uv1, float4(data.transmission, 0.f), lod).rgb;
+            d.transmission = ms.getTransmissionColor(data, s, sd.uv, sd.uv1, lod);
         }
 
         // Calculate the specular reflectance for dielectrics from the IoR, as in the Disney BSDF [Burley 2015].
@@ -140,6 +140,15 @@ struct StandardMaterial : MaterialBase, IMaterial
         if (isNormalMappingEnabled(hints))
         {
             float3 encodedNormal = ms.sampleTextureSlot(data, 2 /* TextureSlot.Normal */, data.texNormalMap, s, sd.uv, sd.uv1, float4(0.f), lod).rgb;
+            const float normalScale = ms.getNormalScale(data);
+            if (data.getNormalMapType() != NormalMapType::None && normalScale != 1.f)
+            {
+                float3 n = encodedNormal * 2.f - 1.f;
+                n.xy *= normalScale;
+                const float len2 = dot(n, n);
+                n = len2 > 0.f ? n * rsqrt(len2) : float3(0.f, 0.f, 1.f);
+                encodedNormal = n * 0.5f + 0.5f;
+            }
             sf = computeShadingFrameFromNormalMap(sd, data.getNormalMapType(), encodedNormal);
         }
         flipShadingNormal(sd, sf);
@@ -154,7 +163,10 @@ struct StandardMaterial : MaterialBase, IMaterial
         float3 emission = {};
         if (emitsTowardViewer(sd))
         {
-            emission = ms.sampleTextureSlot(data, 3 /* TextureSlot.Emissive */, data.texEmissive, s, sd.uv, sd.uv1, float4(data.emissive, 1), lod).rgb * data.emissiveFactor;
+            const float3 emissiveTex = data.usesEmissiveFactor()
+                ? ms.sampleTextureSlot(data, 3 /* TextureSlot.Emissive */, data.texEmissive, s, sd.uv, sd.uv1, float4(1.f), lod).rgb * data.emissive
+                : ms.sampleTextureSlot(data, 3 /* TextureSlot.Emissive */, data.texEmissive, s, sd.uv, sd.uv1, float4(data.emissive, 1), lod).rgb;
+            emission = emissiveTex * data.emissiveFactor;
         }
 
         d.volumeAnsiotropy = data.volumeAnisotropy;
@@ -209,8 +221,8 @@ struct StandardMaterial : MaterialBase, IMaterial
         // TODO: Handle texture gradients.
         if (d.diffuseTransmission > 0.f || d.specularTransmission > 0.f)
         {
-            float4 _transmission = no_diff ms.sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texTransmission, s, sd.uv, sd.uv1, float4(data.transmission, 0.f), lod);
-            d.transmission = gradIO.getFloat(_transmission.rgb, StandardMaterialParamLayout.transmissionColor);
+            float3 _transmission = no_diff ms.getTransmissionColor(data, s, sd.uv, sd.uv1, lod);
+            d.transmission = gradIO.getFloat(_transmission, StandardMaterialParamLayout.transmissionColor);
         }
 
         // Calculate the specular reflectance for dielectrics from the IoR, as in the Disney BSDF [Burley 2015].
@@ -270,6 +282,15 @@ struct StandardMaterial : MaterialBase, IMaterial
         if (isNormalMappingEnabled(hints))
         {
             float3 encodedNormal = ms.sampleTextureSlot(data, 2 /* TextureSlot.Normal */, data.texNormalMap, s, sd.uv, sd.uv1, float4(0.f), lod).rgb;
+            const float normalScale = no_diff ms.getNormalScale(data);
+            if (data.getNormalMapType() != NormalMapType::None && normalScale != 1.f)
+            {
+                float3 n = encodedNormal * 2.f - 1.f;
+                n.xy *= normalScale;
+                const float len2 = dot(n, n);
+                n = len2 > 0.f ? n * rsqrt(len2) : float3(0.f, 0.f, 1.f);
+                encodedNormal = n * 0.5f + 0.5f;
+            }
             // TODO: Allow differentiation here.
             // We don't support it because differentiating normal maps is harder due to additional discontinuities.
             sf = no_diff computeShadingFrameFromNormalMap(sd, data.getNormalMapType(), encodedNormal);
@@ -286,8 +307,9 @@ struct StandardMaterial : MaterialBase, IMaterial
         float3 emission = {};
         if (emitsTowardViewer(sd))
         {
-            float4 _emission = no_diff ms.sampleTextureSlot(data, 3 /* TextureSlot.Emissive */, data.texEmissive, s, sd.uv, sd.uv1, float4(data.emissive, 1), lod);
-            emission = gradIO.getFloat(_emission.rgb, StandardMaterialParamLayout.emissiveColor);
+            const float4 _emission = no_diff ms.sampleTextureSlot(data, 3 /* TextureSlot.Emissive */, data.texEmissive, s, sd.uv, sd.uv1, data.usesEmissiveFactor() ? float4(1.f) : float4(data.emissive, 1.f), lod);
+            const float3 _tintedEmission = data.usesEmissiveFactor() ? _emission.rgb * data.emissive : _emission.rgb;
+            emission = gradIO.getFloat(_tintedEmission, StandardMaterialParamLayout.emissiveColor);
             emission *= gradIO.getFloat(data.emissiveFactor, StandardMaterialParamLayout.emissiveFactor);
         }
 

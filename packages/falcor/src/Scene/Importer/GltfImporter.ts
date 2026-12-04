@@ -296,7 +296,10 @@ export class GltfImporter {
                 const imgUrl = new URL(img.uri!, new URL(baseUrl, "http://x/")).pathname;
                 blob = await (await fetch(imgUrl)).blob();
             }
-            return decodeGltfTextureImage(blob);
+            const label =
+                (img as { name?: string }).name ??
+                (img.uri && !img.uri.startsWith("data:") ? img.uri : `texture[${t}]/image[${tex.source}]`);
+            return decodeGltfTextureImage(blob, label);
         };
         const decoded = await Promise.all(Array.from({ length: (json.textures ?? []).length }, (_v, t) => decodeTexture(t)));
         const importNotes: Record<string, number> = {};

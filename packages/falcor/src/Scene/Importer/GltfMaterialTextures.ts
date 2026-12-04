@@ -1,7 +1,8 @@
 /**
  * glTF material texture roles mapped to Falcor's texture-or-constant slots.
- * glTF multipliers are baked once at import because those slots replace, rather
- * than multiply, their fallback constants. No shader or packed-material ABI changes.
+ * Textures are uploaded unfactored (raw sRGB/linear) and glTF multipliers are
+ * applied as floating-point shader constants (BasicMaterialData / MaterialExtension),
+ * avoiding CPU 8-bit quantization loss and duplicate texture allocations (A199).
  */
 import type { GltfDecodedTexture } from "./GltfTextureImage.js";
 import { float3, float4 } from "../../Utils/Math/Vector.js";
@@ -21,6 +22,8 @@ export interface GltfMaterialTextureInfo {
     readonly index: number;
     readonly texCoord?: number;
     readonly scale?: number;
+    /** glTF 2.0 occlusionTexture.strength in [0, 1] (default 1). */
+    readonly strength?: number;
     readonly extensions?: { KHR_texture_transform?: { offset?: number[]; scale?: number[]; rotation?: number; texCoord?: number } };
 }
 
@@ -35,6 +38,7 @@ export interface GltfMaterialInput {
         metallicRoughnessTexture?: GltfMaterialTextureInfo;
     };
     readonly normalTexture?: GltfMaterialTextureInfo;
+    readonly occlusionTexture?: GltfMaterialTextureInfo;
     readonly emissiveTexture?: GltfMaterialTextureInfo;
     readonly emissiveFactor?: number[];
     readonly doubleSided?: boolean;
@@ -98,6 +102,8 @@ export enum GltfTextureRole {
     SheenRoughness,
     /** KHR_materials_anisotropy anisotropyTexture: linear RGB unchanged (RG direction, B strength). */
     AnisotropyData,
+    /** glTF 2.0 occlusionTexture: linear R channel, modulated by occlusionStrength in shader. */
+    Occlusion,
 }
 
 /** A common UV transform can be baked into the renderer's one retained UV set. */
@@ -153,6 +159,7 @@ function gltfTextureSlots(material: GltfMaterialInput): [TextureSlot, GltfMateri
         [TextureSlot.SheenColor, material.extensions?.KHR_materials_sheen?.sheenColorTexture],
         [TextureSlot.SheenRoughness, material.extensions?.KHR_materials_sheen?.sheenRoughnessTexture],
         [TextureSlot.Anisotropy, material.extensions?.KHR_materials_anisotropy?.anisotropyTexture],
+        [TextureSlot.Occlusion, material.occlusionTexture],
     ];
 }
 
@@ -323,24 +330,43 @@ export async function buildGltfMaterials(
     const texture = async (
         reference: GltfMaterialTextureInfo | undefined,
         role: GltfTextureRole,
-        factors: readonly number[],
         opaque = false,
     ): Promise<number | undefined> => {
         if (!reference) return undefined;
         const source = textures[reference.index];
         if (!source) throw new Error(`glTF material references missing texture ${reference.index}`);
-        const normalScale = role === GltfTextureRole.Normal ? (reference.scale ?? 1) : 1;
-        if (!Number.isFinite(normalScale) || normalScale < 0) throw new Error("glTF normal texture scale must be finite and nonnegative");
+        if (role === GltfTextureRole.Normal) {
+            const normalScale = reference.scale ?? 1;
+            if (!Number.isFinite(normalScale) || normalScale < 0) throw new Error("glTF normal texture scale must be finite and nonnegative");
+        }
         const srgb =
             !assumeLinearSpaceTextures &&
             (role === GltfTextureRole.BaseColor || role === GltfTextureRole.Emissive || role === GltfTextureRole.SpecularColor);
-        const key = JSON.stringify([reference.index, role, factors, normalScale, srgb, opaque]);
+        // Roles that ignore alpha must force alpha=255 if the source has alpha<255, because Canvas2D/bitmap
+        // paths erase RGB at alpha=0 (no factor baking: RGB bytes stay bit-exact).
+        const needsAlpha =
+            (role === GltfTextureRole.BaseColor && !opaque) ||
+            role === GltfTextureRole.SpecularFactor ||
+            role === GltfTextureRole.SheenRoughness;
+        let forceOpaque = false;
+        if (!needsAlpha) {
+            for (let i = 3; i < source.pixels.length; i += 4) {
+                if (source.pixels[i] !== kByteMaximum) {
+                    forceOpaque = true;
+                    break;
+                }
+            }
+        }
+        // Cache key omits role because no role-specific pixel conversion or channel swizzling occurs here
+        // (all channel selection and factor multiplication happen in the shader, A199).
+        const key = `${reference.index}:${srgb ? 1 : 0}:${forceOpaque ? 1 : 0}`;
         const cached = cache.get(key);
         if (cached !== undefined) return cached;
         let bitmap = source.bitmap;
-        if (role !== GltfTextureRole.BaseColor || opaque || factors.some((value) => value !== 1) || normalScale !== 1) {
-            const converted = convertGltfTexturePixels(source.pixels, role, factors, srgb, normalScale, opaque);
-            bitmap = await createImageBitmap(new ImageData(converted, source.bitmap.width, source.bitmap.height), {
+        if (forceOpaque) {
+            const copy = new Uint8ClampedArray(source.pixels);
+            for (let i = 3; i < copy.length; i += 4) copy[i] = kByteMaximum;
+            bitmap = await createImageBitmap(new ImageData(copy, source.bitmap.width, source.bitmap.height), {
                 premultiplyAlpha: "none",
                 colorSpaceConversion: "none",
             });
@@ -387,14 +413,23 @@ export async function buildGltfMaterials(
             continue;
         }
         const transmission = getGltfTransmission(material, metallic);
-        const texBaseColor = await texture(pbr.baseColorTexture, GltfTextureRole.BaseColor, baseColor, opaque);
+        const texBaseColor = await texture(pbr.baseColorTexture, GltfTextureRole.BaseColor, opaque);
+        const texSpecular = await texture(pbr.metallicRoughnessTexture, GltfTextureRole.MetalRough);
+        const texEmissive = await texture(material.emissiveTexture, GltfTextureRole.Emissive);
+        const texNormalMap = await texture(material.normalTexture, GltfTextureRole.Normal);
+        const normalScale = material.normalTexture ? (material.normalTexture.scale ?? 1) : undefined;
         const specular = await buildGltfSpecular(material, texture);
         const clearcoat = await buildGltfClearcoat(material, texture);
         const sheen = await buildGltfSheen(material, texture);
         const anisotropy = await buildGltfAnisotropy(material, texture);
+        const occlusion = await buildGltfOcclusion(material, texture);
+        const hasNormalScale = normalScale !== undefined && normalScale !== 1;
         const extension =
-            specular || clearcoat || sheen || anisotropy ? { ...plan.extension, specular, clearcoat, sheen, anisotropy } : plan.extension;
+            specular || clearcoat || sheen || anisotropy || occlusion || hasNormalScale
+                ? { ...plan.extension, specular, clearcoat, sheen, anisotropy, occlusion, ...(hasNormalScale && { normalScale }) }
+                : plan.extension;
         const isEmissive = emissive.some((value) => value > 0) && strength > 0;
+        const texSpecularTransmission = transmission && (await texture(transmission.texture, GltfTextureRole.TransmissionWeight));
         results.push({
             name: material.name,
             extension,
@@ -414,9 +449,10 @@ export async function buildGltfMaterials(
                 emissive: new float3(emissive[0]!, emissive[1]!, emissive[2]!),
                 emissiveFactor: strength,
                 texBaseColor,
-                // MASK/BLEND without a base colour texture: alpha is baseColorFactor.a alone (glTF), so alpha test and
-                // BLEND opacity must multiply the factor's alpha in; the shaded colour is the same factor.
-                ...((material.alphaMode === "MASK" || effectiveAlphaBlend) && !pbr.baseColorTexture && { applyBaseColorFactor: true }),
+                // Shader-constant baseColorFactor whenever textured or MASK/BLEND (A199: no 8-bit CPU baking).
+                ...((pbr.baseColorTexture !== undefined || material.alphaMode === "MASK" || effectiveAlphaBlend) && {
+                    applyBaseColorFactor: true,
+                }),
                 ...(transmission && {
                     specularTransmission: transmission.weight,
                     // glTF tints transmitted light by the base colour (factor times texture).
@@ -424,14 +460,15 @@ export async function buildGltfMaterials(
                     texTransmission: texBaseColor,
                     volumeAbsorption: transmission.absorption,
                 }),
-                texSpecular: await texture(pbr.metallicRoughnessTexture, GltfTextureRole.MetalRough, [0, roughness, metallic, 1]),
-                unfactoredBaseColor: await texture(pbr.baseColorTexture, GltfTextureRole.BaseColor, [1, 1, 1, 1], opaque),
-                unfactoredMetalRough: await texture(pbr.metallicRoughnessTexture, GltfTextureRole.MetalRough, [0, 1, 1, 1]),
-                texEmissive: await texture(material.emissiveTexture, GltfTextureRole.Emissive, emissive),
-                texNormalMap: await texture(material.normalTexture, GltfTextureRole.Normal, [1, 1, 1, 1]),
-                // Last, so materials without it allocate textures exactly as before.
-                texSpecularTransmission:
-                    transmission && (await texture(transmission.texture, GltfTextureRole.TransmissionWeight, [transmission.weight, 0, 0, 1])),
+                texSpecular,
+                ...(pbr.metallicRoughnessTexture !== undefined && { applyMetalRoughFactors: true }),
+                unfactoredBaseColor: texBaseColor,
+                unfactoredMetalRough: texSpecular,
+                texEmissive,
+                ...(material.emissiveTexture !== undefined && { applyEmissiveFactor: true }),
+                texNormalMap,
+                texSpecularTransmission,
+                ...(texSpecularTransmission !== undefined && { applyTransmissionWeightFactor: true }),
             },
         });
     }
@@ -441,7 +478,6 @@ export async function buildGltfMaterials(
 type GltfTextureLoader = (
     reference: GltfMaterialTextureInfo | undefined,
     role: GltfTextureRole,
-    factors: readonly number[],
     opaque?: boolean,
 ) => Promise<number | undefined>;
 
@@ -483,10 +519,11 @@ async function buildUnlitMaterial(
             specular: new float4(0, 1, 1, 0),
             emissive: new float3(baseColor[0]!, baseColor[1]!, baseColor[2]!),
             emissiveFactor: 1,
-            // Black RGB that still carries the texture alpha for MASK/BLEND coverage.
-            texBaseColor: opaque ? undefined : await texture(baseColorTexture, GltfTextureRole.BaseColor, [0, 0, 0, alpha]),
-            texEmissive: await texture(baseColorTexture, GltfTextureRole.Emissive, baseColor.slice(0, 3)),
-            ...((material.alphaMode === "MASK" || effectiveAlphaBlend) && !baseColorTexture && { applyBaseColorFactor: true }),
+            // Unfactored base colour texture: baseColor=(0,0,0,alpha) zeroes RGB while carrying alpha*factor for MASK/BLEND.
+            texBaseColor: opaque ? undefined : await texture(baseColorTexture, GltfTextureRole.BaseColor),
+            texEmissive: await texture(baseColorTexture, GltfTextureRole.Emissive),
+            ...(!opaque && { applyBaseColorFactor: true }),
+            ...(baseColorTexture !== undefined && { applyEmissiveFactor: true }),
         },
     };
 }
@@ -571,6 +608,7 @@ function withoutTextureSlots(material: GltfMaterialInput, slots: readonly Textur
             metallicRoughnessTexture: drop(TextureSlot.Specular, pbr.metallicRoughnessTexture),
         },
         normalTexture: drop(TextureSlot.Normal, material.normalTexture),
+        occlusionTexture: drop(TextureSlot.Occlusion, material.occlusionTexture),
         emissiveTexture: drop(TextureSlot.Emissive, material.emissiveTexture),
         extensions: material.extensions && {
             ...material.extensions,
@@ -618,16 +656,14 @@ async function buildGltfSpecular(material: GltfMaterialInput, texture: GltfTextu
     return {
         factor,
         color: [color[0]!, color[1]!, color[2]!],
-        texFactor: await texture(extension.specularTexture, GltfTextureRole.SpecularFactor, [factor, 1, 1, 1]),
-        // The colour factor is not baked: glTF allows it above 1 (Blender multiplies its Specular Tint texture without a
-        // clamp) and an 8-bit bake would clamp it; the shader multiplies the texture by the factor instead.
-        texColor: await texture(extension.specularColorTexture, GltfTextureRole.SpecularColor, [1, 1, 1, 1]),
+        texFactor: await texture(extension.specularTexture, GltfTextureRole.SpecularFactor),
+        texColor: await texture(extension.specularColorTexture, GltfTextureRole.SpecularColor),
     };
 }
 
 /**
- * KHR_materials_clearcoat for the extension record, or undefined without a coat (factor 0 and no texture). The factor
- * and roughness textures are baked with their factors; the normal texture keeps its scale, like normalTexture.
+ * KHR_materials_clearcoat for the extension record, or undefined without a coat (factor 0 and no texture).
+ * Textures are uploaded unfactored and multiplied by shader constants; clearcoatNormalTexture keeps its scale.
  */
 async function buildGltfClearcoat(material: GltfMaterialInput, texture: GltfTextureLoader): Promise<MaterialExtensionDesc["clearcoat"]> {
     const extension = material.extensions?.KHR_materials_clearcoat;
@@ -638,12 +674,15 @@ async function buildGltfClearcoat(material: GltfMaterialInput, texture: GltfText
         throw new Error("glTF KHR_materials_clearcoat factors must be in [0, 1]");
     }
     if (factor === 0) return undefined;
+    const texNormal = await texture(extension.clearcoatNormalTexture, GltfTextureRole.Normal);
+    const normalScale = extension.clearcoatNormalTexture ? (extension.clearcoatNormalTexture.scale ?? 1) : undefined;
     return {
         factor,
         roughness,
-        texFactor: await texture(extension.clearcoatTexture, GltfTextureRole.ClearcoatFactor, [factor, 1, 1, 1]),
-        texRoughness: await texture(extension.clearcoatRoughnessTexture, GltfTextureRole.ClearcoatRoughness, [roughness, 1, 1, 1]),
-        texNormal: await texture(extension.clearcoatNormalTexture, GltfTextureRole.Normal, [1, 1, 1, 1]),
+        ...(normalScale !== undefined && normalScale !== 1 && { normalScale }),
+        texFactor: await texture(extension.clearcoatTexture, GltfTextureRole.ClearcoatFactor),
+        texRoughness: await texture(extension.clearcoatRoughnessTexture, GltfTextureRole.ClearcoatRoughness),
+        texNormal,
     };
 }
 
@@ -660,8 +699,8 @@ async function buildGltfSheen(material: GltfMaterialInput, texture: GltfTextureL
     return {
         color: [color[0]!, color[1]!, color[2]!],
         roughness,
-        texColor: await texture(extension.sheenColorTexture, GltfTextureRole.SpecularColor, [color[0]!, color[1]!, color[2]!, 1]),
-        texRoughness: await texture(extension.sheenRoughnessTexture, GltfTextureRole.SheenRoughness, [roughness, 1, 1, 1]),
+        texColor: await texture(extension.sheenColorTexture, GltfTextureRole.SpecularColor),
+        texRoughness: await texture(extension.sheenRoughnessTexture, GltfTextureRole.SheenRoughness),
     };
 }
 
@@ -675,5 +714,18 @@ async function buildGltfAnisotropy(material: GltfMaterialInput, texture: GltfTex
         throw new Error("glTF KHR_materials_anisotropy strength must be in [0, 1] and rotation finite");
     }
     if (strength === 0) return undefined;
-    return { strength, rotation, texture: await texture(extension.anisotropyTexture, GltfTextureRole.AnisotropyData, [1, 1, 1, 1]) };
+    return { strength, rotation, texture: await texture(extension.anisotropyTexture, GltfTextureRole.AnisotropyData) };
+}
+
+/** glTF 2.0 occlusionTexture for the extension record, or undefined without occlusion (no texture or strength 0). */
+async function buildGltfOcclusion(material: GltfMaterialInput, texture: GltfTextureLoader): Promise<MaterialExtensionDesc["occlusion"]> {
+    const reference = material.occlusionTexture;
+    if (!reference) return undefined;
+    const strength = reference.strength ?? 1;
+    if (!Number.isFinite(strength) || strength < 0 || strength > 1) {
+        throw new Error("glTF occlusionTexture strength must be finite and in [0, 1]");
+    }
+    if (strength === 0) return undefined;
+    const handle = await texture(reference, GltfTextureRole.Occlusion);
+    return handle !== undefined ? { strength, texture: handle } : undefined;
 }

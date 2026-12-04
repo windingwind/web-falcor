@@ -229,12 +229,16 @@ float3 shadeOpaqueHit(const TriangleHit hit, const float3 rayDirection, const Gl
 
 #if USE_ENV_LIGHT
     const float3 normal = sd.frame.N;
-    radiance += properties.diffuseReflectionAlbedo * envIrradiance(normal) * M_1_PI * skyVisibility(sd, settings);
+    // Apply glTF occlusionTexture only when traced skyVisibility is off (no double occlusion, A199 B1).
+    const float materialAO = settings.skyVisibility ? 1.f : gScene.materials.getOcclusion(materialID, sd.uv, sd.uv1, lod);
+    const float NoV = saturate(dot(normal, sd.V));
+    const float materialSpecAO = gScene.materials.computeMaterialSpecularAO(NoV, materialAO, properties.roughness);
+    radiance += properties.diffuseReflectionAlbedo * envIrradiance(normal) * M_1_PI * skyVisibility(sd, settings) * materialAO;
     // As DeferredLighting's ENV_SPEC_OCCLUSION: indoors the env map only reaches a surface if its mirror ray escapes.
     const float3 mirror = reflect(-sd.V, normal);
     const float occlusionWeight = envSpecOcclusionWeight(properties.roughness, settings.envSpecOcclusionMaxRoughness, settings.envSpecOcclusionFade);
     const float visible = occlusionWeight > 0.f && !isPathOpen(sd.posW, sd.faceN, mirror, FLT_MAX, true) ? 1.f - occlusionWeight : 1.f;
-    radiance += gScene.envMap.eval(mirror, properties.roughness * settings.envLodScale) * properties.specularReflectionAlbedo * visible;
+    radiance += gScene.envMap.eval(mirror, properties.roughness * settings.envLodScale) * properties.specularReflectionAlbedo * visible * materialSpecAO;
 #endif
     return radiance;
 #endif

@@ -1,6 +1,6 @@
 /** Hand-encoded lossless PNG fixtures exercise source RGB, not browser surfaces. */
 import { describe, expect, it } from "vitest";
-import { decodeGltfPngPixels } from "../src/Scene/Importer/GltfTextureImage.js";
+import { decodeGltfPngPixels, decodeGltfTextureImage } from "../src/Scene/Importer/GltfTextureImage.js";
 
 // Tiny independently encoded PNGs: RGBA, grayscale+alpha, RGB16 and indexed+tRNS.
 const kFixtures = [
@@ -34,4 +34,10 @@ describe("glTF source image decode", () => {
             expect(Array.from(decoded.pixels)).toEqual(fixture.expected);
         });
     }
+
+    it("rethrows non-palette PNG decode errors instead of silently falling back (A199 B3)", async () => {
+        // Valid 8-byte PNG signature followed by truncated/corrupt chunk data.
+        const corruptPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+        await expect(decodeGltfTextureImage(new Blob([corruptPng]), "corrupt.png")).rejects.toThrow();
+    });
 });

@@ -439,16 +439,20 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
 #endif
 
 #if SKY_LIGHTING_MODE != 0
+        const float NoV = saturate(dot(shadingN, sd.V));
 #if SKY_LIGHTING_MODE == 2
         const float4 skyData = gSkyIndirect.Load(int3(int2(pIn.posH.xy), 0));
         const float3 envIrr = skyData.rgb;
         const float skyVis = saturate(skyData.a);
-        const float NoV = saturate(dot(shadingN, sd.V));
+        const float materialAO = 1.f;
+        const float materialSpecAO = 1.f;
 #else
         const float3 envIrr = shIrradiance(shadingN);
+        const float materialAO = gScene.materials.getOcclusion(sd.materialID, sd.uv, sd.uv1, lod);
+        const float materialSpecAO = gScene.materials.computeMaterialSpecularAO(NoV, materialAO, props.roughness);
 #endif
-        diffuse += props.diffuseReflectionAlbedo * envIrr * M_1_PI;
-        if (hasSheen) sheenLight += sheenWeight * envIrr * M_1_PI;
+        diffuse += props.diffuseReflectionAlbedo * envIrr * M_1_PI * materialAO;
+        if (hasSheen) sheenLight += sheenWeight * envIrr * M_1_PI * materialAO;
         float3 envSpecN = shadingN;
         if (hasAnisotropy)
         {
@@ -468,7 +472,7 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
         if (any(Lspec > 0.f)) Lspec *= envReflectionVisibility(sd, R, props.roughness);
 #endif
 #endif
-        specular += Lspec * energy.specularAlbedo;
+        specular += Lspec * energy.specularAlbedo * materialSpecAO;
 #endif
 
         diffuse *= energy.diffuseWeight;
@@ -488,6 +492,9 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
 #else
                 coatEnv *= envReflectionVisibility(sd, coatR, coatRoughness);
 #endif
+#endif
+#if SKY_LIGHTING_MODE == 1
+                coatEnv *= gScene.materials.computeMaterialSpecularAO(coatNoV, materialAO, coatRoughness);
 #endif
             }
 #endif

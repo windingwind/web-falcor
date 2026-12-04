@@ -54,8 +54,9 @@ gpuTest("GltfMaterialTextures.rolesFactorsAndIgnoredAlpha", async ({ device }) =
     expectEq(manager.getSource(basic.texSpecular! & kTextureIDMask)!.srgb, false, "metal/rough is linear");
     expectEq(manager.getSource(basic.texNormalMap! & kTextureIDMask)!.srgb, false, "normal data is linear");
     const rough = manager.readLinearPixels(basic.texSpecular! & kTextureIDMask)!;
-    expectEq(Math.abs(rough.rgb[1]! - 64 / 255) < 1e-5, true, "roughness factor is baked without sRGB conversion");
-    expectEq(Math.abs(rough.rgb[2]! - 60 / 255) < 1e-5, true, "metallic blue channel is preserved behind ignored alpha");
+    expectEq(Math.abs(rough.rgb[1]! - 128 / 255) < 1e-5, true, "roughness texture stays unfactored in linear space (shader applies roughnessFactor)");
+    expectEq(Math.abs(rough.rgb[2]! - 240 / 255) < 1e-5, true, "metallic blue channel is preserved unfactored behind ignored alpha");
+    expectEq(basic.applyMetalRoughFactors, true, "metal/rough shader-constant multiplier flag is set");
     const scene = new Scene(device, [panel()], materials, [], manager);
     scene.camera.setPosition(new float3(0, 0, 5));
     scene.camera.setTarget(new float3(0, 0, 0));
@@ -69,8 +70,7 @@ gpuTest("GltfMaterialTextures.rolesFactorsAndIgnoredAlpha", async ({ device }) =
     expectEq(Math.abs(packedMaterial[center + 3]! - 64 / 255) < 0.01, true, "roughness map reaches the actual material shader");
     const worldNormal = await readOutput(device, graph, "G.normW");
     expectEq(worldNormal[center + 2]! > 0.99, true, "normal scale zero leaves the rendered normal facing +Z");
-    const normal = manager.readLinearPixels(basic.texNormalMap! & kTextureIDMask)!;
-    expectEq(normal.rgb[2], 1, "normal scale zero produces a flat tangent-space normal");
+    expectEq(materials[0]!.extension?.normalScale, 0, "normal scale zero is carried as a shader constant, not baked into 8-bit pixels");
 });
 
 gpuTest("GltfMaterialTextures.maskDiscardsGeometry", async ({ device }) => {

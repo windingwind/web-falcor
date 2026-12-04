@@ -4,7 +4,7 @@
  * (0 = no record = the upstream path, so materials without one pack and shade exactly as before).
  *
  * Record layout, all little endian, mirrored by MaterialSystem.slang (kMaterialExtension*):
- *   header (16 B): u16 version | u16 section flags | u32 byte length | 8 B reserved
+ *   header (16 B): u16 version | u16 section flags | u32 byte length | f32 normalScale (when flag 0x40) | 4 B reserved
  *   texture-slot section (flag 0x1, present in every record; kTextureSlotCount x 32 B), slot order of {@link TextureSlot}:
  *       f32 m00, m01, m02, m10, m11, m12   uv' = (m00 u + m01 v + m02, m10 u + m11 v + m12)
  *       u32 uvSet                          0 = TEXCOORD_0, 1 = TEXCOORD_1
@@ -21,6 +21,9 @@
  *       8 B reserved
  *   [flag 0x10] anisotropy section at kAnisotropySectionOffset (16 B), KHR_materials_anisotropy (reserves the sections
  *       before it): f32 anisotropyStrength, f32 anisotropyRotation, u32 anisotropyTexture handle, u32 reserved
+ *   [flag 0x20] occlusion section at kOcclusionSectionOffset (16 B), glTF 2.0 occlusionTexture (reserves the sections
+ *       before it): f32 strength, u32 occlusionTexture handle, 8 B reserved
+ *   [flag 0x40] normalScale in header bytes 8..11 (f32, glTF normalTexture.scale != 1)
  */
 
 /** Material texture slots that can carry their own UV set and transform. */
@@ -47,8 +50,10 @@ export enum TextureSlot {
     SheenRoughness = 11,
     /** KHR_materials_anisotropy anisotropyTexture (RG direction, B strength; linear). */
     Anisotropy = 12,
+    /** glTF 2.0 occlusionTexture (R channel, linear, modulated by occlusionStrength). */
+    Occlusion = 13,
 }
-export const kTextureSlotCount = 13;
+export const kTextureSlotCount = 14;
 
 export const kMaterialExtensionVersion = 1;
 export const kMaterialExtensionHeaderBytes = 16;
@@ -71,6 +76,12 @@ export const kSheenSectionBytes = 32;
 export const kMaterialExtensionAnisotropy = 0x10;
 export const kAnisotropySectionOffset = kSheenSectionOffset + kSheenSectionBytes;
 export const kAnisotropySectionBytes = 16;
+/** Section flag: the record carries the glTF 2.0 occlusionTexture section. */
+export const kMaterialExtensionOcclusion = 0x20;
+export const kOcclusionSectionOffset = kAnisotropySectionOffset + kAnisotropySectionBytes;
+export const kOcclusionSectionBytes = 16;
+/** Section flag: header bytes 8..11 carry the base normalTexture.scale float32. */
+export const kMaterialExtensionNormalScale = 0x40;
 
 /** KHR_texture_transform of one slot plus the UV set it reads. */
 export interface TextureSlotMapping {
@@ -98,7 +109,9 @@ export interface MaterialExtensionDesc {
     readonly clearcoat?: {
         readonly factor: number;
         readonly roughness: number;
-        /** Packed texture handles (factors baked in); undefined = the factors alone / the geometric normal. */
+        /** clearcoatNormalTexture.scale (default 1). */
+        readonly normalScale?: number;
+        /** Packed texture handles (unfactored raw textures; shader multiplies by factor/roughness); undefined = the factors alone / the geometric normal. */
         readonly texFactor?: number;
         readonly texRoughness?: number;
         readonly texNormal?: number;
@@ -116,6 +129,13 @@ export interface MaterialExtensionDesc {
         readonly rotation: number;
         readonly texture?: number;
     };
+    /** glTF 2.0 occlusionTexture: indirect-lighting AO in R channel, modulated by strength in [0, 1]. */
+    readonly occlusion?: {
+        readonly strength: number;
+        readonly texture: number;
+    };
+    /** glTF 2.0 normalTexture.scale when != 1 (stored in extension header bytes 8..11). */
+    readonly normalScale?: number;
 }
 
 /**
@@ -138,21 +158,36 @@ export function packMaterialExtension(desc: MaterialExtensionDesc | undefined): 
     const clearcoat = desc?.clearcoat;
     const sheen = desc?.sheen;
     const anisotropy = desc?.anisotropy;
-    if (!hasSlots && !specular && !clearcoat && !sheen && !anisotropy) return undefined;
-    const length = anisotropy
-        ? kAnisotropySectionOffset + kAnisotropySectionBytes
-        : sheen
-          ? kSheenSectionOffset + kSheenSectionBytes
-          : clearcoat
-            ? kClearcoatSectionOffset + kClearcoatSectionBytes
-            : specular
-              ? kSpecularSectionOffset + kSpecularSectionBytes
-              : kSpecularSectionOffset;
+    const occlusion = desc?.occlusion;
+    const hasNormalScale = desc?.normalScale !== undefined && desc.normalScale !== 1;
+    if (!hasSlots && !specular && !clearcoat && !sheen && !anisotropy && !occlusion && !hasNormalScale) return undefined;
+    const length = occlusion
+        ? kOcclusionSectionOffset + kOcclusionSectionBytes
+        : anisotropy
+          ? kAnisotropySectionOffset + kAnisotropySectionBytes
+          : sheen
+            ? kSheenSectionOffset + kSheenSectionBytes
+            : clearcoat
+              ? kClearcoatSectionOffset + kClearcoatSectionBytes
+              : specular
+                ? kSpecularSectionOffset + kSpecularSectionBytes
+                : kSpecularSectionOffset;
     const bytes = new Uint8Array(length);
     const view = new DataView(bytes.buffer);
     view.setUint16(0, kMaterialExtensionVersion, true);
-    view.setUint16(2, kMaterialExtensionTextureSlots | (specular ? kMaterialExtensionSpecular : 0) | (clearcoat ? kMaterialExtensionClearcoat : 0) | (sheen ? kMaterialExtensionSheen : 0) | (anisotropy ? kMaterialExtensionAnisotropy : 0), true);
+    view.setUint16(
+        2,
+        kMaterialExtensionTextureSlots |
+            (specular ? kMaterialExtensionSpecular : 0) |
+            (clearcoat ? kMaterialExtensionClearcoat : 0) |
+            (sheen ? kMaterialExtensionSheen : 0) |
+            (anisotropy ? kMaterialExtensionAnisotropy : 0) |
+            (occlusion ? kMaterialExtensionOcclusion : 0) |
+            (hasNormalScale ? kMaterialExtensionNormalScale : 0),
+        true,
+    );
     view.setUint32(4, length, true);
+    if (hasNormalScale) view.setFloat32(8, desc!.normalScale!, true);
     for (let slot = 0; slot < kTextureSlotCount; slot++) {
         const mapping = slots?.[slot] ?? kIdentitySlotMapping;
         const at = kMaterialExtensionHeaderBytes + slot * kTextureSlotBytes;
@@ -169,6 +204,7 @@ export function packMaterialExtension(desc: MaterialExtensionDesc | undefined): 
         const at = kClearcoatSectionOffset;
         view.setFloat32(at, clearcoat.factor, true);
         view.setFloat32(at + 4, clearcoat.roughness, true);
+        view.setFloat32(at + 8, clearcoat.normalScale ?? 1, true);
         view.setUint32(at + 16, clearcoat.texFactor ?? 0, true);
         view.setUint32(at + 20, clearcoat.texRoughness ?? 0, true);
         view.setUint32(at + 24, clearcoat.texNormal ?? 0, true);
@@ -184,6 +220,11 @@ export function packMaterialExtension(desc: MaterialExtensionDesc | undefined): 
         view.setFloat32(at, anisotropy.strength, true);
         view.setFloat32(at + 4, anisotropy.rotation, true);
         view.setUint32(at + 8, anisotropy.texture ?? 0, true);
+    }
+    if (occlusion) {
+        const at = kOcclusionSectionOffset;
+        view.setFloat32(at, occlusion.strength, true);
+        view.setUint32(at + 4, occlusion.texture, true);
     }
     return bytes;
 }

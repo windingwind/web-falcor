@@ -807,6 +807,9 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         const float3 N = shadingN;
         const float NoV = saturate(dot(N, sd.V));
 #ifdef SKY_INDIRECT_INPUT
+        // Traced SkyVisibility already computes geometric sky occlusion; do not double-occlude with baked material AO (A199 B1).
+        const float materialAO = 1.f;
+        const float materialSpecAO = 1.f;
         const float4 skyIn = gSkyIndirect[pixel];
         const float3 indirectIrradiance = skyIn.rgb;
         const float skyVis = skyIn.a;
@@ -816,9 +819,12 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         if (hasSheen) sheenLight += sheenWeight * indirectIrradiance * M_1_PI;
 #endif
 #else
-        diffuse += props.diffuseReflectionAlbedo * shIrradiance(N) * M_1_PI;
+        // SH-only path (no traced sky occlusion): apply glTF 2.0 occlusionTexture to indirect/env lighting only (A199).
+        const float materialAO = gScene.materials.getOcclusion(sd.materialID, sd.uv, sd.uv1, lod);
+        const float materialSpecAO = gScene.materials.computeMaterialSpecularAO(NoV, materialAO, props.roughness);
+        diffuse += props.diffuseReflectionAlbedo * shIrradiance(N) * M_1_PI * materialAO;
 #if BRDF_MODEL != 0
-        if (hasSheen) sheenLight += sheenWeight * shIrradiance(N) * M_1_PI;
+        if (hasSheen) sheenLight += sheenWeight * shIrradiance(N) * M_1_PI * materialAO;
 #endif
 #endif
         // Bent-normal env reflection for KHR_materials_anisotropy (three.js / Khronos glTF-Sample-Renderer): bend N
@@ -863,7 +869,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 #endif
             envSpecular = radiance * envAlbedo;
         }
-        specular += envSpecular;
+        specular += envSpecular * materialSpecAO;
 #endif
 #if BRDF_MODEL != 0
         // The dielectric specular layer over the diffuse (direct and env): Cycles' closure_layering_weight.
@@ -891,6 +897,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
             if (visible < 1.f) coatEnv *= visible;
 #endif
 #endif
+            coatEnv *= gScene.materials.computeMaterialSpecularAO(coatNoV, materialAO, coatRoughness);
 #endif
             const float attenuation = 1.f - coatWeight * coatFresnel;
             diffuse *= attenuation;

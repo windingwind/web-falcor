@@ -293,6 +293,10 @@ export interface BasicMaterialDesc {
     unfactoredMetalRough?: number;
     applyBaseColorFactor?: boolean;
     applyMetalRoughFactors?: boolean;
+    /** Multiply texEmissive RGB by `emissive` in the shader (glTF shader-constant emissiveFactor, A199). */
+    applyEmissiveFactor?: boolean;
+    /** Multiply texSpecularTransmission R by `specularTransmission` in the shader (glTF shader-constant transmissionFactor, A199). */
+    applyTransmissionWeightFactor?: boolean;
     texSpecular?: number;
     texEmissive?: number;
     texNormalMap?: number;
@@ -330,7 +334,11 @@ export function packBasicMaterialBlob(header: MaterialHeaderDesc, mat: BasicMate
     let off = 16;
     // flags: bit 0 shading model (MetalRough=0), bits 1-2 normal map type.
     const normalMapType = mat.normalMapType ?? (mat.texNormalMap !== undefined ? NormalMapType.RGB : NormalMapType.None);
-    const factorFlags = (mat.applyBaseColorFactor ? 0x40000000 : 0) | (mat.applyMetalRoughFactors ? 0x80000000 : 0);
+    const factorFlags =
+        (mat.applyTransmissionWeightFactor ? 0x10000000 : 0) |
+        (mat.applyEmissiveFactor ? 0x20000000 : 0) |
+        (mat.applyBaseColorFactor ? 0x40000000 : 0) |
+        (mat.applyMetalRoughFactors ? 0x80000000 : 0);
     dv.setUint32(off, ((mat.shadingModel ?? ShadingModel.MetalRough) & 0x1) | ((normalMapType & 0x3) << 1) | factorFlags, true);
     off += 4;
     dv.setFloat32(off, mat.emissiveFactor ?? 1, true); off += 4;

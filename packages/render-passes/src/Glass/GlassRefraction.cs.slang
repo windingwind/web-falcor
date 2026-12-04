@@ -154,9 +154,8 @@ bool loadGlassSurface(const HitInfo hit, inout GlassSurface glass)
     glass.faceNormal = dot(sd.faceN, viewDir) >= 0.f ? sd.faceN : -sd.faceN;
     glass.thin = gThicknessModel == kThicknessThin || (gThicknessModel == kThicknessFromMaterial && header.isThinSurface());
     glass.body = gThicknessModel == kThicknessFromMaterial && !glass.thin;
-    // Per slot (A3): the transmission colour is the base colour, so it uses the BaseColor slot's UV set and transform.
-    glass.transmissionColor = gScene.materials.sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texTransmission, s, v.texC, v.getTexC1(),
-        float4(float3(data.transmission), 0.f), lod).rgb;
+    // Per slot (A3) + shader-constant factor (A199): the transmission colour is the base colour.
+    glass.transmissionColor = gScene.materials.getTransmissionColor(data, s, v.texC, v.getTexC1(), lod);
     glass.absorption = float3(data.volumeAbsorption);
     return true;
 #else

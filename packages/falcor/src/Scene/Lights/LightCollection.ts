@@ -25,6 +25,8 @@ export interface EmissiveMaterialInfo {
     /** Emissive texture (linear RGB texels) for per-triangle integration. */
     emissiveTexture?: { width: number; height: number; rgb: Float32Array };
     emissiveFactor?: number;
+    /** Per-channel RGB multiplier for textured emissive (glTF emissiveFactor when not baked into pixels, A199). */
+    emissiveColorFactor?: [number, number, number];
     /**
      * WebFalcor: the emissive slot's UV set and 2x3 affine (MaterialExtension.ts) when the material maps it on its own.
      * Triangle UVs are stored already mapped, so the shader's evalEmissive samples them unchanged.
@@ -239,7 +241,10 @@ export function buildLightCollection(meshes: SceneMeshDesc[], materials: Emissiv
             if (c && Number.isNaN(c.cache[c.index]!)) c.cache.set(integrateEmissiveTexture(mat.emissiveTexture, tri.uv), c.index);
             const avg: [number, number, number] = c ? [c.cache[c.index]!, c.cache[c.index + 1]!, c.cache[c.index + 2]!] : integrateEmissiveTexture(mat.emissiveTexture, tri.uv);
             const factor = mat.emissiveFactor ?? 1;
-            rad = [avg[0] * factor, avg[1] * factor, avg[2] * factor];
+            const tint = mat.emissiveColorFactor;
+            rad = tint
+                ? [avg[0] * tint[0] * factor, avg[1] * tint[1] * factor, avg[2] * tint[2] * factor]
+                : [avg[0] * factor, avg[1] * factor, avg[2] * factor];
         }
         const flux = (0.2126 * rad[0] + 0.7152 * rad[1] + 0.0722 * rad[2]) * tri.area * Math.PI;
         fv.setFloat32(i * 32, flux, true);

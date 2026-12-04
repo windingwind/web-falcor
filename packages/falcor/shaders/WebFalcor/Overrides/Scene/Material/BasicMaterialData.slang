@@ -66,6 +66,8 @@ struct BasicMaterialData
     /// buffer; 0 = none, i.e. every texture slot reads TEXCOORD_0 unchanged (the upstream path).
     uint extensionIndex;
 
+    bool usesTransmissionWeightFactor() { return (flags & 0x10000000u) != 0u; }
+    bool usesEmissiveFactor() { return (flags & 0x20000000u) != 0u; }
     bool usesBaseColorFactor() { return (flags & 0x40000000u) != 0u; }
     bool usesMetalRoughFactors() { return (flags & 0x80000000u) != 0u; }
 
