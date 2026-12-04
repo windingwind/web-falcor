@@ -320,7 +320,7 @@ export class DeferredLighting extends RenderPass {
             .format(envMapFmt)
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
-        r.addInput("ao", "Screen-space indirect visibility in red (0 occluded, 1 visible)")
+        r.addInput("ao", "SH sky only. SSAO or ContactAO visibility in red (0 occluded, 1 visible), combined with material AO by minimum")
             .texture2D(w, h)
             .format(ResourceFormat.RGBA32Float)
             .bindFlags(ResourceBindFlags.ShaderResource)
@@ -358,6 +358,15 @@ export class DeferredLighting extends RenderPass {
     }
 
     override compile(_ctx: RenderContext, compileData: CompileData): void {
+        const connected = compileData.connectedResources;
+        if (connected?.getField("ao")) {
+            if (connected.getField("skyIndirect")) {
+                throw new Error("DeferredLighting: connect either 'ao' for SH sky or 'skyIndirect' for traced sky. Both inputs estimate geometric sky occlusion.");
+            }
+            if (this.skyLighting === "Off") {
+                throw new RuntimeError("DeferredLighting: 'ao' requires SH sky lighting. Enable sky lighting or disconnect 'ao'.");
+            }
+        }
         // Explicit shadow mode (P9 / arch conformance): ShadowMap requires a connected shadowMap edge; never silently fall back.
         if (this.shadowMode === "ShadowMap" && !compileData.connectedResources?.getField("shadowMap")) {
             throw new Error(
@@ -478,7 +487,10 @@ export class DeferredLighting extends RenderPass {
         if (bentNormalTex && (bentNormalTex.type !== ResourceType.Texture2D || (bentNormalTex.format !== ResourceFormat.RGBA32Float && bentNormalTex.format !== ResourceFormat.RGBA16Float))) {
             throw new RuntimeError(`DeferredLighting: input 'bentNormal' requires a Texture2D with RGBA32Float or RGBA16Float format.`);
         }
-        const ao = useEnv ? renderData.getTexture("ao") : undefined;
+        const ao = renderData.getTexture("ao");
+        if (ao && !useEnv) {
+            throw new RuntimeError("DeferredLighting: 'ao' requires an enabled scene environment. Enable environment lighting or disconnect 'ao'.");
+        }
         const outputs = kOptionalOutputs.map((o) => ({ ...o, tex: renderData.getTexture(o.name) }));
 
         const envOcclusion = useEnv && this.useEnvSpecOcclusion(hasEnvLightSource);

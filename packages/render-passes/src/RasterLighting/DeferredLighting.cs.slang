@@ -141,7 +141,7 @@ Texture2D<float4> gEnvBackgroundMap;
 SamplerState gEnvBackgroundSampler;
 #endif
 #ifdef AO_INPUT
-Texture2D<float4> gAO; // Red-channel visibility applied only to indirect lighting.
+Texture2D<float4> gAO; // SSAO or ContactAO visibility in red for the SH sky path.
 #endif
 
 WTexture2D<float4> gOutputColor;
@@ -1051,12 +1051,6 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         }
 #endif
 
-        const float indirectVisibility =
-#ifdef AO_INPUT
-            saturate(gAO[pixel].r);
-#else
-            1.f;
-#endif
 #if USE_ENV_LIGHT
         // A connected SkyVisibility pass supplies the explicit path. Unconnected
         // graphs use the same SH irradiance as before A125.
@@ -1064,10 +1058,9 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         const float NoV = saturate(dot(N, sd.V));
 #ifdef SKY_INDIRECT_INPUT
         // Traced SkyVisibility already computes geometric sky occlusion; do not double-occlude with baked material AO (A199 B1).
-        const float materialAO = 1.f;
         const float materialSpecAO = 1.f;
         const float4 skyIn = gSkyIndirect[pixel];
-        const float3 indirectIrradiance = skyIn.rgb * indirectVisibility;
+        const float3 indirectIrradiance = skyIn.rgb;
         const float skyVis = skyIn.a;
 #ifdef SKY_BENT_NORMAL_INPUT
         const float3 skyBentN = gBentNormal[pixel].xyz;
@@ -1080,12 +1073,17 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         if (hasSheen) sheenLight += sheenWeight * indirectIrradiance * M_1_PI;
 #endif
 #else
-        // SH-only path (no traced sky occlusion): apply glTF 2.0 occlusionTexture to indirect/env lighting only (A199).
+        // Both baked and screen-space visibility can describe the same occluders.
         const float materialAO = gScene.materials.getOcclusion(sd.materialID, sd.uv, sd.uv1, lod);
-        const float materialSpecAO = gScene.materials.computeMaterialSpecularAO(NoV, materialAO, props.roughness);
-        diffuse += props.diffuseReflectionAlbedo * shIrradiance(N) * M_1_PI * materialAO * indirectVisibility;
+#ifdef AO_INPUT
+        const float diffuseAO = min(materialAO, saturate(gAO[pixel].r));
+#else
+        const float diffuseAO = materialAO;
+#endif
+        const float materialSpecAO = gScene.materials.computeMaterialSpecularAO(NoV, diffuseAO, props.roughness);
+        diffuse += props.diffuseReflectionAlbedo * shIrradiance(N) * M_1_PI * diffuseAO;
 #if BRDF_MODEL != 0
-        if (hasSheen) sheenLight += sheenWeight * shIrradiance(N) * M_1_PI * materialAO * indirectVisibility;
+        if (hasSheen) sheenLight += sheenWeight * shIrradiance(N) * M_1_PI * diffuseAO;
 #endif
 #endif
         // Bent-normal env reflection for KHR_materials_anisotropy (three.js / Khronos glTF-Sample-Renderer): bend N
@@ -1140,7 +1138,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #endif
             envSpecular = radiance * envAlbedo;
         }
-        specular += envSpecular * materialSpecAO * indirectVisibility;
+        specular += envSpecular * materialSpecAO;
 #endif
 #if BRDF_MODEL != 0
         // The dielectric specular layer over the diffuse (direct and env): Cycles' closure_layering_weight.
@@ -1168,7 +1166,9 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #endif
                 coatEnv = coatRadiance * coatFresnel;
 #endif
-                coatEnv *= gScene.materials.computeMaterialSpecularAO(coatNoV, materialAO, coatRoughness) * indirectVisibility;
+#ifndef SKY_INDIRECT_INPUT
+                coatEnv *= gScene.materials.computeMaterialSpecularAO(coatNoV, diffuseAO, coatRoughness);
+#endif
             }
 #endif
             const float attenuation = 1.f - coatWeight * coatFresnel;
