@@ -4,7 +4,7 @@
  *
  * The rig (StereoRig.ts) offsets two eye cameras by half the interpupillary distance to each side of the scene camera
  * and makes them converge at the convergence distance, by default with off-axis (asymmetric) frusta. A
- * MultiViewSubgraph renders each eye through its own inner graph (by default GBufferRaster + DeferredLighting with
+ * MultiViewSubgraph renders each eye through its own inner graph (by default deferred lighting and forward translucency with
  * ray-traced shadows) with the eye camera as the scene camera; the scene camera itself is never modified. A compute
  * kernel (StereoViews.cs.slang) then copies the eyes into the outputs. Eye views are rebuilt from the scene camera every
  * frame, so the rig follows camera motion, zoom and property changes without reallocating anything.
@@ -42,6 +42,8 @@ import "../GBuffer/GBufferRaster.js";
 import "../RasterLighting/DeferredLighting.js";
 import "../RasterLighting/EnvPrefilterPass.js";
 import "../RasterLighting/SkyVisibility.js";
+import "../RasterLighting/ForwardAlphaBlend.js";
+import "../RasterLighting/SceneColorPyramid.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 import { StereoEye, StereoProjection, createStereoEyeViews, stereoLensOf, type StereoRigSettings } from "./StereoRig.js";
 
@@ -87,19 +89,25 @@ const kResourceFormats: Readonly<Record<StereoOutputFormat, ResourceFormat>> = {
  */
 function litEyeGraph(device: Device, view: DerivedView): RenderGraph {
     const graph = new RenderGraph(device, `${kPassName}:${view.name}`);
-    graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
+    graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center", alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" }), "GBuffer");
     graph.addPass(createPass(device, "EnvPrefilterPass", { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" }), "Env");
     graph.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
     graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Lighting");
     graph.addEdge("Env.envPrefiltered", "Lighting.envPrefiltered");
     graph.addEdge("Env.envIrradianceSH", "Lighting.envIrradianceSH");
+    graph.addPass(createPass(device, "SceneColorPyramid", {}), "Opaque");
+    graph.addPass(createPass(device, "ForwardTranslucency", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Translucency");
+    graph.addEdge("Lighting.color", "Opaque.color");
+    graph.addEdge("Opaque.pyramid", "Translucency.color");
+    graph.addEdge("GBuffer.depth", "Translucency.depth");
+    graph.addEdge("Sky.skyIndirect", "Translucency.skyIndirect");
     graph.addEdge("GBuffer.vbuffer", "Sky.vbuffer");
     graph.addEdge("Sky.skyIndirect", "Lighting.skyIndirect");
     graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
     return graph;
 }
 
-const kLitEyeOutput = "Lighting.color";
+const kLitEyeOutput = "Translucency.dst";
 
 /** A stereoscopic pair from the scene camera; see the file comment. */
 export class StereoViews extends RenderPass {
@@ -171,7 +179,7 @@ export class StereoViews extends RenderPass {
     }
 
     /**
-     * Replaces the graph that renders each eye (by default GBufferRaster + DeferredLighting), e.g. with a path tracer
+     * Replaces the graph that renders each eye (by default deferred lighting and forward translucency), e.g. with a path tracer
      * or a G-buffer channel. `buildGraph` is called once per eye; `colorOutput` ("Pass.field") is the output shown.
      * Takes effect on the next execute, which releases the previous eyes first.
      */

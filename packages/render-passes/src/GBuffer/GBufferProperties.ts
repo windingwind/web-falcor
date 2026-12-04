@@ -60,6 +60,9 @@ export function readGBufferBase(reader: PropertyReader, props: Properties, curre
 
 export type SurfacePolicy = "Include" | "Exclude";
 
+/** D32 raster depth from a producer that excludes both BLEND and transmissive draws. */
+export const kOpaqueRasterDepth = "opaque-raster-depth";
+
 /** BLEND surfaces can write the closest hit, or be omitted for a later transparent draw. */
 export function readSurfacePolicy(reader: PropertyReader, name: string, current: SurfacePolicy): SurfacePolicy {
     return reader.structured(name, current, (value) => {

@@ -47,6 +47,8 @@ import "../GBuffer/GBufferRaster.js";
 import "../RasterLighting/DeferredLighting.js";
 import "../RasterLighting/EnvPrefilterPass.js";
 import "../RasterLighting/SkyVisibility.js";
+import "../RasterLighting/ForwardAlphaBlend.js";
+import "../RasterLighting/SceneColorPyramid.js";
 import {
     FisheyeFraming,
     LensProjection,
@@ -89,12 +91,18 @@ export interface WideAngleViewOutputs {
  */
 function litFaceGraph(device: Device, view: DerivedView): RenderGraph {
     const graph = new RenderGraph(device, `${kPassName}:${view.name}`);
-    graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
+    graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center", alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" }), "GBuffer");
     graph.addPass(createPass(device, "EnvPrefilterPass", { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" }), "Env");
     graph.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
     graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Lighting");
     graph.addEdge("Env.envPrefiltered", "Lighting.envPrefiltered");
     graph.addEdge("Env.envIrradianceSH", "Lighting.envIrradianceSH");
+    graph.addPass(createPass(device, "SceneColorPyramid", {}), "Opaque");
+    graph.addPass(createPass(device, "ForwardTranslucency", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Translucency");
+    graph.addEdge("Lighting.color", "Opaque.color");
+    graph.addEdge("Opaque.pyramid", "Translucency.color");
+    graph.addEdge("GBuffer.depth", "Translucency.depth");
+    graph.addEdge("Sky.skyIndirect", "Translucency.skyIndirect");
     graph.addEdge("GBuffer.vbuffer", "Sky.vbuffer");
     graph.addEdge("GBuffer.viewW", "Sky.viewW");
     graph.addEdge("Sky.skyIndirect", "Lighting.skyIndirect");
@@ -103,7 +111,7 @@ function litFaceGraph(device: Device, view: DerivedView): RenderGraph {
     return graph;
 }
 
-const kLitFaceOutputs: WideAngleViewOutputs = { color: "Lighting.color", position: "GBuffer.posW" };
+const kLitFaceOutputs: WideAngleViewOutputs = { color: "Translucency.dst", position: "GBuffer.posW" };
 
 /** Fisheye / wide-angle image assembled from cube faces rendered around the camera. */
 export class TrueWideAngleProjection extends RenderPass {
@@ -167,7 +175,7 @@ export class TrueWideAngleProjection extends RenderPass {
     }
 
     /**
-     * Replaces the graph that renders each cube face (by default GBufferRaster + DeferredLighting), e.g. with a path
+     * Replaces the graph that renders each cube face (by default deferred lighting and forward translucency), e.g. with a path
      * tracer or an unlit albedo graph. `buildGraph` is called once per face; `outputs` names its color and position.
      * Takes effect on the next execute, which releases the previous faces first.
      */

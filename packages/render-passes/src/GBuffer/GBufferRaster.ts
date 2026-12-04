@@ -63,7 +63,7 @@ import {
 } from "@web-falcor/falcor";
 
 import { PropertyReader } from "../Utils/PropertyReader.js";
-import { parseIOSizeStrict, parseFixedOutputSize, parseSamplePattern, parseCullModeStrict, readSurfacePolicy, type SurfacePolicy } from "./GBufferProperties.js";
+import { parseIOSizeStrict, parseFixedOutputSize, parseSamplePattern, parseCullModeStrict, readSurfacePolicy, kOpaqueRasterDepth, type SurfacePolicy } from "./GBufferProperties.js";
 
 const kShaderFile = "RenderPasses/GBuffer/GBuffer/GBufferRaster.3d.slang";
 /** [output name, shader texture name, format] — kGBufferChannels followed by kGBufferExtraChannels (GBufferRaster.cpp). */
@@ -147,7 +147,9 @@ export class GBufferRaster extends RenderPass {
         const cullMode = reader.structured("cull", this.cullMode, parseCullModeStrict);
 
         return () => {
-            const sizeChanged =
+            const reflectionChanged =
+                alphaBlendPolicy !== this.alphaBlendPolicy ||
+                transmissionPolicy !== this.transmissionPolicy ||
                 outputSize !== this.outputSize ||
                 fixedOutputSize[0] !== this.fixedOutputSize[0] ||
                 fixedOutputSize[1] !== this.fixedOutputSize[1];
@@ -168,7 +170,7 @@ export class GBufferRaster extends RenderPass {
             this.cullMode = cullMode;
             this.updateSamplePattern();
             if (variantChanged) this.variants.clear();
-            if (sizeChanged) this.requestRecompile();
+            if (reflectionChanged) this.requestRecompile();
         };
     }
 
@@ -274,10 +276,13 @@ export class GBufferRaster extends RenderPass {
             .rawBuffer(0)
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
-        r.addOutput("depth", "Depth buffer")
+        const depth = r.addOutput("depth", "Depth buffer")
             .texture2D(w, h)
             .format(ResourceFormat.D32Float)
             .bindFlags(ResourceBindFlags.DepthStencil | ResourceBindFlags.ShaderResource);
+        if (this.alphaBlendPolicy === "Exclude" && this.transmissionPolicy === "Exclude") {
+            depth.semantic(kOpaqueRasterDepth);
+        }
         return r;
     }
 

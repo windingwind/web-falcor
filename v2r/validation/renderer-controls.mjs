@@ -11,18 +11,22 @@ const kSize = 128;
 const kPerspective = { origin: [2.25, 3.25, 3.7], target: [0, 0, 0], fov: 57 };
 const outputs = [
     "G.posW", "G.diffuseOpacity", "Sensor.viewDepth", "Sensor.rayDistance",
-    "Sensor.instanceId", "Sensor.materialId", "Light.diffuse",
+    "Sensor.instanceId", "Sensor.materialId", "Light.diffuse", "Translucency.dst",
 ];
 const graph = {
     passes: [
-        { id: "G", type: "GBufferRaster" },
+        { id: "G", type: "GBufferRaster", params: { alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" } },
         { id: "Sensor", type: "SensorAOV" },
         { id: "Env", type: "EnvPrefilterPass", params: { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" } },
         { id: "Sky", type: "SkyVisibility", params: { brdf: "LambertGGX" } },
         { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced", brdf: "LambertGGX", areaLightGrid: Number(grid) } },
+        { id: "Opaque", type: "SceneColorPyramid" },
+        { id: "Translucency", type: "ForwardTranslucency", params: { shadowMode: "RayTraced", skyLighting: "SkyVisibility" } },
     ],
     edges: [
         "Env.envPrefiltered -> Light.envPrefiltered", "Env.envIrradianceSH -> Light.envIrradianceSH",
+        "Light.color -> Opaque.color", "Opaque.pyramid -> Translucency.color",
+        "G.depth -> Translucency.depth", "Sky.skyIndirect -> Translucency.skyIndirect",
         "G.vbuffer -> Sensor.vbuffer", "G.posW -> Sensor.posW",
         "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
         "G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW",

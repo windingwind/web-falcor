@@ -1,5 +1,5 @@
 import {
-    AlphaMode, EnvMap, MaterialType, RenderGraph, ResourceBindFlags, ResourceFormat, ResourceType, Scene, Texture,
+    AlphaMode, EnvMap, MaterialType, Properties, RenderGraph, ResourceBindFlags, ResourceFormat, ResourceType, Scene, Texture,
     createPass, float2, float3, float4, type Device, type SceneMaterialDesc,
 } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
@@ -174,4 +174,41 @@ gpuTest("A217.ForwardTranslucency.roughnessSelectsCoarserColorMips", async ({ de
     expectEq(roughWhite[0]! > 0.5, true, "rough transmission supplies a lit reference");
     expectClose(smooth[0]!, 0, 0.01, "smooth glass resolves the black stripe");
     expectClose(rough[0]! / roughWhite[0]!, 0.5, 0.08, "rough glass resolves the stripe average from coarser mips");
+});
+
+gpuTest("A217.ForwardTranslucency.rejectsDepthThatIncludesTranslucentDraws", async ({ device }) => {
+    const scene = new Scene(device, [plane(0, 0)], [{ basic: {} }], []);
+    scene.camera.setPosition(new float3(0, 0, 3));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    const graph = new RenderGraph(device, "A217 opaque depth contract");
+    graph.onResize(8, 8);
+    const raster = graph.addPass(createPass(device, "GBufferRaster", {}), "G");
+    graph.addPass(createPass(device, "SceneColorPyramid", {}), "P");
+    graph.addPass(createPass(device, "ForwardTranslucency", {}), "T");
+    graph.addEdge("P.pyramid", "T.color");
+    graph.addEdge("G.depth", "T.depth");
+    const color = new Texture(device, {
+        type: ResourceType.Texture2D, width: 8, height: 8, format: ResourceFormat.RGBA32Float,
+        bindFlags: ResourceBindFlags.ShaderResource,
+    });
+    color.setSubresourceBlob(0, 0, new Float32Array(8 * 8 * 4).fill(0.4));
+    graph.setInput("P.color", color);
+    graph.markOutput("T.dst");
+    graph.setScene(scene);
+
+    function expectRejection() {
+        let message = "";
+        try {
+            graph.execute(device.renderContext);
+        } catch (error) {
+            message = String(error);
+        }
+        expectEq(message.includes("opaque-only raster depth"), true, message);
+    }
+    expectRejection();
+    raster.setProperties(new Properties({ transmissionPolicy: "Exclude" }));
+    graph.execute(device.renderContext);
+    expectClose((await readOutput(device, graph, "T.dst"))[0]!, 0.4, 1e-6, "opaque-only depth composes");
+    raster.setProperties(new Properties({ transmissionPolicy: "Include" }));
+    expectRejection();
 });

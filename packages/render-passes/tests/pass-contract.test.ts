@@ -626,6 +626,31 @@ describe("Forward translucency graph properties", () => {
         expect(mip.getField("pyramid")?.mipCount).toBe(4);
         const connectedResources = new RenderPassReflection();
         connectedResources.addConnectedField("color", mip.getField("pyramid")!);
-        expect(() => glass.compile({} as RenderContext, { defaultTexDims: [8, 8], connectedResources })).not.toThrow();
+        const compilation = { defaultTexDims: [8, 8] as [number, number], connectedResources };
+        const opaque = createPass(kStubDevice, "GBufferRaster", { alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" });
+        connectedResources.addConnectedField("depth", opaque.reflect(compilation).getField("depth")!);
+        expect(() => glass.compile({} as RenderContext, compilation)).not.toThrow();
+    });
+
+    it("validates the opaque depth semantic, including after a live policy change", () => {
+        const glass = createPass(kStubDevice, "ForwardTranslucency", {});
+        const raster = createPass(kStubDevice, "GBufferRaster", {});
+        const pyramid = createPass(kStubDevice, "SceneColorPyramid", {});
+        const defaults = { defaultTexDims: [8, 8] as [number, number] };
+        function compile(depth: ReturnType<RenderPassReflection["getField"]>) {
+            const connectedResources = new RenderPassReflection();
+            connectedResources.addConnectedField("color", pyramid.reflect(defaults).getField("pyramid")!);
+            if (depth) connectedResources.addConnectedField("depth", depth);
+            glass.compile({} as RenderContext, { ...defaults, connectedResources });
+        }
+        expect(() => compile(raster.reflect(defaults).getField("depth"))).toThrow(/opaque-only raster depth/);
+        raster.setProperties(new Properties({ transmissionPolicy: "Exclude" }));
+        expect(() => compile(raster.reflect(defaults).getField("depth"))).not.toThrow();
+        raster.setProperties(new Properties({ alphaBlendPolicy: "Include" }));
+        expect(() => compile(raster.reflect(defaults).getField("depth"))).toThrow(/opaque-only raster depth/);
+
+        const untagged = new RenderPassReflection();
+        untagged.addOutput("depth", "RT or external depth").texture2D(8, 8).format(ResourceFormat.D32Float);
+        expect(() => compile(untagged.getField("depth"))).toThrow(/RT and untagged depth/);
     });
 });

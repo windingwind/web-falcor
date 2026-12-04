@@ -71,6 +71,8 @@ export class Field {
     bindFlags_: ResourceBindFlags = ResourceBindFlags.None;
     flags_: FieldFlags = FieldFlags.None;
     visibility_: FieldVisibility = FieldVisibility.Undefined;
+    /** Optional producer-declared resource meaning available during consumer compilation. */
+    semantic_ = "";
 
     constructor(
         public name_ = "",
@@ -170,6 +172,7 @@ export class Field {
     visibility(vis: FieldVisibility): this { this.visibility_ = vis; return this; }
     name(name: string): this { this.name_ = name; return this; }
     desc(desc: string): this { this.desc_ = desc; return this; }
+    semantic(value: string): this { this.semantic_ = value; return this; }
 
     /** Resource::Type this field allocates as. */
     getResourceType(): ResourceType { return fieldTypeToResourceType(this.type_, this.sampleCount); }
@@ -226,6 +229,7 @@ export class Field {
             this.format_ === other.format_ &&
             this.bindFlags_ === other.bindFlags_ &&
             this.flags_ === other.flags_ &&
+            this.semantic_ === other.semantic_ &&
             this.visibility_ === other.visibility_
         );
     }
@@ -242,6 +246,7 @@ export class Field {
         f.format_ = this.format_;
         f.bindFlags_ = this.bindFlags_;
         f.flags_ = this.flags_;
+        f.semantic_ = this.semantic_;
         return f;
     }
 }

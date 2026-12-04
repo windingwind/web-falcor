@@ -13,22 +13,27 @@ const kOutputs = [kColor, kMotion, kRay];
 
 const graph = {
     passes: [
-        { id: "G", type: "GBufferRaster" },
+        { id: "G", type: "GBufferRaster", params: { alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" } },
         { id: "Ray", type: "GBufferRT" },
         { id: "Shadow", type: "CascadedShadowMap", params: { mapSize: 512 } },
         { id: "Env", type: "EnvPrefilterPass", params: { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" } },
         { id: "Sky", type: "SkyVisibility", params: { brdf: "Material" } },
         { id: "Light", type: "DeferredLighting", params: { shadowMode: "ShadowMap" } },
+        { id: "Opaque", type: "SceneColorPyramid" },
+        { id: "Translucency", type: "ForwardTranslucency", params: { shadowMode: "ShadowMap", skyLighting: "SkyVisibility" } },
         { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces", outputFormat: "RGBA32Float" } },
         { id: "Display", type: "DisplayTransform", params: { display: "sRGB" } },
     ],
     edges: [
         "Env.envPrefiltered -> Light.envPrefiltered", "Env.envIrradianceSH -> Light.envIrradianceSH",
+        "Light.color -> Opaque.color", "Opaque.pyramid -> Translucency.color",
+        "G.depth -> Translucency.depth", "Sky.skyIndirect -> Translucency.skyIndirect",
+        "Shadow.shadowMap -> Translucency.shadowMap", "Shadow.cascadeData -> Translucency.cascadeData",
         "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
         "G.vbuffer -> Light.vbuffer",
         "G.viewW -> Light.viewW",
         "Shadow.shadowMap -> Light.shadowMap",
-        "Light.color -> Tone.src",
+        "Translucency.dst -> Tone.src",
         "Tone.dst -> Display.src",
     ],
     outputs: [kColor],
@@ -44,8 +49,8 @@ export function physicsRenderGraph({ exposureCompensation = 0, lightOptions, vol
     const edges = [...graph.edges];
     if (volume) {
         passes.push({ id: "Volume", type: "PlaceableVolume", params: { ...volume, source: "Physics" } });
-        const toneInput = edges.indexOf("Light.color -> Tone.src");
-        edges.splice(toneInput, 1, "Light.color -> Volume.color", "G.posW -> Volume.posW", "Volume.dst -> Tone.src");
+        const toneInput = edges.indexOf("Translucency.dst -> Tone.src");
+        edges.splice(toneInput, 1, "Translucency.dst -> Volume.color", "G.posW -> Volume.posW", "Volume.dst -> Tone.src");
     }
     return { passes, edges, outputs: [...kOutputs] };
 }

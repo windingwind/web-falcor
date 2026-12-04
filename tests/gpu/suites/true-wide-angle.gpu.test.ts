@@ -556,6 +556,20 @@ gpuTest("TrueWideAngleProjection.propertiesValidatedAtomically", async ({ device
     expectEq(created.getProperties().toJSON()["projection"], "Rectilinear", "registered pass created by name");
 });
 
+gpuTest("TrueWideAngleProjection.defaultLitFactoryRendersForwardGraph", async ({ device }) => {
+    const scene = makeScene(device, [0.3, 0.35, 0.45], { pos: [0.3, 0.5, 1.4], target: [0, 0.6, -1] });
+    const pass = createPass(device, "TrueWideAngleProjection", { faceResolution: 64, fieldOfView: 120 });
+    const graph = new RenderGraph(device, "WideAngleForwardFactory");
+    graph.onResize(64, 64);
+    graph.addPass(pass, "W");
+    graph.markOutput("W.dst");
+    graph.setScene(scene);
+    graph.execute(device.renderContext);
+    const color = await read(device, graph.getOutput("W.dst")!);
+    expectEq(color.some((value, i) => i % 4 !== 3 && value > 0.05), true, "built-in face graph produces lit color");
+    (pass as TrueWideAngleProjection).dispose(device.renderContext);
+});
+
 gpuTest("TrueWideAngleProjection.galleryArtifacts", async ({ device }) => {
     // The stylization scene (floor, two boxes, sky) seen from just above the floor near the boxes, lit by the default
     // face graph (GBufferRaster + DeferredLighting with ray-traced shadows).

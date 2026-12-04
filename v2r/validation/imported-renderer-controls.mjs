@@ -20,22 +20,26 @@ const outputs = [
 ];
 const graph = {
     passes: [
-        { id: "G", type: "GBufferRaster" },
+        { id: "G", type: "GBufferRaster", params: { alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" } },
         { id: "Contact", type: "ContactAO", params: { radius: config.radius, samples: 64 } },
         { id: "Legacy", type: "SSAO", params: { radius: config.radius, power: 2, noise: true, maxPixelRadius: 64, ...config.legacy } },
         { id: "Sensor", type: "SensorAOV" },
         { id: "Env", type: "EnvPrefilterPass", params: { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" } },
         { id: "Sky", type: "SkyVisibility", params: { brdf: "LambertGGX" } },
         { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced", brdf: "LambertGGX", areaLightGrid: config.area ? 16 : 4 } },
+        { id: "Opaque", type: "SceneColorPyramid" },
+        { id: "Translucency", type: "ForwardTranslucency", params: { shadowMode: "RayTraced", skyLighting: "SkyVisibility" } },
         { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces", exposureCompensation: config.exposure ?? 0, outputFormat: "RGBA32Float" } },
         { id: "Display", type: "DisplayTransform", params: { display: "sRGB" } },
     ],
     edges: [
         "Env.envPrefiltered -> Light.envPrefiltered", "Env.envIrradianceSH -> Light.envIrradianceSH",
+        "Light.color -> Opaque.color", "Opaque.pyramid -> Translucency.color",
+        "G.depth -> Translucency.depth", "Sky.skyIndirect -> Translucency.skyIndirect",
         "G.vbuffer -> Contact.vbuffer", "G.posW -> Legacy.posW", "G.normW -> Legacy.normW",
         "G.vbuffer -> Sensor.vbuffer", "G.posW -> Sensor.posW",
         "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
-        "G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW", "Light.color -> Tone.src",
+        "G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW", "Translucency.dst -> Tone.src",
         "Tone.dst -> Display.src",
     ],
     outputs,
@@ -85,10 +89,12 @@ if (config.lens) {
         ],
         edges: [
             "Env.envPrefiltered -> Light.envPrefiltered", "Env.envIrradianceSH -> Light.envIrradianceSH",
+            "Light.color -> Opaque.color", "Opaque.pyramid -> Translucency.color",
+            "G.depth -> Translucency.depth", "Sky.skyIndirect -> Translucency.skyIndirect",
             "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
             "G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW",
             "G.posW -> Focus.posW", "Focus.cocField -> Bokeh.cocField",
-            "Light.color -> Bokeh.color", "Bokeh.dst -> Tone.src", "Tone.dst -> Display.src",
+            "Translucency.dst -> Bokeh.color", "Bokeh.dst -> Tone.src", "Tone.dst -> Display.src",
         ],
         outputs: ["G.posW", "G.mvec", "Focus.cocField", "Display.dst"],
     };

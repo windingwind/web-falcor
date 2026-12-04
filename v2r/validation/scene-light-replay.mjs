@@ -8,15 +8,19 @@ const [asset, output] = process.argv.slice(2);
 if (!asset || !output) throw new Error("Usage: node scene-light-replay.mjs ASSET.glb RECEIPT.json");
 const source = await readFile(asset);
 const url = `data:model/gltf-binary;base64,${source.toString("base64")}`;
-const outputs = ["Light.diffuse", "G.posW", "G.mvec"];
+const outputs = ["Light.diffuse", "G.posW", "G.mvec", "Translucency.dst"];
 const graph = {
     passes: [
-        { id: "G", type: "GBufferRaster" },
+        { id: "G", type: "GBufferRaster", params: { alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" } },
         { id: "Env", type: "EnvPrefilterPass", params: { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" } },
         { id: "Sky", type: "SkyVisibility", params: { brdf: "LambertGGX" } },
         { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced", brdf: "LambertGGX" } },
+        { id: "Opaque", type: "SceneColorPyramid" },
+        { id: "Translucency", type: "ForwardTranslucency", params: { shadowMode: "RayTraced", skyLighting: "SkyVisibility" } },
     ],
     edges: ["Env.envPrefiltered -> Light.envPrefiltered", "Env.envIrradianceSH -> Light.envIrradianceSH",
+        "Light.color -> Opaque.color", "Opaque.pyramid -> Translucency.color",
+        "G.depth -> Translucency.depth", "Sky.skyIndirect -> Translucency.skyIndirect",
         "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
         "G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW"],
     outputs,

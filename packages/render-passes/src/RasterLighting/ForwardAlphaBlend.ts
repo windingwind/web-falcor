@@ -57,6 +57,7 @@ import { PropertyReader } from "../Utils/PropertyReader.js";
 import { kCascadeDataBytes, kCascadeDataField } from "./CascadedShadowMap.js";
 import { kDefaultEnvOcclusionFade, kDefaultEnvOcclusionMaxRoughness } from "./DeferredLighting.js";
 import { createPrincipledTablesBuffer } from "./PrincipledTables.js";
+import { kOpaqueRasterDepth } from "../GBuffer/GBufferProperties.js";
 import { mipPyramidLevels } from "./SceneColorPyramid.js";
 
 const kShaderFile = "RenderPasses/RasterLighting/ForwardAlphaBlend.3d.slang";
@@ -180,6 +181,10 @@ export class ForwardAlphaBlend extends RenderPass {
             const [w, h] = compileData.defaultTexDims;
             if (!color || color.mipCount !== mipPyramidLevels(w, h)) {
                 throw new Error("ForwardTranslucency: color must provide the full opaque scene mip pyramid.");
+            }
+            const depth = compileData.connectedResources?.getField("depth");
+            if (depth?.semantic_ !== kOpaqueRasterDepth) {
+                throw new Error("ForwardTranslucency: connect opaque-only raster depth. Set GBufferRaster alphaBlendPolicy and transmissionPolicy to 'Exclude'. RT and untagged depth inputs are unsupported.");
             }
         }
 

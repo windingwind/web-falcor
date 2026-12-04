@@ -27,10 +27,12 @@ const kReadbacks = [kRecordOutput, kColorOutput];
 const kGraph = {
     ir: "v2r-graph/0",
     passes: [
-        { id: "G", type: "GBufferRaster" },
+        { id: "G", type: "GBufferRaster", params: { alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" } },
         { id: "Env", type: "EnvPrefilterPass", params: { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" } },
         { id: "Sky", type: "SkyVisibility", params: { brdf: "Material" } },
         { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced" } },
+        { id: "Opaque", type: "SceneColorPyramid" },
+        { id: "Translucency", type: "ForwardTranslucency", params: { shadowMode: "RayTraced", skyLighting: "SkyVisibility" } },
         {
             id: "Physics",
             type: "WorldParticlePhysics",
@@ -65,13 +67,15 @@ const kGraph = {
     ],
     edges: [
         "Env.envPrefiltered -> Light.envPrefiltered", "Env.envIrradianceSH -> Light.envIrradianceSH",
+        "Light.color -> Opaque.color", "Opaque.pyramid -> Translucency.color",
+        "G.depth -> Translucency.depth", "Sky.skyIndirect -> Translucency.skyIndirect",
         "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
         "G.vbuffer -> Light.vbuffer",
         "G.viewW -> Light.viewW",
         "Physics.records -> Draw.records",
         "G.posW -> Draw.posW",
         "G.posW -> Merge.posW",
-        "Light.color -> Merge.src",
+        "Translucency.dst -> Merge.src",
         "Draw.color -> Merge.layer",
         "Draw.depth -> Merge.layerDepth",
         "Merge.dst -> Tone.src",
