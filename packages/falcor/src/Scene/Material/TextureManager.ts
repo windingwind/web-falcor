@@ -41,6 +41,8 @@ export interface TextureSource {
     dds?: boolean;
     /** The source file was a KTX2 container (the SceneCache stores `bytes` as KTX2, not PNG). */
     ktx2?: boolean;
+    /** False when `bitmap` is a non-exact placeholder for a GPU-only format (BC6H/BC7); over-budget fallback refuses it (A216 K2). */
+    previewExact?: boolean;
     /** Mip levels 1.. of a `<MIP>` file set (bitmap is mip 0), uploaded as is. */
     mips?: ImageBitmap[];
 }
@@ -315,6 +317,13 @@ export class TextureManager {
         while (all().length > kMaxTextureBuckets) {
             const smallest = all().filter((b) => b.compressed || b.mipSet).sort((a, b) => a.members.length - b.members.length)[0];
             if (smallest) {
+                for (const id of smallest.members) {
+                    if (this.sources[id]?.previewExact === false) {
+                        throw new RuntimeError(
+                            `TextureManager: cannot demote BC6H/BC7 compressed texture ${id} to CPU preview (exceeded ${kMaxTextureBuckets}-bucket binding budget)`,
+                        );
+                    }
+                }
                 remove(smallest);
                 for (const id of smallest.members) place(id, false);
                 continue;

@@ -6,7 +6,7 @@
 import { convertIndexedToRgb, decode, hasPngSignature } from "fast-png";
 import type { ResourceFormat } from "../../Core/API/Formats.js";
 import { Logger } from "../../Utils/Logger.js";
-import { ddsCompressedPayload, decodeDDSToRGBA, parseDDS } from "./DDSLoader.js";
+import { ddsCompressedPayload, decodeDDSToRGBA, isDdsCpuDecodableFormat, parseDDS } from "./DDSLoader.js";
 import { decodeKTX2ToRGBA, hasKtx2Signature, ktx2CompressedPayload, parseKTX2 } from "./KTX2Loader.js";
 
 /** GPU block-compressed mip payload (DDS / KTX2). */
@@ -29,6 +29,8 @@ export interface GltfDecodedTexture {
     readonly isDds?: boolean;
     /** True when backed by a KTX 2.0 (.ktx2) container file. */
     readonly isKtx2?: boolean;
+    /** False when CPU `pixels`/`bitmap` are not exact texels (BC6H/BC7): skip alpha-blend demotion and over-budget fallback (A216 K2). */
+    readonly previewExact?: boolean;
 }
 
 /** True when `bytes` begins with the 4-byte DirectDraw Surface magic ("DDS "). */
@@ -92,7 +94,7 @@ export async function decodeGltfTextureImage(blob: Blob, label = "<unnamed>"): P
     const bytes = new Uint8Array(await blob.arrayBuffer());
     if (hasDdsSignature(bytes)) {
         const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-        parseDDS(buf, false); // validate header eagerly
+        const parsedDds = parseDDS(buf, false); // validate header eagerly
         const hasCompressed = ddsCompressedPayload(buf, false) !== undefined;
         // Uncompressed DDS uses bitmap as the actual GPU texture — decode full-res mip 0 (never cap at 512, A216 B3).
         const preview = decodeDDSToRGBA(buf, false, hasCompressed ? 512 : Infinity);
@@ -107,6 +109,7 @@ export async function decodeGltfTextureImage(blob: Blob, label = "<unnamed>"): P
             compressed: (srgb) => ddsCompressedPayload(buf, srgb),
             rawBytes: bytes,
             isDds: true,
+            previewExact: isDdsCpuDecodableFormat(parsedDds.format),
         };
     }
     if (hasKtx2Signature(bytes)) {
@@ -126,6 +129,7 @@ export async function decodeGltfTextureImage(blob: Blob, label = "<unnamed>"): P
             compressed: (srgb) => ktx2CompressedPayload(parsed, srgb),
             rawBytes: bytes,
             isKtx2: true,
+            previewExact: isDdsCpuDecodableFormat(parsed.format),
         };
     }
     if (hasPngSignature(bytes)) {

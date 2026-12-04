@@ -278,6 +278,24 @@ function decodeBC4Channel(data: Uint8Array, o: number, out: Uint8Array, ox: numb
     }
 }
 
+/** True when decodeLevelToRGBA decodes exact texels on the CPU (RGBA8, BC1–BC5); false for BC6H/BC7 (A216 K2). */
+export function isDdsCpuDecodableFormat(format: ResourceFormat): boolean {
+    return (
+        format === ResourceFormat.RGBA8Unorm ||
+        format === ResourceFormat.RGBA8UnormSrgb ||
+        format === ResourceFormat.BC1Unorm ||
+        format === ResourceFormat.BC1UnormSrgb ||
+        format === ResourceFormat.BC2Unorm ||
+        format === ResourceFormat.BC2UnormSrgb ||
+        format === ResourceFormat.BC3Unorm ||
+        format === ResourceFormat.BC3UnormSrgb ||
+        format === ResourceFormat.BC4Unorm ||
+        format === ResourceFormat.BC4Snorm ||
+        format === ResourceFormat.BC5Unorm ||
+        format === ResourceFormat.BC5Snorm
+    );
+}
+
 /** Decode one BC level to RGBA8 (BC1/BC2/BC3/BC4/BC5; opaque neutral preview for BC6H/BC7 so alpha is never 0). */
 function decodeLevelToRGBA(data: Uint8Array, format: ResourceFormat, w: number, h: number): Uint8Array {
     if (format === ResourceFormat.RGBA8Unorm || format === ResourceFormat.RGBA8UnormSrgb) return data; // already RGBA8

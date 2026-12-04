@@ -306,6 +306,8 @@ export function hasEffectiveGltfAlphaBlend(
     if (!ref) return false;
     const source = textures[ref.index];
     if (!source) return true;
+    // Never demote BLEND to opaque when CPU preview is non-exact (e.g. BC7/BC6H, A216 K2).
+    if (source.previewExact === false) return true;
     const pixels = source.pixels;
     for (let i = 3; i < pixels.length; i += 4) {
         if (pixels[i]! < kByteMaximum) return true;
@@ -388,7 +390,7 @@ export async function buildGltfMaterials(
             role === GltfTextureRole.SpecularFactor ||
             role === GltfTextureRole.SheenRoughness;
         let forceOpaque = false;
-        if (!needsAlpha) {
+        if (!needsAlpha && source.previewExact !== false) {
             for (let i = 3; i < source.pixels.length; i += 4) {
                 if (source.pixels[i] !== kByteMaximum) {
                     forceOpaque = true;
@@ -412,6 +414,7 @@ export async function buildGltfMaterials(
                     ...(source.rawBytes && { bytes: source.rawBytes }),
                     ...(source.isDds && { dds: true }),
                     ...(source.isKtx2 && { ktx2: true }),
+                    ...(source.previewExact === false && { previewExact: false }),
                 }),
             );
             cache.set(key, handle);

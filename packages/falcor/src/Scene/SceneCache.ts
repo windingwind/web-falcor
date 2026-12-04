@@ -35,7 +35,7 @@ import type { BvhBuildResult } from "./SoftwareRT/Bvh.js";
 import { WorkerPool } from "../Utils/Threading/WorkerPool.js";
 
 const kMagic = 0x43534657; // 'WFSC'
-const kVersion = 10; // v4: + animation, skin/morph, SDF recipes, grid volumes; v5: camera list; v6: DDS textures, metadata; v7: keyframe animations; v8: triangle BVH; v9: packed vertices; v10: static BVH of animated scenes
+const kVersion = 11; // v4: + animation, skin/morph, SDF recipes, grid volumes; v5: camera list; v6: DDS textures, metadata; v7: keyframe animations; v8: triangle BVH; v9: packed vertices; v10: static BVH of animated scenes; v11: KTX2 texture flag (coordinate with A217 v11 -> v12 on rebase)
 const kFloatsPerVertex = 13; // pos3 + normal3 + tangent4 + texCrd2 + curveRadius
 
 export interface SceneCameraPose {
@@ -258,7 +258,7 @@ export function serializeScene(cached: CacheableScene): Uint8Array {
         animatedCamera: cached.animatedCamera,
         metadata: cached.metadata,
         cameraSpeed: cached.cameraSpeed,
-        textures: cached.textures.map((t) => ({ srgb: t.srgb, byteLength: t.png.byteLength, dds: t.dds })),
+        textures: cached.textures.map((t) => ({ srgb: t.srgb, byteLength: t.png.byteLength, dds: t.dds, ktx2: t.ktx2 })),
         curves: cached.curves.map((c) => ({
             floatCount: c.positionsRadii.length,
             texCrdCount: c.texCrds?.length ?? 0,
@@ -333,7 +333,7 @@ export function deserializeScene(bytes: Uint8Array): CacheableScene {
         animatedCamera: number;
         metadata?: SceneMetadata;
         cameraSpeed?: number;
-        textures: { srgb: boolean; byteLength: number; dds?: boolean }[];
+        textures: { srgb: boolean; byteLength: number; dds?: boolean; ktx2?: boolean }[];
         curves: { floatCount: number; texCrdCount: number; indexCount: number; materialID: number; transform?: { __m4: number[] } }[];
         envMap?: { byteLength: number; isExr: boolean; intensity: number; tint: [number, number, number]; rotationDeg: [number, number, number]; equalAreaOctahedral?: boolean };
         animations: TrackMeta[];
@@ -435,7 +435,7 @@ export function deserializeScene(bytes: Uint8Array): CacheableScene {
     const b = header.bvh;
     const bvh: BvhBuildResult | undefined = b && { nodes: takeF32(b.nodeFloats), tris: takeF32(b.triFloats), order: takeU32(b.orderCount), nodeCount: b.nodeCount, buildArea: b.buildArea };
 
-    const textures = header.textures.map((meta) => ({ png: takeBytes(meta.byteLength), srgb: meta.srgb, dds: meta.dds }));
+    const textures = header.textures.map((meta) => ({ png: takeBytes(meta.byteLength), srgb: meta.srgb, dds: meta.dds, ktx2: meta.ktx2 }));
     let envMap: CacheableScene["envMap"];
     if (header.envMap) {
         envMap = { bytes: takeBytes(header.envMap.byteLength), isExr: header.envMap.isExr, intensity: header.envMap.intensity, tint: header.envMap.tint, rotationDeg: header.envMap.rotationDeg, equalAreaOctahedral: header.envMap.equalAreaOctahedral };
@@ -507,25 +507,29 @@ async function decodeTextureSources(textures: CachedTexture[]): Promise<TextureM
     const sources = await Promise.all(
         textures.map(async (t): Promise<TextureSource> => {
             if (t.dds) {
+                const { isDdsCpuDecodableFormat } = await import("./Importer/DDSLoader.js");
                 // DDS: the BC chain for the GPU and the capped decode for CPU analysis, as on import (full-res for uncompressed DDS).
                 const own = t.png.byteOffset === 0 && t.png.byteLength === t.png.buffer.byteLength;
                 const buffer = (own ? t.png.buffer : t.png.slice().buffer) as ArrayBuffer;
                 const compressed = ddsCompressedPayload(buffer, t.srgb);
                 const level = ddsAnalysisLevel(buffer, t.srgb, compressed ? 512 : Infinity);
+                const previewExact = isDdsCpuDecodableFormat(level.format);
                 level.data = level.data.slice();
                 const { width, height, rgba } = await pool.run("decodeDDSLevel", { level }, [level.data.buffer]);
                 const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(rgba), width, height), { premultiplyAlpha: "none" });
-                return { bitmap, srgb: t.srgb, bytes: t.png, compressed, dds: true } as TextureSource;
+                return { bitmap, srgb: t.srgb, bytes: t.png, compressed, dds: true, previewExact } as TextureSource;
             }
             if (t.ktx2) {
                 const { parseKTX2, ktx2CompressedPayload, decodeKTX2ToRGBA } = await import("./Importer/KTX2Loader.js");
+                const { isDdsCpuDecodableFormat } = await import("./Importer/DDSLoader.js");
                 const own = t.png.byteOffset === 0 && t.png.byteLength === t.png.buffer.byteLength;
                 const buffer = (own ? t.png.buffer : t.png.slice().buffer) as ArrayBuffer;
                 const parsed = await parseKTX2(buffer, t.srgb);
                 const compressed = ktx2CompressedPayload(parsed, t.srgb);
+                const previewExact = isDdsCpuDecodableFormat(parsed.format);
                 const { width, height, rgba } = decodeKTX2ToRGBA(parsed, compressed ? 512 : Infinity);
                 const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(rgba), width, height), { premultiplyAlpha: "none" });
-                return { bitmap, srgb: t.srgb, bytes: t.png, compressed, ktx2: true } as TextureSource;
+                return { bitmap, srgb: t.srgb, bytes: t.png, compressed, ktx2: true, previewExact } as TextureSource;
             }
             // Same decode options as the pyscene import path (parity-critical).
             const bitmap = await createImageBitmap(new Blob([t.png.slice().buffer as ArrayBuffer]), { colorSpaceConversion: "none", premultiplyAlpha: "none" });

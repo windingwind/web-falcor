@@ -1,7 +1,7 @@
 /** CPU unit tests for A216 Fix 2: GltfImporter DDSLoader + KTX2 container + extensionsRequired validation. */
 import { describe, expect, it } from "vitest";
 import { ResourceFormat } from "../src/Core/API/Formats.js";
-import { ddsCompressedPayload, decodeDDSToRGBA } from "../src/Scene/Importer/DDSLoader.js";
+import { ddsCompressedPayload, decodeDDSToRGBA, isDdsCpuDecodableFormat } from "../src/Scene/Importer/DDSLoader.js";
 import {
     KTX2UnsupportedError,
     Ktx2Supercompression,
@@ -14,7 +14,7 @@ import {
 import { hasDdsSignature } from "../src/Scene/Importer/GltfTextureImage.js";
 import { buildGltfMaterials } from "../src/Scene/Importer/GltfMaterialTextures.js";
 import { GltfImporter, validateGltfExtensionsRequired } from "../src/Scene/Importer/GltfImporter.js";
-import { encodeTextureSources } from "../src/Scene/SceneCache.js";
+import { deserializeScene, encodeTextureSources, serializeScene, type CacheableScene } from "../src/Scene/SceneCache.js";
 import { TextureManager } from "../src/Scene/Material/TextureManager.js";
 
 /** Builds a minimal valid 4x4 DXT1 (BC1) DDS buffer with a constant RGB565 color. */
@@ -165,19 +165,70 @@ describe("A216 Fix 2: DDS & KTX2 container support + extensionsRequired validati
         expect(Array.from(zImg.levels[0]!.data)).toEqual(Array.from(raw));
     });
 
-    it("persists KTX2 raw bytes losslessly through SceneCache.encodeTextureSources (B4)", async () => {
-        const ktx2Bytes = new Uint8Array(makeKtx2(131, 4, 4, new Uint8Array(8)));
+    it("persists BC and RGBA8 KTX2 flags and bytes through full SceneCache serializeScene -> deserializeScene round-trip (K1)", async () => {
+        const bc1Ktx2 = new Uint8Array(makeKtx2(131, 4, 4, new Uint8Array(8)));
+        const rgba8Ktx2 = new Uint8Array(makeKtx2(37, 2, 2, new Uint8Array(16).fill(200)));
         const manager = new TextureManager();
-        manager.addTexture({
-            bitmap: { width: 4, height: 4 } as unknown as ImageBitmap,
-            srgb: true,
-            bytes: ktx2Bytes,
-            ktx2: true,
-        });
+        manager.addTexture({ bitmap: { width: 4, height: 4 } as unknown as ImageBitmap, srgb: true, bytes: bc1Ktx2, ktx2: true });
+        manager.addTexture({ bitmap: { width: 2, height: 2 } as unknown as ImageBitmap, srgb: false, bytes: rgba8Ktx2, ktx2: true });
         const encoded = await encodeTextureSources(manager);
-        expect(encoded).toHaveLength(1);
-        expect(encoded[0]!.ktx2).toBe(true);
-        expect(encoded[0]!.png).toBe(ktx2Bytes);
+        expect(encoded.map((e) => e.ktx2)).toEqual([true, true]);
+
+        const scene: CacheableScene = {
+            meshes: [],
+            materials: [],
+            lights: [],
+            nodes: [],
+            cameras: [],
+            selectedCamera: 0,
+            animatedCamera: -1,
+            textures: encoded,
+            curves: [],
+            animations: [],
+            weightTracks: [],
+            sdfGrids: { recipes: [], instances: [] },
+            gridVolumes: [],
+        };
+        const reopened = deserializeScene(serializeScene(scene));
+        expect(reopened.textures).toHaveLength(2);
+        expect(reopened.textures[0]!.ktx2).toBe(true);
+        expect(reopened.textures[0]!.srgb).toBe(true);
+        expect(Array.from(reopened.textures[0]!.png)).toEqual(Array.from(bc1Ktx2));
+        expect(reopened.textures[1]!.ktx2).toBe(true);
+        expect(reopened.textures[1]!.srgb).toBe(false);
+        expect(Array.from(reopened.textures[1]!.png)).toEqual(Array.from(rgba8Ktx2));
+    });
+
+    it("keeps BLEND alphaMode on BC7 baseColor textures whose CPU preview is non-exact (K2)", async () => {
+        const bc7Dds = makeDx10Dds(98 /* DXGI_FORMAT_BC7_UNORM */, new Uint8Array(16));
+        expect(isDdsCpuDecodableFormat(ResourceFormat.BC7Unorm)).toBe(false);
+        expect(isDdsCpuDecodableFormat(ResourceFormat.BC1Unorm)).toBe(true);
+        const manager = new TextureManager();
+        const mats = await buildGltfMaterials(
+            [
+                {
+                    name: "Bc7BlendGlass",
+                    alphaMode: "BLEND",
+                    pbrMetallicRoughness: { baseColorTexture: { index: 0 } },
+                },
+            ],
+            [
+                {
+                    bitmap: { width: 4, height: 4 } as unknown as ImageBitmap,
+                    // Placeholder preview has alpha=255, but previewExact=false MUST keep BLEND intact (K2).
+                    pixels: new Uint8Array(4 * 4 * 4).fill(255),
+                    compressed: (srgb) => ddsCompressedPayload(bc7Dds, srgb),
+                    rawBytes: new Uint8Array(bc7Dds),
+                    isDds: true,
+                    previewExact: false,
+                },
+            ],
+            manager,
+            false,
+            {},
+        );
+        expect(mats[0]!.header?.alphaBlend).toBe(true);
+        expect(manager.getSource(0)?.previewExact).toBe(false);
     });
 
     it("enforces glTF extensionsRequired (rejects KHR_texture_basisu when required) and validates KTX2 truncation (B1/B2/R7)", async () => {
