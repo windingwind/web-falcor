@@ -188,6 +188,51 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         return (1.f - selection) * others.evalPdf(wiLocal, woLocal, BSDFContext()) + selection * evalAnisotropicPdf(wiLocal, woLocal);
     }
 
+    /** Sample the existing smooth dielectric-transmission branch as a parallel-sided sheet. */
+    bool sampleStandardBase<S : ISampleGenerator>(const ShadingData sd, const StandardBSDF bsdf, const float3 wi,
+        out float3 wo, out float pdf, out float3 weight, out uint lobeType, inout S sg)
+    {
+        if (sd.mtl.isThinSurface() && data.roughness * data.roughness < kMinGGXAlpha && bsdf.pSpecularTransmission > 0.f)
+        {
+            // StandardBSDF samples the dielectric-transmission branch last. Peek at that same lobe draw
+            // so its other branches retain their sampling probabilities, weights, and random dimensions.
+            S dielectricGenerator = sg;
+            const float otherProbability = bsdf.pDiffuseReflection + bsdf.pDiffuseTransmission + bsdf.pSpecularReflection;
+            if (sampleNext1D(dielectricGenerator) >= otherProbability)
+            {
+                sg = dielectricGenerator;
+                wo = float3(0.f);
+                pdf = 0.f;
+                weight = float3(0.f);
+                lobeType = (uint)LobeType::DeltaReflection;
+                if (wi.z < kMinCosTheta) return false;
+
+                const uint activeLobes = bsdf.specularTransmission.activeLobes;
+                const bool canReflect = (activeLobes & (uint)LobeType::DeltaReflection) != 0;
+                const bool canTransmit = (activeLobes & (uint)LobeType::DeltaTransmission) != 0;
+                if (!canReflect && !canTransmit) return false;
+
+                // Both sides enter the sheet from the surrounding medium. Summing internal reflections
+                // gives R_sheet = 2 R_interface / (1 + R_interface), with the TIR limit equal to one.
+                const float eta = sd.frontFacing ? data.eta : 1.f / data.eta;
+                const float fresnel = evalFresnelDielectric(eta, saturate(wi.z));
+                const float reflection = 2.f * fresnel / (1.f + fresnel);
+                const float transmission = 1.f - reflection;
+                const bool reflectSample = canReflect && (!canTransmit || sampleNext1D(sg) < reflection);
+                const float eventWeight = reflectSample ? reflection : transmission;
+                if (eventWeight <= 0.f) return false;
+
+                wo = reflectSample ? float3(-wi.x, -wi.y, wi.z) : -wi;
+                lobeType = reflectSample ? (uint)LobeType::DeltaReflection : (uint)LobeType::DeltaTransmission;
+                weight = reflectSample ? float3(1.f) : bsdf.specularTransmission.transmissionAlbedo;
+                if (!(canReflect && canTransmit)) weight *= eventWeight;
+                weight *= bsdf.specTrans / bsdf.pSpecularTransmission;
+                return true;
+            }
+        }
+        return bsdf.sample(wi, wo, pdf, weight, lobeType, sg, BSDFContext());
+    }
+
     /// Samples the base (specular lobes scaled by specularScale); without anisotropy exactly the upstream sampling.
     bool sampleBase<S : ISampleGenerator>(const ShadingData sd, const float3 wiLocal, out float3 woLocal, out float pdf, out float3 weight, out uint lobeType, inout S sg)
     {
@@ -195,7 +240,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         if (!hasAnisotropy())
         {
             StandardBSDF bsdf = StandardBSDF(wiLocal, sd.mtl, data);
-            if (!bsdf.sample(wiLocal, woLocal, pdf, weight, lobeType, sg, BSDFContext())) return false;
+            if (!sampleStandardBase(sd, bsdf, wiLocal, woLocal, pdf, weight, lobeType, sg)) return false;
             if ((lobeType & kSpecularReflectionLobes) != 0) weight *= specularScale;
             return true;
         }
@@ -211,7 +256,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         else
         {
             StandardBSDF others = StandardBSDF(wiLocal, withoutSpecularReflection(sd), data);
-            if (!others.sample(wiLocal, woLocal, pdf, weight, lobeType, sg, BSDFContext())) return false;
+            if (!sampleStandardBase(sd, others, wiLocal, woLocal, pdf, weight, lobeType, sg)) return false;
             if ((lobeType & (uint)LobeType::Delta) != 0)
             {
                 weight /= 1.f - selection;
