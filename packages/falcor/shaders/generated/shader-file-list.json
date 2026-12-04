@@ -1221,6 +1221,10 @@
       "url": "/packages/render-passes/src/Utils/HiZBuild.cs.slang"
     },
     {
+      "path": "RenderPasses/Utils/MaskBlend.cs.slang",
+      "url": "/packages/render-passes/src/Utils/MaskBlend.cs.slang"
+    },
+    {
       "path": "RenderPasses/Utils/TemporalBlend.cs.slang",
       "url": "/packages/render-passes/src/Utils/TemporalBlend.cs.slang"
     },

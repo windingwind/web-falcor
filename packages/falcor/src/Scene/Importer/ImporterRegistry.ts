@@ -17,6 +17,7 @@ export const Importer = { name: "Importer" };
 export interface ImporterInfo {
     desc: string;
     extensions: string[];
+    priority: number;
 }
 
 /**
@@ -27,17 +28,17 @@ export function registerImporter(extensions: string[], importer: ImporterPlugin,
     const exts = extensions.map((e) => e.toLowerCase().replace(/^\./, ""));
     const name = type ?? `${exts[0]!.charAt(0).toUpperCase()}${exts[0]!.slice(1)}Importer`;
     // create() returns the importer, as native's create returns an Importer instance.
-    PluginManager.instance().registerClass(Importer, name, { desc, extensions: exts }, () => importer);
-    order = [name, ...order.filter((n) => n !== name)];
+    PluginManager.instance().registerClass(Importer, name, { desc, extensions: exts, priority: ++registrationPriority }, () => importer);
 }
-let order: string[] = [];
+let registrationPriority = 0;
 
 /** The plugin importer for `path`'s extension, if one is registered. */
 export function getRegisteredImporter(path: string): ImporterPlugin | undefined {
     const clean = path.split(/[?#]/)[0]!;
     const ext = clean.slice(clean.lastIndexOf(".") + 1).toLowerCase();
-    const infos = new Map(PluginManager.instance().getInfos<ImporterInfo>(Importer));
-    const type = order.find((n) => infos.get(n)?.extensions.includes(ext));
+    const infos = PluginManager.instance().getInfos<ImporterInfo>(Importer);
+    const [type] = infos.filter(([, info]) => info.extensions.includes(ext))
+        .sort(([, a], [, b]) => b.priority - a.priority)[0] ?? [];
     return type ? (PluginManager.instance().createClass<() => ImporterPlugin>(Importer, type) ?? undefined) : undefined;
 }
 

@@ -1,3 +1,5 @@
+import { RuntimeError } from "./Error.js";
+
 /**
  * Mirrors Falcor/Core/Plugin.h: per plugin base class (any key object), the registered classes by type name.
  * A plugin class has static kPluginType/kPluginInfo and create (FALCOR_PLUGIN_CLASS).
@@ -25,22 +27,55 @@ interface ClassDesc {
     info: unknown;
     create: (...args: never[]) => unknown;
     libraryId: number;
+    replaceable: boolean;
 }
 
 export class PluginManager {
     private static sInstance: PluginManager | undefined;
-    private readonly classes = new Map<object, Map<string, ClassDesc>>();
+    private classes = new Map<object, Map<string, ClassDesc>>();
+    private pendingClasses: typeof this.classes | null = null;
+    private libraryLoads = Promise.resolve();
 
     /** The global plugin manager (native PluginManager::instance()). */
     static instance(): PluginManager {
         return (PluginManager.sInstance ??= new PluginManager());
     }
 
-    /** Registers a class under `base`; a type registered again is replaced (a reloaded library). */
-    registerClass<TInfo, TCreate extends (...args: never[]) => unknown>(base: object, type: string, info: TInfo, create: TCreate, libraryId = 0): void {
-        let byType = this.classes.get(base);
-        if (!byType) this.classes.set(base, (byType = new Map()));
-        byType.set(type, { type, info, create, libraryId });
+    /** Registers a class under `base`. Reloads can replace classes that allow replacement. */
+    registerClass<TInfo, TCreate extends (...args: never[]) => unknown>(
+        base: object,
+        type: string,
+        info: TInfo,
+        create: TCreate,
+        libraryId = 0,
+        replaceable = true,
+    ): void {
+        const registrations = this.pendingClasses ?? this.classes;
+        let byType = registrations.get(base);
+        if (!byType) registrations.set(base, (byType = new Map()));
+        if (byType.get(type)?.replaceable === false) {
+            throw new RuntimeError(`Plugin type '${type}' is already registered and cannot be replaced`);
+        }
+        byType.set(type, { type, info, create, libraryId, replaceable });
+    }
+
+    /** Loads libraries in order and publishes registrations only after module evaluation succeeds. */
+    loadLibrary<T>(evaluate: () => Promise<unknown>, readCatalog: () => T): Promise<{ before: T; after: T }> {
+        const load = this.libraryLoads.then(async () => {
+            const before = readCatalog();
+            const pending = new Map([...this.classes].map(([base, classes]) => [base, new Map(classes)]));
+            this.pendingClasses = pending;
+            try {
+                await evaluate();
+                this.classes = pending;
+                return { before, after: readCatalog() };
+            } finally {
+                this.pendingClasses = null;
+            }
+        });
+        // A failed library leaves the queue ready for the next load.
+        this.libraryLoads = load.then(() => {}, () => {});
+        return load;
     }
 
     hasClass(base: object, type: string): boolean {
@@ -60,7 +95,8 @@ export class PluginManager {
 
     /** Drops the classes a library registered (native unloadPlugin). */
     unregisterLibrary(libraryId: number): void {
-        for (const byType of this.classes.values()) for (const [type, d] of byType) if (d.libraryId === libraryId) byType.delete(type);
+        const registrations = this.pendingClasses ?? this.classes;
+        for (const byType of registrations.values()) for (const [type, d] of byType) if (d.libraryId === libraryId) byType.delete(type);
     }
 }
 

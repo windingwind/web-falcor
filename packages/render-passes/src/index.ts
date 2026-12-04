@@ -80,6 +80,7 @@ export * from "./Utils/HistoryTextureRing.js";
 export * from "./Utils/PropertyReader.js";
 export * from "./Deformation/WorldBend.js";
 export * from "./Utils/TemporalBlend.js";
+export * from "./Utils/MaskBlend.js";
 export * from "./Utils/HiZBuild.js";
 export * from "./Layers/DepthComposite.js";
 export * from "./VolumetricClouds/VolumetricClouds.js";

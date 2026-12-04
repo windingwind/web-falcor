@@ -142,11 +142,13 @@ export type RenderPassFactory = (device: Device, props: Properties) => RenderPas
 /** RenderPass's plugin info (native RenderPass::PluginInfo). */
 export interface RenderPassInfo {
     desc: string;
+    /** Defaults to true. If false, later registrations using this recipe type throw. */
+    replaceable?: boolean;
 }
 
 /** Mirrors the plugin registration done in each pass's registerPlugin(): a RenderPass class in the PluginManager. */
 export function registerRenderPass(type: string, factory: RenderPassFactory, info: RenderPassInfo = { desc: "" }): void {
-    PluginManager.instance().registerClass(RenderPass, type, info, factory);
+    PluginManager.instance().registerClass(RenderPass, type, info, factory, 0, info.replaceable);
 }
 
 /** Mirrors createPass() from the scripting API. */
@@ -175,13 +177,15 @@ export async function loadRenderPassLibrary(url: string): Promise<string[]> {
  */
 export async function loadPluginLibrary(url: string): Promise<{ renderPasses: string[]; importers: string[] }> {
     const { registerImporter, getRegisteredImporterExtensions } = await import("../Scene/Importer/ImporterRegistry.js");
-    const [passesBefore, importersBefore] = [new Set(getRegisteredRenderPasses()), new Set(getRegisteredImporterExtensions())];
     // Plugins may import the package or use this hook (blob:/data: modules can't resolve bare specifiers).
     (globalThis as { webFalcorPlugins?: unknown }).webFalcorPlugins = { registerRenderPass, registerImporter };
-    await import(/* @vite-ignore */ url);
+    const { before, after } = await PluginManager.instance().loadLibrary(
+        () => import(/* @vite-ignore */ url),
+        () => ({ renderPasses: getRegisteredRenderPasses(), importers: getRegisteredImporterExtensions() }),
+    );
     return {
-        renderPasses: getRegisteredRenderPasses().filter((type) => !passesBefore.has(type)),
-        importers: getRegisteredImporterExtensions().filter((ext) => !importersBefore.has(ext)),
+        renderPasses: after.renderPasses.filter((type) => !before.renderPasses.includes(type)),
+        importers: after.importers.filter((ext) => !before.importers.includes(ext)),
     };
 }
 
