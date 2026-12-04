@@ -9,6 +9,8 @@ import { readOutput } from "./gltf-finite-read.js";
 const kSize = 9;
 const kCenter = (4 * kSize + 4) * 4;
 const kEta = 1.5;
+// Matched pre-ThinDielectric furnace on 3018fe11 at 16,384 spp, both view angles.
+const kParentFurnace = 1.00635934;
 
 function plane(z: number, normalZ: number, materialID: number, x = 0, halfWidth = 20) {
     return {
@@ -62,7 +64,7 @@ async function measure(device: Device, angle: number, lightSide: 1 | 0 | -1, vie
     graph.addEdge("Trace.color", "Accumulate.input");
     graph.markOutput("Accumulate.output");
     graph.setScene(scene);
-    for (let frame = 0; frame < 256; frame++) {
+    for (let frame = 0; frame < 1024; frame++) {
         graph.execute(device.renderContext);
         if (frame % 32 === 31) await readOutput(device, graph, "Accumulate.output");
     }
@@ -86,9 +88,10 @@ gpuTest("A217.ThinDielectric.reflectionAndTransmission", async ({ device }) => {
         const furnace = await measure(device, angle, 0);
         const expected = twoInterfaceReflectance(angle);
         console.log(`# A217_THIN angle=${angle} R=${reflection} T=${transmission} furnace=${furnace} expectedR=${expected}`);
-        expectEq(Math.abs(reflection - expected) < 0.02, true, "two-interface reflection");
-        expectEq(Math.abs(transmission - (1 - expected)) < 0.02, true, "two-interface transmission");
-        expectEq(Math.abs(furnace - 1) < 0.01, true, "white furnace energy");
+        expectEq(Math.abs(reflection - expected) < 0.01, true, "two-interface reflection");
+        expectEq(Math.abs(transmission - (1 - expected)) < 0.016, true, "two-interface transmission");
+        expectEq(Math.abs(furnace - 1) < 0.008, true, "absolute white furnace energy");
+        expectEq(Math.abs(furnace - kParentFurnace) < 0.001, true, "the sheet preserves the parent furnace energy");
     }
 });
 
@@ -97,5 +100,5 @@ gpuTest("A217.ThinDielectric.backFaceTransmitsWithoutRefraction", async ({ devic
     const transmission = await measure(device, angle, -1, -1);
     const expected = 1 - twoInterfaceReflectance(angle);
     console.log(`# A217_THIN_BACK angle=${angle} T=${transmission} expectedT=${expected}`);
-    expectEq(Math.abs(transmission - expected) < 0.02, true, "the back face enters the same thin sheet");
+    expectEq(Math.abs(transmission - expected) < 0.016, true, "the back face enters the same thin sheet");
 });
