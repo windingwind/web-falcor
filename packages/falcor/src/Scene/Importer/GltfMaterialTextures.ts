@@ -280,6 +280,32 @@ export function convertGltfTexturePixels(
 }
 
 /**
+ * True when a glTF material declared `alphaMode: "BLEND"` can actually produce `alpha < 1` at some texel.
+ * Exporters (notably Blender/FBX-to-glTF pipelines such as Bistro) frequently emit `alphaMode: "BLEND"` on fully
+ * opaque materials whose `baseColorFactor.a === 1` and whose `baseColorTexture` alpha channel is 255 everywhere.
+ * For those materials `alpha * src + (1 - alpha) * dst === src` and ray transmittance `1 - alpha === 0` identically
+ * (matching Cycles' constant-folded `Mix(Transparent, Principled, 1)`), so keeping `alphaBlend: true` would only
+ * starve the opaque G-buffer, shadow map, and SkyVisibility pass without changing blend math.
+ */
+export function hasEffectiveGltfAlphaBlend(
+    material: GltfMaterialInput,
+    baseColor: readonly number[],
+    textures: readonly (GltfDecodedTexture | null)[],
+): boolean {
+    if (material.alphaMode !== "BLEND") return false;
+    if ((baseColor[3] ?? 1) < 1) return true;
+    const ref = material.pbrMetallicRoughness?.baseColorTexture;
+    if (!ref) return false;
+    const source = textures[ref.index];
+    if (!source) return true;
+    const pixels = source.pixels;
+    for (let i = 3; i < pixels.length; i += 4) {
+        if (pixels[i]! < kByteMaximum) return true;
+    }
+    return false;
+}
+
+/**
  * Build material descriptors in declaration order. Shared encoded/data images
  * get distinct role handles; identical role/factor variants reuse an allocation.
  * `notes` counts approximations made on the way (droppedTextureSlots: textures on TEXCOORD_2+), for the scene's
@@ -348,12 +374,16 @@ export async function buildGltfMaterials(
             strength < 0
         )
             throw new Error("glTF material factors must be finite and in their specification ranges");
-        const opaque = material.alphaMode === undefined || material.alphaMode === "OPAQUE";
+        const effectiveAlphaBlend = hasEffectiveGltfAlphaBlend(material, baseColor, textures);
+        const opaque =
+            material.alphaMode === undefined ||
+            material.alphaMode === "OPAQUE" ||
+            (material.alphaMode === "BLEND" && !effectiveAlphaBlend);
         if (material.extensions?.KHR_materials_unlit) {
             // Unlit emission is the base colour texture, so its emissive slot follows the base colour slot.
             const slots = plan.extension?.textureSlots;
             const extension = slots && { textureSlots: slots.map((slot, index) => (index === TextureSlot.Emissive ? slots[TextureSlot.BaseColor] : slot)) };
-            results.push({ ...(await buildUnlitMaterial(material, baseColor, opaque, cutoff, texture)), extension });
+            results.push({ ...(await buildUnlitMaterial(material, baseColor, opaque, effectiveAlphaBlend, cutoff, texture)), extension });
             continue;
         }
         const transmission = getGltfTransmission(material, metallic);
@@ -375,7 +405,7 @@ export async function buildGltfMaterials(
                 emissive: isEmissive,
                 ...(isEmissive && { twoSidedEmission: true }),
                 alphaMode: material.alphaMode === "MASK" ? AlphaMode.Mask : AlphaMode.Opaque,
-                ...(material.alphaMode === "BLEND" && { alphaBlend: true }),
+                ...(effectiveAlphaBlend && { alphaBlend: true }),
                 alphaThreshold: cutoff,
             },
             basic: {
@@ -386,7 +416,7 @@ export async function buildGltfMaterials(
                 texBaseColor,
                 // MASK/BLEND without a base colour texture: alpha is baseColorFactor.a alone (glTF), so alpha test and
                 // BLEND opacity must multiply the factor's alpha in; the shaded colour is the same factor.
-                ...((material.alphaMode === "MASK" || material.alphaMode === "BLEND") && !pbr.baseColorTexture && { applyBaseColorFactor: true }),
+                ...((material.alphaMode === "MASK" || effectiveAlphaBlend) && !pbr.baseColorTexture && { applyBaseColorFactor: true }),
                 ...(transmission && {
                     specularTransmission: transmission.weight,
                     // glTF tints transmitted light by the base colour (factor times texture).
@@ -430,6 +460,7 @@ async function buildUnlitMaterial(
     material: GltfMaterialInput,
     baseColor: readonly number[],
     opaque: boolean,
+    effectiveAlphaBlend: boolean,
     cutoff: number,
     texture: GltfTextureLoader,
 ): Promise<SceneMaterialDesc> {
@@ -444,7 +475,7 @@ async function buildUnlitMaterial(
             unlit: true,
             twoSidedEmission: true,
             alphaMode: material.alphaMode === "MASK" ? AlphaMode.Mask : AlphaMode.Opaque,
-            ...(material.alphaMode === "BLEND" && { alphaBlend: true }),
+            ...(effectiveAlphaBlend && { alphaBlend: true }),
             alphaThreshold: cutoff,
         },
         basic: {
@@ -455,7 +486,7 @@ async function buildUnlitMaterial(
             // Black RGB that still carries the texture alpha for MASK/BLEND coverage.
             texBaseColor: opaque ? undefined : await texture(baseColorTexture, GltfTextureRole.BaseColor, [0, 0, 0, alpha]),
             texEmissive: await texture(baseColorTexture, GltfTextureRole.Emissive, baseColor.slice(0, 3)),
-            ...((material.alphaMode === "MASK" || material.alphaMode === "BLEND") && !baseColorTexture && { applyBaseColorFactor: true }),
+            ...((material.alphaMode === "MASK" || effectiveAlphaBlend) && !baseColorTexture && { applyBaseColorFactor: true }),
         },
     };
 }

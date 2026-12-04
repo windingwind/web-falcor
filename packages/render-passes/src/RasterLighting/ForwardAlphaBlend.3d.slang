@@ -1,15 +1,18 @@
 /**
- * WebFalcor forward alpha-blended pass (render-fix step 11, I10 BLEND).
+ * WebFalcor forward alpha-blended pass (render-fix step 11, I10 BLEND; A189 winding, two-sided & skyLighting).
  * Rasterizes glTF alphaMode BLEND meshes back-to-front over the lit opaque/glass scene (`color` -> `dst`),
  * depth-tested (LessEqual, no depth write) against `depth`, with hardware straight-alpha blending
  * (`dst = alpha * src + (1 - alpha) * dst`, matching Cycles' Mix(Transparent, Principled, alpha)).
- * Uses the same production LambertGGX + PrincipledEnergy + clearcoat + sheen + anisotropy shading model as
- * DeferredLighting, with CSM + P9 ray-traced shadows (including (1 - alpha) BLEND transmittance) and env SH/specular.
+ * Uses non-indexed vertex pulling (`gScene.getFaceNormalW`) so geometric back faces get exact winding-oriented
+ * face normals (`sd.frontFacing == false`, enabling `flipShadingNormal` on double-sided BLEND surfaces), and
+ * exposes `psBack` / `psFront` entry points so each BLEND draw composites back faces before front faces.
+ * `SKY_LIGHTING_MODE` is selected explicitly by `ForwardAlphaBlend.skyLighting` (0 = Off, 1 = SH, 2 = SkyVisibility).
  */
 #include "Scene/VertexAttrib.slangh"
 #include "Scene/SceneDefines.slangh"
 #include "Utils/Math/MathConstants.slangh"
 #include "RenderPasses/RasterLighting/PrincipledEnergy.slangh"
+#include "RenderPasses/RasterLighting/EnvSpecOcclusion.slangh"
 
 import Scene.Raster;
 import Scene.Shading;
@@ -18,7 +21,7 @@ import Rendering.Lights.LightHelpers;
 import Rendering.Materials.TexLODHelpers;
 import Utils.Math.MathHelpers;
 import Utils.Geometry.GeometryHelpers;
-#if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY
+#if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY || ENV_SPEC_OCCLUSION
 import Scene.RaytracingInline;
 #endif
 
@@ -29,18 +32,72 @@ cbuffer PerFrameCB
     float gDepthBias;
     float gNormalBias;
     int gPcfRadius;
-    int _pad0;
+    float gEnvSpecOcclusionMaxRoughness;
+    uint gEnvSpecOcclusionFade;
+    uint3 _pad0;
 };
 
+#if SKY_LIGHTING_MODE == 2
+Texture2D<float4> gSkyIndirect;
+#elif SKY_LIGHTING_MODE == 1
 StructuredBuffer<float4> gEnvSH;
+#endif
 #if SHADOW_MODE == 1
 Texture2D<float> gShadowMap;
 StructuredBuffer<float4> gCascadeData;
 #endif
 
-VSOut vsMain(VSIn vsIn)
+struct PullVSIn
 {
-    return defaultVS(vsIn);
+    uint vertexID : SV_VertexID;
+    uint instanceID : DRAW_ID;
+};
+
+struct PullVSOut
+{
+    float3 normalW : NORMAL;
+    float4 tangentW : TANGENT;
+    float2 texC : TEXCRD;
+#if SCENE_HAS_UV1
+    float2 texC1 : TEXCRD1;
+#endif
+    float3 posW : POSW;
+    nointerpolation uint instanceIdx : INSTANCE_IDX;
+    nointerpolation uint materialID : MATERIAL_ID;
+    nointerpolation uint triangleIndex : TRI_INDEX;
+    float4 posH : SV_POSITION;
+};
+
+PullVSOut vsMain(PullVSIn vsIn)
+{
+    PullVSOut vsOut;
+    GeometryInstanceID instanceID;
+    instanceID.index = vsIn.instanceID;
+
+    const uint triangleIndex = vsIn.vertexID / 3u;
+    const uint corner = vsIn.vertexID % 3u;
+    const GeometryInstanceData instance = gScene.getGeometryInstance(instanceID);
+    const uint3 localIndices = gScene.getLocalIndices(
+        instance.ibOffset,
+        triangleIndex,
+        instance.flags & uint(GeometryInstanceFlags::Use16BitIndices)
+    );
+    const StaticVertexData v = gScene.getVertex(instance.vbOffset + localIndices[corner]);
+
+    const float4x4 worldMat = gScene.getWorldMatrix(instanceID);
+    const float3 posW = mul(worldMat, float4(v.position, 1.f)).xyz;
+    vsOut.posW = posW;
+    vsOut.posH = mul(gScene.camera.getViewProj(), float4(posW, 1.f));
+    vsOut.instanceIdx = vsIn.instanceID;
+    vsOut.materialID = gScene.getMaterialID(instanceID);
+    vsOut.texC = v.texCrd;
+#if SCENE_HAS_UV1
+    vsOut.texC1 = gScene.getTexCrd1(instance.vbOffset + localIndices[corner], v.texCrd);
+#endif
+    vsOut.normalW = mul(gScene.getInverseTransposeWorldMatrix(instanceID), v.normal);
+    vsOut.tangentW = float4(mul((float3x3)worldMat, v.tangent.xyz), v.tangent.w);
+    vsOut.triangleIndex = triangleIndex;
+    return vsOut;
 }
 
 #if SHADOW_MODE == 1
@@ -100,7 +157,7 @@ float sampleShadowMap(float3 posW, float3 faceN, float3 L)
 }
 #endif
 
-#if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY
+#if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY || ENV_SPEC_OCCLUSION
 float traceBlendShadow(const float3 origin, const float3 dir, const float distance, const bool blendOnly)
 {
     float transmittance = 1.f;
@@ -126,11 +183,48 @@ float traceBlendShadow(const float3 origin, const float3 dir, const float distan
         const float alpha = gScene.materials.getBaseColorAlpha(vertex, materialID, ExplicitLodTextureSampler(0.f));
         transmittance *= (1.f - alpha);
         if (transmittance <= 1e-5f) return 0.f;
-        rayOrigin = computeRayOrigin(rayOrigin + dir * hitT, dir);
+        const float3 stepN = dot(vertex.faceNormalW, dir) >= 0.f ? vertex.faceNormalW : -vertex.faceNormalW;
+        rayOrigin = computeRayOrigin(rayOrigin + dir * hitT, stepN);
         remaining -= hitT;
     }
     return 0.f;
 }
+#endif
+
+#if ENV_SPEC_OCCLUSION
+#if SKY_LIGHTING_MODE == 2
+/** SkyVisibility mode: blends exact mirror ray (sharp lobes) into Lagarde sky-cone AO from `gSkyIndirect.a` (broad lobes). */
+float envReflectionVisibility(const ShadingData sd, const float3 direction, const float NoV, const float roughness, const float skyVis)
+{
+    const float weight = envSpecOcclusionWeight(roughness, gEnvSpecOcclusionMaxRoughness, gEnvSpecOcclusionFade != 0u);
+    if (!(weight > 0.f)) return 1.f;
+    const float alpha = roughness * roughness;
+    const float t = smoothstep(0.01f, 0.09f, alpha);
+    float occluded = 0.f;
+    if (t > 0.f)
+    {
+        const float lagarde = saturate(pow(NoV + skyVis, exp2(-16.f * alpha - 1.f)) - 1.f + skyVis);
+        occluded += t * lagarde;
+    }
+    if (t < 1.f)
+    {
+        const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, direction) >= 0.f ? sd.faceN : -sd.faceN);
+        const float mirrorOpen = traceBlendShadow(origin, direction, FLT_MAX, false);
+        occluded += (1.f - t) * mirrorOpen;
+    }
+    return lerp(1.f, occluded, weight);
+}
+#else
+/** SH mode: single mirror-ray occlusion weighted by `envSpecOcclusionWeight`, matching DeferredLighting's non-SkyVis path. */
+float envReflectionVisibility(const ShadingData sd, const float3 direction, const float roughness)
+{
+    const float weight = envSpecOcclusionWeight(roughness, gEnvSpecOcclusionMaxRoughness, gEnvSpecOcclusionFade != 0u);
+    if (!(weight > 0.f)) return 1.f;
+    const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, direction) >= 0.f ? sd.faceN : -sd.faceN);
+    const float open = traceBlendShadow(origin, direction, FLT_MAX, false);
+    return lerp(1.f, open, weight);
+}
+#endif
 #endif
 
 float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint lightIndex)
@@ -220,6 +314,7 @@ float evalCoatGGX(const float3 N, const float3 V, const float3 L, const float ro
     return F * D * vis * NoL;
 }
 
+#if SKY_LIGHTING_MODE == 1
 float3 shIrradiance(float3 n)
 {
     const float A0 = M_PI, A1 = 2.f * M_PI / 3.f, A2 = M_PI / 4.f;
@@ -229,21 +324,38 @@ float3 shIrradiance(float3 n)
                + 0.315392f * (3.f * n.z * n.z - 1.f) * gEnvSH[6].rgb + 0.546274f * (n.x * n.x - n.y * n.y) * gEnvSH[8].rgb);
     return max(E, float3(0.f));
 }
+#endif
 
-float4 psMain(VSOut vsOut) : SV_Target0
+/** Shared pixel shading; faceMode: 0 = all faces, 1 = geometric back faces (!sd.frontFacing), 2 = geometric front faces (sd.frontFacing). */
+float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 texCdy, const uint faceMode)
 {
-    const float2 texCdx = ddx(vsOut.texC);
-    const float2 texCdy = ddy(vsOut.texC);
-    const float3 faceNormal = normalizeFaceNormal(cross(ddy(vsOut.posW), ddx(vsOut.posW)), vsOut.normalW);
-    const VertexData v = prepareVertexData(vsOut, faceNormal);
-    let lod = ExplicitGradientTextureSampler(texCdx, texCdy);
-
-    const float alpha = gScene.materials.getBaseColorAlpha(v, vsOut.materialID, lod);
-    if (alpha <= 1e-5f) discard;
+    GeometryInstanceID instanceID;
+    instanceID.index = pIn.instanceIdx;
+    VertexData v;
+    v.posW = pIn.posW;
+    v.texC = pIn.texC;
+#if SCENE_HAS_UV1
+    v.texC1 = pIn.texC1;
+#endif
+    v.normalW = normalize(pIn.normalW);
+    v.faceNormalW = gScene.getFaceNormalW(instanceID, pIn.triangleIndex, pIn.normalW);
+    v.tangentW.xyz = normalize(pIn.tangentW.xyz);
+    v.tangentW.w = sign(pIn.tangentW.w);
 
     const float3 viewDir = normalize(gScene.camera.getPosition() - v.posW);
-    const ShadingData sd = gScene.materials.prepareShadingData(v, vsOut.materialID, viewDir);
-    let mi = gScene.materials.getMaterialInstance(sd, lod);
+    const ShadingData sd = gScene.materials.prepareShadingData(v, pIn.materialID, viewDir);
+    if (faceMode == 1u && sd.frontFacing) discard;
+    if (faceMode == 2u && !sd.frontFacing) discard;
+
+    let lod = ExplicitGradientTextureSampler(texCdx, texCdy);
+    const float alpha = gScene.materials.getBaseColorAlpha(v, pIn.materialID, lod);
+    if (alpha <= 1e-5f) discard;
+
+    uint hints = 0u;
+#if ADJUST_SHADING_NORMALS
+    hints |= (uint)MaterialInstanceHints::AdjustShadingNormal;
+#endif
+    let mi = gScene.materials.getMaterialInstance(sd, lod, hints);
     BSDFProperties props = mi.getProperties(sd);
     {
         float3 plainAlbedo;
@@ -326,8 +438,15 @@ float4 psMain(VSOut vsOut) : SV_Target0
         }
 #endif
 
-#if USE_ENV_LIGHT
+#if SKY_LIGHTING_MODE != 0
+#if SKY_LIGHTING_MODE == 2
+        const float4 skyData = gSkyIndirect.Load(int3(int2(pIn.posH.xy), 0));
+        const float3 envIrr = skyData.rgb;
+        const float skyVis = saturate(skyData.a);
+        const float NoV = saturate(dot(shadingN, sd.V));
+#else
         const float3 envIrr = shIrradiance(shadingN);
+#endif
         diffuse += props.diffuseReflectionAlbedo * envIrr * M_1_PI;
         if (hasSheen) sheenLight += sheenWeight * envIrr * M_1_PI;
         float3 envSpecN = shadingN;
@@ -340,8 +459,15 @@ float4 psMain(VSOut vsOut) : SV_Target0
             const float bendFactor4 = (bendFactor * bendFactor) * (bendFactor * bendFactor);
             if (anisoLen2 > 1e-8f) envSpecN = normalize(lerp(anisoNormal * rsqrt(anisoLen2), shadingN, bendFactor4));
         }
-        float3 Lspec = gScene.envMap.eval(reflect(-sd.V, envSpecN), props.roughness * gEnvSpecLodScale);
-        if (dot(shadingN, sd.V) <= kMinCosTheta) Lspec = float3(0.f);
+        const float3 R = reflect(-sd.V, envSpecN);
+        float3 Lspec = dot(shadingN, sd.V) > kMinCosTheta ? gScene.envMap.eval(R, props.roughness * gEnvSpecLodScale) : float3(0.f);
+#if ENV_SPEC_OCCLUSION
+#if SKY_LIGHTING_MODE == 2
+        if (any(Lspec > 0.f)) Lspec *= envReflectionVisibility(sd, R, NoV, props.roughness, skyVis);
+#else
+        if (any(Lspec > 0.f)) Lspec *= envReflectionVisibility(sd, R, props.roughness);
+#endif
+#endif
         specular += Lspec * energy.specularAlbedo;
 #endif
 
@@ -351,9 +477,19 @@ float4 psMain(VSOut vsOut) : SV_Target0
             const float coatNoV = saturate(dot(coatN, sd.V));
             const float coatFresnel = principledCoatAlbedo(coatRoughness, coatNoV);
             float3 coatEnv = float3(0.f);
-#if USE_ENV_LIGHT
-            coatEnv = gScene.envMap.eval(reflect(-sd.V, coatN), coatRoughness * gEnvSpecLodScale) * coatFresnel;
-            if (dot(shadingN, sd.V) <= kMinCosTheta) coatEnv = float3(0.f);
+#if SKY_LIGHTING_MODE != 0
+            const float3 coatR = reflect(-sd.V, coatN);
+            if (dot(shadingN, sd.V) > kMinCosTheta)
+            {
+                coatEnv = gScene.envMap.eval(coatR, coatRoughness * gEnvSpecLodScale) * coatFresnel;
+#if ENV_SPEC_OCCLUSION
+#if SKY_LIGHTING_MODE == 2
+                coatEnv *= envReflectionVisibility(sd, coatR, coatNoV, coatRoughness, skyVis);
+#else
+                coatEnv *= envReflectionVisibility(sd, coatR, coatRoughness);
+#endif
+#endif
+            }
 #endif
             const float attenuation = 1.f - coatWeight * coatFresnel;
             diffuse *= attenuation;
@@ -368,4 +504,19 @@ float4 psMain(VSOut vsOut) : SV_Target0
     }
 
     return float4(diffuse + specular + other, alpha);
+}
+
+float4 psMain(PullVSOut pIn) : SV_Target0
+{
+    return shadeAlphaBlend(pIn, ddx(pIn.texC), ddy(pIn.texC), 0u);
+}
+
+float4 psBack(PullVSOut pIn) : SV_Target0
+{
+    return shadeAlphaBlend(pIn, ddx(pIn.texC), ddy(pIn.texC), 1u);
+}
+
+float4 psFront(PullVSOut pIn) : SV_Target0
+{
+    return shadeAlphaBlend(pIn, ddx(pIn.texC), ddy(pIn.texC), 2u);
 }

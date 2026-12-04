@@ -7,6 +7,7 @@ import {
     getGltfMaterialUvTransform,
     getGltfTransmission,
     GltfTextureRole,
+    hasEffectiveGltfAlphaBlend,
     planGltfMaterialUv,
     type GltfMaterialInput,
 } from "../src/Scene/Importer/GltfMaterialTextures.js";
@@ -421,5 +422,26 @@ describe("alphaMode BLEND (render-fix step 11)", () => {
         const packedOpaque = packMaterialHeader({ materialType: MaterialType.Standard });
         expect(((packedBlend[1]! >>> 29) & 1)).toBe(1);
         expect(((packedOpaque[1]! >>> 29) & 1)).toBe(0);
+    });
+
+    it("demotes provably opaque alphaMode BLEND (factor alpha 1 and absent or all-255 texture alpha, A189)", async () => {
+        const [factorOne, factorDefault, unlitOne] = await build([
+            { alphaMode: "BLEND", pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 1], metallicFactor: 1, roughnessFactor: 0.5 } },
+            { alphaMode: "BLEND", pbrMetallicRoughness: { metallicFactor: 1, roughnessFactor: 0.5 } },
+            { alphaMode: "BLEND", pbrMetallicRoughness: { baseColorFactor: [0.5, 0.5, 0.5, 1] }, extensions: { KHR_materials_unlit: {} } },
+        ]);
+        expect(factorOne!.header?.alphaBlend).toBeUndefined();
+        expect(factorOne!.basic.applyBaseColorFactor).toBeUndefined();
+        expect(factorDefault!.header?.alphaBlend).toBeUndefined();
+        expect(unlitOne!.header?.alphaBlend).toBeUndefined();
+
+        const opaqueTex = { bitmap: {} as ImageBitmap, pixels: new Uint8Array([205, 208, 200, 255, 205, 208, 200, 255]) };
+        const cutoutTex = { bitmap: {} as ImageBitmap, pixels: new Uint8Array([205, 208, 200, 255, 82, 121, 90, 0]) };
+        const partialTex = { bitmap: {} as ImageBitmap, pixels: new Uint8Array([205, 208, 200, 255, 205, 208, 200, 254]) };
+        const matWithTex: GltfMaterialInput = { alphaMode: "BLEND", pbrMetallicRoughness: { baseColorTexture: { index: 0 } } };
+        expect(hasEffectiveGltfAlphaBlend(matWithTex, [1, 1, 1, 1], [opaqueTex])).toBe(false);
+        expect(hasEffectiveGltfAlphaBlend(matWithTex, [1, 1, 1, 0.99], [opaqueTex])).toBe(true);
+        expect(hasEffectiveGltfAlphaBlend(matWithTex, [1, 1, 1, 1], [cutoutTex])).toBe(true);
+        expect(hasEffectiveGltfAlphaBlend(matWithTex, [1, 1, 1, 1], [partialTex])).toBe(true);
     });
 });

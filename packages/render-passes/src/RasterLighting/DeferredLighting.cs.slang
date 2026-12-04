@@ -303,7 +303,8 @@ float traceAlphaBlendVisibility(const float3 origin, const float3 dir, const flo
         const float alpha = gScene.materials.getBaseColorAlpha(vertex, materialID, ExplicitLodTextureSampler(0.f));
         transmittance *= (1.f - alpha);
         if (transmittance <= 1e-5f) return 0.f;
-        rayOrigin = computeRayOrigin(rayOrigin + dir * hitT, dir);
+        const float3 stepN = dot(vertex.faceNormalW, dir) >= 0.f ? vertex.faceNormalW : -vertex.faceNormalW;
+        rayOrigin = computeRayOrigin(rayOrigin + dir * hitT, stepN);
         remaining -= hitT;
     }
     return 0.f;

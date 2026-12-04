@@ -85,7 +85,12 @@ const kContractCases: readonly PassContractCase[] = [
         nonDefault: {
             shadowMode: "RayTraced",
             useAnalyticLights: false,
-            useEnvLight: false,
+            skyLighting: "SkyVisibility",
+            twoSidedSort: false,
+            adjustShadingNormals: false,
+            envSpecularOcclusion: "Off",
+            envSpecularOcclusionMaxRoughness: 0.6,
+            envSpecularOcclusionFade: true,
             depthBias: 0.005,
             normalBias: 2.5,
             pcfRadius: 2,
@@ -346,6 +351,39 @@ describe("DeferredLighting sky dependency", () => {
 
         pass.setProperties(new Properties({ skyLighting: "Off" }));
         expect(() => pass.compile(ctx, { defaultTexDims: [4, 4] })).not.toThrow();
+    });
+});
+
+describe("ForwardAlphaBlend sky and shadow dependency (A189 B1)", () => {
+    it("throws at compile() when skyLighting 'SkyVisibility' lacks a skyIndirect edge, and passes once wired or switched", () => {
+        const ctx = {} as RenderContext;
+        const pass = createPass(kStubDevice, "ForwardAlphaBlend", {
+            shadowMode: "None",
+            skyLighting: "SkyVisibility",
+        });
+
+        expect(() => pass.compile(ctx, { defaultTexDims: [4, 4], connectedResources: new RenderPassReflection() })).toThrow(
+            /skyLighting 'SkyVisibility' requires a connected 'skyIndirect' edge/i,
+        );
+
+        const connected = new RenderPassReflection();
+        connected.addInput("skyIndirect").format(ResourceFormat.RGBA32Float);
+        expect(() => pass.compile(ctx, { defaultTexDims: [4, 4], connectedResources: connected })).not.toThrow();
+
+        for (const mode of ["SH", "Off"] as const) {
+            pass.setProperties(new Properties({ skyLighting: mode }));
+            expect(() => pass.compile(ctx, { defaultTexDims: [4, 4], connectedResources: new RenderPassReflection() })).not.toThrow();
+            expect(pass.getProperties().get("skyLighting")).toBe(mode);
+        }
+
+        // Legacy useEnvLight boolean alias maps to SH/Off and rejects specifying both skyLighting and useEnvLight.
+        pass.setProperties(new Properties({ useEnvLight: false }));
+        expect(pass.getProperties().get("skyLighting")).toBe("Off");
+        pass.setProperties(new Properties({ useEnvLight: true }));
+        expect(pass.getProperties().get("skyLighting")).toBe("SH");
+        expect(() => pass.setProperties(new Properties({ skyLighting: "Off", useEnvLight: false }))).toThrow(
+            /specify 'skyLighting' or the legacy 'useEnvLight' boolean, not both/i,
+        );
     });
 });
 

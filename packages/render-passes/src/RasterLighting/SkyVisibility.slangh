@@ -115,7 +115,8 @@ float3 skyPathTransmittance(const float3 origin, const float3 direction, out boo
             const float alpha = gScene.materials.getBaseColorAlpha(vertex, materialID, ExplicitLodTextureSampler(0.f));
             throughput *= (1.f - alpha);
             if (all(throughput <= float3(1e-5f))) return float3(0.f);
-            rayOrigin = computeRayOrigin(rayOrigin + direction * hitT, direction);
+            const float3 stepN = dot(vertex.faceNormalW, direction) >= 0.f ? vertex.faceNormalW : -vertex.faceNormalW;
+            rayOrigin = computeRayOrigin(rayOrigin + direction * hitT, stepN);
             continue;
         }
 #endif
