@@ -1,5 +1,6 @@
 import {
-    Properties, RenderGraph, Scene, TextureManager, createPass, float2, float3, float4, type Device,
+    EnvMap, LightType, Properties, RenderGraph, ResourceBindFlags, ResourceFormat, ResourceType, Scene, Texture, TextureManager,
+    createPass, float2, float3, float4, type Device,
 } from "@web-falcor/falcor";
 import { buildGltfMaterials } from "../../../packages/falcor/src/Scene/Importer/GltfMaterialTextures.js";
 import "@web-falcor/render-passes";
@@ -24,13 +25,16 @@ function square(z: number, materialID: number) {
     };
 }
 
-async function makeScene(device: Device) {
+async function makeScene(device: Device, withLight = false) {
     const manager = new TextureManager();
     const materials = await buildGltfMaterials([
-        {},
+        { pbrMetallicRoughness: { metallicFactor: 0, roughnessFactor: 0.6 } },
         { alphaMode: "BLEND", pbrMetallicRoughness: { baseColorFactor: [1, 0, 0, 0.5] } },
     ], [], manager);
-    const scene = new Scene(device, [square(0, 0), square(1, 1)], materials, [], manager);
+    const lights = withLight
+        ? [{ type: LightType.Directional, dirW: new float3(0, 0, -1), intensity: new float3(2, 2, 2) }]
+        : [];
+    const scene = new Scene(device, [square(0, 0), square(1, 1)], materials, lights, manager);
     scene.camera.setPosition(new float3(0, 0, 4));
     scene.camera.setTarget(new float3(0, 0, 0));
     scene.camera.setAspectRatio(1);
@@ -83,4 +87,39 @@ gpuTest("A217.VBuffer.alphaBlendPolicyChangesTheVisibleHit", async ({ device }) 
         pass.setProperties(new Properties({ alphaBlendPolicy: "Include" }));
         expectEq((await read()).join(), blended.join(), `${type} restores the authored blend hit`);
     }
+});
+
+gpuTest("A217.DeferredLighting.connectedAOOnlyAttenuatesIndirectLight", async ({ device }) => {
+    const scene = await makeScene(device, true);
+    scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]) } as never));
+
+    const render = async (skyLighting: "Off" | "SkyVisibility", visibility?: number) => {
+        const graph = new RenderGraph(device, "A217 DeferredLighting AO");
+        graph.onResize(size, size);
+        graph.addPass(createPass(device, "GBufferRaster", { alphaBlendPolicy: "Exclude" }), "G");
+        graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "None", skyLighting }), "L");
+        graph.addEdge("G.vbuffer", "L.vbuffer");
+        if (visibility !== undefined) {
+            const ao = new Texture(device, {
+                type: ResourceType.Texture2D, width: size, height: size, format: ResourceFormat.RGBA32Float,
+                bindFlags: ResourceBindFlags.ShaderResource,
+            });
+            ao.setSubresourceBlob(0, 0, new Float32Array(size * size * 4).fill(visibility));
+            graph.setInput("L.ao", ao);
+        }
+        graph.markOutput("L.color");
+        graph.setScene(scene);
+        graph.execute(device.renderContext);
+        return (await readOutput(device, graph, "L.color"))[pixel * 4]!;
+    };
+    const direct = await render("Off");
+    const open = await render("SkyVisibility");
+    const unoccluded = await render("SkyVisibility", 1);
+    const half = await render("SkyVisibility", 0.5);
+    const blocked = await render("SkyVisibility", 0);
+    console.log(`# A217_AO direct=${direct} disconnected=${open} open=${unoccluded} half=${half} blocked=${blocked}`);
+    expectEq(direct > 0.01 && open > direct + 0.01, true, "there is both direct and indirect light");
+    expectEq(Math.abs(open - unoccluded) < 1e-5, true, "1 is an unoccluded AO input");
+    expectEq(Math.abs(half - (open + direct) / 2) < 1e-5, true, "AO scales indirect radiance linearly");
+    expectEq(Math.abs(blocked - direct) < 1e-5, true, "AO does not attenuate the direct light");
 });

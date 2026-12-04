@@ -320,6 +320,11 @@ export class DeferredLighting extends RenderPass {
             .format(envMapFmt)
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
+        r.addInput("ao", "Screen-space indirect visibility in red (0 occluded, 1 visible)")
+            .texture2D(w, h)
+            .format(ResourceFormat.RGBA32Float)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         r.addInput("lightingState", "SceneLighting ordering dependency").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
         r.addInput(kClipBuffer, "Per-instance clip entries (GBufferRaster clipBuffer): visibility rays ignore clipped geometry")
             .rawBuffer(0)
@@ -473,6 +478,7 @@ export class DeferredLighting extends RenderPass {
         if (bentNormalTex && (bentNormalTex.type !== ResourceType.Texture2D || (bentNormalTex.format !== ResourceFormat.RGBA32Float && bentNormalTex.format !== ResourceFormat.RGBA16Float))) {
             throw new RuntimeError(`DeferredLighting: input 'bentNormal' requires a Texture2D with RGBA32Float or RGBA16Float format.`);
         }
+        const ao = useEnv ? renderData.getTexture("ao") : undefined;
         const outputs = kOptionalOutputs.map((o) => ({ ...o, tex: renderData.getTexture(o.name) }));
 
         const envOcclusion = useEnv && this.useEnvSpecOcclusion(hasEnvLightSource);
@@ -505,6 +511,7 @@ export class DeferredLighting extends RenderPass {
         const useEnvBgPrefiltered = useEnvBg && isEnvOverride && !envMapOverride;
         const useEnvPrefiltered = (useEnv || useEnvBgPrefiltered) && hasPrefilteredPair;
         const useEnvIrradianceSH = needShIrradiance && hasPrefilteredPair;
+        if (ao) defines.add("AO_INPUT", 1);
         if (useSkyIndirect) defines.add("SKY_INDIRECT_INPUT", 1);
         else if (useEnv) {
             defines.add("LEGACY_SKY_FALLBACK", 1);
@@ -604,6 +611,7 @@ export class DeferredLighting extends RenderPass {
             root["gEnvBackgroundMap"] = envMapOverride!;
             root["gEnvBackgroundSampler"] = this.envLatLongSampler;
         }
+        if (ao) root["gAO"] = ao;
         if (this.brdf === "LambertGGX") root["gPrincipledTables"] = (this.principledTables ??= createPrincipledTablesBuffer(this.device));
         if (clip) {
             root["InstanceClipCB"]["gClipCount"] = clipCount;
