@@ -495,8 +495,9 @@ export class DeferredLighting extends RenderPass {
         const cookie = renderData.getTexture("cookie");
         const cookieLight = cookie && this.analyticLights && scene.useAnalyticLights ? this.resolveCookieLight() : -1;
         if (cookieLight >= 0) defines.add("USE_LIGHT_COOKIE", 1);
-        // Connected V4 graphs keep their explicit sky path. Unconnected graphs
-        // retain the L2 SH diffuse and directional glossy visibility path.
+        // Production raster factories wire EnvPrefilterPass -> {envPrefiltered, envIrradianceSH}.
+        // The unwired Scene.envMap path (in-kernel L2 SH + 64-sample UNWIRED_DIRECTIONAL_GLOSSY) is a transitional
+        // compatibility profile for serialized/legacy graphs and tests, scheduled for retirement in A196 step (d).
         const env = scene.getEnvMap();
         const useSkySpecOcc = useSkyIndirect && envOcclusion && scene.worldBounds !== null;
         const needShIrradiance = useSkySpecOcc || (useEnv && !useSkyIndirect);

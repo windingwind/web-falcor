@@ -345,4 +345,61 @@ describe("EnvPrefilterPass CPU contract (A191 / AUDIT P0-1)", () => {
             expect(src).toContain("Apache License, Version 2.0");
         }
     });
+
+    it("migrates all production raster graph factories to EnvPrefilterPass with explicit properties and paired edges (B4)", async () => {
+        const here = path.dirname(fileURLToPath(import.meta.url));
+        const repoRoot = path.resolve(here, "../../..");
+
+        // Check StereoViews.ts and TrueWideAngleProjection.ts built-in view graph factories.
+        for (const rel of [
+            "packages/render-passes/src/Camera/StereoViews.ts",
+            "packages/render-passes/src/Lens/TrueWideAngleProjection.ts",
+        ]) {
+            const src = fs.readFileSync(path.resolve(repoRoot, rel), "utf8");
+            expect(src).toContain('"EnvPrefilterPass"');
+            expect(src).toMatch(/resolution:\s*256,\s*mipLevels:\s*6,\s*sampleCount:\s*256,\s*updatePolicy:\s*"OnChange"/);
+            expect(src).toContain('addEdge("Env.envPrefiltered", "Lighting.envPrefiltered")');
+            expect(src).toContain('addEdge("Env.envIrradianceSH", "Lighting.envIrradianceSH")');
+        }
+
+        // Check exported physicsRenderGraph() directly.
+        const physicsMod = await import(path.resolve(repoRoot, "v2r/examples/physics-replay.mjs"));
+        const physIr = physicsMod.physicsRenderGraph();
+        const envPass = physIr.passes.find((p: { id: string; type: string }) => p.type === "EnvPrefilterPass");
+        expect(envPass).toEqual({
+            id: "Env",
+            type: "EnvPrefilterPass",
+            params: { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" },
+        });
+        expect(physIr.edges).toContain("Env.envPrefiltered -> Light.envPrefiltered");
+        expect(physIr.edges).toContain("Env.envIrradianceSH -> Light.envIrradianceSH");
+
+        // Check all V2R example and validation raster graph definitions.
+        const v2rFactories = [
+            "v2r/examples/physics-replay.mjs",
+            "v2r/examples/particle-baffle.mjs",
+            "v2r/validation/renderer-controls.mjs",
+            "v2r/validation/imported-renderer-controls.mjs",
+            "v2r/validation/imported-light-reference.mjs",
+            "v2r/validation/scene-light-replay.mjs",
+        ];
+        for (const rel of v2rFactories) {
+            const src = fs.readFileSync(path.resolve(repoRoot, rel), "utf8");
+            expect(src, rel).toContain('type: "EnvPrefilterPass"');
+            expect(src, rel).toMatch(/resolution:\s*256,\s*mipLevels:\s*6,\s*sampleCount:\s*256,\s*updatePolicy:\s*"OnChange"/);
+            expect(src, rel).toContain("Env.envPrefiltered -> Light.envPrefiltered");
+            expect(src, rel).toContain("Env.envIrradianceSH -> Light.envIrradianceSH");
+        }
+        // imported-renderer-controls.mjs has both main graph and lensGraph edge arrays.
+        const impControls = fs.readFileSync(path.resolve(repoRoot, "v2r/validation/imported-renderer-controls.mjs"), "utf8");
+        expect((impControls.match(/Env\.envPrefiltered -> Light\.envPrefiltered/g) ?? []).length).toBe(2);
+        expect((impControls.match(/Env\.envIrradianceSH -> Light\.envIrradianceSH/g) ?? []).length).toBe(2);
+
+        // Ensure EnvPrefilterSpecular.cs.slang has no tuned horizonMaxLod constant (r2 non-blocking 1).
+        const specSrc = fs.readFileSync(
+            path.resolve(repoRoot, "packages/render-passes/src/RasterLighting/EnvPrefilterSpecular.cs.slang"),
+            "utf8",
+        );
+        expect(specSrc).not.toContain("horizonMaxLod");
+    });
 });

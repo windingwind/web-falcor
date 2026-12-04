@@ -1044,3 +1044,85 @@ gpuTest("EnvPrefilterPass.backgroundPreservesFullSourceResolutionAndEqualRadianc
     expectEq(maxUnwired12Diff < 1e-6, true, `unwired 1x1 vs 2x1 equal-radiance sky uses single algorithm (diff=${maxUnwired12Diff})`);
     expectEq(maxWired12Diff < 1e-6, true, `wired 1x1 vs 2x1 equal-radiance sky uses single algorithm (diff=${maxWired12Diff})`);
 });
+
+gpuTest("EnvPrefilterPass.defaultFactoriesAdoptPrefilterConnectedPath", async ({ device }) => {
+    // Zenith sun cap (lSun = 200 at +Y, lBg = 0.2 elsewhere): unweighted 2D lat-long box mips overweight the pole (> 30)
+    // on a rough metal patch, whereas solid-angle-weighted EnvPrefilterPass PMREM attenuates the 9.9-deg cap to ~7.
+    const width = 256;
+    const height = 128;
+    const envData = new Float32Array(width * height * 4);
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            const [, dy] = latLongTexelDir(x, y, width, height);
+            const v = dy >= 0.985 ? 200.0 : 0.2;
+            const idx = (y * width + x) * 4;
+            envData[idx] = v;
+            envData[idx + 1] = v;
+            envData[idx + 2] = v;
+            envData[idx + 3] = 1.0;
+        }
+    }
+    const scene = new Scene(
+        device,
+        [{ ...strip(0, 2.5, 2.5), materialID: 0 }],
+        [{ basic: { baseColor: new float4(1, 1, 1, 1), specular: new float4(0, 0.85, 1.0, 0) } }],
+        [],
+    );
+    scene.setEnvMap(new EnvMap(device, { width, height, data: envData } as never));
+    scene.camera.setPosition(new float3(0, 1.8, 0.01));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setUpVector(new float3(0, 0, -1));
+    scene.camera.setAspectRatio(1);
+
+    // Explicit connected reference matching the default raster factory contract (B4).
+    const gRef = new RenderGraph(device, "ConnectedFactoryRef");
+    gRef.onResize(64, 64);
+    gRef.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
+    gRef.addPass(createPass(device, "EnvPrefilterPass", { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" }), "Env");
+    gRef.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
+    gRef.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Lighting");
+    gRef.addEdge("Env.envPrefiltered", "Lighting.envPrefiltered");
+    gRef.addEdge("Env.envIrradianceSH", "Lighting.envIrradianceSH");
+    gRef.addEdge("GBuffer.vbuffer", "Sky.vbuffer");
+    gRef.addEdge("Sky.skyIndirect", "Lighting.skyIndirect");
+    gRef.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
+    gRef.markOutput("Lighting.color");
+    gRef.setScene(scene);
+    await gRef.init();
+    gRef.execute(device.renderContext);
+    const refColor = await read(device, gRef.getOutput("Lighting.color")!);
+
+    // 1. StereoViews default litEyeGraph factory end-to-end on the connected path.
+    const stereoPass = createPass(device, "StereoViews", { interpupillaryDistance: 0 });
+    const gStereo = new RenderGraph(device, "DefaultStereoFactory");
+    gStereo.onResize(64, 64);
+    gStereo.addPass(stereoPass, "S");
+    gStereo.markOutput("S.left");
+    gStereo.setScene(scene);
+    await gStereo.init();
+    gStereo.execute(device.renderContext);
+    const stereoLeft = await read(device, gStereo.getOutput("S.left")!);
+    const cIdx = (32 * 64 + 32) * 4;
+    expectEq(bitwiseEqual(stereoLeft, refColor), true, "StereoViews default litEyeGraph matches connected EnvPrefilterPass reference");
+    expectEq(stereoLeft[cIdx]! > 3.0 && stereoLeft[cIdx]! < 14.0, true, `StereoViews default factory uses solid-angle PMREM (${stereoLeft[cIdx]})`);
+    (stereoPass as { dispose(ctx: unknown): void }).dispose(device.renderContext);
+
+    // 2. TrueWideAngleProjection default litFaceGraph factory end-to-end on the connected path.
+    const widePass = createPass(device, "TrueWideAngleProjection", {
+        faceResolution: 64,
+        projection: "Rectilinear",
+        fieldOfView: 90,
+        framing: "FullFrame",
+    });
+    const gWide = new RenderGraph(device, "DefaultWideAngleFactory");
+    gWide.onResize(64, 64);
+    gWide.addPass(widePass, "W");
+    gWide.markOutput("W.dst");
+    gWide.setScene(scene);
+    await gWide.init();
+    gWide.execute(device.renderContext);
+    const wideColor = await read(device, gWide.getOutput("W.dst")!);
+    expectEq(wideColor[cIdx]! > 3.0 && wideColor[cIdx]! < 14.0, true, `TrueWideAngleProjection default factory uses solid-angle PMREM (${wideColor[cIdx]})`);
+    expectEq(Math.abs(wideColor[cIdx]! - refColor[cIdx]!) / refColor[cIdx]! < 0.08, true, "TrueWideAngleProjection center matches connected reference");
+    (widePass as { dispose(ctx: unknown): void }).dispose(device.renderContext);
+});

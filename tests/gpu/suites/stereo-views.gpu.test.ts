@@ -320,8 +320,11 @@ function monoLitGraph(device: Device, scene: Scene): RenderGraph {
     const graph = new RenderGraph(device, "StereoViewsMono");
     graph.onResize(kEyeWidth, kEyeHeight);
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
+    graph.addPass(createPass(device, "EnvPrefilterPass", { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" }), "Env");
     graph.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
     graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Lighting");
+    graph.addEdge("Env.envPrefiltered", "Lighting.envPrefiltered");
+    graph.addEdge("Env.envIrradianceSH", "Lighting.envIrradianceSH");
     graph.addEdge("GBuffer.vbuffer", "Sky.vbuffer");
     graph.addEdge("Sky.skyIndirect", "Lighting.skyIndirect");
     graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");

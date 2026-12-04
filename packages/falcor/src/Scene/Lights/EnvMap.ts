@@ -95,6 +95,8 @@ export class EnvMap {
             { bytesPerRow: image.width * 16 },
             { width: image.width, height: image.height, depthOrArrayLayers: 1 },
         );
+        // Plain 2D lat-long box downsampling (not solid-angle weighted near poles): used only for capture
+        // anti-aliasing and transitional unwired lookups; EnvPrefilterPass projects onto a solid-angle-weighted cubemap.
         if (this.texture.mipCount > 1) {
             this.texture.generateMips(device.renderContext);
         }

@@ -12,10 +12,12 @@ const outputs = ["Light.diffuse", "G.posW", "G.mvec"];
 const graph = {
     passes: [
         { id: "G", type: "GBufferRaster" },
+        { id: "Env", type: "EnvPrefilterPass", params: { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" } },
         { id: "Sky", type: "SkyVisibility", params: { brdf: "LambertGGX" } },
         { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced", brdf: "LambertGGX" } },
     ],
-    edges: ["G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
+    edges: ["Env.envPrefiltered -> Light.envPrefiltered", "Env.envIrradianceSH -> Light.envIrradianceSH",
+        "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
         "G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW"],
     outputs,
 };

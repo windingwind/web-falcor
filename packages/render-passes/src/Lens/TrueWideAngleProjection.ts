@@ -45,6 +45,8 @@ import {
 } from "@web-falcor/falcor";
 import "../GBuffer/GBufferRaster.js";
 import "../RasterLighting/DeferredLighting.js";
+import "../RasterLighting/EnvPrefilterPass.js";
+import "../RasterLighting/SkyVisibility.js";
 import {
     FisheyeFraming,
     LensProjection,
@@ -88,8 +90,11 @@ export interface WideAngleViewOutputs {
 function litFaceGraph(device: Device, view: DerivedView): RenderGraph {
     const graph = new RenderGraph(device, `${kPassName}:${view.name}`);
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
+    graph.addPass(createPass(device, "EnvPrefilterPass", { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" }), "Env");
     graph.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
     graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Lighting");
+    graph.addEdge("Env.envPrefiltered", "Lighting.envPrefiltered");
+    graph.addEdge("Env.envIrradianceSH", "Lighting.envIrradianceSH");
     graph.addEdge("GBuffer.vbuffer", "Sky.vbuffer");
     graph.addEdge("GBuffer.viewW", "Sky.viewW");
     graph.addEdge("Sky.skyIndirect", "Lighting.skyIndirect");

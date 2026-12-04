@@ -40,6 +40,8 @@ import {
 } from "@web-falcor/falcor";
 import "../GBuffer/GBufferRaster.js";
 import "../RasterLighting/DeferredLighting.js";
+import "../RasterLighting/EnvPrefilterPass.js";
+import "../RasterLighting/SkyVisibility.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 import { StereoEye, StereoProjection, createStereoEyeViews, stereoLensOf, type StereoRigSettings } from "./StereoRig.js";
 
@@ -86,8 +88,11 @@ const kResourceFormats: Readonly<Record<StereoOutputFormat, ResourceFormat>> = {
 function litEyeGraph(device: Device, view: DerivedView): RenderGraph {
     const graph = new RenderGraph(device, `${kPassName}:${view.name}`);
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
+    graph.addPass(createPass(device, "EnvPrefilterPass", { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" }), "Env");
     graph.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
     graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Lighting");
+    graph.addEdge("Env.envPrefiltered", "Lighting.envPrefiltered");
+    graph.addEdge("Env.envIrradianceSH", "Lighting.envIrradianceSH");
     graph.addEdge("GBuffer.vbuffer", "Sky.vbuffer");
     graph.addEdge("Sky.skyIndirect", "Lighting.skyIndirect");
     graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");

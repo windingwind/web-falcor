@@ -598,7 +598,10 @@ gpuTest("TrueWideAngleProjection.galleryArtifacts", async ({ device }) => {
     const perspective = new RenderGraph(device, "WideAngleGallery-perspective");
     perspective.onResize(size, size);
     perspective.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
+    perspective.addPass(createPass(device, "EnvPrefilterPass", { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" }), "Env");
     perspective.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced" }), "L");
+    perspective.addEdge("Env.envPrefiltered", "L.envPrefiltered");
+    perspective.addEdge("Env.envIrradianceSH", "L.envIrradianceSH");
     perspective.addEdge("G.vbuffer", "L.vbuffer");
     perspective.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
     perspective.addEdge("G.vbuffer", "Sky.vbuffer");

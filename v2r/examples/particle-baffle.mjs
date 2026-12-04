@@ -28,6 +28,7 @@ const kGraph = {
     ir: "v2r-graph/0",
     passes: [
         { id: "G", type: "GBufferRaster" },
+        { id: "Env", type: "EnvPrefilterPass", params: { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" } },
         { id: "Sky", type: "SkyVisibility", params: { brdf: "Material" } },
         { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced" } },
         {
@@ -62,6 +63,7 @@ const kGraph = {
         { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces" } },
     ],
     edges: [
+        "Env.envPrefiltered -> Light.envPrefiltered", "Env.envIrradianceSH -> Light.envIrradianceSH",
         "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
         "G.vbuffer -> Light.vbuffer",
         "G.viewW -> Light.viewW",

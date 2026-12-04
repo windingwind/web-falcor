@@ -99,12 +99,10 @@ void main(uint3 tid : SV_DispatchThreadID)
         const float D = a2 / (M_PI * d * d);
         const float pdf = max(D * 0.25f, 1e-8f);
 
-        // Filtered importance sampling mip level (Filament CubemapIBL.cpp / surface_light_indirect.fs),
-        // bounded near NoL -> 0 so coarse source cubemap mips cannot bleed opposite-hemisphere texels across the horizon.
+        // Filtered importance sampling mip level (Filament CubemapIBL.cpp / surface_light_indirect.fs).
         const float omegaS = invSampleCount / pdf;
         const float fisLod = 0.5f * log2(kFilterFactor * omegaS / omegaP);
-        const float horizonMaxLod = max(0.f, log2(max(float(gBaseSize) * NoL * 0.25f, 1.f)));
-        const float srcLod = clamp(min(fisLod, horizonMaxLod), 0.f, gSrcMaxLod);
+        const float srcLod = clamp(fisLod, 0.f, gSrcMaxLod);
 
         const float3 radiance = max(gSrcCube.SampleLevel(gLinearSampler, L, srcLod).rgb, float3(0.f));
         sumRadiance += radiance * NoL;
