@@ -1,5 +1,5 @@
 import {
-    AlphaMode, MaterialType, RenderGraph, ResourceBindFlags, ResourceFormat, ResourceType, Scene, Texture,
+    AlphaMode, EnvMap, MaterialType, RenderGraph, ResourceBindFlags, ResourceFormat, ResourceType, Scene, Texture,
     createPass, float2, float3, float4, type Device, type SceneMaterialDesc,
 } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
@@ -23,16 +23,25 @@ function plane(z: number, materialID: number) {
     };
 }
 
-async function render(device: Device, blend: boolean, weight: number, blocked = false) {
+interface Furnace {
+    thin: boolean;
+    background: number;
+    roughness?: number;
+}
+
+async function render(device: Device, blend: boolean, weight: number, blocked = false, furnace?: Furnace) {
     const glass: SceneMaterialDesc = {
-        header: { materialType: MaterialType.Standard, thinSurface: true, ior: 1, alphaMode: AlphaMode.Opaque, alphaBlend: blend },
+        header: { materialType: MaterialType.Standard, thinSurface: furnace?.thin ?? true, ior: furnace ? 1.5 : 1, alphaMode: AlphaMode.Opaque, alphaBlend: blend },
         basic: {
             baseColor: new float4(0, 0, 0, 0.5), applyBaseColorFactor: true,
-            transmission: new float3(1, 0, 0), specularTransmission: weight,
-            specular: new float4(0, 0, 0, 0),
+            transmission: new float3(1, furnace ? 1 : 0, furnace ? 1 : 0), specularTransmission: weight,
+            specular: new float4(0, furnace?.roughness ?? 0, 0, 0),
         },
     };
     const scene = new Scene(device, [plane(1, 0), plane(blocked ? 1.5 : 0, 1)], [glass, { basic: {} }], []);
+    if (furnace) scene.setEnvMap(new EnvMap(device, {
+        width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]),
+    } as never));
     scene.camera.setPosition(new float3(0, 0, 3));
     scene.camera.setTarget(new float3(0, 0, 0));
     scene.camera.setAspectRatio(1);
@@ -40,17 +49,24 @@ async function render(device: Device, blend: boolean, weight: number, blocked = 
     graph.onResize(size, size);
     graph.addPass(createPass(device, "GBufferRaster", { alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" }), "G");
     graph.addPass(createPass(device, "SceneColorPyramid", {}), "P");
-    graph.addPass(createPass(device, "ForwardTranslucency", {}), "T");
+    graph.addPass(createPass(device, "ForwardTranslucency", furnace
+        ? { skyLighting: "SkyVisibility", envSpecularOcclusion: "Off" }
+        : {}), "T");
     graph.addEdge("P.pyramid", "T.color");
     graph.addEdge("G.depth", "T.depth");
-    const color = new Texture(device, {
-        type: ResourceType.Texture2D, width: size, height: size, format: ResourceFormat.RGBA32Float,
-        bindFlags: ResourceBindFlags.ShaderResource,
-    });
-    const rgb = new Float32Array(size * size * 4);
-    for (let pixel = 0; pixel < rgb.length; pixel += 4) rgb.set([0.2, 0.6, 0.8, 1], pixel);
-    color.setSubresourceBlob(0, 0, rgb);
-    graph.setInput("P.color", color);
+    function constantTexture(rgba: readonly number[]) {
+        const texture = new Texture(device, {
+            type: ResourceType.Texture2D, width: size, height: size, format: ResourceFormat.RGBA32Float,
+            bindFlags: ResourceBindFlags.ShaderResource,
+        });
+        const pixels = new Float32Array(size * size * 4);
+        for (let pixel = 0; pixel < pixels.length; pixel += 4) pixels.set(rgba, pixel);
+        texture.setSubresourceBlob(0, 0, pixels);
+        return texture;
+    }
+    const b = furnace?.background;
+    graph.setInput("P.color", constantTexture(b === undefined ? [0.2, 0.6, 0.8, 1] : [b, b, b, 1]));
+    if (furnace) graph.setInput("T.skyIndirect", constantTexture([0, 0, 0, 1]));
     graph.markOutput("T.dst");
     graph.setScene(scene);
     graph.execute(device.renderContext);
@@ -71,4 +87,20 @@ gpuTest("A217.ForwardTranslucency.compositesBlendAndTransmissionInOneDrawStage",
     for (const [actual, expected] of cases) {
         expectEq(actual.every((value, i) => Math.abs(value - expected[i]!) < 0.002), true, `RGB ${actual} vs ${expected}`);
     }
+});
+
+
+gpuTest("A217.ForwardTranslucency.partitionsDielectricEnvironmentEnergy", async ({ device }) => {
+    const f0 = ((1.5 - 1) / (1.5 + 1)) ** 2;
+    for (const thin of [false, true]) {
+        const reflected = await render(device, false, 1, false, { thin, background: 0 });
+        const combined = await render(device, false, 1, false, { thin, background: 1 });
+        const expected = thin ? 2 * f0 / (1 + f0) : f0;
+        console.log(`# A217_FORWARD_ENERGY thin=${thin} R=${reflected} R+T=${combined}`);
+        expectEq(reflected.every(value => Math.abs(value - expected) < 0.005), true, `R ${reflected} vs ${expected}`);
+        expectEq(combined.every(value => Math.abs(value - 1) < 0.005), true, `R+T ${combined} vs 1`);
+    }
+    const rough = await render(device, false, 1, false, { thin: true, background: 1, roughness: 0.45 });
+    console.log(`# A217_FORWARD_ENERGY roughThin R+T=${rough}`);
+    expectEq(rough.every(value => Math.abs(value - 1) < 0.005), true, `rough R+T ${rough} vs 1`);
 });

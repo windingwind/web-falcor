@@ -80,11 +80,10 @@ float3 sampleOpaqueRadiance(const float2 uv, const float lod)
     return lerp(sampleOpaqueMip(uv, low), sampleOpaqueMip(uv, high), frac(lod));
 }
 
-float3 evalForwardTransmission<L : ITextureSampler>(const ShadingData sd, const BSDFProperties props, L lod)
+float3 evalForwardTransmission<L : ITextureSampler>(
+    const ShadingData sd, const BSDFProperties props, L lod, const float metallic,
+    const float3 dielectricF0, inout float3 forwardSpecularAlbedo)
 {
-    float metallic;
-    float3 baseColor, dielectricF0;
-    if (!gScene.materials.getPrincipledLobes(sd.materialID, sd.uv, sd.uv1, lod, metallic, baseColor, dielectricF0)) return float3(0.f);
     const BasicMaterialData data = gScene.materials.getBasicMaterialData(sd.materialID);
     let s = gScene.materials.getTextureSampler(sd.mtl.getDefaultTextureSamplerID());
     const float weight = saturate(gScene.materials.getSpecularTransmission(data, s, sd.uv, sd.uv1, lod) * (1.f - metallic));
@@ -94,34 +93,39 @@ float3 evalForwardTransmission<L : ITextureSampler>(const ShadingData sd, const 
     const bool thin = sd.mtl.isThinSurface();
     const float ior = max(float(sd.mtl.getIoR()), 1e-4f);
     const float eta = thin || sd.frontFacing ? 1.f / ior : ior;
-    const float singleInterface = evalFresnelDielectric(eta, saturate(dot(normal, sd.V)));
-    const float reflection = thin ? 2.f * singleInterface / (1.f + singleInterface) : singleInterface;
+    const float NoV = saturate(dot(props.guideNormal, sd.V));
+    const float maxF0 = max(dielectricF0.r, max(dielectricF0.g, dielectricF0.b));
+    const float3 dielectricAlbedo = maxF0 > 0.f
+        ? lerp(dielectricF0, float3(1.f), principledDielectricS(props.roughness, NoV, maxF0))
+        : float3(0.f);
     const float3 direction = thin ? -sd.V : refract(-sd.V, normal, eta);
-    float3 result = float3(0.f);
+    const bool tir = all(direction == 0.f);
+    float3 reflection = dielectricAlbedo;
+    if (tir) reflection = float3(1.f);
+    else if (props.roughness == 0.f)
+        reflection = float3(evalFresnelDielectric(eta, saturate(dot(normal, sd.V))));
+    if (thin) reflection = 2.f * reflection / (1.f + reflection);
 
-#if FORWARD_HAS_ENV && SKY_LIGHTING_MODE != 0
-    const float3 reflected = reflect(-sd.V, normal);
-    result += reflection * gScene.envMap.eval(reflected, props.roughness * gEnvSpecLodScale);
-#endif
-    if (reflection < 1.f && any(direction != 0.f))
-    {
-        const float distance = thin ? 0.f : gSlabThickness / max(abs(dot(direction, normal)), 0.01f);
-        const float3 exit = sd.posW + distance * direction;
-        const float4 clip = mul(gScene.camera.getViewProj(), float4(exit, 1.f));
-        float3 radiance = float3(0.f);
+    // Replace the transmitting fraction of the base dielectric lobe. The sky
+    // lighting block evaluates reflected radiance with its normal visibility.
+    forwardSpecularAlbedo = saturate(forwardSpecularAlbedo + weight * (reflection - dielectricAlbedo));
+    if (tir) return float3(0.f);
+
+    const float distance = thin ? 0.f : gSlabThickness / max(abs(dot(direction, normal)), 0.01f);
+    const float3 exit = sd.posW + distance * direction;
+    const float4 clip = mul(gScene.camera.getViewProj(), float4(exit, 1.f));
+    float3 radiance = float3(0.f);
 #if FORWARD_HAS_ENV
-        radiance = gScene.envMap.eval(direction, props.roughness * gEnvSpecLodScale);
+    radiance = gScene.envMap.eval(direction, props.roughness * gEnvSpecLodScale);
 #endif
-        if (clip.w > 0.f)
-        {
-            const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
-            if (all(uv >= 0.f) && all(uv <= 1.f))
-                radiance = sampleOpaqueRadiance(uv, props.roughness * float(gOpaqueMipCount - 1u));
-        }
-        const float3 tint = gScene.materials.getTransmissionColor(data, s, sd.uv, sd.uv1, lod);
-        result += (1.f - reflection) * radiance * tint * exp(-float3(data.volumeAbsorption) * distance);
+    if (clip.w > 0.f)
+    {
+        const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+        if (all(uv >= 0.f) && all(uv <= 1.f))
+            radiance = sampleOpaqueRadiance(uv, props.roughness * float(gOpaqueMipCount - 1u));
     }
-    return result * weight;
+    const float3 tint = gScene.materials.getTransmissionColor(data, s, sd.uv, sd.uv1, lod);
+    return weight * (1.f - reflection) * radiance * tint * exp(-float3(data.volumeAbsorption) * distance);
 }
 #endif
 
@@ -522,8 +526,13 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
 
         float lobeMetallic = 0.f;
         float3 lobeBase = float3(0.f), lobeDielectricF0 = props.specularReflectance;
-        gScene.materials.getPrincipledLobes(sd.materialID, sd.uv, sd.uv1, lod, lobeMetallic, lobeBase, lobeDielectricF0);
+        const bool hasPrincipledLobes = gScene.materials.getPrincipledLobes(sd.materialID, sd.uv, sd.uv1, lod, lobeMetallic, lobeBase, lobeDielectricF0);
         const PrincipledEnergy energy = evalPrincipledEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, dot(shadingN, sd.V));
+        float3 forwardSpecularAlbedo = energy.specularAlbedo;
+#ifdef FORWARD_TRANSMISSION
+        if (hasPrincipledLobes)
+            other += evalForwardTransmission(sd, props, lod, lobeMetallic, lobeDielectricF0, forwardSpecularAlbedo);
+#endif
 
 #if USE_ANALYTIC_LIGHTS
         const float3 orientedFaceN = sd.getOrientedFaceNormal();
@@ -580,7 +589,7 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
         if (any(Lspec > 0.f)) Lspec *= envReflectionVisibility(sd, R, props.roughness);
 #endif
 #endif
-        specular += Lspec * energy.specularAlbedo * materialSpecAO;
+        specular += Lspec * forwardSpecularAlbedo * materialSpecAO;
 #endif
 
         diffuse *= energy.diffuseWeight;
@@ -618,9 +627,6 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
         }
     }
 
-#ifdef FORWARD_TRANSMISSION
-    if (sd.mtl.getActiveLobes() != 0) other += evalForwardTransmission(sd, props, lod);
-#endif
     return float4(diffuse + specular + other, alpha);
 }
 
