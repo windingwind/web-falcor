@@ -1277,6 +1277,17 @@ export class SceneBuilderBridge {
     getAssetResolver(): AssetResolver {
         return this.assetResolver;
     }
+    private _pointCloudRadius: number | undefined = undefined;
+    /** Explicit radius (scene units) for imported point-cloud `.ply` assets; undefined uses spacing convention (R3). */
+    get pointCloudRadius(): number | undefined {
+        return this._pointCloudRadius;
+    }
+    set pointCloudRadius(radius: number | undefined) {
+        if (radius !== undefined && (!Number.isFinite(radius) || radius <= 0)) {
+            throw new RuntimeError(`SceneBuilder.pointCloudRadius must be finite and > 0 (got ${radius})`);
+        }
+        this._pointCloudRadius = radius;
+    }
     private commands: Command[] = [];
     private meshMaterials: MaterialBridge[] = []; // by meshID
     private meshGeometry: TriangleMeshDesc[] = [];
@@ -1961,6 +1972,7 @@ export class SceneBuilderBridge {
                 } else if (!plugin && cmd.path.toLowerCase().endsWith(".ply") && isPointCloudPly(bytes)) {
                     const parsed = await PlyImporter.parseToDescs(bytes, url, textureManager, {
                         name: cmd.path.slice(cmd.path.lastIndexOf("/") + 1),
+                        ...(this._pointCloudRadius !== undefined && { pointRadius: this._pointCloudRadius }),
                     });
                     materials.push(...parsed.materials);
                     importedMaterialNames.push(...parsed.materials.map((m) => m.name ?? ""));
