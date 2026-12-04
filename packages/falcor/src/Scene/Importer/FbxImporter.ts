@@ -16,7 +16,9 @@
 import { float2, float3, float4, normalize3, cross, sub3, add3 } from "../../Utils/Math/Vector.js";
 import { float4x4, mulMat, transformPoint, transformVector } from "../../Utils/Math/Matrix.js";
 import { RuntimeError } from "../../Core/Error.js";
+import { Logger } from "../../Utils/Logger.js";
 import { MaterialType, ShadingModel, packTextureHandle, TextureHandleMode } from "../Material/MaterialData.js";
+import type { MaterialExtensionDesc } from "../Material/MaterialExtension.js";
 import { getTextureSlotSrgb } from "../Material/TextureSlots.js";
 import { WorkerPool } from "../../Utils/Threading/WorkerPool.js";
 import { ddsAnalysisLevel, ddsCompressedPayload } from "./DDSLoader.js";
@@ -92,14 +94,15 @@ interface AiAnimation {
     channels: AiNodeAnim[];
 }
 
-interface AiLight {
+export interface AiLight {
     name: string; // matches a node in the hierarchy (gives the light's world transform)
-    type: number; // aiLightSource: 1=directional, 2=point, 3=spot
+    type: number; // aiLightSource: 1=directional, 2=point, 3=spot, 4=ambient, 5=area
     diffusecolor?: number[];
     specularcolor?: number[];
     position?: number[];
     direction?: number[];
     up?: number[];
+    size?: number[]; // aiVector2D: [width, height] for aiLightSource_AREA (type 5)
     angleinnercone?: number;
     angleoutercone?: number;
 }
@@ -244,8 +247,124 @@ enum ImportMode {
     OBJ,
 }
 
-/** aiTextureType values the texture tables use. */
-const aiTextureType = { DIFFUSE: 1, SPECULAR: 2, EMISSIVE: 4, HEIGHT: 5, NORMALS: 6, DISPLACEMENT: 9 } as const;
+/** aiTextureType values (assimp/material.h), including PBR texture types for OBJ/MTL PBR and FBX PBR (A216). */
+export const aiTextureType = {
+    DIFFUSE: 1,
+    SPECULAR: 2,
+    AMBIENT: 3,
+    EMISSIVE: 4,
+    HEIGHT: 5,
+    NORMALS: 6,
+    SHININESS: 7,
+    OPACITY: 8,
+    DISPLACEMENT: 9,
+    BASE_COLOR: 12,
+    NORMAL_CAMERA: 13,
+    EMISSION_COLOR: 14,
+    METALNESS: 15,
+    DIFFUSE_ROUGHNESS: 16,
+    AMBIENT_OCCLUSION: 17,
+    SHEEN: 19,
+    CLEARCOAT: 20,
+    TRANSMISSION: 21,
+} as const;
+
+/** True when an Assimp material carries explicit PBR Metallic-Roughness properties or textures (OBJ/MTL PBR or FBX PBR, A216). */
+export function hasAssimpPbrProperties(mat: AiMaterial, isObj: boolean): boolean {
+    const pbrScalarKeys = [
+        "$clr.base",
+        "$mat.metallicFactor",
+        "$mat.roughnessFactor",
+        "$mat.clearcoatFactor",
+        "$mat.clearcoatRoughnessFactor",
+        "$mat.sheenFactor",
+        "$clr.sheen",
+        "$mat.transmissionFactor",
+    ];
+    for (const key of pbrScalarKeys) {
+        if (findProp(mat, key) !== undefined) return true;
+    }
+    // Assimp's OBJ loader always emits $mat.anisotropyFactor = 0 even on classic Phong MTLs; only treat > 0 as PBR.
+    const aniso = findProp(mat, "$mat.anisotropyFactor");
+    if (typeof aniso === "number" && aniso > 0) return true;
+    const pbrTexTypes: number[] = [
+        aiTextureType.BASE_COLOR,
+        aiTextureType.NORMAL_CAMERA,
+        aiTextureType.EMISSION_COLOR,
+        aiTextureType.METALNESS,
+        aiTextureType.DIFFUSE_ROUGHNESS,
+        aiTextureType.AMBIENT_OCCLUSION,
+        aiTextureType.SHEEN,
+        aiTextureType.CLEARCOAT,
+        aiTextureType.TRANSMISSION,
+    ];
+    // In Wavefront OBJ/MTL, `norm` (aiTextureType_NORMALS) is a PBR extension keyword (classic OBJ uses bump/map_Bump -> HEIGHT).
+    if (isObj) pbrTexTypes.push(aiTextureType.NORMALS);
+    return pbrTexTypes.some((t) => textureFile(mat, t) !== undefined);
+}
+
+/**
+ * Maps an Assimp aiLight list to Falcor AnalyticLights (Directional, Point/Spot, and Area -> LightType.Rect, A216).
+ * Exported for direct CPU unit testing.
+ */
+export function buildAssimpLights(
+    aiLights: readonly AiLight[],
+    nameToWorld: ReadonlyMap<string, float4x4>,
+    isFbx: boolean,
+): AnalyticLight[] {
+    const lights: AnalyticLight[] = [];
+    const vec = (v: number[] | undefined, fallback: float3) =>
+        v && Math.hypot(v[0]!, v[1]!, v[2]!) > 0 ? normalize3(new float3(v[0]!, v[1]!, v[2]!)) : fallback;
+    for (const L of aiLights) {
+        const nodeWorld = nameToWorld.get(L.name) ?? float4x4.identity();
+        const c = L.specularcolor ?? L.diffusecolor ?? [1, 1, 1];
+        const intensity = new float3(c[0]!, c[1]!, c[2]!);
+        if (L.type === 1) {
+            const direction = vec(L.direction, new float3(0, 0, -1));
+            lights.push({ type: LightType.Directional, name: L.name, dirW: normalize3(transformVector(nodeWorld, direction)), intensity });
+        } else if (L.type === 2 || L.type === 3) {
+            const p = L.position ?? [0, 0, 0];
+            // assjson omits a point light's direction; Assimp's FBX converter sets (0, -1, 0) for every light.
+            const direction = vec(L.direction, isFbx ? new float3(0, -1, 0) : new float3(0, 0, -1));
+            const outer = L.angleoutercone ?? Math.PI,
+                inner = L.angleinnercone ?? outer;
+            const opening = Math.min(Math.max(outer, 0), Math.PI);
+            lights.push({
+                type: LightType.Point,
+                name: L.name,
+                posW: transformPoint(nodeWorld, new float3(p[0]!, p[1]!, p[2]!)),
+                dirW: normalize3(transformVector(nodeWorld, direction)),
+                openingAngle: opening,
+                penumbraAngle: Math.min(Math.max(outer - inner, 0), opening),
+                intensity,
+            });
+        } else if (L.type === 5) {
+            // aiLightSource_AREA -> Falcor LightType.Rect (local [-1, 1] x [-1, 1], +Z emission, surfaceArea = 4 * rx * ry = w * h).
+            const p = L.position ?? [0, 0, 0];
+            const posW = transformPoint(nodeWorld, new float3(p[0]!, p[1]!, p[2]!));
+            const localDir = vec(L.direction, isFbx ? new float3(0, -1, 0) : new float3(0, 0, -1));
+            const dirW = normalize3(transformVector(nodeWorld, localDir));
+            const fallbackUp = Math.abs(dirW.y) < 0.99 ? new float3(0, 1, 0) : new float3(1, 0, 0);
+            const rawUp = L.up && Math.hypot(L.up[0]!, L.up[1]!, L.up[2]!) > 0 ? normalize3(transformVector(nodeWorld, new float3(L.up[0]!, L.up[1]!, L.up[2]!))) : fallbackUp;
+            const rightCross = cross(rawUp, dirW);
+            const right = Math.hypot(rightCross.x, rightCross.y, rightCross.z) > 1e-6 ? normalize3(rightCross) : normalize3(cross(fallbackUp, dirW));
+            const up = normalize3(cross(dirW, right));
+            const w = L.size && Number.isFinite(L.size[0]) && L.size[0]! > 0 ? L.size[0]! : 1;
+            const h = L.size && Number.isFinite(L.size[1]) && L.size[1]! > 0 ? L.size[1]! : 1;
+            const rx = w * 0.5;
+            const ry = h * 0.5;
+            const transMat = new float4x4();
+            transMat.set(0, 0, right.x * rx); transMat.set(0, 1, up.x * ry); transMat.set(0, 2, dirW.x); transMat.set(0, 3, posW.x);
+            transMat.set(1, 0, right.y * rx); transMat.set(1, 1, up.y * ry); transMat.set(1, 2, dirW.y); transMat.set(1, 3, posW.y);
+            transMat.set(2, 0, right.z * rx); transMat.set(2, 1, up.z * ry); transMat.set(2, 2, dirW.z); transMat.set(2, 3, posW.z);
+            transMat.set(3, 0, 0);            transMat.set(3, 1, 0);         transMat.set(3, 2, 0);      transMat.set(3, 3, 1);
+            lights.push({ type: LightType.Rect, name: L.name, posW, dirW, intensity, transMat });
+        } else {
+            Logger.warning(`FbxImporter: light '${L.name}' has unsupported aiLightSourceType ${L.type} (skipped)`);
+        }
+    }
+    return lights;
+}
 
 /**
  * Mirrors kTextureMappings (Default and OBJ; glTF has its own importer here).
@@ -306,6 +425,198 @@ export function objMaterialLibraries(source: string): string[] {
         if (m) libs.push(...m[1]!.split(/\s+/));
     }
     return libs;
+}
+
+/**
+ * Exported helper for building one SceneMaterialDesc from an Assimp AiMaterial (A216).
+ * Handles:
+ *  - Wavefront OBJ/MTL PBR extensions (Pm/Pr/Ke/Ni/Tf/Pc/Pcr/Ps + map_Pr/map_Pm/map_Ke/norm/map_ao -> MetalRough)
+ *  - FBX PBR ($clr.base, $mat.metallicFactor, $mat.roughnessFactor, BASE_COLOR/METALNESS/DIFFUSE_ROUGHNESS/AO/CLEARCOAT/SHEEN/TRANSMISSION)
+ *  - Legacy OBJ Phong (SpecGloss) and legacy FBX Default mode (100% backward-compatible with ORCA scenes).
+ */
+export async function buildAssimpMaterialDesc(
+    mat: AiMaterial,
+    isObj: boolean,
+    defaultShadingModel: ShadingModel,
+    forceSpecGloss: boolean,
+    loadSlotTexture: (file: string, srgb: boolean) => Promise<number | undefined>,
+    packMetalRoughFiles: (roughFile: string | undefined, metalFile: string | undefined) => Promise<number | undefined>,
+): Promise<{ name: string; desc: SceneMaterialDesc }> {
+    const name = String(findProp(mat, "?mat.name") ?? "unnamed");
+    const isPbr = !forceSpecGloss && hasAssimpPbrProperties(mat, isObj);
+    const shadingModel = isPbr ? ShadingModel.MetalRough : defaultShadingModel;
+
+    const baseProp = findProp(mat, "$clr.base") as number[] | undefined;
+    const diffuse = (isPbr && baseProp ? baseProp : (findProp(mat, "$clr.diffuse") as number[] | undefined)) ?? [1, 1, 1];
+    const specular = (findProp(mat, "$clr.specular") as number[] | undefined) ?? [0, 0, 0];
+    const emissiveRaw = (findProp(mat, "$clr.emissive") as number[] | undefined) ?? [0, 0, 0];
+    const opacity = (findProp(mat, "$mat.opacity") as number | undefined) ?? 1;
+    const refracti = findProp(mat, "$mat.refracti") as number | undefined;
+    const twosided = findProp(mat, "$mat.twosided") as number | undefined;
+
+    // Name suffix flags (tokens after '.').
+    let doubleSided = twosided !== undefined && twosided !== 0;
+    for (const token of name.split(".").slice(1)) {
+        if (token.toLowerCase() === "doublesided") doubleSided = true;
+    }
+
+    if (isPbr) {
+        const baseFile = textureFile(mat, aiTextureType.BASE_COLOR) ?? textureFile(mat, aiTextureType.DIFFUSE);
+        const roughFile = textureFile(mat, aiTextureType.DIFFUSE_ROUGHNESS);
+        const metalFile = textureFile(mat, aiTextureType.METALNESS);
+        const legacySpecFile = !roughFile && !metalFile ? textureFile(mat, aiTextureType.SPECULAR) : undefined;
+        const emissiveFile = textureFile(mat, aiTextureType.EMISSION_COLOR) ?? textureFile(mat, aiTextureType.EMISSIVE);
+        const normalFile =
+            textureFile(mat, aiTextureType.NORMAL_CAMERA) ??
+            textureFile(mat, aiTextureType.NORMALS) ??
+            textureFile(mat, aiTextureType.HEIGHT) ??
+            textureFile(mat, aiTextureType.DISPLACEMENT);
+        const aoFile = textureFile(mat, aiTextureType.AMBIENT_OCCLUSION);
+
+        const baseId = baseFile !== undefined ? await loadSlotTexture(baseFile, true) : undefined;
+        const specId =
+            roughFile !== undefined || metalFile !== undefined
+                ? await packMetalRoughFiles(roughFile, metalFile)
+                : legacySpecFile !== undefined
+                  ? await loadSlotTexture(legacySpecFile, false)
+                  : undefined;
+        const emissiveId = emissiveFile !== undefined ? await loadSlotTexture(emissiveFile, true) : undefined;
+        const normalId = normalFile !== undefined ? await loadSlotTexture(normalFile, false) : undefined;
+        const aoId = aoFile !== undefined ? await loadSlotTexture(aoFile, false) : undefined;
+
+        const roughProp = findProp(mat, "$mat.roughnessFactor") as number | undefined;
+        const metalProp = findProp(mat, "$mat.metallicFactor") as number | undefined;
+        const roughness = Math.min(Math.max(roughProp ?? (roughFile !== undefined ? 1 : 0.5), 0), 1);
+        const metallic = Math.min(Math.max(metalProp ?? (metalFile !== undefined ? 1 : 0), 0), 1);
+
+        // Per OBJ/MTL and FBX convention, an emissive texture without an explicit non-zero Ke still emits at factor 1.
+        const emissiveHasColor = emissiveRaw.some((c) => c !== 0);
+        const emissive = emissiveId !== undefined && !emissiveHasColor ? [1, 1, 1] : emissiveRaw;
+
+        const transFactorProp = findProp(mat, "$mat.transmissionFactor") as number | undefined;
+        const specTransmission = Math.min(
+            Math.max(transFactorProp !== undefined && transFactorProp > 0 ? transFactorProp : opacity < 1 ? 1 - opacity : 0, 0),
+            1,
+        );
+        const transColorProp = findProp(mat, "$clr.transparent") as number[] | undefined;
+        const transColor =
+            transColorProp && transColorProp.some((c) => c > 0) ? new float3(transColorProp[0]!, transColorProp[1]!, transColorProp[2]!) : undefined;
+
+        const coatFactor = (findProp(mat, "$mat.clearcoatFactor") as number | undefined) ?? 0;
+        const coatRoughness = (findProp(mat, "$mat.clearcoatRoughnessFactor") as number | undefined) ?? 0;
+        const sheenColorProp = findProp(mat, "$clr.sheen") as number[] | undefined;
+        const sheenFactorProp = findProp(mat, "$mat.sheenFactor") as number | undefined;
+        const sheenRoughness = (findProp(mat, "$mat.sheenRoughnessFactor") as number | undefined) ?? 0.5;
+        const sheenColor: [number, number, number] | undefined =
+            sheenColorProp && sheenColorProp.some((c) => c > 0)
+                ? [sheenColorProp[0]!, sheenColorProp[1]!, sheenColorProp[2]!]
+                : sheenFactorProp !== undefined && sheenFactorProp > 0
+                  ? [sheenFactorProp, sheenFactorProp, sheenFactorProp]
+                  : undefined;
+
+        const extension: MaterialExtensionDesc | undefined =
+            aoId !== undefined || coatFactor > 0 || sheenColor !== undefined
+                ? {
+                      ...(aoId !== undefined && { occlusion: { strength: 1, texture: packTextureHandle(TextureHandleMode.Texture, aoId) } }),
+                      ...(coatFactor > 0 && { clearcoat: { factor: Math.min(Math.max(coatFactor, 0), 1), roughness: Math.min(Math.max(coatRoughness, 0), 1) } }),
+                      ...(sheenColor !== undefined && { sheen: { color: sheenColor, roughness: Math.min(Math.max(sheenRoughness, 0), 1) } }),
+                  }
+                : undefined;
+
+        return {
+            name,
+            desc: {
+                name,
+                extension,
+                header: {
+                    doubleSided,
+                    emissive: emissiveHasColor || emissiveId !== undefined,
+                    ...(refracti !== undefined && Number.isFinite(refracti) && refracti >= 1 ? { ior: refracti } : {}),
+                    ...(specTransmission > 0 ? { thinSurface: true } : {}),
+                },
+                basic: {
+                    baseColor: new float4(diffuse[0]!, diffuse[1]!, diffuse[2]!, opacity),
+                    specular: new float4(0, roughness, metallic, 0),
+                    emissive: new float3(emissive[0]!, emissive[1]!, emissive[2]!),
+                    shadingModel: ShadingModel.MetalRough,
+                    ...(specTransmission > 0 ? { specularTransmission: specTransmission, ...(transColor ? { transmission: transColor } : {}) } : {}),
+                    texBaseColor: baseId !== undefined ? packTextureHandle(TextureHandleMode.Texture, baseId) : undefined,
+                    ...(baseId !== undefined ? { applyBaseColorFactor: true } : {}),
+                    texSpecular: specId !== undefined ? packTextureHandle(TextureHandleMode.Texture, specId) : undefined,
+                    ...(specId !== undefined && (roughFile !== undefined || metalFile !== undefined) ? { applyMetalRoughFactors: true } : {}),
+                    texEmissive: emissiveId !== undefined ? packTextureHandle(TextureHandleMode.Texture, emissiveId) : undefined,
+                    ...(emissiveId !== undefined ? { applyEmissiveFactor: true } : {}),
+                    texNormalMap: normalId !== undefined ? packTextureHandle(TextureHandleMode.Texture, normalId) : undefined,
+                },
+            },
+        };
+    }
+
+    // Legacy non-PBR path (OBJ Phong SpecGloss or FBX Default mode — exact Falcor upstream behavior).
+    const importMode = isObj ? ImportMode.OBJ : ImportMode.Default;
+    const shininessProp = findProp(mat, "$mat.shininess") as number | undefined;
+    const shininess =
+        shininessProp === undefined ? 0 : isObj ? 1 - convertSpecPowerToRoughness(shininessProp) : shininessProp;
+    const slotFiles: Partial<Record<"BaseColor" | "Specular" | "Emissive" | "Normal", string>> = {};
+    for (const { aiType, slot } of kTextureMappings[importMode]) {
+        const file = textureFile(mat, aiType);
+        if (file) slotFiles[slot] = file;
+    }
+    const load = async (slot: "BaseColor" | "Specular" | "Emissive" | "Normal") => {
+        const file = slotFiles[slot];
+        return file === undefined ? undefined : loadSlotTexture(file, getTextureSlotSrgb(MaterialType.Standard, shadingModel, slot) ?? false);
+    };
+    const ids = {
+        baseColor: await load("BaseColor"),
+        specular: await load("Specular"),
+        emissive: await load("Emissive"),
+        normal: await load("Normal"),
+    };
+    return {
+        name,
+        desc: {
+            name,
+            header: {
+                doubleSided,
+                emissive: emissiveRaw.some((c) => c !== 0) || ids.emissive !== undefined,
+                ...(refracti !== undefined ? { ior: refracti } : {}),
+            },
+            basic: {
+                baseColor: new float4(diffuse[0]!, diffuse[1]!, diffuse[2]!, opacity),
+                specular: new float4(specular[0]!, specular[1]!, specular[2]!, shininess),
+                emissive: new float3(emissiveRaw[0]!, emissiveRaw[1]!, emissiveRaw[2]!),
+                shadingModel,
+                ...(opacity < 1 ? { specularTransmission: 1 - opacity } : {}),
+                texBaseColor: ids.baseColor !== undefined ? packTextureHandle(TextureHandleMode.Texture, ids.baseColor) : undefined,
+                texSpecular: ids.specular !== undefined ? packTextureHandle(TextureHandleMode.Texture, ids.specular) : undefined,
+                texEmissive: ids.emissive !== undefined ? packTextureHandle(TextureHandleMode.Texture, ids.emissive) : undefined,
+                texNormalMap: ids.normal !== undefined ? packTextureHandle(TextureHandleMode.Texture, ids.normal) : undefined,
+            },
+        },
+    };
+}
+
+/** Combine separate grayscale/linear roughness (G) and metallic (B) ImageBitmaps into one MetalRough RGBA8 ImageBitmap (A216). */
+async function combineMetalRoughBitmaps(rough: ImageBitmap | undefined, metal: ImageBitmap | undefined): Promise<ImageBitmap> {
+    const w = Math.max(rough?.width ?? 1, metal?.width ?? 1);
+    const h = Math.max(rough?.height ?? 1, metal?.height ?? 1);
+    const readRgba = (bmp: ImageBitmap): Uint8ClampedArray => {
+        const canvas = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(w, h) : Object.assign(document.createElement("canvas"), { width: w, height: h });
+        const ctx = canvas.getContext("2d") as OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
+        ctx.drawImage(bmp, 0, 0, w, h);
+        return ctx.getImageData(0, 0, w, h).data;
+    };
+    const rData = rough ? readRgba(rough) : undefined;
+    const mData = metal ? readRgba(metal) : undefined;
+    const out = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < out.length; i += 4) {
+        out[i] = 255;
+        // Read G from roughness map (works for both grayscale R=G=B and ORM), B from metalness map.
+        out[i + 1] = rData ? rData[i + 1]! : 255;
+        out[i + 2] = mData ? mData[i + 2]! : 255;
+        out[i + 3] = 255;
+    }
+    return createImageBitmap(new ImageData(out, w, h), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
 }
 
 export class FbxImporter {
@@ -427,76 +738,59 @@ export class FbxImporter {
             return { bitmap, srgb, compressed, bytes: ddsBytes, dds: ddsBytes !== undefined };
         };
 
-        // Start every material texture's fetch + decode up front.
+        // Helper to pack separate OBJ/FBX roughness + metallic maps into one linear MetalRough texture (reuses if identical).
+        const packedMetalRoughIDs = new Map<string, number>();
+        const packMetalRoughFiles = async (roughFile: string | undefined, metalFile: string | undefined): Promise<number | undefined> => {
+            if (!roughFile && !metalFile) return undefined;
+            if (roughFile && metalFile && roughFile === metalFile) return loadTexture(roughFile, false);
+            const key = `${roughFile ?? ""}|${metalFile ?? ""}`;
+            if (packedMetalRoughIDs.has(key)) return packedMetalRoughIDs.get(key);
+            const [rDec, mDec] = await Promise.all([
+                roughFile ? decodeTexture(roughFile, false) : Promise.resolve(undefined),
+                metalFile ? decodeTexture(metalFile, false) : Promise.resolve(undefined),
+            ]);
+            if (!rDec && !mDec) return undefined;
+            const bitmap = await combineMetalRoughBitmaps(rDec?.bitmap, mDec?.bitmap);
+            const id = textureManager.addTexture({ bitmap, srgb: false });
+            packedMetalRoughIDs.set(key, id);
+            return id;
+        };
+
+        // Start every material texture's fetch + decode up front (legacy + PBR texture types).
+        const isObj = importMode === ImportMode.OBJ;
         for (const mat of json.materials) {
             for (const { aiType, slot } of kTextureMappings[importMode]) {
                 const file = textureFile(mat, aiType);
                 if (file) void decodeTexture(file, getTextureSlotSrgb(MaterialType.Standard, shadingModel, slot) ?? false);
             }
+            for (const [aiType, srgb] of [
+                [aiTextureType.BASE_COLOR, true],
+                [aiTextureType.EMISSION_COLOR, true],
+                [aiTextureType.NORMAL_CAMERA, false],
+                [aiTextureType.NORMALS, false],
+                [aiTextureType.METALNESS, false],
+                [aiTextureType.DIFFUSE_ROUGHNESS, false],
+                [aiTextureType.AMBIENT_OCCLUSION, false],
+            ] as const) {
+                const file = textureFile(mat, aiType);
+                if (file) void decodeTexture(file, srgb);
+            }
         }
 
-        // Materials (createMaterial).
+        // Materials (createMaterial; supports OBJ/MTL PBR, FBX PBR, and legacy Default/OBJ modes, A216).
         const materials: SceneMaterialDesc[] = [];
         const materialNames: string[] = [];
         for (const mat of json.materials) {
-            const name = String(findProp(mat, "?mat.name") ?? "unnamed");
-            materialNames.push(name);
-
-            const diffuse = (findProp(mat, "$clr.diffuse") as number[] | undefined) ?? [1, 1, 1];
-            const specular = (findProp(mat, "$clr.specular") as number[] | undefined) ?? [0, 0, 0];
-            const emissive = (findProp(mat, "$clr.emissive") as number[] | undefined) ?? [0, 0, 0];
-            const opacity = (findProp(mat, "$mat.opacity") as number | undefined) ?? 1;
-            const shininessProp = findProp(mat, "$mat.shininess") as number | undefined;
-            // OBJ/MTL carries a Phong exponent; native converts it to glossiness.
-            const shininess =
-                shininessProp === undefined ? 0 : importMode === ImportMode.OBJ ? 1 - convertSpecPowerToRoughness(shininessProp) : shininessProp;
-            const refracti = findProp(mat, "$mat.refracti") as number | undefined;
-            const twosided = findProp(mat, "$mat.twosided") as number | undefined;
-
-            // Name suffix flags (tokens after '.').
-            let doubleSided = twosided !== undefined && twosided !== 0;
-            for (const token of name.split(".").slice(1)) {
-                if (token.toLowerCase() === "doublesided") doubleSided = true;
-            }
-
-            // Texture table per import mode; each slot's colour space comes from
-            // the StandardMaterial slot table for this shading model.
-            const slotFiles: Partial<Record<"BaseColor" | "Specular" | "Emissive" | "Normal", string>> = {};
-            for (const { aiType, slot } of kTextureMappings[importMode]) {
-                const file = textureFile(mat, aiType);
-                if (file) slotFiles[slot] = file;
-            }
-            const load = async (slot: "BaseColor" | "Specular" | "Emissive" | "Normal") => {
-                const file = slotFiles[slot];
-                return file === undefined ? undefined : loadTexture(file, getTextureSlotSrgb(MaterialType.Standard, shadingModel, slot) ?? false);
-            };
-            const ids = {
-                baseColor: await load("BaseColor"),
-                specular: await load("Specular"),
-                emissive: await load("Emissive"),
-                normal: await load("Normal"),
-            };
-
-            materials.push({
-                header: {
-                    doubleSided,
-                    emissive: emissive.some((c) => c !== 0) || ids.emissive !== undefined,
-                    // AI_MATKEY_REFRACTI -> setIndexOfRefraction (the material header's IoR).
-                    ...(refracti !== undefined ? { ior: refracti } : {}),
-                },
-                basic: {
-                    baseColor: new float4(diffuse[0]!, diffuse[1]!, diffuse[2]!, opacity),
-                    // Native writes COLOR_SPECULAR into rgb and raw shininess into a.
-                    specular: new float4(specular[0]!, specular[1]!, specular[2]!, shininess),
-                    emissive: new float3(emissive[0]!, emissive[1]!, emissive[2]!),
-                    shadingModel,
-                    ...(opacity < 1 ? { specularTransmission: 1 - opacity } : {}),
-                    texBaseColor: ids.baseColor !== undefined ? packTextureHandle(TextureHandleMode.Texture, ids.baseColor) : undefined,
-                    texSpecular: ids.specular !== undefined ? packTextureHandle(TextureHandleMode.Texture, ids.specular) : undefined,
-                    texEmissive: ids.emissive !== undefined ? packTextureHandle(TextureHandleMode.Texture, ids.emissive) : undefined,
-                    texNormalMap: ids.normal !== undefined ? packTextureHandle(TextureHandleMode.Texture, ids.normal) : undefined,
-                },
-            });
+            const built = await buildAssimpMaterialDesc(
+                mat,
+                isObj,
+                shadingModel,
+                Boolean(options.useSpecGloss),
+                loadTexture,
+                packMetalRoughFiles,
+            );
+            materialNames.push(built.name);
+            materials.push(built.desc);
         }
 
         // Node hierarchy -> mesh instances (aiMatrix4x4 is row-major).
@@ -694,38 +988,11 @@ export class FbxImporter {
             cameras.push(imported);
         }
 
-        // Analytic lights (directional/point), placed by their node's world transform.
-        const lights: AnalyticLight[] = [];
-        // Mirrors createDirLight / createPointLight (spot lights become point lights with cone angles); the light
-        // follows its node: world = node world * the light's base matrix (addLightCommon).
-        for (const L of json.lights ?? []) {
-            const nodeWorld = nameToWorld.get(L.name) ?? float4x4.identity();
-            const c = L.specularcolor ?? L.diffusecolor ?? [1, 1, 1];
-            const intensity = new float3(c[0]!, c[1]!, c[2]!);
-            const vec = (v: number[] | undefined, fallback: float3) => (v && Math.hypot(v[0]!, v[1]!, v[2]!) > 0 ? normalize3(new float3(v[0]!, v[1]!, v[2]!)) : fallback);
-            if (L.type === 1) {
-                const direction = vec(L.direction, new float3(0, 0, -1));
-                lights.push({ type: LightType.Directional, name: L.name, dirW: normalize3(transformVector(nodeWorld, direction)), intensity });
-            } else if (L.type === 2 || L.type === 3) {
-                const p = L.position ?? [0, 0, 0];
-                // assjson omits a point light's direction; Assimp's FBX converter sets (0, -1, 0) for every light.
-                const direction = vec(L.direction, fileName.toLowerCase().endsWith(".fbx") ? new float3(0, -1, 0) : new float3(0, 0, -1));
-                const outer = L.angleoutercone ?? Math.PI, inner = L.angleinnercone ?? outer;
-                const opening = Math.min(Math.max(outer, 0), Math.PI);
-                lights.push({
-                    type: LightType.Point,
-                    name: L.name,
-                    posW: transformPoint(nodeWorld, new float3(p[0]!, p[1]!, p[2]!)),
-                    dirW: normalize3(transformVector(nodeWorld, direction)),
-                    openingAngle: opening,
-                    penumbraAngle: Math.min(Math.max(outer - inner, 0), opening),
-                    intensity,
-                });
-            }
-        }
+        // Analytic lights (directional/point/spot/area), placed by their node's world transform (A216).
+        const lights = buildAssimpLights(json.lights ?? [], nameToWorld, fileName.toLowerCase().endsWith(".fbx"));
 
         if (skippedFormats.size > 0) {
-            console.warn(`FbxImporter: skipped textures with undecodable formats [${[...skippedFormats].join(", ")}] (no decoder for them); materials fall back to base color.`);
+            Logger.warning(`FbxImporter: skipped textures with undecodable formats [${[...skippedFormats].join(", ")}] (no decoder for them); materials fall back to base color.`);
         }
         // Natively a material enters the scene only when createMeshes adds a mesh using it, in aiScene
         // mesh order (instanced or not); assimp's unused ones (OBJ's DefaultMaterial) never do.
