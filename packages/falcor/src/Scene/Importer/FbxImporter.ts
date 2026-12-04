@@ -137,8 +137,8 @@ interface AssimpModule {
     _ai_result_size(): number;
     _ai_mesh_blob(): number;
     _ai_mesh_blob_size(): number;
-    _ai_light_blob?(): number;
-    _ai_light_blob_size?(): number;
+    _ai_light_blob(): number;
+    _ai_light_blob_size(): number;
     _ai_error(): number;
     _ai_free_result(): void;
     UTF8ToString(ptr: number): string;
@@ -189,11 +189,17 @@ async function assimpImport(files: { name: string; bytes: Uint8Array }[], flags:
     ai._ai_clear_files();
     if (!ok) throw new RuntimeError(`${what}: assimp failed (${ai.UTF8ToString(ai._ai_error())})`);
     const json = new TextDecoder().decode(ai.HEAPU8.subarray(ai._ai_result(), ai._ai_result() + ai._ai_result_size()));
-    // Copy the mesh (and optional light up/size) blobs out of the wasm heap before freeing it.
+    // Copy the mesh and light (mUp/mSize) blobs out of the wasm heap before freeing it.
+    // _ai_light_blob is mandatory (F1): fail loudly if a stale assimp.wasm binary is ever loaded.
+    if (typeof ai._ai_light_blob !== "function" || typeof ai._ai_light_blob_size !== "function") {
+        ai._ai_free_result();
+        throw new RuntimeError("FbxImporter: assimp.wasm is missing required _ai_light_blob export; rebuild with scripts/build-assimp-wasm.mjs");
+    }
     const blob = new Uint32Array(ai.HEAPU8.buffer.slice(ai._ai_mesh_blob(), ai._ai_mesh_blob() + ai._ai_mesh_blob_size() * 4));
+    const lightBlobSize = ai._ai_light_blob_size();
     const lightBlob =
-        ai._ai_light_blob && ai._ai_light_blob_size && ai._ai_light_blob_size() > 0
-            ? new Float32Array(ai.HEAPU8.buffer.slice(ai._ai_light_blob(), ai._ai_light_blob() + ai._ai_light_blob_size() * 4))
+        lightBlobSize > 0
+            ? new Float32Array(ai.HEAPU8.buffer.slice(ai._ai_light_blob(), ai._ai_light_blob() + lightBlobSize * 4))
             : undefined;
     ai._ai_free_result();
     // Wasm memory never shrinks: after a large import drop the module so the heap is reclaimed
@@ -329,17 +335,8 @@ export function hasAssimpPbrProperties(mat: AiMaterial, isObj: boolean): boolean
         ];
         return objPbrTexTypes.some((t) => textureFile(mat, t) !== undefined);
     }
-    // Non-OBJ (FBX, DAE, etc.): ignore synthesized $mat.roughnessFactor and ReflectionFactor->METALNESS.
-    const hasRawPbr = mat.properties.some(
-        (p) =>
-            p.key.startsWith("$raw.3dsMax|Parameters|base_color") ||
-            p.key.startsWith("$raw.3dsMax|Parameters|metalness") ||
-            p.key.startsWith("$raw.3dsMax|Parameters|roughness") ||
-            p.key.startsWith("$raw.StingrayPBS") ||
-            p.key.startsWith("$raw.Maya|baseColor") ||
-            p.key.startsWith("$raw.Maya|metalness"),
-    );
-    if (hasRawPbr) return true;
+    // Non-OBJ (FBX, DAE, etc.): ignore synthesized $mat.roughnessFactor, ReflectionFactor->METALNESS,
+    // and unmapped $raw.* PBR keys (F2: never select MetalRough when only Phong-synthesized scalars exist).
     const fbxPbrTexTypes: number[] = [
         aiTextureType.BASE_COLOR,
         aiTextureType.NORMAL_CAMERA,
@@ -406,21 +403,23 @@ export function buildAssimpLights(
             const p = L.position ?? [0, 0, 0];
             const posW = transformPoint(nodeWorld, new float3(p[0]!, p[1]!, p[2]!));
             const localDir = vec(L.direction, isFbx ? new float3(0, -1, 0) : new float3(0, 0, -1));
+            const localUpFallback = Math.abs(localDir.y) < 0.99 ? new float3(0, 1, 0) : new float3(1, 0, 0);
+            const localRawUp =
+                L.up && Math.hypot(L.up[0]!, L.up[1]!, L.up[2]!) > 0 ? normalize3(new float3(L.up[0]!, L.up[1]!, L.up[2]!)) : localUpFallback;
+            const localRightCross = cross(localRawUp, localDir);
+            const localRight =
+                Math.hypot(localRightCross.x, localRightCross.y, localRightCross.z) > 1e-6
+                    ? normalize3(localRightCross)
+                    : normalize3(cross(localUpFallback, localDir));
+            const localUp = normalize3(cross(localDir, localRight));
+            // Transform local axes into world space so non-uniform node scale & rotation both apply accurately.
             const dirW = normalize3(transformVector(nodeWorld, localDir));
-            const fallbackUp = Math.abs(dirW.y) < 0.99 ? new float3(0, 1, 0) : new float3(1, 0, 0);
-            const rawUpVec =
-                L.up && Math.hypot(L.up[0]!, L.up[1]!, L.up[2]!) > 0
-                    ? transformVector(nodeWorld, new float3(L.up[0]!, L.up[1]!, L.up[2]!))
-                    : fallbackUp;
-            const rawUp = Math.hypot(rawUpVec.x, rawUpVec.y, rawUpVec.z) > 1e-6 ? normalize3(rawUpVec) : fallbackUp;
-            const rightCross = cross(rawUp, dirW);
-            const right = Math.hypot(rightCross.x, rightCross.y, rightCross.z) > 1e-6 ? normalize3(rightCross) : normalize3(cross(fallbackUp, dirW));
-            const up = normalize3(cross(dirW, right));
-            // Preserve world-space node scale along the local right and up axes.
-            const worldRight = transformVector(nodeWorld, right);
-            const worldUp = transformVector(nodeWorld, up);
+            const worldRight = transformVector(nodeWorld, localRight);
+            const worldUp = transformVector(nodeWorld, localUp);
             const scaleX = Math.hypot(worldRight.x, worldRight.y, worldRight.z) || 1;
             const scaleY = Math.hypot(worldUp.x, worldUp.y, worldUp.z) || 1;
+            const right = normalize3(worldRight);
+            const up = normalize3(cross(dirW, right));
             const rx = L.size[0]! * 0.5 * scaleX;
             const ry = L.size[1]! * 0.5 * scaleY;
             const transMat = new float4x4();

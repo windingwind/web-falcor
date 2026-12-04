@@ -109,8 +109,10 @@ describe("A216 Fix 1: OBJ/MTL PBR & FBX PBR material mapping", () => {
                 prop("$clr.diffuse", [0.5, 0.5, 0.5]),
                 prop("$clr.specular", [0.2, 0.2, 0.2]),
                 prop("$mat.shininess", 32),
-                // Assimp FBXConverter ALWAYS synthesizes these two from ShininessExponent / ReflectionFactor on Phong FBX:
+                // Assimp FBXConverter synthesizes these on Phong FBX, and unmapped $raw.* keys must NOT flip to MetalRough (F2):
                 prop("$mat.roughnessFactor", 0.4343),
+                prop("$raw.3dsMax|Parameters|base_color", [0.8, 0.2, 0.1]),
+                prop("$raw.Maya|metalness", 1.0),
                 tex(aiTextureType.METALNESS, "reflection_factor.dds"),
             ],
         };
@@ -188,5 +190,37 @@ describe("A216 Fix 1: Assimp area lights (aiLightSource_AREA -> LightType.Rect)"
         expect(() => buildAssimpLights(missingSize, new Map(), false)).toThrow(/missing valid positive size/);
         const zeroSize: AiLight[] = [{ name: "ZeroRect", type: 5, diffusecolor: [1, 1, 1], size: [0, 2] }];
         expect(() => buildAssimpLights(zeroSize, new Map(), false)).toThrow(/missing valid positive size/);
+    });
+
+    it("exercises mandatory _ai_light_blob export on the real rebuilt assimp.wasm via COLLADA light import (F1)", async () => {
+        const dae = `<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <library_lights>
+    <light id="Spot-light" name="Spot">
+      <technique_common><spot><color>2 3 4</color><falloff_angle>45</falloff_angle></spot></technique_common>
+    </light>
+  </library_lights>
+  <library_geometries>
+    <geometry id="Tri">
+      <mesh>
+        <source id="pos"><float_array id="pos-a" count="9">0 0 0 1 0 0 0 1 0</float_array><technique_common><accessor source="#pos-a" count="3" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common></source>
+        <vertices id="v"><input semantic="POSITION" source="#pos"/></vertices>
+        <triangles count="1"><input semantic="VERTEX" source="#v" offset="0"/><p>0 1 2</p></triangles>
+      </mesh>
+    </geometry>
+  </library_geometries>
+  <library_visual_scenes>
+    <visual_scene id="Scene">
+      <node id="SpotNode" name="Spot"><translate>1 2 3</translate><instance_light url="#Spot-light"/></node>
+      <node id="TriNode" name="Tri"><instance_geometry url="#Tri"/></node>
+    </visual_scene>
+  </library_visual_scenes>
+  <scene><instance_visual_scene url="#Scene"/></scene>
+</COLLADA>`;
+        const manager = new TextureManager();
+        const parsed = await FbxImporter.parseToDescs(new TextEncoder().encode(dae), "", manager, { fileName: "spot.dae" });
+        expect(parsed.lights).toHaveLength(1);
+        expect(parsed.lights[0]!.type).toBe(LightType.Point);
+        expect(parsed.lights[0]!.intensity.x).toBeCloseTo(2, 5);
     });
 });
