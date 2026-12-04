@@ -134,7 +134,8 @@ function serializeLightBVHOptions(o: typeof kDefaultLightBVHSamplerOptions): Rec
     const bound = Object.keys(kSolidAngleBoundMethods).find((k) => kSolidAngleBoundMethods[k] === o.solidAngleBoundMethod) ?? o.solidAngleBoundMethod;
     return { ...o, buildOptions: { ...o.buildOptions }, solidAngleBoundMethod: bound };
 }
-const kColorFormats = ["RGBA32F", "LogLuvHDR"] as const;
+const kSampleColorBytes = 16; // Native ColorType::RGBA32F is a float4.
+const kSampleGuideBytes = 32; // Native GuideData occupies eight 32-bit words.
 // Preserve the native enum index for RayDiffs. RayCones (index 1) is unsupported.
 const kTexLODModes = ["Mip0", "", "RayDiffs"] as const;
 const kMaxUint32 = 0xffffffff;
@@ -314,7 +315,6 @@ export class PathTracer extends RenderPass {
     private disableCaustics = false;
     /** Stored and scripted as natively; §9: SER is an NVAPI feature, so USE_SER stays 0. */
     private useSER = true;
-    private colorFormat = 1; // ColorFormat::LogLuvHDR
     private outputSize = IOSize.Default;
     private fixedOutputSize: [number, number] = [512, 512];
     private emissiveSampler = "LightBVH"; // native default (PathTracer.h)
@@ -349,6 +349,11 @@ export class PathTracer extends RenderPass {
         const diffuse = reader.roundedInteger("maxDiffuseBounces", explicitSurface ? surface : this.maxDiffuseBounces, 0, kMaxBounces);
         const specular = reader.roundedInteger("maxSpecularBounces", explicitSurface ? surface : this.maxSpecularBounces, 0, kMaxBounces);
         const transmission = reader.roundedInteger("maxTransmissionBounces", explicitSurface ? surface : this.maxTransmissionBounces, 0, kMaxBounces);
+        // Existing recipes may assert the fixed format by name or by its native enum value.
+        reader.structured("colorFormat", "RGBA32F", (value) => {
+            if (value !== "RGBA32F" && value !== 0) throw new Error("expected RGBA32F (PathTracer radiance format is fixed)");
+            return "RGBA32F";
+        });
         const fixedSeed = reader.integer("fixedSeed", this.params.fixedSeed, 0, 0xffffffff);
         const nextParams = {
             useFixedSeed: this.params.useFixedSeed || props.has("fixedSeed"),
@@ -389,7 +394,6 @@ export class PathTracer extends RenderPass {
             useSER: reader.boolean("useSER", this.useSER),
             useNRDDemodulation: reader.boolean("useNRDDemodulation", this.useNRDDemodulation),
             mUseGridVolumes: readUseGridVolumes(reader, this.mUseGridVolumes),
-            colorFormat: readEnumIndex(reader, "colorFormat", this.colorFormat, kColorFormats),
             outputSize: readEnumIndex(reader, "outputSize", this.outputSize, ["Default", "Fixed", "Full", "Half", "Quarter", "Double"]),
             fixedOutputSize: reader.structured("fixedOutputSize", this.fixedOutputSize, (value) => {
                 const size = Array.isArray(value) ? undefined : readRecord(value);
@@ -554,7 +558,7 @@ export class PathTracer extends RenderPass {
             useSER: this.useSER,
             outputSize: IOSize[this.outputSize]!,
             ...(this.outputSize === IOSize.Fixed ? { fixedOutputSize: this.fixedOutputSize } : {}),
-            colorFormat: kColorFormats[this.colorFormat]!,
+            colorFormat: "RGBA32F",
             ...useGridVolumesProperties(this.mUseGridVolumes),
         });
     }
@@ -655,7 +659,6 @@ export class PathTracer extends RenderPass {
             output.slider("Size in pixels (width)", this.fixedOutputSize[0], 32, 16384, 1, (v) => ((this.fixedOutputSize = [Math.round(v), this.fixedOutputSize[1]]), this.requestRecompile()));
             output.slider("Size in pixels (height)", this.fixedOutputSize[1], 32, 16384, 1, (v) => ((this.fixedOutputSize = [this.fixedOutputSize[0], Math.round(v)]), this.requestRecompile()));
         }
-        output.dropdown("Color format", kColorFormats, kColorFormats[this.colorFormat]!, rebuild((v: string) => (this.colorFormat = kColorFormats.indexOf(v as (typeof kColorFormats)[number]))));
         const debugging = ui.group("Debugging");
         debugging.checkbox("Use fixed seed", this.params.useFixedSeed, (v) => (this.params.useFixedSeed = v));
         // Native's unbounded uint field is a 0..1000 integer slider here (UIWidgets has no var()).
@@ -692,7 +695,7 @@ export class PathTracer extends RenderPass {
             PRIMARY_LOD_MODE: this.primaryLodMode,
             USE_NRD_DEMODULATION: this.useNRDDemodulation ? 1 : 0,
             USE_SER: 0,
-            COLOR_FORMAT: this.colorFormat,
+            COLOR_FORMAT: 0, // ColorFormat::RGBA32F
             MIS_HEURISTIC: this.misHeuristic,
             MIS_POWER_EXPONENT: Number.isInteger(this.misPowerExponent) ? this.misPowerExponent.toFixed(1) : String(this.misPowerExponent),
             // Mirrors native: the sampler-type define comes from the emissive
@@ -863,7 +866,6 @@ export class PathTracer extends RenderPass {
         }
         const frameDim: [number, number] = [color.width, color.height];
         const tiles = [Math.ceil(frameDim[0] / kScreenTileDim), Math.ceil(frameDim[1] / kScreenTileDim)];
-        this.pixelDebug.beginFrame(ctx, frameDim);
 
         // Mirrors PathTracer::beginFrame: guide data is produced when any of
         // the guide outputs is connected (drives OUTPUT_GUIDE_DATA).
@@ -873,6 +875,30 @@ export class PathTracer extends RenderPass {
         // sampleCount input is connected (SAMPLES_PER_PIXEL define becomes 0).
         this.sampleCountInput = renderData.getTexture("sampleCount") ?? null;
         const fixedSampleCount = this.sampleCountInput === null;
+        // Per-sample buffers, padded to whole screen tiles; variable mode
+        // budgets kMaxSamplesPerPixel = 16 samples per pixel (native assert:
+        // tile 16x16 x 16 spp fits 16-bit sample offsets).
+        const sppBudget = fixedSampleCount ? this.samplesPerPixel : kMaxSamplesPerPixel;
+        const sampleCount = tiles[0]! * tiles[1]! * kScreenTileDim * kScreenTileDim * sppBudget;
+        const needsSampleColor = !fixedSampleCount || this.samplesPerPixel > 1;
+        const sampleColorSize = sampleCount * kSampleColorBytes;
+        const sampleGuideSize = sampleCount * kSampleGuideBytes;
+        if (needsSampleColor || outputGuideData) {
+            const limits = this.device.gpuDevice.limits;
+            const maxSampleBufferSize = Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize);
+            const allocations = [
+                [needsSampleColor, "RGBA32F sample storage", sampleColorSize],
+                [outputGuideData, "sample guide storage", sampleGuideSize],
+            ] as const;
+            for (const [needed, name, size] of allocations) {
+                if (needed && size > maxSampleBufferSize) {
+                    throw new Error(
+                        `PathTracer: ${name} requires ${size} bytes for ${frameDim.join("×")} at ${sppBudget} spp. Device limit is ${maxSampleBufferSize} bytes. Lower the output size or fixed sample count.`,
+                    );
+                }
+            }
+        }
+        this.pixelDebug.beginFrame(ctx, frameDim);
         // Mirrors native: pixel stats collect when rayCount/pathLength connect.
         const statsEnabled = renderData.getTexture("rayCount") !== undefined || renderData.getTexture("pathLength") !== undefined;
         // Mirrors native USE_VIEW_DIR: DoF needs the per-pixel thin-lens dirs from the viewW input.
@@ -947,16 +973,11 @@ export class PathTracer extends RenderPass {
                     : null;
         }
 
-        // Per-sample buffers, padded to whole screen tiles; variable mode
-        // budgets kMaxSamplesPerPixel = 16 samples per pixel (native assert:
-        // tile 16x16 x 16 spp fits 16-bit sample offsets).
-        const sppBudget = this.fixedSampleCount ? this.samplesPerPixel : 16;
-        const sampleCount = tiles[0]! * tiles[1]! * kScreenTileDim * kScreenTileDim * sppBudget;
         if (this.outputGuideData) {
-            if (!this.sampleGuideData || this.sampleGuideData.size < sampleCount * 32) {
+            if (!this.sampleGuideData || this.sampleGuideData.size < sampleGuideSize) {
                 this.sampleGuideData = new Buffer(this.device, {
-                    size: sampleCount * 32,
-                    structSize: 32,
+                    size: sampleGuideSize,
+                    structSize: kSampleGuideBytes,
                     bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess,
                     memoryType: MemoryType.DeviceLocal,
                     name: "PathTracer::sampleGuideData",
@@ -990,13 +1011,11 @@ export class PathTracer extends RenderPass {
             ctx.clearBuffer(this.statsBuffer);
         }
 
-        if (!this.fixedSampleCount || this.samplesPerPixel > 1) {
-            // ColorType: one packed uint per sample for LogLuvHDR, a float4 for RGBA32F.
-            const colorSize = this.colorFormat === 0 ? 16 : 4;
-            if (!this.sampleColor || this.sampleColor.size < sampleCount * colorSize || this.sampleColor.structSize !== colorSize) {
+        if (needsSampleColor) {
+            if (!this.sampleColor || this.sampleColor.size < sampleColorSize) {
                 this.sampleColor = new Buffer(this.device, {
-                    size: sampleCount * colorSize,
-                    structSize: colorSize,
+                    size: sampleColorSize,
+                    structSize: kSampleColorBytes,
                     bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess,
                     memoryType: MemoryType.DeviceLocal,
                     name: "PathTracer::sampleColor",

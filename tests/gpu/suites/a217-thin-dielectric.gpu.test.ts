@@ -9,8 +9,8 @@ import { readOutput } from "./gltf-finite-read.js";
 const kSize = 9;
 const kCenter = (4 * kSize + 4) * 4;
 const kEta = 1.5;
-// Matched pre-ThinDielectric furnace on 3018fe11 at 16,384 spp, both view angles.
-const kParentFurnace = 1.00635934;
+const kSamplesPerFrame = 16;
+const kFrames = 1024;
 
 function plane(z: number, normalZ: number, materialID: number, x = 0, halfWidth = 20) {
     return {
@@ -56,7 +56,7 @@ async function measure(device: Device, angle: number, lightSide: 1 | 0 | -1, vie
     graph.onResize(kSize, kSize);
     graph.addPass(createPass(device, "VBufferRT", { samplePattern: "Center" }), "V");
     graph.addPass(createPass(device, "PathTracer", {
-        samplesPerPixel: 16, maxSurfaceBounces: 1, maxTransmissionBounces: 1,
+        samplesPerPixel: kSamplesPerFrame, maxSurfaceBounces: 1, maxTransmissionBounces: 1,
         useRussianRoulette: false, useNEE: false,
     }), "Trace");
     graph.addPass(createPass(device, "AccumulatePass", { enabled: true, precisionMode: "Single" }), "Accumulate");
@@ -64,7 +64,7 @@ async function measure(device: Device, angle: number, lightSide: 1 | 0 | -1, vie
     graph.addEdge("Trace.color", "Accumulate.input");
     graph.markOutput("Accumulate.output");
     graph.setScene(scene);
-    for (let frame = 0; frame < 1024; frame++) {
+    for (let frame = 0; frame < kFrames; frame++) {
         graph.execute(device.renderContext);
         if (frame % 32 === 31) await readOutput(device, graph, "Accumulate.output");
     }
@@ -90,8 +90,9 @@ gpuTest("A217.ThinDielectric.reflectionAndTransmission", async ({ device }) => {
         console.log(`# A217_THIN angle=${angle} R=${reflection} T=${transmission} furnace=${furnace} expectedR=${expected}`);
         expectEq(Math.abs(reflection - expected) < 0.01, true, "two-interface reflection");
         expectEq(Math.abs(transmission - (1 - expected)) < 0.016, true, "two-interface transmission");
-        expectEq(Math.abs(furnace - 1) < 0.008, true, "absolute white furnace energy");
-        expectEq(Math.abs(furnace - kParentFurnace) < 0.001, true, "the sheet preserves the parent furnace energy");
+        // Each lossless branch sees the same white environment. The furnace
+        // has zero sampling variance, so only floating-point roundoff remains.
+        expectEq(Math.abs(furnace - 1) < 1e-4, true, "unit white furnace energy");
     }
 });
 

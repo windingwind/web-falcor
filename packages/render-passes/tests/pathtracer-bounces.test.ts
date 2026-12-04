@@ -11,6 +11,18 @@ import "../src/index.js";
 const kStubDevice = {} as Device;
 
 describe("A186 Step 1: PathTracer bounce semantics & properties", () => {
+    it("always exports RGBA32F and rejects compact sample formats atomically", () => {
+        const pt = createPass(kStubDevice, "PathTracer", new Properties());
+        expect(pt.getProperties().toJSON()["colorFormat"]).toBe("RGBA32F");
+        pt.setProperties(new Properties({ colorFormat: 0, samplesPerPixel: 4 }));
+        pt.setProperties(new Properties({ colorFormat: "RGBA32F" }));
+        const previous = pt.getProperties().toJSON();
+        for (const colorFormat of ["LogLuvHDR", 1]) {
+            expect(() => pt.setProperties(new Properties({ colorFormat, samplesPerPixel: 16 }))).toThrow(/colorFormat.*RGBA32F/);
+            expect(pt.getProperties().toJSON()).toEqual(previous);
+        }
+    });
+
     it.each([1, 2, 3, 4])("inherits every omitted per-type cap from generator total %i", (total) => {
         const pt = createPass(kStubDevice, "PathTracer", new Properties({ samplesPerPixel: 1, maxSurfaceBounces: total }));
         expect(pt.getProperties().toJSON()).toMatchObject({
