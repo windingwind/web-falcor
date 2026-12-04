@@ -251,7 +251,10 @@ struct PathTracer
         const uint diffuseBounces = path.getBounces(BounceType::Diffuse);
         const uint specularBounces = path.getBounces(BounceType::Specular);
         const uint transmissionBounces = path.getBounces(BounceType::Transmission);
-        const uint surfaceBounces = diffuseBounces + specularBounces + transmissionBounces;
+        // A186: keep transmission bounces on their own budget (kMaxTransmissionBounces),
+        // decoupled from kMaxSurfaceBounces, so glass paths are not terminated black when
+        // maxSurfaceBounces is set low (e.g. 3) for diffuse/specular reflections.
+        const uint surfaceBounces = diffuseBounces + specularBounces;
         return
             (surfaceBounces > kMaxSurfaceBounces) ||
             (diffuseBounces > kMaxDiffuseBounces) ||
@@ -269,8 +272,8 @@ struct PathTracer
         uint diffuseBounces = min(kMaxDiffuseBounces, path.getBounces(BounceType::Diffuse));
         uint specularBounces = min(kMaxSpecularBounces, path.getBounces(BounceType::Specular));
         uint transmissionBounces = min(kMaxTransmissionBounces, path.getBounces(BounceType::Transmission));
-        uint surfaceBounces = min(kMaxSurfaceBounces, diffuseBounces + specularBounces + transmissionBounces);
-        return surfaceBounces;
+        uint surfaceBounces = min(kMaxSurfaceBounces, diffuseBounces + specularBounces);
+        return surfaceBounces + transmissionBounces;
     }
 
     /** Generate the path state for a primary hit in screen space.

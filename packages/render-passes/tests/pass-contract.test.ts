@@ -331,6 +331,34 @@ const kContractCases: readonly PassContractCase[] = [
             noise: false,
         },
     },
+    {
+        type: "PathTracer",
+        nonDefault: {
+            samplesPerPixel: 2,
+            maxSurfaceBounces: 4,
+            maxDiffuseBounces: 2,
+            maxSpecularBounces: 2,
+            maxTransmissionBounces: 12,
+            useBSDFSampling: false,
+            useRussianRoulette: true,
+            useNEE: false,
+            useMIS: false,
+            useAlphaTest: false,
+            adjustShadingNormals: true,
+            maxNestedMaterials: 3,
+            disableCaustics: true,
+            useGridVolumes: false,
+        },
+    },
+    {
+        type: "MinimalPathTracer",
+        nonDefault: {
+            maxBounces: 4,
+            maxTransmissionBounces: 12,
+            computeDirect: false,
+            useImportanceSampling: false,
+        },
+    },
 ];
 
 function propertiesToObject(props: Properties): Record<string, PropertyValue> {

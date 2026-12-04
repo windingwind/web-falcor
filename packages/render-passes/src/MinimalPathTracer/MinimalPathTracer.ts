@@ -24,23 +24,41 @@ import {
     GeometryType,
     Logger,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/MinimalPathTracer/MinimalPathTracer.rt.slang";
+const kDefaultMaxBounces = 3;
+const kDefaultMaxTransmissionBounces = 10;
+const kMaxBounceLimit = 254;
 
 export class MinimalPathTracer extends RenderPass {
     private pass: ComputePass | null = null;
     private frameCount = 0;
-    private maxBounces = 3;
+    private maxBounces = kDefaultMaxBounces;
+    private maxTransmissionBounces = kDefaultMaxTransmissionBounces;
     private useImportanceSampling = true;
     private computeDirect = true;
     private sampleGenerator: SampleGenerator;
 
     constructor(device: Device, props: Properties) {
         super(device);
-        this.maxBounces = props.get("maxBounces", 3);
-        this.useImportanceSampling = props.get("useImportanceSampling", true);
-        this.computeDirect = props.get("computeDirect", true);
+        this.setProperties(props);
         this.sampleGenerator = SampleGenerator.create(device, SAMPLE_GENERATOR_UNIFORM);
+    }
+
+    /** Validates and applies property updates atomically (V3: rejects unknown keys and invalid values). */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("MinimalPathTracer", props);
+        const maxBounces = reader.integer("maxBounces", this.maxBounces, 0, kMaxBounceLimit);
+        const maxTransmissionBounces = reader.integer("maxTransmissionBounces", this.maxTransmissionBounces, 0, kMaxBounceLimit);
+        const computeDirect = reader.boolean("computeDirect", this.computeDirect);
+        const useImportanceSampling = reader.boolean("useImportanceSampling", this.useImportanceSampling);
+        reader.rejectUnknown();
+        this.maxBounces = maxBounces;
+        this.maxTransmissionBounces = maxTransmissionBounces;
+        this.computeDirect = computeDirect;
+        this.useImportanceSampling = useImportanceSampling;
+        this.pass = null;
     }
 
     override reflect(compileData: CompileData): RenderPassReflection {
@@ -64,16 +82,22 @@ export class MinimalPathTracer extends RenderPass {
     }
 
     override getProperties(): Properties {
-        return new Properties({ maxBounces: this.maxBounces, computeDirect: this.computeDirect, useImportanceSampling: this.useImportanceSampling });
+        return new Properties({
+            maxBounces: this.maxBounces,
+            computeDirect: this.computeDirect,
+            useImportanceSampling: this.useImportanceSampling,
+            ...(this.maxTransmissionBounces === kDefaultMaxTransmissionBounces ? {} : { maxTransmissionBounces: this.maxTransmissionBounces }),
+        });
     }
 
-    /** Mirrors MinimalPathTracer::renderUI (all three are shader defines -> kernel rebuild). */
+    /** Mirrors MinimalPathTracer::renderUI (all defines -> kernel rebuild). */
     override renderUI(ui: UIWidgets): void {
         const rebuild = <T>(set: (v: T) => void) => (v: T) => {
             set(v);
             this.pass = null;
         };
         ui.slider("Max bounces", this.maxBounces, 0, 16, 1, rebuild((v) => (this.maxBounces = Math.round(v))));
+        ui.slider("Max transmission bounces", this.maxTransmissionBounces, 0, kMaxBounceLimit, 1, rebuild((v) => (this.maxTransmissionBounces = Math.round(v))));
         ui.checkbox("Evaluate direct illumination", this.computeDirect, rebuild((v) => (this.computeDirect = v)));
         ui.checkbox("Use importance sampling", this.useImportanceSampling, rebuild((v) => (this.useImportanceSampling = v)));
     }
@@ -84,6 +108,7 @@ export class MinimalPathTracer extends RenderPass {
         if (!this.pass) {
             const defines = this.scene.getSceneDefines().addAll({
                 MAX_BOUNCES: this.maxBounces,
+                MAX_TRANSMISSION_BOUNCES: this.maxTransmissionBounces,
                 COMPUTE_DIRECT: this.computeDirect ? 1 : 0,
                 USE_IMPORTANCE_SAMPLING: this.useImportanceSampling ? 1 : 0,
                 USE_ANALYTIC_LIGHTS: this.scene.useAnalyticLights ? 1 : 0,

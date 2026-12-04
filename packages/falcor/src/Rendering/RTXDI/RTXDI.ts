@@ -15,6 +15,7 @@ import type { Device } from "../../Core/API/Device.js";
 import type { RenderContext } from "../../Core/API/RenderContext.js";
 import type { ShaderVar } from "../../Core/Program/ParameterBlock.js";
 import type { Scene } from "../../Scene/Scene.js";
+import { RuntimeError } from "../../Core/Error.js";
 import type { CameraData } from "../../Scene/Camera/Camera.js";
 import { LightType } from "../../Scene/SceneData.js";
 import { DefineList } from "../../Core/Program/DefineList.js";
@@ -31,6 +32,16 @@ const kNeighborOffsetCount = 8192;
 
 // Packed struct strides (PackedTypes.slang / Reservoir.hlsli; all 4-byte fields).
 const kPackedPolymorphicLightSize = 32;
+
+/**
+ * Bytes of RTXDI::lightInfo: one 32-byte record per scene light (at least one), then two compact-light-info
+ * records for each of the 2 x tileCount x tileSize presampled RIS elements. The whole buffer is bound as one
+ * storage buffer, so it must fit the device's binding limit.
+ */
+export function rtxdiLightInfoBytes(totalLightCount: number, presampledTileCount: number, presampledTileSize: number): number {
+    const risElements = Math.max(presampledTileCount * presampledTileSize * 2, 1);
+    return (Math.max(totalLightCount, 1) + risElements * 2) * kPackedPolymorphicLightSize;
+}
 const kPackedSurfaceDataSize = 32;
 const kPackedReservoirSize = 24;
 
@@ -359,7 +370,7 @@ export class RTXDI {
         this.contextValid = true;
     }
 
-    /** Mirrors RTXDI::updateLights (web: static scenes update once). */
+    /** Mirrors RTXDI::updateLights (web: static scenes update once). Throws before changing any state when the lights do not fit. */
     private updateLights(ctx: RenderContext): void {
         // Categorize analytic lights (Point = local; Directional/Distant = infinite).
         const localIDs: number[] = [];
@@ -368,14 +379,32 @@ export class RTXDI {
             if (light.type === LightType.Point) localIDs.push(lightID);
             else if (light.type === LightType.Directional || light.type === LightType.Distant) infiniteIDs.push(lightID);
         });
-        this.localAnalyticLightCount = localIDs.length;
-        this.infiniteAnalyticLightCount = infiniteIDs.length;
-        this.emissiveLightCount = this.scene.useEmissiveLights ? this.scene.emissiveActiveTriangleCount : 0;
-        this.envLightPresent = this.scene.useEnvLight;
+        const emissiveLightCount = this.scene.useEmissiveLights ? this.scene.emissiveActiveTriangleCount : 0;
+        const envLightPresent = this.scene.useEnvLight;
 
-        if (!this.needsLightUpdate && this.prevEmissiveLightCount === this.emissiveLightCount && this.prevLocalAnalyticLightCount === this.localAnalyticLightCount) {
+        const assignCounts = () => {
+            this.localAnalyticLightCount = localIDs.length;
+            this.infiniteAnalyticLightCount = infiniteIDs.length;
+            this.emissiveLightCount = emissiveLightCount;
+            this.envLightPresent = envLightPresent;
+        };
+        if (!this.needsLightUpdate && this.prevEmissiveLightCount === emissiveLightCount && this.prevLocalAnalyticLightCount === localIDs.length) {
+            assignCounts();
             return;
         }
+
+        // One buffer holds the scene lights AND the compact-light-info region
+        // for the presampled tiles (same 32-byte struct; 16-storage-buffer
+        // budget — see the RTXDI.slang override). Checked before any state changes.
+        const totalLightCount = emissiveLightCount + localIDs.length + infiniteIDs.length + (envLightPresent ? 1 : 0);
+        const lightInfoBytes = rtxdiLightInfoBytes(totalLightCount, this.options.presampledTileCount, this.options.presampledTileSize);
+        const limits = this.device.gpuDevice.limits;
+        const maxBinding = Math.min(limits.maxStorageBufferBindingSize, limits.maxBufferSize);
+        if (lightInfoBytes > maxBinding) {
+            throw new RuntimeError(`RTXDI: light info for ${totalLightCount} lights and ${this.options.presampledTileCount} x ${this.options.presampledTileSize} presampled tiles needs ${lightInfoBytes} bytes; this device binds at most ${maxBinding}. Lower RTXDIOptions.presampledTileCount or presampledTileSize.`);
+        }
+
+        assignCounts();
 
         const analyticIDs = new Uint32Array([...localIDs, ...infiniteIDs]);
         if (analyticIDs.length > 0) {
@@ -389,13 +418,9 @@ export class RTXDI {
             this.analyticLightIDBuffer.setBlob(new Uint8Array(analyticIDs.buffer));
         }
 
-        // One buffer holds the scene lights AND the compact-light-info region
-        // for the presampled tiles (same 32-byte struct; 16-storage-buffer
-        // budget — see the RTXDI.slang override).
-        const risElements = Math.max(this.options.presampledTileCount * this.options.presampledTileSize * 2, 1);
-        this.compactLightOffset = Math.max(this.totalLightCount, 1);
+        this.compactLightOffset = Math.max(totalLightCount, 1);
         this.lightInfoBuffer = new Buffer(this.device, {
-            size: (this.compactLightOffset + risElements * 2) * kPackedPolymorphicLightSize,
+            size: lightInfoBytes,
             structSize: kPackedPolymorphicLightSize,
             bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess,
             memoryType: MemoryType.DeviceLocal,

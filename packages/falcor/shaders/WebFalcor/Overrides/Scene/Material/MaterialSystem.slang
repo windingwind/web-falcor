@@ -588,10 +588,21 @@ struct MaterialSystem
         float4 spec = sampleTextureSlot(data, 1 /* TextureSlot.Specular */, data.texSpecular, s, uv, uv1, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
         if (data.usesMetalRoughFactors()) spec.gb *= data.specular.gb;
         albedo = baseColor * (1.f - spec.b);
+        float specularTransmission = getSpecularTransmission(data, s, uv, uv1, lod);
 #if MATERIAL_SYSTEM_HAS_SPEC_GLOSS_MATERIALS
-        if (data.getShadingModel() != ShadingModel::MetalRough) albedo = baseColor;
+        if (data.getShadingModel() == ShadingModel::MetalRough)
+        {
+            // A186: match StandardMaterial — MetalRough specularTransmission is modulated once by (1 - metallic).
+            specularTransmission *= (1.f - spec.b);
+        }
+        else
+        {
+            albedo = baseColor;
+        }
+#else
+        specularTransmission *= (1.f - spec.b);
 #endif
-        albedo *= 1.f - saturate(getSpecularTransmission(data, s, uv, uv1, lod));
+        albedo *= 1.f - saturate(specularTransmission);
         return true;
     }
 

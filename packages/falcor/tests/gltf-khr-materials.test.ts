@@ -116,6 +116,54 @@ describe("KHR_materials_volume (AttenuationTest)", () => {
         expect(xyz(sampleOne!.basic.volumeAbsorption)).toEqual([0, 0, 0]);
         expect(xyz(sampleOne!.basic.transmission)).toEqual([0.1, 0.5, 0.9]);
     });
+    it("supports explicit volumeAbsorptionMode ('GltfSpec' vs 'Cycles') and rejects unknown modes (A186)", async () => {
+        const thick = byName(sample, "R2_and_R4_ThicknessFac_1.0");
+        const [gltfSpec] = await buildGltfMaterials([thick], [], new TextureManager(), false, {}, { volumeAbsorptionMode: "GltfSpec" });
+        const expectedLog = [0.1, 0.5, 0.9].map((c) => -Math.log(Math.max(c, 1e-4)));
+        xyz(gltfSpec!.basic.volumeAbsorption)!.forEach((v, i) => expect(v).toBeCloseTo(expectedLog[i]!, 6));
+        await expect(
+            buildGltfMaterials([thick], [], new TextureManager(), false, {}, { volumeAbsorptionMode: "Bogus" as never }),
+        ).rejects.toThrow(/unknown volumeAbsorptionMode/i);
+    });
+    it("preserves transmissionFactor when metallicRoughnessTexture is present for per-texel metallic modulation (A186)", () => {
+        const texturedMetalGlass: GltfMaterialInput = {
+            pbrMetallicRoughness: { metallicFactor: 1, metallicRoughnessTexture: { index: 0 } },
+            extensions: { KHR_materials_transmission: { transmissionFactor: 0.8 } },
+        };
+        // Per-texel (1 - spec.b) runs in StandardMaterial.slang, so import must not zero out weight when metallicFactor=1.
+        expect(getGltfTransmission(texturedMetalGlass, 1)!.weight).toBe(0.8);
+    });
+    it("resolves nestedPriority from material.extras and import-option overrides, rejecting out-of-range values (A186)", async () => {
+        const glass: GltfMaterialInput = {
+            name: "WineGlass",
+            pbrMetallicRoughness: { metallicFactor: 0 },
+            extras: { nestedPriority: 5 },
+            extensions: { KHR_materials_transmission: { transmissionFactor: 1 }, KHR_materials_volume: { thicknessFactor: 0.1 } },
+        };
+        const wine: GltfMaterialInput = {
+            name: "RedWine",
+            pbrMetallicRoughness: { metallicFactor: 0 },
+            extensions: { KHR_materials_transmission: { transmissionFactor: 1 }, KHR_materials_volume: { thicknessFactor: 0.1 } },
+        };
+        const [fromExtras, plain] = await buildGltfMaterials([glass, wine], [], new TextureManager());
+        expect(fromExtras!.header?.nestedPriority).toBe(5);
+        expect(plain!.header?.nestedPriority).toBeUndefined();
+
+        const [overriddenGlass, overriddenWine] = await buildGltfMaterials(
+            [glass, wine],
+            [],
+            new TextureManager(),
+            false,
+            {},
+            { nestedPriorities: { WineGlass: 4, RedWine: 10 } },
+        );
+        expect(overriddenGlass!.header?.nestedPriority).toBe(4);
+        expect(overriddenWine!.header?.nestedPriority).toBe(10);
+
+        await expect(
+            buildGltfMaterials([wine], [], new TextureManager(), false, {}, { nestedPriorities: { RedWine: 16 } }),
+        ).rejects.toThrow(/nestedPriority/);
+    });
 });
 
 describe("KHR_materials_ior (IORTestGrid)", () => {

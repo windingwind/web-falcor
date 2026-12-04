@@ -14,6 +14,7 @@ import {
     planGltfMaterialUv,
     applyGltfMaterialUvTransform,
     type GltfMaterialInput,
+    type VolumeAbsorptionMode,
 } from "./GltfMaterialTextures.js";
 
 import type { Device } from "../../Core/API/Device.js";
@@ -121,6 +122,10 @@ export interface GltfImportOptions {
     readonly assumeLinearSpaceTextures?: boolean;
     readonly useOriginalTangentSpace?: boolean;
     readonly animationClip?: GltfAnimationSelection;
+    /** Formula for KHR_materials_volume absorption ('Cycles' default or 'GltfSpec'). */
+    readonly volumeAbsorptionMode?: VolumeAbsorptionMode;
+    /** Per-material-name nested dielectric priority (integer in [0, 15]). */
+    readonly nestedPriorities?: Readonly<Record<string, number>>;
 }
 
 export class GltfImporter {
@@ -309,6 +314,10 @@ export class GltfImporter {
             textureManager,
             options.assumeLinearSpaceTextures,
             importNotes,
+            {
+                volumeAbsorptionMode: options.volumeAbsorptionMode,
+                nestedPriorities: options.nestedPriorities,
+            },
         );
         if (materials.length === 0) materials.push({ basic: { baseColor: new float4(1, 1, 1, 1) } });
 

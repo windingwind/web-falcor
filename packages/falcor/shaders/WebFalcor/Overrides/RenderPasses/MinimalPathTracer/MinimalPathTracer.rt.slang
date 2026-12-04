@@ -89,6 +89,11 @@ WTexture2D<float4> gOutputColor;
 // Static configuration based on defines set from the host.
 #define is_valid(name) (is_valid_##name != 0)
 static const uint kMaxBounces = MAX_BOUNCES;
+#ifdef MAX_TRANSMISSION_BOUNCES
+static const uint kMaxTransmissionBounces = MAX_TRANSMISSION_BOUNCES;
+#else
+static const uint kMaxTransmissionBounces = 10;
+#endif
 static const bool kComputeDirect = COMPUTE_DIRECT;
 static const bool kUseImportanceSampling = USE_IMPORTANCE_SAMPLING;
 static const bool kUseAnalyticLights = USE_ANALYTIC_LIGHTS;
@@ -114,8 +119,11 @@ struct ScatterRayData
     float3 radiance;  ///< Accumulated outgoing radiance from path.
     bool terminated;  ///< Set to true when path is terminated.
     float3 thp;       ///< Current path throughput. This is updated at each path vertex.
-    uint pathLength;  ///< Path length in number of path segments (0 at origin, 1 at first secondary hit, etc.). Max 2^31.
-    float3 origin;    ///< Next path segment origin.
+    uint pathLength;          ///< Upstream's surface budget: non-transmission scatters at secondary hits (the primary hit's scatter is free, as upstream).
+    uint transmissionBounces; ///< A186: transmission scatters at secondary hits, bounded by kMaxTransmissionBounces.
+    uint depth;               ///< Scatters at secondary hits of any lobe (upstream's pathLength for the kComputeDirect tests).
+    bool transmissionOnly;    ///< A186: every scatter so far was a transmission (the vertex is primary visibility through glass).
+    float3 origin;            ///< Next path segment origin.
     float3 direction; ///< Next path segment direction.
 
     SampleGenerator sg; ///< Per-ray state for the sample generator (up to 16B).
@@ -127,6 +135,9 @@ struct ScatterRayData
     {
         this.terminated = false;
         this.pathLength = 0;
+        this.transmissionBounces = 0;
+        this.depth = 0;
+        this.transmissionOnly = true;
         this.radiance = float3(0, 0, 0);
         this.thp = float3(1, 1, 1);
         this.origin = float3(0, 0, 0);
@@ -240,7 +251,7 @@ void traceScatterRay(inout ScatterRayData rayData)
         rayData.terminated = true;
 
         // Add contribution from distant light (env map) in this direction.
-        if (kUseEnvLight && (kComputeDirect || rayData.pathLength > 0))
+        if (kUseEnvLight && (kComputeDirect || rayData.depth > 0))
         {
             float3 Le = gScene.envMap.eval(rayData.direction);
             rayData.radiance += rayData.thp * Le;
@@ -294,21 +305,46 @@ float3 evalDirectAnalytic(const ShadingData sd, const IMaterialInstance mi, inou
 
 /**
  * Generate a new scatter ray or terminate.
+ * A186: each lobe has its own budget, checked before the outgoing segment is traced. Scatters at secondary hits use
+ * the surface budget kMaxBounces (non-transmission) or kMaxTransmissionBounces (transmission); the primary hit's
+ * scatter is free for both, as upstream counts it and as native PathTracer counts transmission (N panes of glass need
+ * N - 1 transmission bounces). When the surface budget is spent and the material has no transmission lobe
+ * (or no transmission budget is left), the path ends without sampling, so opaque paths end where upstream's do and
+ * draw the same random numbers.
  * @param[in] sd Shading data.
  * @param[in] mi Material instance.
  * @param[in] isCurveHit True if on curve hit.
  * @param[in] rayOrigin Ray origin for the new ray.
+ * @param[in] isPrimary True for the scatter at the primary hit.
  * @param[in,out] rayData Ray payload.
  * @return True if the path continues.
  */
-bool generateScatterRay(const ShadingData sd, const IMaterialInstance mi, bool isCurveHit, float3 rayOrigin, inout ScatterRayData rayData)
+bool generateScatterRay(const ShadingData sd, const IMaterialInstance mi, bool isCurveHit, float3 rayOrigin, bool isPrimary, inout ScatterRayData rayData)
 {
+    const bool surfaceBudget = isPrimary || rayData.pathLength < kMaxBounces;
+    const bool transmissionBudget = isPrimary || rayData.transmissionBounces < kMaxTransmissionBounces;
+    const bool canTransmit = transmissionBudget && (mi.getLobeTypes(sd) & (uint)LobeType::Transmission) != 0;
+    if (!surfaceBudget && !canTransmit) return false;
+
     // Sample material.
     BSDFSample bsdfSample;
     if (mi.sample(sd, rayData.sg, bsdfSample, kUseImportanceSampling))
     {
+        const bool isTransmission = bsdfSample.isLobe(LobeType::Transmission);
+        if (isTransmission)
+        {
+            if (!transmissionBudget) return false;
+            if (!isPrimary) rayData.transmissionBounces++;
+        }
+        else
+        {
+            if (!surfaceBudget) return false;
+            if (!isPrimary) rayData.pathLength++;
+            rayData.transmissionOnly = false;
+        }
+        if (!isPrimary) rayData.depth++;
         rayData.origin = rayOrigin;
-        if (!isCurveHit && bsdfSample.isLobe(LobeType::Transmission))
+        if (!isCurveHit && isTransmission)
         {
             rayData.origin = sd.computeRayOrigin(false);
         }
@@ -340,16 +376,9 @@ void handleHit(const HitInfo hit, inout ScatterRayData rayData)
     let mi = gScene.materials.getMaterialInstance(sd, lod);
 
     // Add emitted light.
-    if (kUseEmissiveLights && (kComputeDirect || rayData.pathLength > 0))
+    if (kUseEmissiveLights && (kComputeDirect || rayData.depth > 0))
     {
         rayData.radiance += rayData.thp * mi.getProperties(sd).emission;
-    }
-
-    // Check whether to terminate based on max depth.
-    if (rayData.pathLength >= kMaxBounces)
-    {
-        rayData.terminated = true;
-        return;
     }
 
     // Compute ray origin for new rays spawned from the hit.
@@ -364,22 +393,21 @@ void handleHit(const HitInfo hit, inout ScatterRayData rayData)
         rayOrigin = sd.computeRayOrigin();
     }
 
-    // Add contribution of direct light from analytic lights.
-    if (kUseAnalyticLights)
+    // Add contribution of direct light from analytic lights while the surface budget remains (upstream), or at a
+    // vertex seen only through transmission, which is lit like the primary hit (A186).
+    if (kUseAnalyticLights && (rayData.pathLength < kMaxBounces || rayData.transmissionOnly))
     {
         float3 Lr = evalDirectAnalytic(sd, mi, rayData.sg);
         rayData.radiance += rayData.thp * Lr;
     }
 
-    // Generate scatter ray for the next path segment.
+    // Generate scatter ray for the next path segment (checked against its lobe's budget before it is traced).
     // The raygen shader will continue the path based on the returned payload.
-    if (!generateScatterRay(sd, mi, isCurveHit, rayOrigin, rayData))
+    if (!generateScatterRay(sd, mi, isCurveHit, rayOrigin, false, rayData))
     {
         rayData.terminated = true;
         return;
     }
-
-    rayData.pathLength++;
 }
 
 /**
@@ -451,11 +479,12 @@ float3 tracePath(const uint2 pixel, const uint2 frameDim)
         ScatterRayData rayData = ScatterRayData(sg);
 
         // Generate scatter ray.
-        if (!generateScatterRay(sd, mi, isCurveHit, rayOrigin, rayData))
+        if (!generateScatterRay(sd, mi, isCurveHit, rayOrigin, true, rayData))
             rayData.terminated = true;
 
-        // Follow path into the scene and compute its total contribution.
-        for (uint depth = 0; depth <= kMaxBounces && !rayData.terminated; depth++)
+        // Follow path into the scene and compute its total contribution: at most the primary segment plus one per
+        // budgeted scatter (upstream traces kMaxBounces + 1 segments; each transmission adds one).
+        for (uint depth = 0; depth <= (kMaxBounces + kMaxTransmissionBounces) && !rayData.terminated; depth++)
         {
             // Trace scatter ray. If it hits geometry, the closest hit shader samples
             // direct illumination and generates the next scatter ray.

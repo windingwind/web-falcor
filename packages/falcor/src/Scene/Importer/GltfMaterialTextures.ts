@@ -44,6 +44,7 @@ export interface GltfMaterialInput {
     readonly doubleSided?: boolean;
     readonly alphaMode?: "OPAQUE" | "MASK" | "BLEND";
     readonly alphaCutoff?: number;
+    readonly extras?: { readonly nestedPriority?: number };
     readonly extensions?: {
         KHR_materials_emissive_strength?: { emissiveStrength?: number };
         KHR_materials_unlit?: Record<string, never>;
@@ -313,6 +314,42 @@ export function hasEffectiveGltfAlphaBlend(
 }
 
 /**
+ * Formula mapping glTF KHR_materials_volume (attenuationColor, attenuationDistance) to Beer-Lambert sigma_a (A186):
+ *  - "Cycles" (default): Blender 4.4 Volume Absorption formula `(1 - color) / distance` (COMPAT oracle).
+ *  - "GltfSpec": Khronos glTF 2.0 specification formula `-ln(max(color, 1e-4)) / distance`.
+ */
+export type VolumeAbsorptionMode = "Cycles" | "GltfSpec";
+export const kDefaultVolumeAbsorptionMode: VolumeAbsorptionMode = "Cycles";
+
+/** Optional glTF material-build overrides (A186). */
+export interface GltfMaterialBuildOptions {
+    readonly volumeAbsorptionMode?: VolumeAbsorptionMode;
+    /** Per-material-name Falcor nestedPriority (integer in [0, 15]); overrides material.extras.nestedPriority. */
+    readonly nestedPriorities?: Readonly<Record<string, number>>;
+}
+
+function validateVolumeAbsorptionMode(mode: VolumeAbsorptionMode | undefined): VolumeAbsorptionMode {
+    const resolved = mode ?? kDefaultVolumeAbsorptionMode;
+    if (resolved !== "Cycles" && resolved !== "GltfSpec") {
+        throw new Error(`GltfImporter: unknown volumeAbsorptionMode '${String(resolved)}' (expected 'Cycles' or 'GltfSpec')`);
+    }
+    return resolved;
+}
+
+function resolveNestedPriority(
+    material: GltfMaterialInput,
+    overrides?: Readonly<Record<string, number>>,
+): number | undefined {
+    const fromOverride = material.name !== undefined && overrides && Object.hasOwn(overrides, material.name) ? overrides[material.name] : undefined;
+    const raw = fromOverride !== undefined ? fromOverride : material.extras?.nestedPriority;
+    if (raw === undefined) return undefined;
+    if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0 || raw > 15) {
+        throw new Error(`GltfImporter: nestedPriority for material '${material.name ?? ""}' must be an integer in [0, 15], got ${JSON.stringify(raw)}`);
+    }
+    return raw;
+}
+
+/**
  * Build material descriptors in declaration order. Shared encoded/data images
  * get distinct role handles; identical role/factor variants reuse an allocation.
  * `notes` counts approximations made on the way (droppedTextureSlots: textures on TEXCOORD_2+), for the scene's
@@ -324,7 +361,9 @@ export async function buildGltfMaterials(
     manager: TextureManager,
     assumeLinearSpaceTextures = false,
     notes: Record<string, number> = {},
+    options: GltfMaterialBuildOptions = {},
 ): Promise<SceneMaterialDesc[]> {
+    const volumeAbsorptionMode = validateVolumeAbsorptionMode(options.volumeAbsorptionMode);
     const cache = new Map<string, number>();
     const results: SceneMaterialDesc[] = [];
     const texture = async (
@@ -412,7 +451,8 @@ export async function buildGltfMaterials(
             results.push({ ...(await buildUnlitMaterial(material, baseColor, opaque, effectiveAlphaBlend, cutoff, texture)), extension });
             continue;
         }
-        const transmission = getGltfTransmission(material, metallic);
+        const transmission = getGltfTransmission(material, metallic, volumeAbsorptionMode);
+        const nestedPriority = resolveNestedPriority(material, options.nestedPriorities);
         const texBaseColor = await texture(pbr.baseColorTexture, GltfTextureRole.BaseColor, opaque);
         const texSpecular = await texture(pbr.metallicRoughnessTexture, GltfTextureRole.MetalRough);
         const texEmissive = await texture(material.emissiveTexture, GltfTextureRole.Emissive);
@@ -436,6 +476,7 @@ export async function buildGltfMaterials(
             header: {
                 thinSurface: transmission?.thin,
                 ior: getGltfIor(material),
+                ...(nestedPriority !== undefined && { nestedPriority }),
                 doubleSided: material.doubleSided ?? false,
                 emissive: isEmissive,
                 ...(isEmissive && { twoSidedEmission: true }),
@@ -553,7 +594,12 @@ export interface GltfTransmission {
  * -ln(attenuationColor) / attenuationDistance); without one the material is thin-walled. thicknessTexture is ignored: it only steers
  * the rasterizers' refraction offset, which the engine's ray-traced glass does not need.
  */
-export function getGltfTransmission(material: GltfMaterialInput, metallic: number): GltfTransmission | undefined {
+export function getGltfTransmission(
+    material: GltfMaterialInput,
+    metallic: number,
+    absorptionMode: VolumeAbsorptionMode = kDefaultVolumeAbsorptionMode,
+): GltfTransmission | undefined {
+    const mode = validateVolumeAbsorptionMode(absorptionMode);
     const extension = material.extensions?.KHR_materials_transmission;
     const factor = extension?.transmissionFactor ?? 0;
     if (!Number.isFinite(factor) || factor < 0 || factor > 1) throw new Error("glTF transmissionFactor must be in [0, 1]");
@@ -571,9 +617,21 @@ export function getGltfTransmission(material: GltfMaterialInput, metallic: numbe
     )
         throw new Error("glTF KHR_materials_volume values must be in their specification ranges");
     const thin = thickness === 0;
-    const coefficient = (channel: number) => (thin || distance === Infinity ? 0 : (1 - colour[channel]!) / distance);
+    const coefficient = (channel: number) => {
+        if (thin || distance === Infinity) return 0;
+        return mode === "GltfSpec"
+            ? -Math.log(Math.max(colour[channel]!, 1e-4)) / distance
+            : (1 - colour[channel]!) / distance;
+    };
+    // A186: StandardMaterial.slang (primal & differentiable) and MaterialSystem.getPrincipledDiffuseAlbedo
+    // multiply MetalRough specularTransmission by (1 - metallic) per texel, so do not also pre-multiply by
+    // (1 - metallicFactor) here (which would double-attenuate fractional constant metallic like 0.5 -> 0.25).
+    // Pure constant metals (metallicFactor == 1 without a metallicRoughnessTexture) still pack weight 0 so
+    // non-transmissive metals never flag scene.hasSpecularTransmission().
+    const hasMetallicTexture = material.pbrMetallicRoughness?.metallicRoughnessTexture !== undefined;
+    const pureMetal = !hasMetallicTexture && metallic >= 1;
     return {
-        weight: factor * (1 - metallic),
+        weight: pureMetal ? 0 : factor,
         thin,
         absorption: new float3(coefficient(0), coefficient(1), coefficient(2)),
         texture: getGltfTransmissionTexture(material),
