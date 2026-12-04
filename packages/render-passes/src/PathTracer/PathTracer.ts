@@ -289,10 +289,10 @@ export class PathTracer extends RenderPass {
 
     // StaticParams (defaults mirror PathTracer.h).
     private samplesPerPixel = 1;
-    private maxSurfaceBounces = 10;
+    private maxSurfaceBounces = 12;
     private maxDiffuseBounces = 3;
     private maxSpecularBounces = 3;
-    private maxTransmissionBounces = 10;
+    private maxTransmissionBounces = 12; // supplies the default total through A254 inheritance
     private maxTransparentBounces = 8;
     private useBSDFSampling = true;
     private useRussianRoulette = true;
@@ -604,12 +604,7 @@ export class PathTracer extends RenderPass {
         };
         if (this.fixedSampleCount) ui.slider("Samples/pixel", this.samplesPerPixel, 1, 16, 1, rebuild((v) => (this.samplesPerPixel = Math.round(v))));
         else ui.text("Samples/pixel: Variable");
-        ui.slider("Max surface bounces", this.maxSurfaceBounces, 0, kMaxBounces, 1, rebuild((v) => {
-            // Clamps diffuse/specular limits; transmission stays on its own independent budget (A186).
-            this.maxSurfaceBounces = Math.round(v);
-            this.maxDiffuseBounces = Math.min(this.maxDiffuseBounces, this.maxSurfaceBounces);
-            this.maxSpecularBounces = Math.min(this.maxSpecularBounces, this.maxSurfaceBounces);
-        }));
+        ui.slider("Max total bounces", this.maxSurfaceBounces, 0, kMaxBounces, 1, rebuild((v) => (this.maxSurfaceBounces = Math.round(v))));
         ui.slider("Max diffuse bounces", this.maxDiffuseBounces, 0, kMaxBounces, 1, rebuild((v) => (this.maxDiffuseBounces = Math.round(v))));
         ui.slider("Max specular bounces", this.maxSpecularBounces, 0, kMaxBounces, 1, rebuild((v) => (this.maxSpecularBounces = Math.round(v))));
         ui.slider("Max transmission bounces", this.maxTransmissionBounces, 0, kMaxBounces, 1, rebuild((v) => (this.maxTransmissionBounces = Math.round(v))));

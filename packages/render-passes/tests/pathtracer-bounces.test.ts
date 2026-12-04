@@ -48,14 +48,14 @@ describe("A186 Step 1: PathTracer bounce semantics & properties", () => {
         expect(pt.getProperties().toJSON()).toMatchObject({ ...caps, samplesPerPixel: 2 });
     });
 
-    it("derives the native default total and rejects invalid cap edits atomically", () => {
+    it("derives the default total from the transmission cap and rejects invalid cap edits atomically", () => {
         const pt = createPass(kStubDevice, "PathTracer", new Properties());
         const defaults = pt.getProperties().toJSON();
         expect(defaults).toMatchObject({
-            maxSurfaceBounces: 10,
+            maxSurfaceBounces: 12,
             maxDiffuseBounces: 3,
             maxSpecularBounces: 3,
-            maxTransmissionBounces: 10,
+            maxTransmissionBounces: 12,
         });
 
         expect(() => pt.setProperties(new Properties({ maxSurfaceBounces: 4, maxTransmissionBounces: -1 }))).toThrow(

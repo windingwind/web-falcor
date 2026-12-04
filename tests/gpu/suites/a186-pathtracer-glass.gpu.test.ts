@@ -1,14 +1,10 @@
 /**
- * A186 Step 1 GPU tests: PathTracer & MinimalPathTracer decoupled transmission bounce budget.
- *
- * A 4-interface glass stack (two clear glass panes, IoR = 1.0 so Fresnel = 0 and 100% transmits)
- * sits in front of a uniform white sky (radiance = 1). Even when maxSurfaceBounces / maxBounces
- * is set to 2 (diffuse/specular cap), transmission uses its own maxTransmissionBounces budget
- * (10 in the bright arms), so light passes through all 4 interfaces cleanly instead of terminating black.
- * Lowering maxTransmissionBounces to 2 via setProperties() terminates the path black (V2 non-dead).
+ * A186 glass and A217 bounce-budget regression tests.
+ * The four-pane white-sky fixture uses near-index-matched glass to isolate path depth.
  */
 
 import {
+    AlphaMode,
     EnvMap,
     MaterialType,
     Properties,
@@ -45,14 +41,13 @@ function paneAtZ(z: number, materialID: number) {
     };
 }
 
-function buildFourLayerGlassScene(device: Device): Scene {
-    // Index-matched (IoR = 1.0) smooth thin glass: zero Fresnel reflection, 100% specular transmission.
-    // Four stacked planes require 4 transmission bounces before reaching the white sky.
+function buildFourLayerGlassScene(device: Device, nullLayer = false): Scene {
+    // Near-index-matched smooth thin glass. Four stacked planes require four transmission events.
     const glass: SceneMaterialDesc = {
         name: "clear_glass",
         header: {
             materialType: MaterialType.Standard,
-            ior: 1.0,
+            ior: 1.01,
             thinSurface: true,
             doubleSided: true,
         },
@@ -64,69 +59,22 @@ function buildFourLayerGlassScene(device: Device): Scene {
         },
     };
     const meshes = [paneAtZ(0.8, 0), paneAtZ(0.4, 0), paneAtZ(0.0, 0), paneAtZ(-0.4, 0)];
-    const scene = new Scene(device, meshes, [glass], []);
+    const materials = [glass];
+    if (nullLayer) {
+        meshes.push(paneAtZ(1.2, 1));
+        materials.push({
+            name: "zero-opacity blend",
+            header: { materialType: MaterialType.Standard, alphaMode: AlphaMode.Opaque, alphaBlend: true, doubleSided: true },
+            basic: { baseColor: new float4(1, 1, 1, 0), applyBaseColorFactor: true },
+        });
+    }
+    const scene = new Scene(device, meshes, materials, []);
     scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]) } as never));
     scene.camera.setPosition(new float3(0, 0, 2.5));
     scene.camera.setTarget(new float3(0, 0, 0));
     scene.camera.setAspectRatio(1);
     return scene;
 }
-
-gpuTest("A186.PathTracer.transmissionBouncesDecoupledFromSurfaceBounces", async ({ device }) => {
-    const scene = buildFourLayerGlassScene(device);
-    const graph = new RenderGraph(device, "A186PTBounces");
-    graph.onResize(kSize, kSize);
-    graph.addPass(createPass(device, "VBufferRT", { samplePattern: "Center" }), "VBufferRT");
-    const pt = graph.addPass(
-        createPass(device, "PathTracer", {
-            samplesPerPixel: 1,
-            maxSurfaceBounces: 2,
-            maxTransmissionBounces: 10,
-            fixedSeed: 1,
-            useRussianRoulette: false,
-        }),
-        "PathTracer",
-    );
-    graph.addEdge("VBufferRT.vbuffer", "PathTracer.vbuffer");
-    graph.markOutput("PathTracer.color");
-    graph.setScene(scene);
-
-    // 4 glass layers with maxSurfaceBounces=2 and maxTransmissionBounces=10 -> sees white sky (~1.0).
-    graph.execute(device.renderContext);
-    const bright = await readOutput(device, graph, "PathTracer.color");
-    expectEq(bright[kCenter]! > 0.9, true, `4-layer glass with maxSurfaceBounces=2 transmits sky: got ${bright[kCenter]}`);
-
-    // Lowering maxTransmissionBounces below 4 via setProperties() terminates the path black (V2 non-dead).
-    pt.setProperties(new Properties({ maxTransmissionBounces: 2 }));
-    graph.execute(device.renderContext);
-    const dark = await readOutput(device, graph, "PathTracer.color");
-    expectEq(dark[kCenter]! < 0.05, true, `4-layer glass with maxTransmissionBounces=2 terminates dark: got ${dark[kCenter]}`);
-});
-
-gpuTest("A186.MinimalPathTracer.transmissionBouncesDecoupledFromMaxBounces", async ({ device }) => {
-    const scene = buildFourLayerGlassScene(device);
-    const graph = new RenderGraph(device, "A186MPTBounces");
-    graph.onResize(kSize, kSize);
-    graph.addPass(createPass(device, "VBufferRT", { samplePattern: "Center" }), "VBufferRT");
-    const mpt = graph.addPass(
-        createPass(device, "MinimalPathTracer", {
-            maxBounces: 2,
-        }),
-        "MinimalPathTracer",
-    );
-    graph.addEdge("VBufferRT.vbuffer", "MinimalPathTracer.vbuffer");
-    graph.markOutput("MinimalPathTracer.color");
-    graph.setScene(scene);
-
-    graph.execute(device.renderContext);
-    const bright = await readOutput(device, graph, "MinimalPathTracer.color");
-    expectEq(bright[kCenter]! > 0.9, true, `MinimalPathTracer 4-layer glass with maxBounces=2 transmits sky: got ${bright[kCenter]}`);
-
-    mpt.setProperties(new Properties({ maxTransmissionBounces: 2 }));
-    graph.execute(device.renderContext);
-    const dark = await readOutput(device, graph, "MinimalPathTracer.color");
-    expectEq(dark[kCenter]! < 0.05, true, `MinimalPathTracer 4-layer glass with maxTransmissionBounces=2 terminates dark: got ${dark[kCenter]}`);
-});
 
 gpuTest("A186.GltfImport.perTexelMetallicModulatesTransmissionInPathTracer", async ({ device }) => {
     // 8x1 metallicRoughnessTexture: left 4 texels metallic=0 (glass), right 4 texels metallic=255 (opaque metal),
@@ -235,8 +183,8 @@ gpuTest("A186.GltfImport.volumeAbsorptionModeCyclesVsGltfSpec", async ({ device 
 });
 
 /** Centre pixel of one frame of a VBufferRT -> pass graph over the 4-pane glass stack. */
-async function centreThroughStack(device: Device, type: "MinimalPathTracer" | "PathTracer", props: Record<string, number | boolean>): Promise<number> {
-    const scene = buildFourLayerGlassScene(device);
+async function centreThroughStack(device: Device, type: "MinimalPathTracer" | "PathTracer", props: Record<string, number | boolean>, nullLayer = false): Promise<number> {
+    const scene = buildFourLayerGlassScene(device, nullLayer);
     const graph = new RenderGraph(device, `A186${type}Budget`);
     graph.onResize(kSize, kSize);
     graph.addPass(createPass(device, "VBufferRT", { samplePattern: "Center" }), "VBufferRT");
@@ -248,29 +196,31 @@ async function centreThroughStack(device: Device, type: "MinimalPathTracer" | "P
     return (await readOutput(device, graph, `${type}.color`))[kCenter]!;
 }
 
-gpuTest("A186.MinimalPathTracer.stackedGlassAtZeroSurfaceBounces", async ({ device }) => {
-    // maxBounces = 0 allows no surface scatter beyond the primary one, but the four transmissions have their own budget.
-    const centre = await centreThroughStack(device, "MinimalPathTracer", { maxBounces: 0 });
-    expectEq(centre > 0.9, true, `4-pane glass at maxBounces=0 transmits the sky: got ${centre}`);
-});
+for (const type of ["PathTracer", "MinimalPathTracer"] as const) {
+    const total = type === "PathTracer" ? "maxSurfaceBounces" : "maxBounces";
+    const stable = type === "PathTracer" ? { samplesPerPixel: 1, fixedSeed: 1, useRussianRoulette: false } : {};
 
-gpuTest("A186.MinimalPathTracer.exactlyNTransmissionsAndNotNPlusOne", async ({ device }) => {
-    // The primary hit's scatter is free (upstream MinimalPathTracer, native PathTracer), so the 4-pane stack needs
-    // exactly N = 3 transmission bounces. A budget of 3 reaches the sky; a budget of 2 must stop before the last
-    // segment is traced, so no sky radiance is added (the old check traced cap + 1 and added it).
-    const exact = await centreThroughStack(device, "MinimalPathTracer", { maxBounces: 0, maxTransmissionBounces: 3 });
-    const short = await centreThroughStack(device, "MinimalPathTracer", { maxBounces: 0, maxTransmissionBounces: 2 });
-    expectEq(exact > 0.9, true, `budget 3 (= N) transmits: got ${exact}`);
-    expectEq(short < 0.05, true, `budget 2 (= N - 1) stops before the last segment: got ${short}`);
-});
+    gpuTest(`A217.${type}.glassBounceCapsMatchCycles`, async ({ device }) => {
+        // Blender 4.4.3 Cycles CPU rendered the same four planes at 256 SPP. Its exposed
+        // total and transmission settings add one in the kernel. Compare equal event limits.
+        const cases = [[3, 11, 0], [4, 11, 0.99609375], [11, 3, 0], [11, 4, 0.99609375]] as const;
+        for (const [maxTotal, maxTransmission, cycles] of cases) {
+            const actual = await centreThroughStack(device, type, {
+                ...stable, [total]: maxTotal, maxTransmissionBounces: maxTransmission,
+            });
+            console.log(`# A217_GLASS_BUDGET ${type} total=${maxTotal} transmission=${maxTransmission} actual=${actual} cycles=${cycles}`);
+            expectEq(Math.abs(actual - cycles) < 0.02, true, "rendered Cycles bounce limit");
+        }
+    });
 
-gpuTest("A186.PathTracer.exactlyNTransmissionsAndNotNPlusOne", async ({ device }) => {
-    const props = { samplesPerPixel: 1, maxSurfaceBounces: 0, fixedSeed: 1, useRussianRoulette: false };
-    const exact = await centreThroughStack(device, "PathTracer", { ...props, maxTransmissionBounces: 3 });
-    const short = await centreThroughStack(device, "PathTracer", { ...props, maxTransmissionBounces: 2 });
-    expectEq(exact > 0.9, true, `PathTracer budget 3 (= N) transmits: got ${exact}`);
-    expectEq(short < 0.05, true, `PathTracer budget 2 (= N - 1) stops: got ${short}`);
-});
+    gpuTest(`A217.${type}.glassAndTransparentShareTotal`, async ({ device }) => {
+        const atCap = await centreThroughStack(device, type, { ...stable, [total]: 5, maxTransmissionBounces: 4, maxTransparentBounces: 1 }, true);
+        const overCap = await centreThroughStack(device, type, { ...stable, [total]: 4, maxTransmissionBounces: 4, maxTransparentBounces: 1 }, true);
+        console.log(`# A217_MIXED_BUDGET ${type} total5=${atCap} total4=${overCap}`);
+        expectEq(atCap > 0.98, true, "four glass events and one null event fit five bounces");
+        expectEq(overCap < 1e-5, true, "the null event and glass share the total cap");
+    });
+}
 
 gpuTest("A186.GltfImport.fractionalConstantMetallicModulatesTransmissionOnce", async ({ device }) => {
     // Constant metallicFactor 0.5 (no texture), transmissionFactor 1, IoR 1, black base colour, white sky behind the pane:

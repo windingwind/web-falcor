@@ -79,6 +79,9 @@ float3 clampPathContribution(float3 contribution, float limit)
     return contribution * min(1.f, (limit / peak) / relativeMean);
 }
 
+// The fourth byte of PathState.bounceCounters is available for null-transmission events.
+static const BounceType kTransparentBounceType = (BounceType)3;
+
 /** Interface for querying visibility in the scene.
     This is used in `handleHit`.
 */
@@ -276,32 +279,33 @@ struct PathTracer
     */
     bool hasFinishedSurfaceBounces(const PathState path)
     {
-        const uint diffuseBounces = path.getBounces(BounceType::Diffuse);
-        const uint specularBounces = path.getBounces(BounceType::Specular);
-        const uint transmissionBounces = path.getBounces(BounceType::Transmission);
-        // A186: keep transmission bounces on their own budget (kMaxTransmissionBounces),
-        // decoupled from kMaxSurfaceBounces, so glass paths are not terminated black when
-        // maxSurfaceBounces is set low (e.g. 3) for diffuse/specular reflections.
-        const uint surfaceBounces = diffuseBounces + specularBounces;
-        return
-            (surfaceBounces > kMaxSurfaceBounces) ||
-            (diffuseBounces > kMaxDiffuseBounces) ||
-            (specularBounces > kMaxSpecularBounces) ||
-            (transmissionBounces > kMaxTransmissionBounces);
+        return getPathBounceCount(path) > kMaxSurfaceBounces
+            || path.getBounces(BounceType::Diffuse) > kMaxDiffuseBounces
+            || path.getBounces(BounceType::Specular) > kMaxSpecularBounces
+            || path.getBounces(BounceType::Transmission) > kMaxTransmissionBounces;
     }
 
-    /** Compute the total length of a terminated path.
-        \param[in] path Path state.
-        \return Returns the total number of bounces a path took.
-    */
+    uint getPathBounceCount(const PathState path)
+    {
+        return path.getBounces(BounceType::Diffuse) + path.getBounces(BounceType::Specular)
+            + path.getBounces(BounceType::Transmission) + path.getBounces(kTransparentBounceType);
+    }
+
+    /** The inclusive limit passed to queries that increment the existing transparent counter. */
+    uint getTransparentBounceLimit(const PathState path)
+    {
+        const uint used = path.getBounces(kTransparentBounceType);
+        const uint remaining = kMaxSurfaceBounces - min(kMaxSurfaceBounces, getPathBounceCount(path));
+        return min(MAX_TRANSPARENT_BOUNCES, used + remaining);
+    }
+
+    /** Count only bounces whose outgoing ray was allowed to continue. */
     uint getTerminatedPathLength(const PathState path)
     {
-        // Account for the fact that we may have counted one bounce too many (scatter ray at the last path vertex).
-        uint diffuseBounces = min(kMaxDiffuseBounces, path.getBounces(BounceType::Diffuse));
-        uint specularBounces = min(kMaxSpecularBounces, path.getBounces(BounceType::Specular));
-        uint transmissionBounces = min(kMaxTransmissionBounces, path.getBounces(BounceType::Transmission));
-        uint surfaceBounces = min(kMaxSurfaceBounces, diffuseBounces + specularBounces);
-        return surfaceBounces + transmissionBounces;
+        const uint diffuse = min(kMaxDiffuseBounces, path.getBounces(BounceType::Diffuse));
+        const uint specular = min(kMaxSpecularBounces, path.getBounces(BounceType::Specular));
+        const uint transmission = min(kMaxTransmissionBounces, path.getBounces(BounceType::Transmission));
+        return min(kMaxSurfaceBounces, diffuse + specular + transmission + path.getBounces(kTransparentBounceType));
     }
 
     /** Generate the path state for a primary hit in screen space.
@@ -1222,11 +1226,8 @@ struct PathTracer
             setNRDPrimaryHitSeparatedRadiance(outputNRD, kUseNRDDemodulation, path, isPrimaryHit, outSampleIdx);
         }
 
-        // Check if this is the last path vertex.
-        const bool isLastVertex = hasFinishedSurfaceBounces(path);
-
-        // Terminate if this is the last path vertex and light sampling already completely sampled incident radiance.
-        if (kUseNEE && !kUseMIS && isLastVertex && path.isLightSamplable()) valid = false;
+        // A sample past either cap describes no outgoing ray. Light evaluated at this vertex was already added.
+        if (hasFinishedSurfaceBounces(path)) valid = false;
 
         // Terminate caustics paths.
         if (kDisableCaustics && path.getBounces(BounceType::Diffuse) > 0 && path.isSpecular()) valid = false;

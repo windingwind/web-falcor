@@ -142,14 +142,7 @@ struct PathPayload
     }
 };
 
-// The fourth packed counter is unused by native diffuse, specular and transmission counters.
-static const BounceType kTransparentShadowBounceCounter = (BounceType)3;
-
-uint remainingTransparentShadowBounces(const PathState path)
-{
-    return MAX_TRANSPARENT_BOUNCES - path.getBounces(kTransparentShadowBounceCounter);
-}
-
+/** Visibility through surfaces and, when enabled, the grid volume. */
 struct VisibilityQuery : IVisibilityQuery
 {
     uint transparentBudget;
@@ -174,7 +167,7 @@ struct VisibilityQuery : IVisibilityQuery
 VisibilityQuery createVisibilityQuery(inout PathState path)
 {
     VisibilityQuery vq;
-    vq.transparentBudget = remainingTransparentShadowBounces(path);
+    vq.transparentBudget = gPathTracer.getTransparentBounceLimit(path) - path.getBounces(kTransparentBounceType);
 #if TRACE_GRID_VOLUMES
     vq.volumeSampler = TinyUniformSampleGenerator(jenkinsHash(path.sg.next()));
 #endif
@@ -260,7 +253,7 @@ struct Scheduler
         gPathTracer.updatePathThroughput(path, albedo);
 
         // As in handleHit: a vertex past the bounce limit only contributes what was gathered on the way in.
-        if (gPathTracer.hasFinishedSurfaceBounces(path) || all(path.thp == 0.f))
+        if (gPathTracer.getPathBounceCount(path) >= kMaxSurfaceBounces || path.getBounces(BounceType::Diffuse) >= kMaxDiffuseBounces || all(path.thp == 0.f))
         {
             path.terminate();
             return;
@@ -288,7 +281,8 @@ struct Scheduler
                     const Ray ray = ls.getVisibilityRay();
                     logTraceRay(PixelStatsRayType::Visibility);
                     SceneRayQuery<kUseAlphaTest> sceneRayQuery;
-                    const float surfaceT = sceneRayQuery.traceAlphaTransmittance(ray, remainingTransparentShadowBounces(path));
+                    const uint remaining = gPathTracer.getTransparentBounceLimit(path) - path.getBounces(kTransparentBounceType);
+                    const float surfaceT = sceneRayQuery.traceAlphaTransmittance(ray, remaining);
                     if (surfaceT > 0.f)
                     {
                         const float transmittance = PathTracedGridVolume::evalTransmittance(ray.origin, ray.dir, ray.tMin, ray.tMax, path.sg);
@@ -346,9 +340,8 @@ struct Scheduler
     /** Trace the next path segment through transparent surfaces and the medium.
         \param[in,out] path Path state.
         \param[in,out] lightSamplePos Preserved un-offset receiver position (sd.posW) for reverse area-light MIS.
-        \param[in,out] transparentBounces Number of null interactions along this path.
     */
-    void nextHit(inout PathState path, inout float3 lightSamplePos, inout uint transparentBounces,
+    void nextHit(inout PathState path, inout float3 lightSamplePos,
                  float tMin = 0.f, bool advanceVertex = true)
     {
         if (advanceVertex) path.incrementVertexIndex();
@@ -363,23 +356,25 @@ struct Scheduler
 #if TRACE_GRID_VOLUMES && defined(SCENE_HAS_ALPHA_BLEND)
         // Each medium segment ends before spending a null event at its surface.
         float segmentStart = advanceVertex ? ray.tMin : 0.f;
+        const uint limit = gPathTracer.getTransparentBounceLimit(path);
         while (true)
         {
             hit = sceneRayQuery.traceRay(ray, hitT);
             if (traceGridVolumeSegment(path, segmentStart, hit.isValid() ? hitT : ray.tMax,
                                        lightSamplePos, advanceVertex)) return;
             if (!hit.isValid() || !sampleAlphaBlendPassThrough(hit, path.sg)) break;
-            if (transparentBounces >= MAX_TRANSPARENT_BOUNCES)
+            if (path.getBounces(kTransparentBounceType) >= limit)
             {
                 path.terminate();
                 return;
             }
-            path.setBounces(kTransparentShadowBounceCounter, ++transparentBounces);
+            path.incrementBounces(kTransparentBounceType);
             segmentStart = hitT;
             ray.tMin = afterAlphaBlendHit(hitT);
         }
 #else
-        const bool reachedHit = sceneRayQuery.traceAlphaScatter(ray, MAX_TRANSPARENT_BOUNCES, transparentBounces, path.sg, hit, hitT);
+        uint transparentBounces = path.getBounces(kTransparentBounceType);
+        const bool reachedHit = sceneRayQuery.traceAlphaScatter(ray, gPathTracer.getTransparentBounceLimit(path), transparentBounces, path.sg, hit, hitT);
         const float segmentMaxT = hit.isValid() ? hitT : ray.tMax;
 #if TRACE_GRID_VOLUMES
         const float segmentMinT = advanceVertex ? ray.tMin : 0.f;
@@ -392,7 +387,7 @@ struct Scheduler
             path.terminate();
             return;
         }
-        path.setBounces(kTransparentShadowBounceCounter, transparentBounces);
+        path.setBounces(kTransparentBounceType, transparentBounces);
 #endif
         PathPayload payload = PathPayload::pack(path);
         if (hit.isValid()) handleHit(payload, hit, hitT, lightSamplePos);
@@ -411,13 +406,12 @@ struct Scheduler
 
         gPathTracer.generatePath(pathID, path);
         gPathTracer.setupPathLogging(path);
-        uint transparentBounces = 0u;
 
 #if TRACE_GRID_VOLUMES && defined(SCENE_HAS_ALPHA_BLEND)
         if (PathTracedGridVolume::meetsVolume(path.origin, path.dir, 0.f, kRayTMax))
         {
-            nextHit(path, transparentBounces, 0.f, !path.isHit());
-            while (path.isActive()) nextHit(path, transparentBounces);
+            nextHit(path, lightSamplePos, 0.f, !path.isHit());
+            while (path.isActive()) nextHit(path, lightSamplePos);
             gPathTracer.writeOutput(path);
             return;
         }
@@ -425,14 +419,14 @@ struct Scheduler
 #ifdef SCENE_HAS_ALPHA_BLEND
         if (path.isHit() && sampleAlphaBlendPassThrough(path.hit, path.sg))
         {
-            if (MAX_TRANSPARENT_BOUNCES > 0)
+            if (gPathTracer.getTransparentBounceLimit(path) > 0u)
             {
-                path.setBounces(kTransparentShadowBounceCounter, ++transparentBounces);
+                path.incrementBounces(kTransparentBounceType);
                 const ShadingData sd = loadShadingData(path.hit, path.origin, path.dir);
                 const float3 normal = dot(sd.faceN, path.dir) >= 0.f ? sd.faceN : -sd.faceN;
                 const float3 afterHit = computeRayOrigin(sd.posW, normal);
-                nextHit(path, lightSamplePos, transparentBounces, afterAlphaBlendHit(dot(afterHit - path.origin, path.dir)), false);
-                while (path.isActive()) nextHit(path, lightSamplePos, transparentBounces);
+                nextHit(path, lightSamplePos, afterAlphaBlendHit(dot(afterHit - path.origin, path.dir)), false);
+                while (path.isActive()) nextHit(path, lightSamplePos);
             }
 #if !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)
             gPathTracer.writeOutput(path);
@@ -448,7 +442,7 @@ struct Scheduler
             traceCameraSegmentThroughVolume(path, lightSamplePos);
             while (path.isActive())
             {
-                nextHit(path, lightSamplePos, transparentBounces);
+                nextHit(path, lightSamplePos);
             }
             gPathTracer.writeOutput(path);
             return;
@@ -477,7 +471,7 @@ struct Scheduler
         // Trace path.
         while (path.isActive())
         {
-            nextHit(path, lightSamplePos, transparentBounces);
+            nextHit(path, lightSamplePos);
         }
 
 #if !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)

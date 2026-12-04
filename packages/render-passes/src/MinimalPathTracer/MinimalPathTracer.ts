@@ -27,7 +27,7 @@ import {
 import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/MinimalPathTracer/MinimalPathTracer.rt.slang";
-const kDefaultMaxBounces = 3;
+const kDefaultMaxBounces = 12;
 const kDefaultMaxTransmissionBounces = 10;
 const kMaxBounceLimit = 254;
 const kDefaultMaxTransparentBounces = 8;
@@ -101,7 +101,7 @@ export class MinimalPathTracer extends RenderPass {
             set(v);
             this.pass = null;
         };
-        ui.slider("Max bounces", this.maxBounces, 0, 16, 1, rebuild((v) => (this.maxBounces = Math.round(v))));
+        ui.slider("Max total bounces", this.maxBounces, 0, kMaxBounceLimit, 1, rebuild((v) => (this.maxBounces = Math.round(v))));
         ui.slider("Max transmission bounces", this.maxTransmissionBounces, 0, kMaxBounceLimit, 1, rebuild((v) => (this.maxTransmissionBounces = Math.round(v))));
         ui.slider("Max transparent bounces", this.maxTransparentBounces, 0, kMaxBounceLimit, 1, rebuild((v) => (this.maxTransparentBounces = Math.round(v))));
         ui.checkbox("Evaluate direct illumination", this.computeDirect, rebuild((v) => (this.computeDirect = v)));
