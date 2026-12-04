@@ -1,38 +1,25 @@
 /**
- * WebFalcor: Cycles Principled BSDF albedo tables, copied verbatim from Blender v4.4.3 intern/cycles/scene/shader.tables
- * (SPDX-License-Identifier: Apache-2.0, Copyright 2011-2023 Blender Foundation). Used by DeferredLighting's LambertGGX model
- * (PrincipledEnergy.slangh) for the multiscatter GGX compensation and the specular-over-diffuse layering, so the raster
- * model conserves energy as the Blender COMPAT oracle does. Layout: one float buffer, offsets below.
+ * WebFalcor (A211, P0-4): the BSDF energy lookup tables, constant material data. Scene appends them to materialBuffer0
+ * and shaders read them through MaterialSystem (IBsdfLut, WebFalcor/Rendering/Materials/BsdfEnergyLut.slangh). Cycles Principled BSDF albedo tables, copied verbatim from
+ * Blender v4.4.3 intern/cycles/scene/shader.tables (SPDX-License-Identifier: Apache-2.0, Copyright 2011-2023 Blender
+ * Foundation; see THIRD-PARTY-NOTICES.md). Layout: one float32 buffer, offsets in floats below.
  *   ggx_E               32 x 32 (x = roughness, y = cos theta)
  *   ggx_Eavg            32      (roughness)
  *   gen_schlick_ior_s   16 x 16 x 16 (x = roughness, y = cos theta, z = sqrt(|(eta-1)/(eta+1)|))
  *   gen_schlick_s       16 x 16 x 16 (x = roughness, y = cos theta, z = 1 / (0.2 exponent + 1))
  *   sheen_ltc           3 x 32 x 32 (Zeltner 2022 LTC: transformA, transformB, albedo; x = cos theta, y = roughness)
  */
-import { Buffer, MemoryType, ResourceBindFlags, type Device } from "@web-falcor/falcor";
 
-/**
- * Creates the tables as a read-only float buffer (bound as gPrincipledTables). Each pass owns its own copy (no shared
- * state between passes; 49 KB); create once per pass instance and keep it.
- */
-export function createPrincipledTablesBuffer(device: Device): Buffer {
-    const b = new Buffer(device, {
-        size: kPrincipledTables.byteLength,
-        structSize: 4,
-        bindFlags: ResourceBindFlags.ShaderResource,
-        memoryType: MemoryType.DeviceLocal,
-        name: "PrincipledTables",
-    });
-    b.setBlob(kPrincipledTables);
-    return b;
-}
-
-export const kPrincipledTableOffsets = { ggxE: 0, ggxEavg: 1024, genSchlickIorS: 1056, genSchlickS: 5152, sheenLtc: 9248 } as const;
-export const kPrincipledTableSize = 12320;
+/** Float offsets of the tables; must match the kBsdfLut* constants in BsdfEnergyLut.slangh. */
+export const kBsdfLutOffsets = { ggxE: 0, ggxEavg: 1024, genSchlickIorS: 1056, genSchlickS: 5152, sheenLtc: 9248 } as const;
+/** Number of floats in the table blob. */
+export const kBsdfLutFloats = 12320;
+/** Byte size of the table blob. */
+export const kBsdfLutBytes = kBsdfLutFloats * 4;
 
 /* eslint-disable */
 // prettier-ignore
-export const kPrincipledTables = new Float32Array([
+export const kBsdfLutTables = new Float32Array([
     // table_ggx_E
     1.000000, 0.980405, 0.994967, 0.997749, 0.998725, 0.999173, 0.999411, 0.999550,
     0.999634, 0.999686, 0.999716, 0.999732, 0.999738, 0.999735, 0.999726, 0.999712,
@@ -1579,3 +1566,5 @@ export const kPrincipledTables = new Float32Array([
     0.49191, 0.47875, 0.46632, 0.45401, 0.44209, 0.43044, 0.42005, 0.40990,
     0.39997, 0.39069, 0.38171, 0.37342, 0.36523, 0.35675, 0.34897, 0.34187,
 ]);
+
+if (kBsdfLutTables.length !== kBsdfLutFloats) throw new Error(`BsdfLutTables: ${kBsdfLutTables.length} floats, expected ${kBsdfLutFloats}`);

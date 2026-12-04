@@ -167,6 +167,7 @@ export * from "./Utils/Image/PFMDecoder.js";
 export * from "./Scene/Material/RGLFile.js";
 export * from "./Scene/Lights/LightProfile.js";
 export * from "./Scene/Material/MaterialParamLayout.js";
+export * from "./Scene/Material/BsdfLutTables.js";
 export * from "./DiffRendering/SceneGradients.js";
 export * from "./RenderPasses/Shared/Denoising/NRDLibrary.js";
 export * from "./Scene/Importer/ImporterRegistry.js";

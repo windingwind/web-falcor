@@ -52,7 +52,6 @@ import {
 import { kCascadeDataBytes, kCascadeDataField, kCascadedShadowMapData, type CascadedShadowMapData } from "../RasterLighting/CascadedShadowMap.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 import { dummyTexture, parseColour } from "./StyleCommon.js";
-import { createPrincipledTablesBuffer } from "../RasterLighting/PrincipledTables.js";
 
 const kShaderFile = "RenderPasses/Stylize/StyleShade.cs.slang";
 const kSHShaderFile = "RenderPasses/RasterLighting/EnvSH.cs.slang";
@@ -122,8 +121,6 @@ function assertNoRamp(keys: Iterable<string>, where: string): void {
 }
 
 export class StyleShade extends RenderPass {
-    /** Cycles Principled albedo tables (PrincipledTables.ts), owned by this pass, uploaded on first use. */
-    private principledTables: Buffer | null = null;
     private rec: StyleRecord = { ...kDefaultStyleRecord };
     private overrides: ({ materialId: number } & Partial<StyleRecord>)[] = [];
     private styleMix = 1;
@@ -374,7 +371,6 @@ export class StyleShade extends RenderPass {
         if (useSkyIndirect) root["gSkyIndirect"] = skyIndirect!;
         if (useCsmBuffer) root["gCascadeData"] = cascadeBuf!;
         root["gStyles"] = this.styleBuffer!;
-        root["gPrincipledTables"] = (this.principledTables ??= createPrincipledTablesBuffer(this.device));
         root["gVBuffer"] = vbuffer;
         root["gViewW"] = viewW ?? dummyTexture(this.device, "ss:viewW");
         root["gVisibility"] = vis ?? dummyTexture(this.device, "ss:vis");

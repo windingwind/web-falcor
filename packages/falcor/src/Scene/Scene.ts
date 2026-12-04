@@ -52,6 +52,7 @@ import { packBasicMaterialBlob, packMERLMaterialBlob, packMERLMixMaterialBlob, p
 import { kMERLAlbedoLUTSize, type MERLBRDF, type MERLMixData } from "./Material/MERLFile.js";
 import { kRGLAlbedoLUTSize, type RGLMeasurement } from "./Material/RGLFile.js";
 import { TextureSlot, packMaterialExtension, textureSlotAffine, usesSecondUvSet, type MaterialExtensionDesc } from "./Material/MaterialExtension.js";
+import { kBsdfLutTables } from "./Material/BsdfLutTables.js";
 import type { LightProfile } from "./Lights/LightProfile.js";
 import type { RenderContext } from "../Core/API/RenderContext.js";
 import { assert, RuntimeError } from "../Core/Error.js";
@@ -1696,6 +1697,10 @@ export class Scene {
             bufferSize = (bufferSize + 15) & ~15;
             this.extensionIndices.set(i, append(record) / 16 + 1);
         });
+        // A211 (P0-4): the BSDF energy tables are constant material data of every scene (MaterialSystem.bsdfLutLoad),
+        // appended last so the measured-material and extension offsets above are unchanged.
+        bufferSize = (bufferSize + 15) & ~15;
+        this.bsdfLutByteOffset = append(kBsdfLutTables);
         const materialBuffer = new Uint8Array(Math.max(bufferSize, 16));
         for (const r of regions) materialBuffer.set(new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength), r.at);
         // Material textures in per-format/size arrays (docs §6.2); packing reads their final formats.
@@ -2093,6 +2098,8 @@ export class Scene {
         if (m.header?.emissive) this.emissiveMaterialIDs.add(index);
         else this.emissiveMaterialIDs.delete(index);
     }
+    /** Byte offset of the BSDF energy tables (BsdfLutTables.ts) in materialBuffer0 (A211). */
+    private bsdfLutByteOffset = 0;
     /** Extension record index (byte offset / 16 + 1 in materialBuffer0) per material that has one. */
     private readonly extensionIndices = new Map<number, number>();
     /** A material reads TEXCOORD_1, so the scene binds the texCrd1 buffer and defines SCENE_HAS_UV1. */
@@ -3833,6 +3840,7 @@ export class Scene {
         }
         materials["materialBuffer0"] = this.buffers["materialBuffer0"]!;
         materials["materialTexture3D0"] = this.texture3D;
+        materials["bsdfLutByteOffset"] = this.bsdfLutByteOffset;
     }
 
     /**

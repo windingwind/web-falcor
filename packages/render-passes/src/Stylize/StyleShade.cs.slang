@@ -28,7 +28,6 @@
  */
 #include "Scene/SceneDefines.slangh"
 #include "Utils/Math/MathConstants.slangh"
-#include "RenderPasses/RasterLighting/PrincipledEnergy.slangh"
 
 import Scene.Shading;
 #if ENV_SPEC_OCCLUSION || defined(SKY_SPECULAR_OCCLUSION)
@@ -252,11 +251,11 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 #endif
         const float NoVs = dot(N, sd.V);
         const float3 albedo = props.diffuseReflectionAlbedo;
-        // Reference model = DeferredLighting LambertGGX, including its Principled energy terms (PrincipledEnergy.slangh).
+        // Reference model = DeferredLighting LambertGGX, including its Principled energy terms (BsdfEnergyLut.slangh).
         float lobeMetallic = 0.f;
         float3 lobeBase = float3(0.f), lobeDielectricF0 = props.specularReflectance;
         gScene.materials.getPrincipledLobes(sd.materialID, sd.uv, sd.uv1, lod, lobeMetallic, lobeBase, lobeDielectricF0);
-        const PrincipledEnergy energy = evalPrincipledEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, NoVs);
+        const PrincipledEnergy energy = gScene.materials.bsdfEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, NoVs);
         float3 sDirect = float3(0.f);
 
 #if USE_EMISSIVE

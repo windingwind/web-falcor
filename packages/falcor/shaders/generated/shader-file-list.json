@@ -484,6 +484,7 @@
     "WebFalcor/PixelStatsResolve.cs.slang",
     "WebFalcor/PixelStatsSum.cs.slang",
     "WebFalcor/ReloadTest.cs.slang",
+    "WebFalcor/Rendering/Materials/BsdfEnergyLut.slangh",
     "WebFalcor/SHTest.cs.slang",
     "WebFalcor/Scene/GpuBvhRefit.cs.slang",
     "WebFalcor/SeededNoise.slang",
@@ -982,10 +983,6 @@
     {
       "path": "RenderPasses/RasterLighting/LightCookiePattern.cs.slang",
       "url": "/packages/render-passes/src/RasterLighting/LightCookiePattern.cs.slang"
-    },
-    {
-      "path": "RenderPasses/RasterLighting/PrincipledEnergy.slangh",
-      "url": "/packages/render-passes/src/RasterLighting/PrincipledEnergy.slangh"
     },
     {
       "path": "RenderPasses/RasterLighting/ShadowMap.3d.slang",

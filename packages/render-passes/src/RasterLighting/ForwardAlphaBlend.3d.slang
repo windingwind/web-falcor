@@ -11,7 +11,6 @@
 #include "Scene/VertexAttrib.slangh"
 #include "Scene/SceneDefines.slangh"
 #include "Utils/Math/MathConstants.slangh"
-#include "RenderPasses/RasterLighting/PrincipledEnergy.slangh"
 #include "RenderPasses/RasterLighting/EnvSpecOcclusion.slangh"
 
 import Scene.Raster;
@@ -538,7 +537,7 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
         const float anisoAspect = sqrt(1.f - 0.9f * anisotropyStrength);
         const float2 anisotropyAlphas = max(float2(anisoR2 / anisoAspect, anisoR2 * anisoAspect), float2(0.0064f));
 
-        PrincipledSheen sheen = evalPrincipledSheen(shadingN, sd.V, sheenRoughness);
+        PrincipledSheen sheen = gScene.materials.bsdfSheen(shadingN, sd.V, sheenRoughness);
         const float3 sheenWeight = hasSheen ? sheenTint * sheen.albedo : float3(0.f);
         float3 coatSpecular = float3(0.f);
         float3 sheenLight = float3(0.f);
@@ -546,7 +545,7 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
         float lobeMetallic = 0.f;
         float3 lobeBase = float3(0.f), lobeDielectricF0 = props.specularReflectance;
         const bool hasPrincipledLobes = gScene.materials.getPrincipledLobes(sd.materialID, sd.uv, sd.uv1, lod, lobeMetallic, lobeBase, lobeDielectricF0);
-        const PrincipledEnergy energy = evalPrincipledEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, dot(shadingN, sd.V));
+        const PrincipledEnergy energy = gScene.materials.bsdfEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, dot(shadingN, sd.V));
         float3 forwardSpecularAlbedo = energy.specularAlbedo;
 #ifdef FORWARD_TRANSMISSION
         if (hasPrincipledLobes)
@@ -615,7 +614,7 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
         if (hasCoat)
         {
             const float coatNoV = saturate(dot(coatN, sd.V));
-            const float coatFresnel = principledCoatAlbedo(coatRoughness, coatNoV);
+            const float coatFresnel = gScene.materials.bsdfCoatAlbedo(coatRoughness, coatNoV);
             float3 coatEnv = float3(0.f);
 #if SKY_LIGHTING_MODE != 0
             const float3 coatR = reflect(-sd.V, coatN);

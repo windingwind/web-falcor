@@ -37,9 +37,6 @@
 #include "RenderPasses/RasterLighting/EnvPrefilter.slangh"
 #include "Scene/SceneDefines.slangh"
 #include "Utils/Math/MathConstants.slangh"
-#if BRDF_MODEL != 0
-#include "RenderPasses/RasterLighting/PrincipledEnergy.slangh"
-#endif
 
 import Scene.Shading;
 #if SHADOW_MODE == 2 || ENV_SPEC_OCCLUSION || defined(SKY_SPECULAR_OCCLUSION) || RT_LIGHT_VISIBILITY
@@ -945,7 +942,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #endif
         }
         float3 coatSpecular = float3(0.f);
-        // KHR_materials_sheen as Cycles' Principled sheen (render-fix step 9, PrincipledEnergy.slangh): Zeltner LTC lobe,
+        // KHR_materials_sheen as Cycles' Principled sheen (render-fix step 9, BsdfEnergyLut.slangh): Zeltner LTC lobe,
         // tint = sheenColor, layered on top of coat and base by 1 - max_c(tint * albedo).
         float3 sheenTint = float3(0.f);
         float sheenRoughness = 0.f;
@@ -955,15 +952,15 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             const BasicMaterialData md = gScene.materials.getBasicMaterialData(sd.materialID);
             hasSheen = gScene.materials.getSheenExtension(md, gScene.materials.getDefaultTextureSampler(sd.materialID), sd.uv, sd.uv1, lod, sheenTint, sheenRoughness);
         }
-        PrincipledSheen sheen = evalPrincipledSheen(shadingN, sd.V, sheenRoughness);
+        PrincipledSheen sheen = gScene.materials.bsdfSheen(shadingN, sd.V, sheenRoughness);
         const float3 sheenWeight = hasSheen ? sheenTint * sheen.albedo : float3(0.f);
         float3 sheenLight = float3(0.f);
-        // Principled energy (PrincipledEnergy.slangh): multiscatter GGX, the dielectric specular layered over the diffuse,
+        // Principled energy (BsdfEnergyLut.slangh, MaterialSystem data): multiscatter GGX, the dielectric specular layered over the diffuse,
         // and the lobes' directional albedo as the env specular weight, as Cycles' Principled BSDF (the COMPAT oracle).
         float lobeMetallic = 0.f;
         float3 lobeBase = float3(0.f), lobeDielectricF0 = props.specularReflectance;
         gScene.materials.getPrincipledLobes(sd.materialID, sd.uv, sd.uv1, lod, lobeMetallic, lobeBase, lobeDielectricF0);
-        const PrincipledEnergy energy = evalPrincipledEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, dot(shadingN, sd.V));
+        const PrincipledEnergy energy = gScene.materials.bsdfEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, dot(shadingN, sd.V));
         // KHR_materials_anisotropy (render-fix step 10): UV/MikkTSpace tangent frame rotated to the anisotropy
         // direction and orthogonalised to shadingN, with Blender Cycles Principled alphas ax = r^2 / sqrt(1 - 0.9 a),
         // ay = r^2 * sqrt(1 - 0.9 a).
@@ -1148,7 +1145,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         if (hasCoat)
         {
             const float coatNoV = saturate(dot(coatN, sd.V));
-            const float coatFresnel = principledCoatAlbedo(coatRoughness, coatNoV);
+            const float coatFresnel = gScene.materials.bsdfCoatAlbedo(coatRoughness, coatNoV);
             float3 coatEnv = float3(0.f);
 #if USE_ENV_LIGHT
             const float3 coatR = reflect(-sd.V, coatN);

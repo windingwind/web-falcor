@@ -26,7 +26,6 @@ import {
     type RenderContext,
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
-import { createPrincipledTablesBuffer } from "./PrincipledTables.js";
 
 const kShaderFile = "RenderPasses/RasterLighting/SkyVisibility.cs.slang";
 const kSHShaderFile = "RenderPasses/RasterLighting/EnvSH.cs.slang";
@@ -49,7 +48,6 @@ export class SkyVisibility extends RenderPass {
     private shPass: ComputePass | null = null;
     private shBuffer: Buffer | null = null;
     private shSource: EnvMap | null = null;
-    private principledTables: Buffer | null = null;
 
     constructor(device: Device, props: Properties = new Properties()) {
         super(device);
@@ -163,9 +161,6 @@ export class SkyVisibility extends RenderPass {
             this.passKey = key;
         }
         this.updateEnvSH(ctx);
-        if (this.brdf !== "Material" && !this.principledTables) {
-            this.principledTables = createPrincipledTablesBuffer(this.device);
-        }
 
         const root = this.pass.getRootVar();
         scene.bindShaderData(root);
@@ -177,7 +172,6 @@ export class SkyVisibility extends RenderPass {
         const viewW = renderData.getTexture("viewW");
         if (viewW) root["gViewW"] = viewW;
         root["gEnvSH"] = this.shBuffer!;
-        if (this.brdf !== "Material") root["gPrincipledTables"] = this.principledTables!;
         if (clip) {
             root["InstanceClipCB"]["gClipCount"] = clipCount;
             root["gInstanceClip"] = clipBuffer!;

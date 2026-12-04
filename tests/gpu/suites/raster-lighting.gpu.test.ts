@@ -407,7 +407,7 @@ gpuTest("CascadedShadowMap.cascadeDataBufferEdgeMatchesDictionaryBitExact", asyn
 
 gpuTest("DeferredLighting.whiteFurnaceConservesEnergy", async ({ device }) => {
     // Five ground strips (x in [-2.5, 2.5], one per material), constant sky, no lights, no occluder. Albedo-1 surfaces
-    // must return the sky radiance exactly: Principled's lobes are energy-preserving and layered (PrincipledEnergy.slangh).
+    // must return the sky radiance exactly: Principled's lobes are energy-preserving and layered (BsdfEnergyLut.slangh).
     const sky = [0.4, 0.5, 0.6];
     const cases = [
         { label: "dielectric r0.2", metallic: 0, roughness: 0.2 },

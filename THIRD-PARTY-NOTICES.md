@@ -228,6 +228,18 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
   by Kim, Thürey, James and Gross. The implemented detail is seeded value
   noise. No source from either paper was copied.
 
+## Cycles BSDF albedo tables (MaterialLutPass)
+
+- Project: Blender Cycles, https://projects.blender.org/blender/blender (`intern/cycles/scene/shader.tables`)
+- Revision: Blender v4.4.3
+- Copyright 2011-2023 Blender Foundation
+- License: [Apache-2.0](licenses/Apache-2.0.txt) (that file carries SPDX-License-Identifier: Apache-2.0)
+- `packages/render-passes/src/MaterialLut/BsdfLutTables.ts` holds the `ggx_E`, `ggx_Eavg`,
+  `ggx_gen_schlick_ior_s`, `ggx_gen_schlick_s` and `sheen_ltc` tables verbatim as float data.
+  `MaterialLutPass` publishes them on its `bsdfLut` edge. The shader lookups in
+  `WebFalcor/Rendering/Materials/BsdfEnergyLut.slangh` were written independently; no other Blender
+  code was copied.
+
 ## Filament (AgX tone mapping)
 
 - Project: https://github.com/google/filament

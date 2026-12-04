@@ -6,9 +6,6 @@
  */
 #include "Scene/SceneDefines.slangh"
 #include "Utils/Math/MathConstants.slangh"
-#if BRDF_MODEL != 0
-#include "RenderPasses/RasterLighting/PrincipledEnergy.slangh"
-#endif
 
 import Scene.Shading;
 import Scene.RaytracingInline;

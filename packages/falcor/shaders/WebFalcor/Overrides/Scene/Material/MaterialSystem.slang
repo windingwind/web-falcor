@@ -46,6 +46,8 @@ __exported import Scene.SceneTypes;
 __exported import Scene.Displacement.DisplacementData;
 __exported import Scene.Material.BasicMaterialData;
 __exported import Scene.Material.VolumeProperties;
+// WebFalcor (A211, P0-4): the BSDF energy lookup tables (IBsdfLut, Principled energy terms) as material system data.
+#include "WebFalcor/Rendering/Materials/BsdfEnergyLut.slangh"
 
 #if !defined(MATERIAL_SYSTEM_TEXTURE_DESC_COUNT) || !defined(MATERIAL_SYSTEM_SAMPLER_DESC_COUNT) || !defined(MATERIAL_SYSTEM_BUFFER_DESC_COUNT)
 // This error occurs when the module is imported without setting the defines returned by getDefines().
@@ -66,7 +68,7 @@ struct TexInfoTexture
 
 /** This struct represents the GPU-side material system.
 */
-struct MaterialSystem
+struct MaterialSystem : IBsdfLut
 {
     uint materialCount;                                                         ///< Total number of materials.
     StructuredBuffer<MaterialDataBlob> materialData;                            ///< Material parameters. The format of the data blob depends on the material type.
@@ -99,6 +101,31 @@ struct MaterialSystem
     Texture2D<float4> webfalcorDisplacementTexture;
     ByteAddressBuffer materialBuffer0;
     Texture3D<float4> materialTexture3D0;
+    /// WebFalcor (A211): byte offset of the BSDF energy tables (BsdfLutTables.ts, 12320 floats) in materialBuffer0.
+    uint bsdfLutByteOffset;
+
+    /// IBsdfLut: one float of the BSDF energy tables.
+    float bsdfLutLoad(const uint index)
+    {
+        return asfloat(materialBuffer0.Load(bsdfLutByteOffset + 4u * index));
+    }
+
+    // BSDF energy lookups for code that holds the ParameterBlock (gScene.materials): a ParameterBlock<MaterialSystem>
+    // does not conform to IBsdfLut as a generic argument, but `this` inside a member does (A211).
+    PrincipledEnergy bsdfEnergy(const float metallic, const float3 baseColor, const float3 dielectricF0, const float roughness, const float cosTheta)
+    {
+        return evalPrincipledEnergy(this, metallic, baseColor, dielectricF0, roughness, cosTheta);
+    }
+
+    float bsdfCoatAlbedo(const float roughness, const float cosTheta)
+    {
+        return principledCoatAlbedo(this, roughness, cosTheta);
+    }
+
+    PrincipledSheen bsdfSheen(const float3 N, const float3 V, const float sheenRoughness)
+    {
+        return evalPrincipledSheen(this, N, V, sheenRoughness);
+    }
 
     /// True when any emissive material is using IES
     static bool kUseLightProfile = MATERIAL_SYSTEM_USE_LIGHT_PROFILE;
@@ -616,7 +643,7 @@ struct MaterialSystem
     /** WebFalcor: the Principled lobes a standard material builds (as StandardMaterial.setupBSDF does): metallic, base
         colour (the metallic lobe's F0) and the dielectric lobe's F0 = saturate(F0(ior) * KHR specular weight * colour),
         0 for weight 0 (no dielectric lobe, as Cycles). SpecGloss materials: metallic 0, F0 = their specular colour.
-        DeferredLighting's LambertGGX energy terms (PrincipledEnergy.slangh) use them. False for non-standard materials. */
+        DeferredLighting's LambertGGX energy terms (BsdfEnergyLut.slangh) use them. False for non-standard materials. */
     bool getPrincipledLobes<L:ITextureSampler>(const uint materialID, const float2 uv, const float2 uv1, L lod, out float metallic, out float3 baseColor, out float3 dielectricF0)
     {
         metallic = 0.f;

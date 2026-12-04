@@ -79,7 +79,6 @@ float3 shIrradiance(float3 n) { return envIrradiance(n); }
 // Skip tertiary shadeSecondaryHit bounce inside GlassRefraction's already-secondary ray shading so
 // GlassRefraction.cs.slang compiles well within Chromium's 300s Vulkan GPU watchdog on all scenes (incl. Scene 15 & 20).
 #define SKY_VISIBILITY_NO_BOUNCE 1
-#include "RenderPasses/RasterLighting/PrincipledEnergy.slangh"
 #include "RenderPasses/RasterLighting/SkyVisibility.slangh"
 #endif
 #endif

@@ -56,7 +56,6 @@ import {
 import { PropertyReader } from "../Utils/PropertyReader.js";
 import { kCascadeDataBytes, kCascadeDataField } from "./CascadedShadowMap.js";
 import { kDefaultEnvOcclusionFade, kDefaultEnvOcclusionMaxRoughness } from "./DeferredLighting.js";
-import { createPrincipledTablesBuffer } from "./PrincipledTables.js";
 import { kOpaqueRasterDepth } from "../GBuffer/GBufferProperties.js";
 import { mipPyramidLevels } from "./SceneColorPyramid.js";
 
@@ -98,7 +97,6 @@ export class ForwardAlphaBlend extends RenderPass {
     private shPass: ComputePass | null = null;
     private shBuffer: Buffer | null = null;
     private shSource: EnvMap | null = null;
-    private principledTables: Buffer | null = null;
 
     constructor(device: Device, props: Properties = new Properties(), private readonly includeTransmission = false) {
         super(device);
@@ -416,7 +414,6 @@ export class ForwardAlphaBlend extends RenderPass {
         const envSpecOcc = skyLightingMode !== 0 && hasBvh && this.envSpecularOcclusion !== "Off";
 
         if (skyLightingMode === 1) this.updateEnvSH(ctx);
-        if (!this.principledTables) this.principledTables = createPrincipledTablesBuffer(this.device);
 
         this.ensureProgram(effectiveShadowMode, rtLightVis, skyLightingMode, envSpecOcc);
 
@@ -435,7 +432,6 @@ export class ForwardAlphaBlend extends RenderPass {
         cb["gEnvSpecOcclusionMaxRoughness"] = this.envSpecularOcclusionMaxRoughness;
         cb["gEnvSpecOcclusionFade"] = this.envSpecularOcclusionFade ? 1 : 0;
 
-        root["gPrincipledTables"] = this.principledTables;
         if (this.includeTransmission) {
             root["gOpaqueRadiance"] = color;
             cb["gSlabThickness"] = this.slabThickness;

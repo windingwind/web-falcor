@@ -262,7 +262,7 @@ the switch is deleted once D90 is adopted. Off, the shader, its program key and 
   Zeltner et al. 2022 LTC lobe (Blender's importer: Sheen Weight 1, Tint = sheenColor, Roughness = sheenRoughness).
   Direct light: tint x albedo x the normalised LTC lobe; env light: tint x albedo x the irradiance / pi (sky visibility
   and bounce included). The sheen sits on top of coat and base, which scale by 1 - max(tint x albedo) (Cycles' layer
-  order and closure_layering_weight). Transform and albedo come from Cycles' sheen_ltc table (PrincipledTables.ts).
+  order and closure_layering_weight). Transform and albedo come from Cycles' sheen_ltc table (MaterialLut/BsdfLutTables.ts).
   Test: `GltfKhrMaterials.sheenWhiteFurnaceMatchesCycles`.
 - **Material model (StandardMaterialInstance: path tracer, brdf Material):** three.js's Charlie layer (Charlie
   distribution, Neubelt visibility, base scaled by 1 - 0.157 max(sheenColor)). The LTC table is not bound in the material

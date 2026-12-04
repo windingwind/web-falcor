@@ -32,6 +32,7 @@ the files**, so every `§N` cross-reference in the text resolves via the map bel
 | — | [subset-raster.md](subset-raster.md) | SubsetRaster: re-rasterise only chosen instances into separate G-buffer targets, with a visible/hidden mask |
 | — | [stylized-focus.md](stylized-focus.md) | StylizedFocus (region-of-interest blur/desaturation) and SelectiveBloom (bloom from selected object ids) |
 | — | [degenerate-face-normal.md](degenerate-face-normal.md) | Face normals of collinear / zero-area triangles: the finiteness guard, its fallbacks, and the shadow-map lookup check |
+| — | [material-bsdf.md](material-bsdf.md) | The unified material BSDF shared by the path tracers and raster passes, and its BSDF energy tables (material-system data) |
 | — | [colour-pipeline.md](colour-pipeline.md) | Exposure and display transforms: ToneMapper exposure sources, AutoExposureHistogramPass / AutoExposureMeanPass, AgX / PBR Neutral |
 | — | [khronos-conformance.md](khronos-conformance.md) | Shared Khronos glTF-Sample-Assets conformance test set, 256-spp Cycles references, and engine scoring runner (A200) |
 

@@ -65,7 +65,6 @@ const kClipBuffer = "clipBuffer";
 const kClipStride = 16;
 
 import { PropertyReader } from "../Utils/PropertyReader.js";
-import { createPrincipledTablesBuffer } from "./PrincipledTables.js";
 
 const kShaderFile = "RenderPasses/RasterLighting/DeferredLighting.cs.slang";
 
@@ -115,8 +114,6 @@ const kOptionalOutputs = [
 ];
 
 export class DeferredLighting extends RenderPass {
-    /** Cycles Principled albedo tables (PrincipledTables.ts), owned by this pass, uploaded on first use. */
-    private principledTables: Buffer | null = null;
     private pass: ComputePass | null = null;
     private passKey = "";
     private envCubeSampler: Sampler | null = null;
@@ -624,7 +621,6 @@ export class DeferredLighting extends RenderPass {
             root["gEnvBackgroundSampler"] = this.envLatLongSampler;
         }
         if (ao) root["gAO"] = ao;
-        if (this.brdf === "LambertGGX") root["gPrincipledTables"] = (this.principledTables ??= createPrincipledTablesBuffer(this.device));
         if (clip) {
             root["InstanceClipCB"]["gClipCount"] = clipCount;
             root["gInstanceClip"] = clipBuffer!;

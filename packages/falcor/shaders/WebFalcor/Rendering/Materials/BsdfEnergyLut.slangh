@@ -1,6 +1,8 @@
 /**
- * WebFalcor: energy terms of the Cycles Principled BSDF for DeferredLighting's LambertGGX model, so the raster model
- * conserves energy the way the Blender 4.4 COMPAT oracle (and three.js, Filament, Babylon by default) does:
+ * WebFalcor (A211, P0-4): BSDF energy terms of the Cycles Principled BSDF. The tables (falcor
+ * Scene/Material/BsdfLutTables.ts) are constant material data: the scene appends them to the material system's
+ * materialBuffer0 and MaterialSystem implements IBsdfLut over them (D129 amendment 2 superseded, conductor 12-04: like
+ * Cycles' KernelData lookup tables, no graph edge). One copy of this math for the path tracers and the raster passes:
  *  - multiscatter GGX (Principled's default distribution): each GGX lobe is scaled by 1 + Fms (1 - E) / E,
  *    E = ggx_E(roughness, cos), Fms = Fss Eavg / (1 - Fss (1 - Eavg))  [Cycles microfacet_ggx_preserve_energy];
  *  - the dielectric specular layer over the diffuse: diffuse weight 1 - max_c E_spec, E_spec = mix(F0, 1, s) with s
@@ -9,63 +11,68 @@
  *    multiscatter energy (the tables assume an energy-preserving lobe), instead of Karis' analytic fit.
  * Lobes as Principled builds them: metallic lobe (F0 = base colour, F90 = 1, Schlick exponent 5, weight metallic) and
  * dielectric lobe (F0 = F0(ior) * KHR specular weight * colour, F90 = 1, real-Fresnel shape, weight 1 - metallic; absent
- * when its F0 is 0, i.e. KHR_materials_specular weight 0). Tables: PrincipledTables.ts (Blender v4.4.3, Apache-2.0).
- * Lookups mirror Cycles' lookup_table_read{,_2D,_3D} (kernel/util/lookup_table.h) exactly.
+ * when its F0 is 0, i.e. KHR_materials_specular weight 0). Tables: Blender v4.4.3 (Apache-2.0).
+ * Lookups mirror Cycles' lookup_table_read{,_2D,_3D} (kernel/util/lookup_table.h) behaviour (reimplemented).
  */
 #pragma once
+#include "Utils/Math/MathConstants.slangh"
 
-StructuredBuffer<float> gPrincipledTables;
+/// Read access to the 12320-float table blob (MaterialSystem implements it over materialBuffer0).
+interface IBsdfLut
+{
+    float bsdfLutLoad(const uint index);
+}
 
-static const uint kPrincipledGgxE = 0u;           // 32 x 32
-static const uint kPrincipledGgxEavg = 1024u;     // 32
-static const uint kPrincipledGenSchlickIorS = 1056u; // 16 x 16 x 16
-static const uint kPrincipledGenSchlickS = 5152u;    // 16 x 16 x 16
-static const uint kPrincipledSheenLtc = 9248u;      // 3 x 32 x 32 (transformA, transformB, albedo)
+static const uint kBsdfLutGgxE = 0u;           // 32 x 32
+static const uint kBsdfLutGgxEavg = 1024u;     // 32
+static const uint kBsdfLutGenSchlickIorS = 1056u; // 16 x 16 x 16
+static const uint kBsdfLutGenSchlickS = 5152u;    // 16 x 16 x 16
+static const uint kBsdfLutSheenLtc = 9248u;      // 3 x 32 x 32 (transformA, transformB, albedo)
 
-float principledRead(float x, const uint offset, const uint size)
+float principledRead<L : IBsdfLut>(const L lut, float x, const uint offset, const uint size)
 {
     x = saturate(x) * float(size - 1u);
     const uint index = min(uint(x), size - 1u);
     const uint nindex = min(index + 1u, size - 1u);
     const float t = x - float(index);
-    const float data0 = gPrincipledTables[offset + index];
+    const float data0 = lut.bsdfLutLoad(offset + index);
     if (t == 0.f) return data0;
-    return (1.f - t) * data0 + t * gPrincipledTables[offset + nindex];
+    return (1.f - t) * data0 + t * lut.bsdfLutLoad(offset + nindex);
 }
 
-float principledRead2D(const float x, float y, const uint offset, const uint xsize, const uint ysize)
+float principledRead2D<L : IBsdfLut>(const L lut, const float x, float y, const uint offset, const uint xsize, const uint ysize)
 {
     y = saturate(y) * float(ysize - 1u);
     const uint index = min(uint(y), ysize - 1u);
     const uint nindex = min(index + 1u, ysize - 1u);
     const float t = y - float(index);
-    const float data0 = principledRead(x, offset + xsize * index, xsize);
+    const float data0 = principledRead(lut, x, offset + xsize * index, xsize);
     if (t == 0.f) return data0;
-    return (1.f - t) * data0 + t * principledRead(x, offset + xsize * nindex, xsize);
+    return (1.f - t) * data0 + t * principledRead(lut, x, offset + xsize * nindex, xsize);
 }
 
-float principledRead3D(const float x, const float y, float z, const uint offset, const uint xsize, const uint ysize, const uint zsize)
+float principledRead3D<L : IBsdfLut>(const L lut, const float x, const float y, float z, const uint offset, const uint xsize, const uint ysize, const uint zsize)
 {
     z = saturate(z) * float(zsize - 1u);
     const uint index = min(uint(z), zsize - 1u);
     const uint nindex = min(index + 1u, zsize - 1u);
     const float t = z - float(index);
-    const float data0 = principledRead2D(x, y, offset + xsize * ysize * index, xsize, ysize);
+    const float data0 = principledRead2D(lut, x, y, offset + xsize * ysize * index, xsize, ysize);
     if (t == 0.f) return data0;
-    return (1.f - t) * data0 + t * principledRead2D(x, y, offset + xsize * ysize * nindex, xsize, ysize);
+    return (1.f - t) * data0 + t * principledRead2D(lut, x, y, offset + xsize * ysize * nindex, xsize, ysize);
 }
 
 /** Albedo interpolant s of a dielectric lobe with real-Fresnel shape (Cycles: exponent -eta, z from eta; here from F0). */
-float principledDielectricS(const float roughness, const float cosTheta, const float f0)
+float principledDielectricS<L : IBsdfLut>(const L lut, const float roughness, const float cosTheta, const float f0)
 {
     // sqrt(|(eta - 1) / (eta + 1)|) = F0^(1/4).
-    return principledRead3D(roughness, cosTheta, sqrt(sqrt(f0)), kPrincipledGenSchlickIorS, 16u, 16u, 16u);
+    return principledRead3D(lut, roughness, cosTheta, sqrt(sqrt(f0)), kBsdfLutGenSchlickIorS, 16u, 16u, 16u);
 }
 
 /** Albedo interpolant s of a Schlick (exponent 5) lobe: z = 1 / (0.2 * 5 + 1) = 0.5. */
-float principledSchlickS(const float roughness, const float cosTheta)
+float principledSchlickS<L : IBsdfLut>(const L lut, const float roughness, const float cosTheta)
 {
-    return principledRead3D(roughness, cosTheta, 0.5f, kPrincipledGenSchlickS, 16u, 16u, 16u);
+    return principledRead3D(lut, roughness, cosTheta, 0.5f, kBsdfLutGenSchlickS, 16u, 16u, 16u);
 }
 
 /** Cycles' average single-scatter Fresnel interpolant of a real-Fresnel dielectric with this F0 (Kulla-Conty fit). */
@@ -89,7 +96,7 @@ struct PrincipledEnergy
  * Energy terms at the view direction. metallic, baseColor, dielectricF0 as the material builds its lobes (see
  * MaterialSystem.getPrincipledLobes); cosTheta = dot(N, V) (<= 0: no reflection, Cycles' lobes are 0 there too).
  */
-PrincipledEnergy evalPrincipledEnergy(const float metallic, const float3 baseColor, const float3 dielectricF0, const float roughness, const float cosTheta)
+PrincipledEnergy evalPrincipledEnergy<L : IBsdfLut>(const L lut, const float metallic, const float3 baseColor, const float3 dielectricF0, const float roughness, const float cosTheta)
 {
     PrincipledEnergy e;
     const float mu = saturate(cosTheta);
@@ -97,13 +104,13 @@ PrincipledEnergy evalPrincipledEnergy(const float metallic, const float3 baseCol
     const float f0d = max(dielectricF0.r, max(dielectricF0.g, dielectricF0.b));
     const bool hasDielectric = f0d > 0.f && m < 1.f;
     // Metallic lobe (F82 tint not modelled: Schlick to 1, Cycles' F82 term only tints the grazing colour).
-    const float3 albedoMetal = lerp(baseColor, float3(1.f), principledSchlickS(roughness, mu));
-    const float3 albedoDielectric = hasDielectric ? lerp(dielectricF0, float3(1.f), principledDielectricS(roughness, mu, f0d)) : float3(0.f);
+    const float3 albedoMetal = lerp(baseColor, float3(1.f), principledSchlickS(lut, roughness, mu));
+    const float3 albedoDielectric = hasDielectric ? lerp(dielectricF0, float3(1.f), principledDielectricS(lut, roughness, mu, f0d)) : float3(0.f);
     e.specularAlbedo = m * albedoMetal + (1.f - m) * albedoDielectric;
     e.diffuseWeight = saturate(1.f - max(albedoDielectric.r, max(albedoDielectric.g, albedoDielectric.b)));
     // Multiscatter compensation of the single GGX lobe the direct term evaluates (F0 = lerp(F0d, base, metallic)).
-    const float E = principledRead2D(roughness, mu, kPrincipledGgxE, 32u, 32u);
-    const float Eavg = principledRead(roughness, kPrincipledGgxEavg, 32u);
+    const float E = principledRead2D(lut, roughness, mu, kBsdfLutGgxE, 32u, 32u);
+    const float Eavg = principledRead(lut, roughness, kBsdfLutGgxEavg, 32u);
     const float3 fssMetal = lerp(baseColor, float3(1.f), 2.f / 42.f);
     const float3 fssDielectric = hasDielectric ? lerp(dielectricF0, float3(1.f), principledDielectricFssS(f0d)) : float3(0.f);
     const float3 Fss = m * fssMetal + (1.f - m) * fssDielectric;
@@ -113,9 +120,9 @@ PrincipledEnergy evalPrincipledEnergy(const float metallic, const float3 baseCol
 }
 
 /** Directional albedo of the clearcoat (KHR_materials_clearcoat: ior 1.5, F0 0.04, F90 1, real-Fresnel shape). */
-float principledCoatAlbedo(const float roughness, const float cosTheta)
+float principledCoatAlbedo<L : IBsdfLut>(const L lut, const float roughness, const float cosTheta)
 {
-    return lerp(0.04f, 1.f, principledDielectricS(roughness, saturate(cosTheta), 0.04f));
+    return lerp(0.04f, 1.f, principledDielectricS(lut, roughness, saturate(cosTheta), 0.04f));
 }
 
 /**
@@ -131,14 +138,14 @@ struct PrincipledSheen
     float3 T, B, N;  ///< LTC frame: T towards the view direction (make_orthonormals_safe_tangent).
 };
 
-PrincipledSheen evalPrincipledSheen(const float3 N, const float3 V, const float sheenRoughness)
+PrincipledSheen evalPrincipledSheen<L : IBsdfLut>(const L lut, const float3 N, const float3 V, const float sheenRoughness)
 {
     PrincipledSheen s;
     const float r = clamp(sheenRoughness, 1e-3f, 1.f);
     const float cosNI = dot(N, V);
-    s.a = principledRead2D(cosNI, r, kPrincipledSheenLtc, 32u, 32u);
-    s.b = principledRead2D(cosNI, r, kPrincipledSheenLtc + 1024u, 32u, 32u);
-    s.albedo = principledRead2D(cosNI, r, kPrincipledSheenLtc + 2048u, 32u, 32u);
+    s.a = principledRead2D(lut, cosNI, r, kBsdfLutSheenLtc, 32u, 32u);
+    s.b = principledRead2D(lut, cosNI, r, kBsdfLutSheenLtc + 1024u, 32u, 32u);
+    s.albedo = principledRead2D(lut, cosNI, r, kBsdfLutSheenLtc + 2048u, 32u, 32u);
     if (abs(s.a) < 1e-5f || s.albedo < 1e-5f) s.albedo = 0.f; // Cycles skips an invalid LTC
     s.N = N;
     float3 t = V - N * cosNI;

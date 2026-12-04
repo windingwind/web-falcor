@@ -64,7 +64,6 @@ import {
     type Texture,
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
-import { createPrincipledTablesBuffer } from "../RasterLighting/PrincipledTables.js";
 
 /** Shading model of traced hits, as DeferredLighting's brdf property (render-fix step 8). */
 const kGlassBrdf = { Material: 0, LambertGGX: 1 } as const;
@@ -146,8 +145,6 @@ export enum OffscreenFallback {
 
 /** See-through glass composite for StandardMaterial glass; see the file comment. */
 export class GlassRefraction extends RenderPass {
-    /** Cycles Principled albedo tables (PrincipledTables.ts), owned by this pass, uploaded on first use. */
-    private mPrincipledTables: Buffer | null = null;
     private mBackgroundSource = GlassBackgroundSource.RayTraced;
     private mReflectionSource = GlassReflectionSource.RayTraced;
     private mRoughRays = kDefaultRoughRays;
@@ -384,7 +381,6 @@ export class GlassRefraction extends RenderPass {
         if (backgroundPosition) root["gBackgroundPosW"] = backgroundPosition;
         if (reflectionInput) root["gReflection"] = reflectionInput;
         if (useEnvLight) root["gEnvSH"] = this.mEnvShBuffer!;
-        if (useEnvLight && this.mSkyVisibility && this.mBrdf === "LambertGGX") root["gPrincipledTables"] = (this.mPrincipledTables ??= createPrincipledTablesBuffer(this.device));
         root["gOutput"] = destination;
         for (const output of outputs) if (output.texture) root[output.texname] = output.texture;
         const blurTextures = screenSpace ? [] : this.blurTextures(destination.width, destination.height);

@@ -1,8 +1,8 @@
 /**
- * CPU reference of DeferredLighting's Principled energy terms (PrincipledEnergy.slangh): the same Cycles tables
+ * CPU reference of DeferredLighting's Principled energy terms (BsdfEnergyLut.slangh): the same Cycles tables
  * (Blender v4.4.3, Apache-2.0) and the same lookups (Cycles lookup_table_read{,_2D,_3D}). For CPU-parity tests.
  */
-import { kPrincipledTableOffsets as O, kPrincipledTables as T } from "@web-falcor/render-passes";
+import { kBsdfLutOffsets as O, kBsdfLutTables as T } from "@web-falcor/falcor";
 
 const sat = (x: number) => Math.min(Math.max(x, 0), 1);
 
