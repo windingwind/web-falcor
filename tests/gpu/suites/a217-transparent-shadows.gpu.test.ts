@@ -27,15 +27,17 @@ function panel(z: number, x: number, radius: number, materialID: number) {
     };
 }
 
-async function makeScene(device: Device, opacity: number, cameraLayers: boolean) {
+async function makeScene(device: Device, opacity: number, cameraLayers: boolean, cameraNull = false, shadowLayers = 2) {
     const manager = new TextureManager();
     const materials = await buildGltfMaterials([
         { pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 1], metallicFactor: 0, roughnessFactor: 1 } },
         { alphaMode: "BLEND", doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, opacity], metallicFactor: 0 } },
+        { alphaMode: "BLEND", doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 0], metallicFactor: 0 } },
     ], [], manager);
     const meshes = cameraLayers
         ? [panel(0.5, 0, 2, 1), panel(0, 0, 2, 1)]
-        : [panel(0, 0, 2, 0), panel(1, 1, 0.35, 1), panel(2, 2, 0.35, 1)];
+        : [panel(0, 0, 2, 0), ...[panel(1, 1, 0.35, 1), panel(2, 2, 0.35, 1)].slice(0, shadowLayers)];
+    if (cameraNull) meshes.push(panel(0.5, 0, 0.25, 2));
     const lights = cameraLayers
         ? []
         : [{ type: LightType.Point, posW: new float3(3, 0, 3), intensity: new float3(20, 20, 20) }];
@@ -50,11 +52,11 @@ async function makeScene(device: Device, opacity: number, cameraLayers: boolean)
 }
 
 for (const type of ["PathTracer", "MinimalPathTracer"] as const) {
-    function createGraph(device: Device, scene: Scene) {
+    function createGraph(device: Device, scene: Scene, total = 2) {
         const graph = new RenderGraph(device, `A217-${type}`);
         graph.onResize(size, size);
         graph.addPass(createPass(device, "VBufferRT", { samplePattern: "Center" }), "V");
-        const properties = type === "PathTracer" ? { maxSurfaceBounces: 1, useRussianRoulette: false } : { maxBounces: 1 };
+        const properties = type === "PathTracer" ? { maxSurfaceBounces: total, useRussianRoulette: false } : { maxBounces: total };
         const tracer = graph.addPass(createPass(device, type, properties), "Trace");
         graph.addEdge("V.vbuffer", "Trace.vbuffer");
         graph.markOutput("Trace.color");
@@ -86,4 +88,23 @@ for (const type of ["PathTracer", "MinimalPathTracer"] as const) {
         expectEq(open > 0.98, true, "two zero-opacity primary layers pass the camera ray without spending a surface bounce");
         expectEq(limited < 1e-5, true, "the camera ray cannot skip a second layer when only one null event is allowed");
     });
+    gpuTest(`A217.${type}.alphaBudgetBoundaryMatchesCycles`, async ({ device }) => {
+        // Cycles 4.4.3 CPU, 1024 SPP. Normalize by the unobstructed center because the renderers use different point-light units.
+        const clear = await createGraph(device, await makeScene(device, 0.5, false, false, 0), 8)(0);
+        const cases = [
+            [0, [[0, 0.00444838], [1, 1]]],
+            [1, [[1, 0.00222419], [2, 0.5]]],
+            [2, [[2, 0.00111210], [3, 0.25]]],
+        ] as const;
+        expectEq(clear > 0.01, true, "unobstructed receiver is lit");
+        for (const [shadowLayers, caps] of cases) {
+            const render = createGraph(device, await makeScene(device, 0.5, false, true, shadowLayers), 8);
+            for (const [cap, cycles] of caps) {
+                const relative = await render(cap) / clear;
+                console.log(`# A217_ALPHA_BOUNDARY ${type} camera=1 shadow=${shadowLayers} cap=${cap} actual=${relative} cycles=${cycles}`);
+                expectEq(Math.abs(relative - cycles) < 0.006, true, "receiver and shadow paths match Cycles at the cap");
+            }
+        }
+    });
+
 }

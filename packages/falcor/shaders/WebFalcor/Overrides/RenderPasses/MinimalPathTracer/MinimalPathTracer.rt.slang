@@ -222,12 +222,12 @@ float3 getPrimaryRayDir(uint2 launchIndex, uint2 launchDim, const Camera camera)
  * @param[in] distance Distance to the light source.
  * @return Transmittance toward the light.
  */
-float traceShadowRay(float3 origin, float3 dir, float distance)
+float traceShadowRay(float3 origin, float3 dir, float distance, uint transparentBudget)
 {
     // WebFalcor: shadow ray via software BVH visibility query.
     SceneRayQuery<1> query; // native anyHit shaders alpha-test
     const Ray ray = Ray(origin, dir, 0.f, distance);
-    return query.traceAlphaTransmittance(ray, MAX_TRANSPARENT_BOUNCES);
+    return query.traceAlphaTransmittance(ray, transparentBudget);
 }
 
 /**
@@ -248,7 +248,7 @@ void traceScatterRay(inout ScatterRayData rayData, inout uint transparentBounces
     }
     if (hit.isValid())
     {
-        handleHit(hit, rayData);
+        handleHit(hit, rayData, transparentBounces);
     }
     else
     {
@@ -272,7 +272,7 @@ void traceScatterRay(inout ScatterRayData rayData, inout uint transparentBounces
  * @param[in,out] sg SampleGenerator object.
  * @return Outgoing radiance in view direction.
  */
-float3 evalDirectAnalytic(const ShadingData sd, const IMaterialInstance mi, inout SampleGenerator sg)
+float3 evalDirectAnalytic(const ShadingData sd, const IMaterialInstance mi, inout SampleGenerator sg, uint transparentBounces)
 {
     const uint lightCount = gScene.getLightCount();
     if (lightCount == 0)
@@ -300,7 +300,7 @@ float3 evalDirectAnalytic(const ShadingData sd, const IMaterialInstance mi, inou
     const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, ls.dir) >= 0.f ? sd.faceN : -sd.faceN);
 
     // Test visibility by tracing a shadow ray.
-    const float transmittance = light.shadowDisabled != 0u ? 1.f : traceShadowRay(origin, ls.dir, ls.distance);
+    const float transmittance = light.shadowDisabled != 0u ? 1.f : traceShadowRay(origin, ls.dir, ls.distance, MAX_TRANSPARENT_BOUNCES - transparentBounces);
     if (transmittance == 0.f)
         return float3(0.f);
 
@@ -369,7 +369,7 @@ bool generateScatterRay(const ShadingData sd, const IMaterialInstance mi, bool i
  * @param[in,out] rayData Ray payload.
  *
  */
-void handleHit(const HitInfo hit, inout ScatterRayData rayData)
+void handleHit(const HitInfo hit, inout ScatterRayData rayData, uint transparentBounces)
 {
     const bool isCurveHit = hit.getType() == HitType::Curve;
 
@@ -402,7 +402,7 @@ void handleHit(const HitInfo hit, inout ScatterRayData rayData)
     // vertex seen only through transmission, which is lit like the primary hit (A186).
     if (kUseAnalyticLights && (rayData.pathLength < kMaxBounces || rayData.transmissionOnly))
     {
-        float3 Lr = evalDirectAnalytic(sd, mi, rayData.sg);
+        float3 Lr = evalDirectAnalytic(sd, mi, rayData.sg, transparentBounces);
         rayData.radiance += rayData.thp * Lr;
     }
 
@@ -486,7 +486,7 @@ float3 tracePath(const uint2 pixel, const uint2 frameDim)
 
             // Add contribution of direct light from analytic lights.
             // Light probe and mesh lights are handled by the scatter ray hit/miss shaders.
-            outColor += kUseAnalyticLights ? evalDirectAnalytic(sd, mi, sg) : float3(0.f);
+            outColor += kUseAnalyticLights ? evalDirectAnalytic(sd, mi, sg, transparentBounces) : float3(0.f);
         }
 
         // Prepare ray payload.
