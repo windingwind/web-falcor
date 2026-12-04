@@ -25,6 +25,18 @@ function diff(path: string, web: unknown, nat: Json, out: string[]): void {
     } else if (web !== nat) out.push(`${path}: ${JSON.stringify(web)} vs ${JSON.stringify(nat)}`);
 }
 
+/**
+ * Intended Web-Falcor departures from native dictionaries, applied to the web side before comparing.
+ * ToneMapper (A188): useSceneMetadata defaults to false (native true, a silent override of the exposure settings),
+ * and exposureFormula is a Web-Falcor key after native's.
+ */
+const kWebDeviations: Record<string, (web: Record<string, unknown>, props: Record<string, unknown>) => void> = {
+    ToneMapper: (web, props) => {
+        delete web["exposureFormula"];
+        if (!("useSceneMetadata" in props)) web["useSceneMetadata"] = true;
+    },
+};
+
 gpuTest("PassProperties.matchNativeDictionaries", async ({ device }) => {
     const oracle = (await (await fetch("/tests/oracle/out-native/pass-properties.json")).json()) as Record<string, { props: Record<string, never>; dict?: Json; error?: string }>;
     const e = new Expect();
@@ -32,7 +44,9 @@ gpuTest("PassProperties.matchNativeDictionaries", async ({ device }) => {
         if (dict === undefined) continue; // native can't create it here (ROVs, NRD plugin)
         const name = key.split("#")[0]!;
         const out: string[] = [];
-        diff(key, createPass(device, name, new Properties(props)).getProperties().toJSON(), dict, out);
+        const web = createPass(device, name, new Properties(props)).getProperties().toJSON() as Record<string, unknown>;
+        kWebDeviations[name]?.(web, props);
+        diff(key, web, dict, out);
         // useRealMonitorInfo: native under Xvfb reports no monitor, the browser its screen width.
         if (props["useRealMonitorInfo"]) out.splice(0, out.length, ...out.filter((l) => !l.includes(".monitorWidthPixels:")));
         for (const line of out) console.error(`# ${line}`);

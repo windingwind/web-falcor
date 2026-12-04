@@ -126,6 +126,45 @@ const kContractCases: readonly PassContractCase[] = [
             sunSource: "sceneSun",
         },
     },
+    {
+        type: "ToneMapper",
+        nonDefault: {
+            outputSize: "Fixed",
+            fixedOutputSize: [320, 200],
+            outputFormat: "RGBA16Float",
+            useSceneMetadata: true,
+            exposureCompensation: -1.5,
+            autoExposure: true,
+            filmSpeed: 400,
+            whiteBalance: true,
+            whitePoint: 5000,
+            operator: "AgX",
+            clamp: false,
+            whiteMaxLuminance: 4,
+            whiteScale: 6,
+            fNumber: 2.8,
+            shutter: 125,
+            exposureMode: "ShutterPriority",
+            exposureFormula: "EV100Standard",
+        },
+    },
+    {
+        type: "AutoExposureHistogramPass",
+        nonDefault: {
+            minLogLum: -10,
+            maxLogLum: 6,
+            lowPercentile: 0.2,
+            highPercentile: 0.9,
+            minEV: -2,
+            maxEV: 14,
+            speedUp: 0.2,
+            speedDown: 0.05,
+        },
+    },
+    {
+        type: "AutoExposureMeanPass",
+        nonDefault: {},
+    },
 ];
 
 function propertiesToObject(props: Properties): Record<string, PropertyValue> {

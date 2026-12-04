@@ -462,6 +462,7 @@ Nothing reports these, so check for them when an image doesn't match native:
 | Graph field with `Unknown` format | Allocated as `RGBA32Float` (native uses the swapchain format, usually `BGRA8UnormSrgb`) | Give outputs an explicit format |
 | Hashed alpha test | Uses a constant derivative instead of the screen-space one | — |
 | Material `samplerID` | Ignored; all material textures share one sampler | — |
+| `ToneMapper` `useSceneMetadata` defaults to `false` | Scenes with camera metadata (USD render settings) keep the pass's own film speed, f-number and shutter instead of the scene's. When enabled, the scene's values override for rendering but `getProperties()` still reports the authored ones (native writes the scene's into the properties) | Set `useSceneMetadata: true` ([colour-pipeline.md](colour-pipeline.md)); `autoExposure: true` now needs an `AutoExposureMeanPass` or `AutoExposureHistogramPass` on the `exposure` input (a compile error, not a silent change) |
 
 [parity-matrix.md §9](parity-matrix.md) lists the divergences of each upstream pass.
 

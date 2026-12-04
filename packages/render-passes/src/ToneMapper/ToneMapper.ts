@@ -1,12 +1,33 @@
 /**
- * Tone mapping pass mirroring Source/RenderPasses/ToneMapper, using the
- * unmodified upstream ToneMapping.ps.slang and Luminance.ps.slang
- * (auto-exposure via log-luminance mip chain).
+ * Tone mapping pass mirroring Source/RenderPasses/ToneMapper, with Web-Falcor's colour-pipeline changes (A188, P0-6):
+ *
+ *  - Auto exposure is a graph edge, not a hidden sub-pass. With autoExposure = true the pass declares a required 1x1
+ *    'exposure' input (texel .r = linear exposure) that AutoExposureHistogramPass (histogram metering, EV clamp,
+ *    temporal adaptation) or AutoExposureMeanPass (Falcor's log-luminance mean) provides; compile() fails without it.
+ *    With autoExposure = false the manual physical exposure (filmSpeed, fNumber, shutter) applies and there is no
+ *    'exposure' input.
+ *  - useSceneMetadata defaults to false. When a script opts in, the active scene's camera metadata overrides filmSpeed /
+ *    fNumber / shutter for rendering; the authored property values are kept separately, so disabling it or switching
+ *    to a scene with fewer fields falls back to them field by field, and getProperties() always reports the authored
+ *    values. Opting in while a scene without any of the three fields is attached (or attaching such a scene while opted
+ *    in) is an error, checked before anything changes (native: default true and a silent overwrite of the settings).
+ *  - The 'exposure' input must be a 1x1 single-layer single-sample RGBA32Float Texture2D, from an edge or an external
+ *    binding; compile() rejects anything else.
+ *  - exposureFormula selects Falcor's manual exposure filmSpeed / (100 * shutter * fNumber^2) ("FalcorLegacy", the
+ *    default) or the photographic EV100 calibration with the 1/1.2 lens/vignetting constant (Lagarde 2014, as in
+ *    Filament): 1 / (1.2 * 2^EV100), EV100 = log2(fNumber^2 * shutter * 100 / filmSpeed) ("EV100Standard").
+ *  - Operators after upstream's six: AgX and AgXPunchy, the AgX (Filament analytic approximation): Filament's
+ *    Apache-2.0 fit of the AgX sigmoid, not Blender-identical (vs Blender 4.4.3 AgX: greys within 8/255, PSNR > 33 dB
+ *    over saturated colours); and PBRNeutral (Khronos PBR Neutral, matches Blender's view within 2.5/255).
+ *  - Properties are validated (PropertyReader): out-of-range values and unknown names throw and leave the pass unchanged.
+ *    'exposureValue' (log2(shutter * fNumber^2), which native's parser ignored) applies after fNumber / shutter, like the
+ *    python setter.
+ *
+ * Operators 0..5, the colour transform and the manual exposure match native (upstream image tests in graph-script).
  */
 
 import {
     IOSize,
-    parseIOSize,
     calculateIOSize,
     Fbo,
     FullScreenPass,
@@ -14,25 +35,25 @@ import {
     RenderData,
     RenderPass,
     RenderPassReflection,
+    FieldType,
     ResourceBindFlags,
     ResourceFormat,
-    ResourceType,
-    Texture,
     registerRenderPass,
     type CompileData,
     type Device,
     type RenderContext,
     type Scene,
     type UIWidgets,
-    Logger,
     RuntimeError,
 } from "@web-falcor/falcor";
 
+import { PropertyReader } from "../Utils/PropertyReader.js";
 import { calculateWhiteBalanceTransformRGB_Rec709, invertMat3, mulMat3Vec, type Mat3 } from "./ColorUtils.js";
 
-const kShaderFile = "RenderPasses/ToneMapper/ToneMapping.ps.slang";
-const kLuminanceFile = "RenderPasses/ToneMapper/Luminance.ps.slang";
+const kPassName = "ToneMapper";
+const kShaderFile = "RenderPasses/ToneMapper/ToneMapperDisplay.ps.slang";
 
+/** Upstream ToneMapperOperator (0..5) plus Web-Falcor's display transforms (ToneMapperDisplay.ps.slang). */
 export enum ToneMapOperator {
     Linear = 0,
     Reinhard = 1,
@@ -40,6 +61,12 @@ export enum ToneMapOperator {
     HejiHableAlu = 3,
     HableUc2 = 4,
     Aces = 5,
+    /** AgX (Filament analytic approximation); not Blender-identical. */
+    AgX = 6,
+    /** AgX (Filament analytic approximation) with Filament's Punchy look. */
+    AgXPunchy = 7,
+    /** Khronos PBR Neutral. */
+    PBRNeutral = 8,
 }
 
 /** Mirrors ToneMapper::ExposureMode. */
@@ -47,24 +74,64 @@ export enum ExposureMode {
     AperturePriority = 0,
     ShutterPriority = 1,
 }
-// Native clamps (ToneMapper.cpp).
+
+/** Calibration of the manual physical exposure. */
+export enum ExposureFormula {
+    /** Falcor's filmSpeed / (100 * shutter * fNumber^2). */
+    FalcorLegacy = 0,
+    /** 1 / (1.2 * 2^EV100) with EV100 = log2(fNumber^2 * shutter * 100 / filmSpeed) (Lagarde 2014; Filament, UE). */
+    EV100Standard = 1,
+}
+
+// Native clamps (ToneMapper.cpp); property updates outside them are rejected, the python setters clamp like native.
 const kExposureCompensationMin = -12, kExposureCompensationMax = 12;
 const kFilmSpeedMin = 1, kFilmSpeedMax = 6400;
 const kFNumberMin = 0.1, kFNumberMax = 100;
 const kShutterMin = 0.1, kShutterMax = 10000;
 const kExposureValueMin = Math.log2(kShutterMin * kFNumberMin * kFNumberMin), kExposureValueMax = Math.log2(kShutterMax * kFNumberMax * kFNumberMax);
 const kWhitePointMin = 1905, kWhitePointMax = 25000;
+const kWhiteMaxLuminanceMin = 1e-4, kWhiteMaxLuminanceMax = 1e6;
+const kWhiteScaleMin = 0.001, kWhiteScaleMax = 1e6;
+const kFixedSizeMax = 16384;
+/** Lens and vignetting attenuation of the photographic exposure calibration (Lagarde & de Rousiers 2014, §4.6). */
+const kEV100LensAttenuation = 1.2;
 const kIdentity3: Mat3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+
+const clampTo = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/** fixedOutputSize: [w, h] or {x, y}, positive integers. */
+function parseFixedSize(value: unknown): [number, number] {
+    const pair = Array.isArray(value) ? value : value && typeof value === "object" ? [(value as { x?: unknown }).x, (value as { y?: unknown }).y] : null;
+    const valid = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= kFixedSizeMax;
+    if (!pair || pair.length !== 2 || !valid(pair[0]) || !valid(pair[1])) throw new Error(`expected two integers in [1, ${kFixedSizeMax}], got ${JSON.stringify(value)}`);
+    return [pair[0], pair[1]];
+}
+
+/** The scene's camera exposure metadata, clamped like native; throws when it has none of the three fields. */
+function sceneExposureOverrides(scene: Scene): { filmSpeed?: number; fNumber?: number; shutter?: number } {
+    const meta = scene.metadata;
+    if (meta?.filmISO === undefined && meta?.fNumber === undefined && meta?.shutterSpeed === undefined) {
+        throw new Error(
+            `${kPassName}: useSceneMetadata is true but the scene has no camera exposure metadata (filmISO, fNumber, shutterSpeed); set useSceneMetadata = false and the exposure properties instead`,
+        );
+    }
+    return {
+        filmSpeed: meta.filmISO === undefined ? undefined : clampTo(meta.filmISO, kFilmSpeedMin, kFilmSpeedMax),
+        fNumber: meta.fNumber === undefined ? undefined : clampTo(meta.fNumber, kFNumberMin, kFNumberMax),
+        shutter: meta.shutterSpeed === undefined ? undefined : clampTo(meta.shutterSpeed, kShutterMin, kShutterMax),
+    };
+}
 
 export class ToneMapper extends RenderPass {
     private mOperator = ToneMapOperator.Aces;
     private mExposureCompensation = 0;
     private mAutoExposure = false;
+    /** Authored film speed, f-number and shutter (getProperties); the scene metadata may override them per field. */
     private mFNumber = 1;
     private mShutter = 1;
     private mFilmSpeed = 100;
     private mExposureMode = ExposureMode.AperturePriority;
-    private mExposureValue = 0; // log2(shutter * fNumber^2), kept in sync like native updateExposureValue
+    private mExposureFormula = ExposureFormula.FalcorLegacy;
     private mWhiteBalance = false;
     private mWhitePoint = 6500;
     private whiteBalanceTransform: Mat3 = kIdentity3;
@@ -75,16 +142,13 @@ export class ToneMapper extends RenderPass {
     private outputFormat = ResourceFormat.RGBA8UnormSrgb;
     /** Set by the 'outputFormat' property (native's Unknown default is omitted from getProperties). */
     private outputFormatSet = false;
-    /** ToneMapper::mUseSceneMetadata: take film speed, f-number and shutter from the scene. */
-    private useSceneMetadata = true;
+    /** Let the active scene's camera metadata override film speed, f-number and shutter (explicit opt-in). */
+    private useSceneMetadata = false;
     private outputSize = IOSize.Default;
     /** Native kFixedOutputSize default (used when outputSize == Fixed). */
     private fixedOutputSize: [number, number] = [512, 512];
     private pass: FullScreenPass | null = null;
     private fbo = new Fbo();
-    private luminancePass: FullScreenPass | null = null;
-    private luminanceTex: Texture | null = null;
-    private luminanceFbo = new Fbo();
 
     constructor(device: Device, props: Properties) {
         super(device);
@@ -92,44 +156,57 @@ export class ToneMapper extends RenderPass {
     }
 
     override setProperties(props: Properties): void {
-        this.outputSize = parseIOSize(props.getOpt("outputSize"), this.outputSize);
-        const fixed = props.getOpt<number[] | { x: number; y: number }>("fixedOutputSize");
-        if (fixed) this.fixedOutputSize = Array.isArray(fixed) ? [fixed[0]!, fixed[1]!] : [fixed.x, fixed.y];
-        const op = props.getOpt<string | number>("operator");
-        if (op !== undefined) {
-            this.mOperator = (typeof op === "string" ? ToneMapOperator[op as keyof typeof ToneMapOperator] : op) ?? ToneMapOperator.Aces;
-            this.pass = null;
+        const reader = new PropertyReader(kPassName, props);
+        const outputSize = reader.enumeration("outputSize", this.outputSize, IOSize);
+        const fixedOutputSize = reader.structured("fixedOutputSize", this.fixedOutputSize, parseFixedSize);
+        const outputFormatSet = props.has("outputFormat") || this.outputFormatSet;
+        const outputFormat = reader.enumeration("outputFormat", this.outputFormat, ResourceFormat);
+        const useSceneMetadata = reader.boolean("useSceneMetadata", this.useSceneMetadata);
+        const exposureCompensation = reader.number("exposureCompensation", this.mExposureCompensation, kExposureCompensationMin, kExposureCompensationMax);
+        const autoExposure = reader.boolean("autoExposure", this.mAutoExposure);
+        const filmSpeed = reader.number("filmSpeed", this.mFilmSpeed, kFilmSpeedMin, kFilmSpeedMax);
+        const whiteBalance = reader.boolean("whiteBalance", this.mWhiteBalance);
+        const whitePoint = reader.number("whitePoint", this.mWhitePoint, kWhitePointMin, kWhitePointMax);
+        const operator = reader.enumeration("operator", this.mOperator, ToneMapOperator);
+        const clamp = reader.boolean("clamp", this.mClamp);
+        const whiteMaxLuminance = reader.number("whiteMaxLuminance", this.mWhiteMaxLuminance, kWhiteMaxLuminanceMin, kWhiteMaxLuminanceMax);
+        const whiteScale = reader.number("whiteScale", this.mWhiteScale, kWhiteScaleMin, kWhiteScaleMax);
+        const fNumber = reader.number("fNumber", this.mFNumber, kFNumberMin, kFNumberMax);
+        const shutter = reader.number("shutter", this.mShutter, kShutterMin, kShutterMax);
+        const exposureMode = reader.enumeration("exposureMode", this.mExposureMode, ExposureMode);
+        const exposureFormula = reader.enumeration("exposureFormula", this.mExposureFormula, ExposureFormula);
+        const exposureValue = reader.number("exposureValue", NaN, kExposureValueMin, kExposureValueMax);
+        reader.rejectUnknown();
+        if (useSceneMetadata && this.scene) sceneExposureOverrides(this.scene); // throws before any change
+
+        if (outputSize !== this.outputSize || fixedOutputSize[0] !== this.fixedOutputSize[0] || fixedOutputSize[1] !== this.fixedOutputSize[1] || outputFormat !== this.outputFormat || autoExposure !== this.mAutoExposure) {
+            this.requestRecompile(); // reflected I/O changes
         }
-        this.mExposureCompensation = Math.min(kExposureCompensationMax, Math.max(kExposureCompensationMin, props.get("exposureCompensation", 0)));
-        const mode = props.getOpt<string | number>("exposureMode");
-        if (mode !== undefined) this.mExposureMode = (typeof mode === "string" ? ExposureMode[mode as keyof typeof ExposureMode] : mode) ?? this.mExposureMode;
-        this.setFNumber(props.get("fNumber", this.mFNumber));
-        this.setShutter(props.get("shutter", this.mShutter));
-        this.mFilmSpeed = Math.min(kFilmSpeedMax, Math.max(kFilmSpeedMin, props.get("filmSpeed", this.mFilmSpeed)));
-        // Native parseProperties has no case for 'exposureValue' (only the python property setter applies it);
-        // the upstream image-test graphs pass it and the oracles match with it ignored.
-        if (props.has("exposureValue")) Logger.warning("Unknown property 'exposureValue' in a ToneMapping properties.");
-        this.mWhiteBalance = props.get("whiteBalance", this.mWhiteBalance);
-        this.mWhitePoint = Math.min(kWhitePointMax, Math.max(kWhitePointMin, props.get("whitePoint", this.mWhitePoint)));
-        this.mWhiteMaxLuminance = props.get("whiteMaxLuminance", this.mWhiteMaxLuminance);
-        this.mWhiteScale = props.get("whiteScale", this.mWhiteScale);
-        this.useSceneMetadata = props.get("useSceneMetadata", this.useSceneMetadata);
+        if (operator !== this.mOperator || clamp !== this.mClamp || autoExposure !== this.mAutoExposure) this.pass = null; // shader defines
+        this.outputSize = outputSize;
+        this.fixedOutputSize = fixedOutputSize;
+        this.outputFormat = outputFormat;
+        this.outputFormatSet = outputFormatSet;
+        this.useSceneMetadata = useSceneMetadata;
+        this.mExposureCompensation = exposureCompensation;
+        this.mAutoExposure = autoExposure;
+        this.mFilmSpeed = filmSpeed;
+        this.mWhiteBalance = whiteBalance;
+        this.mWhitePoint = whitePoint;
+        this.mOperator = operator;
+        this.mClamp = clamp;
+        this.mWhiteMaxLuminance = whiteMaxLuminance;
+        this.mWhiteScale = whiteScale;
+        this.mFNumber = fNumber;
+        this.mShutter = shutter;
+        this.mExposureMode = exposureMode;
+        this.mExposureFormula = exposureFormula;
+        if (!Number.isNaN(exposureValue)) this.setExposureValue(exposureValue);
         this.updateWhiteBalanceTransform();
-        const autoExposure = props.get("autoExposure", this.mAutoExposure);
-        if (autoExposure !== this.mAutoExposure) {
-            this.mAutoExposure = autoExposure;
-            this.pass = null; // shader define — rebuild next execute
-        }
-        this.mClamp = props.get("clamp", true);
-        const fmt = props.getOpt<string | number>("outputFormat");
-        if (fmt !== undefined) {
-            this.outputFormat = (typeof fmt === "string" ? ResourceFormat[fmt as keyof typeof ResourceFormat] : fmt) ?? this.outputFormat;
-            this.outputFormatSet = true;
-        }
     }
 
     override getProperties(): Properties {
-        // Native's key order.
+        // Native's key order, then Web-Falcor's additions.
         const props: NonNullable<ConstructorParameters<typeof Properties>[0]> = { outputSize: IOSize[this.outputSize]! };
         if (this.outputSize === IOSize.Fixed) props.fixedOutputSize = this.fixedOutputSize;
         if (this.outputFormatSet) props.outputFormat = ResourceFormat[this.outputFormat]!;
@@ -147,35 +224,40 @@ export class ToneMapper extends RenderPass {
             fNumber: this.mFNumber,
             shutter: this.mShutter,
             exposureMode: ExposureMode[this.mExposureMode]!,
+            exposureFormula: ExposureFormula[this.mExposureFormula]!,
         });
         return new Properties(props);
     }
 
-    /** Python properties (ToneMapper's pybind11 binding over its setters; operator/exposureMode by enum name). */
+    /**
+     * Python properties (ToneMapper's pybind11 binding over its setters; enums by name; values clamp like native).
+     * filmSpeed / fNumber / shutter / exposureValue read the values in effect (scene metadata included) and write the
+     * authored ones.
+     */
     get exposureCompensation(): number {
         return this.mExposureCompensation;
     }
     set exposureCompensation(v: number) {
-        this.mExposureCompensation = Math.min(kExposureCompensationMax, Math.max(kExposureCompensationMin, v));
+        this.mExposureCompensation = clampTo(v, kExposureCompensationMin, kExposureCompensationMax);
     }
     get autoExposure(): boolean {
         return this.mAutoExposure;
     }
     set autoExposure(v: boolean) {
-        this.mAutoExposure = v;
-        this.pass = null; // shader define — rebuild next execute
+        this.setProperties(new Properties({ autoExposure: v }));
     }
     get exposureValue(): number {
-        return this.mExposureValue;
+        const { fNumber, shutter } = this.effectiveCamera();
+        return Math.log2(shutter * fNumber * fNumber);
     }
     set exposureValue(v: number) {
         this.setExposureValue(v);
     }
     get filmSpeed(): number {
-        return this.mFilmSpeed;
+        return this.effectiveCamera().filmSpeed;
     }
     set filmSpeed(v: number) {
-        this.mFilmSpeed = Math.min(kFilmSpeedMax, Math.max(kFilmSpeedMin, v));
+        this.mFilmSpeed = clampTo(v, kFilmSpeedMin, kFilmSpeedMax);
     }
     get whiteBalance(): boolean {
         return this.mWhiteBalance;
@@ -196,40 +278,34 @@ export class ToneMapper extends RenderPass {
     set operator(name: string) {
         const op = ToneMapOperator[name as keyof typeof ToneMapOperator];
         if (op === undefined) throw new RuntimeError(`Invalid enum name '${name}'`);
-        if (op !== this.mOperator) {
-            this.mOperator = op;
-            this.pass = null;
-        }
+        this.setProperties(new Properties({ operator: name }));
     }
     get clamp(): boolean {
         return this.mClamp;
     }
     set clamp(v: boolean) {
-        if (v !== this.mClamp) {
-            this.mClamp = v;
-            this.pass = null;
-        }
+        this.setProperties(new Properties({ clamp: v }));
     }
     get whiteMaxLuminance(): number {
         return this.mWhiteMaxLuminance;
     }
     set whiteMaxLuminance(v: number) {
-        this.mWhiteMaxLuminance = v;
+        this.mWhiteMaxLuminance = clampTo(v, kWhiteMaxLuminanceMin, kWhiteMaxLuminanceMax);
     }
     get whiteScale(): number {
         return this.mWhiteScale;
     }
     set whiteScale(v: number) {
-        this.mWhiteScale = Math.max(0.001, v);
+        this.mWhiteScale = clampTo(v, kWhiteScaleMin, kWhiteScaleMax);
     }
     get fNumber(): number {
-        return this.mFNumber;
+        return this.effectiveCamera().fNumber;
     }
     set fNumber(v: number) {
         this.setFNumber(v);
     }
     get shutter(): number {
-        return this.mShutter;
+        return this.effectiveCamera().shutter;
     }
     set shutter(v: number) {
         this.setShutter(v);
@@ -243,38 +319,42 @@ export class ToneMapper extends RenderPass {
         this.mExposureMode = mode;
     }
 
-    /** ToneMapper::setScene: the scene's camera metadata, unless disabled. */
+    /** Attaching a scene while useSceneMetadata is on requires its camera exposure metadata (checked before attaching). */
     override setScene(scene: Scene | null): void {
+        if (scene && this.useSceneMetadata) sceneExposureOverrides(scene);
         super.setScene(scene);
-        const meta = scene?.metadata;
-        if (!meta || !this.useSceneMetadata) return;
-        if (meta.filmISO !== undefined) this.mFilmSpeed = Math.min(kFilmSpeedMax, Math.max(kFilmSpeedMin, meta.filmISO));
-        if (meta.fNumber !== undefined) this.setFNumber(meta.fNumber);
-        if (meta.shutterSpeed !== undefined) this.setShutter(meta.shutterSpeed);
     }
 
-    /** Mirrors ToneMapper::setFNumber / setShutter / setExposureValue / updateExposureValue. */
+    /** Film speed, f-number and shutter in effect: the authored values, overridden per field by the scene's metadata. */
+    effectiveCamera(): { filmSpeed: number; fNumber: number; shutter: number } {
+        const overrides = this.useSceneMetadata && this.scene ? sceneExposureOverrides(this.scene) : {};
+        return {
+            filmSpeed: overrides.filmSpeed ?? this.mFilmSpeed,
+            fNumber: overrides.fNumber ?? this.mFNumber,
+            shutter: overrides.shutter ?? this.mShutter,
+        };
+    }
+
+    /** Mirrors ToneMapper::setFNumber / setShutter / setExposureValue. */
     setFNumber(fNumber: number): void {
-        this.mFNumber = Math.min(kFNumberMax, Math.max(kFNumberMin, fNumber));
-        this.mExposureValue = Math.log2(this.mShutter * this.mFNumber * this.mFNumber);
+        this.mFNumber = clampTo(fNumber, kFNumberMin, kFNumberMax);
     }
     setShutter(shutter: number): void {
-        this.mShutter = Math.min(kShutterMax, Math.max(kShutterMin, shutter));
-        this.mExposureValue = Math.log2(this.mShutter * this.mFNumber * this.mFNumber);
+        this.mShutter = clampTo(shutter, kShutterMin, kShutterMax);
     }
     setExposureValue(ev: number): void {
-        this.mExposureValue = Math.min(kExposureValueMax, Math.max(kExposureValueMin, ev));
+        const value = clampTo(ev, kExposureValueMin, kExposureValueMax);
         if (this.mExposureMode === ExposureMode.AperturePriority) {
-            this.mShutter = Math.min(kShutterMax, Math.max(kShutterMin, Math.pow(2, this.mExposureValue) / (this.mFNumber * this.mFNumber)));
+            this.mShutter = clampTo(Math.pow(2, value) / (this.mFNumber * this.mFNumber), kShutterMin, kShutterMax);
         } else {
-            this.mFNumber = Math.min(kFNumberMax, Math.max(kFNumberMin, Math.sqrt(Math.pow(2, this.mExposureValue) / this.mShutter)));
+            this.mFNumber = clampTo(Math.sqrt(Math.pow(2, value) / this.mShutter), kFNumberMin, kFNumberMax);
         }
     }
     getExposureValue(): number {
-        return this.mExposureValue;
+        return this.exposureValue;
     }
     setWhitePoint(kelvin: number): void {
-        this.mWhitePoint = Math.min(kWhitePointMax, Math.max(kWhitePointMin, kelvin));
+        this.mWhitePoint = clampTo(kelvin, kWhitePointMin, kWhitePointMax);
         this.updateWhiteBalanceTransform();
     }
     /** Mirrors updateWhiteBalanceTransform (also derives the source white shown in the UI). */
@@ -283,63 +363,72 @@ export class ToneMapper extends RenderPass {
         this.sourceWhite = mulMat3Vec(invertMat3(this.whiteBalanceTransform), [1, 1, 1]);
     }
 
+    /** Linear scale of the manual physical exposure (1 when the 'exposure' edge provides it). */
+    manualExposureScale(): number {
+        if (this.mAutoExposure) return 1;
+        const { filmSpeed, fNumber, shutter } = this.effectiveCamera();
+        const falcor = filmSpeed / 100 / (shutter * fNumber * fNumber);
+        return this.mExposureFormula === ExposureFormula.EV100Standard ? falcor / kEV100LensAttenuation : falcor;
+    }
+
     override renderUI(ui: UIWidgets): void {
         // Native GBufferBase/ImageLoader/ToneMapper/... "Output size" controls: I/O size changes recompile the graph.
-        ui.dropdown("Output size", ["Default", "Fixed", "Full", "Half", "Quarter", "Double"], IOSize[this.outputSize]!, (v) => {
-            this.outputSize = IOSize[v as keyof typeof IOSize];
-            this.requestRecompile();
-        });
-        ui.slider("Size in pixels (width)", this.fixedOutputSize[0], 32, 4096, 1, (v) => {
-            this.fixedOutputSize = [Math.round(v), this.fixedOutputSize[1]];
-            this.requestRecompile();
-        });
-        ui.slider("Size in pixels (height)", this.fixedOutputSize[1], 32, 4096, 1, (v) => {
-            this.fixedOutputSize = [this.fixedOutputSize[0], Math.round(v)];
-            this.requestRecompile();
-        });
+        ui.dropdown("Output size", ["Default", "Fixed", "Full", "Half", "Quarter", "Double"], IOSize[this.outputSize]!, (v) => this.setProperties(new Properties({ outputSize: v })));
+        ui.slider("Size in pixels (width)", this.fixedOutputSize[0], 32, 4096, 1, (v) => this.setProperties(new Properties({ fixedOutputSize: [Math.round(v), this.fixedOutputSize[1]] })));
+        ui.slider("Size in pixels (height)", this.fixedOutputSize[1], 32, 4096, 1, (v) => this.setProperties(new Properties({ fixedOutputSize: [this.fixedOutputSize[0], Math.round(v)] })));
         const exposure = ui.group("Exposure");
-        exposure.slider("Exposure Compensation", this.mExposureCompensation, kExposureCompensationMin, kExposureCompensationMax, 0.1, (v) => (this.mExposureCompensation = v));
-        exposure.checkbox("Auto Exposure", this.mAutoExposure, (v) => {
-            this.mAutoExposure = v;
-            this.pass = null; // shader define — rebuild next execute
-        });
-        exposure.dropdown("Exposure mode", ["AperturePriority", "ShutterPriority"], ExposureMode[this.mExposureMode]!, (v) => (this.mExposureMode = ExposureMode[v as keyof typeof ExposureMode]));
-        exposure.slider("Exposure Value (EV)", this.mExposureValue, kExposureValueMin, kExposureValueMax, 0.1, (v) => this.setExposureValue(v));
-        exposure.slider("Film Speed (ISO)", this.mFilmSpeed, kFilmSpeedMin, kFilmSpeedMax, 0.1, (v) => (this.mFilmSpeed = v));
+        exposure.slider("Exposure Compensation", this.mExposureCompensation, kExposureCompensationMin, kExposureCompensationMax, 0.1, (v) => (this.exposureCompensation = v));
+        exposure.checkbox("Auto Exposure ('exposure' edge)", this.mAutoExposure, (v) => this.setProperties(new Properties({ autoExposure: v })));
+        exposure.checkbox("Use scene metadata", this.useSceneMetadata, (v) => this.setProperties(new Properties({ useSceneMetadata: v })));
+        exposure.dropdown("Exposure formula", ["FalcorLegacy", "EV100Standard"], ExposureFormula[this.mExposureFormula]!, (v) => this.setProperties(new Properties({ exposureFormula: v })));
+        exposure.dropdown("Exposure mode", ["AperturePriority", "ShutterPriority"], ExposureMode[this.mExposureMode]!, (v) => (this.exposureMode = v));
+        exposure.slider("Exposure Value (EV)", this.exposureValue, kExposureValueMin, kExposureValueMax, 0.1, (v) => this.setExposureValue(v));
+        exposure.slider("Film Speed (ISO)", this.mFilmSpeed, kFilmSpeedMin, kFilmSpeedMax, 0.1, (v) => (this.filmSpeed = v));
         exposure.slider("f-Number", this.mFNumber, kFNumberMin, kFNumberMax, 0.1, (v) => this.setFNumber(v));
         exposure.slider("Shutter", this.mShutter, kShutterMin, kShutterMax, 0.1, (v) => this.setShutter(v));
         const grading = ui.group("Color Grading");
-        grading.checkbox("White Balance", this.mWhiteBalance, (v) => {
-            this.mWhiteBalance = v;
-            this.updateWhiteBalanceTransform();
-        });
+        grading.checkbox("White Balance", this.mWhiteBalance, (v) => (this.whiteBalance = v));
         grading.slider("White Point (K)", this.mWhitePoint, kWhitePointMin, kWhitePointMax, 5, (v) => this.setWhitePoint(v));
         const w = this.sourceWhite;
         const wMax = Math.max(w[0], w[1], w[2]);
         grading.text(`Source white (normalized): ${(w[0] / wMax).toFixed(3)}, ${(w[1] / wMax).toFixed(3)}, ${(w[2] / wMax).toFixed(3)}`);
         const tone = ui.group("Tonemapping");
         const ops = Object.keys(ToneMapOperator).filter((k) => isNaN(Number(k)));
-        tone.dropdown("Operator", ops, ToneMapOperator[this.mOperator]!, (v) => {
-            this.mOperator = ToneMapOperator[v as keyof typeof ToneMapOperator];
-            this.pass = null; // operator is a shader define — rebuild next execute
-        });
-        tone.slider("White Luminance", this.mWhiteMaxLuminance, 0.1, 100, 0.2, (v) => (this.mWhiteMaxLuminance = v)); // ReinhardModified
-        tone.slider("Linear White", this.mWhiteScale, 0, 100, 0.01, (v) => (this.mWhiteScale = v)); // HableUc2
-        tone.checkbox("Clamp Output", this.mClamp, (v) => {
-            this.mClamp = v;
-            this.pass = null; // clamp is a shader define — rebuild next execute
-        });
+        tone.dropdown("Operator", ops, ToneMapOperator[this.mOperator]!, (v) => this.setProperties(new Properties({ operator: v })));
+        tone.slider("White Luminance", this.mWhiteMaxLuminance, 0.1, 100, 0.2, (v) => (this.whiteMaxLuminance = v)); // ReinhardModified
+        tone.slider("Linear White", this.mWhiteScale, 0, 100, 0.01, (v) => (this.whiteScale = v)); // HableUc2
+        tone.checkbox("Clamp Output", this.mClamp, (v) => this.setProperties(new Properties({ clamp: v })));
     }
 
     override reflect(compileData: CompileData): RenderPassReflection {
         const r = new RenderPassReflection();
         const [w, h] = calculateIOSize(this.outputSize, this.fixedOutputSize, compileData.defaultTexDims);
         r.addInput("src", "Source texture").bindFlags(ResourceBindFlags.ShaderResource);
+        if (this.mAutoExposure) {
+            r.addInput("exposure", "1x1 metered exposure (.r = linear scale), from AutoExposureHistogramPass or AutoExposureMeanPass")
+                .bindFlags(ResourceBindFlags.ShaderResource);
+        }
         r.addOutput("dst", "Tone-mapped output")
             .texture2D(w, h)
             .format(this.outputFormat)
             .bindFlags(ResourceBindFlags.RenderTarget | ResourceBindFlags.ShaderResource);
         return r;
+    }
+
+    /** The 'exposure' input (edge or external binding) must be the auto-exposure nodes' 1x1 RGBA32Float texel. */
+    override compile(_ctx: RenderContext, compileData: CompileData): void {
+        if (!this.mAutoExposure) return;
+        const field = compileData.connectedResources?.getField("exposure");
+        if (!field) return; // unconnected: the graph reports the missing required input
+        const [w, h] = [field.width || compileData.defaultTexDims[0], field.height || compileData.defaultTexDims[1]];
+        // Single layer and single sample too: RenderGraph reports multisampled 2D textures as Texture2D, binds externals
+        // directly, and a layered texture's default view is 2d-array, none of which the shader's Texture2D<float4> reads.
+        const layers = field.arraySize || 1, samples = field.sampleCount || 1;
+        if (field.type_ !== FieldType.Texture2D || w !== 1 || h !== 1 || layers !== 1 || samples !== 1 || field.format_ !== ResourceFormat.RGBA32Float) {
+            throw new Error(
+                `${kPassName}: the 'exposure' input must be a 1x1 single-layer single-sample RGBA32Float Texture2D (AutoExposureHistogramPass or AutoExposureMeanPass), got ${FieldType[field.type_]} ${w}x${h} layers=${layers} samples=${samples} ${ResourceFormat[field.format_]}`,
+            );
+        }
     }
 
     override execute(ctx: RenderContext, renderData: RenderData): void {
@@ -349,16 +438,13 @@ export class ToneMapper extends RenderPass {
         if (!this.pass) {
             const defines: Record<string, string | number> = { _TONE_MAPPER_OPERATOR: this.mOperator };
             if (this.mClamp) defines["_TONE_MAPPER_CLAMP"] = 1;
-            if (this.mAutoExposure) defines["_TONE_MAPPER_AUTO_EXPOSURE"] = 1;
+            if (this.mAutoExposure) defines["_TONE_MAPPER_EXPOSURE_EDGE"] = 1;
             this.pass = FullScreenPass.create(this.device, { path: kShaderFile, defines });
         }
 
-        if (this.mAutoExposure) this.runLuminancePass(ctx, src);
-
         // Exposure folds into the color transform (mirrors updateColorTransform:
         // white balance * 2^EC * manual physical exposure when auto is off).
-        const manualExposureScale = this.mAutoExposure ? 1 : this.mFilmSpeed / 100 / (this.mShutter * this.mFNumber * this.mFNumber);
-        const scale = Math.pow(2, this.mExposureCompensation) * manualExposureScale;
+        const scale = Math.pow(2, this.mExposureCompensation) * this.manualExposureScale();
         // float3x4 row-major rows: whiteBalanceTransform * exposureScale * manualExposureScale (updateColorTransform).
         const m = this.whiteBalanceTransform;
         const colorTransform = [m[0] * scale, m[1] * scale, m[2] * scale, 0, m[3] * scale, m[4] * scale, m[5] * scale, 0, m[6] * scale, m[7] * scale, m[8] * scale, 0];
@@ -369,40 +455,10 @@ export class ToneMapper extends RenderPass {
         root["PerImageCB"]["gParams"]["whiteScale"] = this.mWhiteScale;
         root["PerImageCB"]["gParams"]["whiteMaxLuminance"] = this.mWhiteMaxLuminance;
         root["PerImageCB"]["gParams"]["colorTransform"] = colorTransform;
-        if (this.mAutoExposure) {
-            root["gLuminanceTexSampler"] = this.device.createSampler();
-            root["gLuminanceTex"] = this.luminanceTex!;
-        }
+        if (this.mAutoExposure) root["gExposureTex"] = renderData.getTexture("exposure")!;
 
         this.fbo.attachColorTarget(dst, 0);
         this.pass.execute(ctx, this.fbo);
-    }
-
-    /** Mirrors ToneMapper::createLuminanceFbo + luminance pass + generateMips:
-     *  log2-luminance into a pow2 texture, mip chain average, read at LOD 16. */
-    private runLuminancePass(ctx: RenderContext, src: Texture): void {
-        const w = 1 << Math.floor(Math.log2(src.width));
-        const h = 1 << Math.floor(Math.log2(src.height));
-        // Upstream uses R32Float for fp32 sources; linear-filtering r32float needs float32-filterable.
-        const format = this.device.hasFeature("float32-filterable") ? ResourceFormat.R32Float : ResourceFormat.R16Float;
-        if (!this.luminanceTex || this.luminanceTex.width !== w || this.luminanceTex.height !== h || this.luminanceTex.format !== format) {
-            this.luminanceTex = new Texture(this.device, {
-                type: ResourceType.Texture2D,
-                width: w,
-                height: h,
-                format,
-                bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.RenderTarget,
-                name: "ToneMapper::luminance",
-            });
-            this.luminanceFbo.attachColorTarget(this.luminanceTex, 0);
-        }
-
-        this.luminancePass ??= FullScreenPass.create(this.device, { path: kLuminanceFile });
-        const root = this.luminancePass.getRootVar();
-        root["gColorTex"] = src;
-        root["gColorSampler"] = this.device.createSampler();
-        this.luminancePass.execute(ctx, this.luminanceFbo);
-        this.luminanceTex.generateMips(ctx);
     }
 }
 

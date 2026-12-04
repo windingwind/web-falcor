@@ -199,3 +199,32 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
   Simulation](https://cgl.ethz.ch/Downloads/Publications/Papers/2008/Kim08/Kim08.pdf)
   by Kim, Thürey, James and Gross. The implemented detail is seeded value
   noise. No source from either paper was copied.
+
+## Filament (AgX tone mapping)
+
+- Project: https://github.com/google/filament
+- Revision: `91f3ea0fff085d780cd13a7d5a3c93802efae611`
+- Copyright (C) 2021 The Android Open Source Project
+- License: [Apache-2.0](licenses/Apache-2.0.txt)
+- `ToneMapperDisplay.ps.slang` (`toneMapAgX`, `agxLookPunchy`) ports `AgxToneMapper` from
+  `filament/src/ToneMapper.cpp`: the AgX inset and outset matrices (which Filament takes from
+  Blender's AgX, EaryChow/AgX_LUT_Gen), the log2 encoding range, the sigmoid fit and the
+  Punchy look. Changes: conversion from and to linear Rec.709 around the Rec.2020 transform,
+  and a 2.4 instead of 2.2 linearisation exponent to match Blender 4.4's "AgX Base sRGB".
+
+## Khronos PBR Neutral
+
+- Project: https://github.com/KhronosGroup/ToneMapping
+- Revision: `180b1a7bddec33f73fe41712a2963cc3ad8e5547`
+- Copyright The Khronos Group Inc.
+- License: [Apache-2.0](licenses/Apache-2.0.txt)
+- `ToneMapperDisplay.ps.slang` (`toneMapPBRNeutral`) ports `PBR_Neutral/pbrNeutral.glsl`
+  unchanged apart from GLSL-to-Slang syntax.
+
+## Auto-exposure references
+
+- `AutoExposureHistogramPass` follows the published metering design of Filament and Unreal
+  Engine (log-luminance histogram, percentile window, EV clamp, exponential adaptation) and the
+  photographic EV100 calibration of Lagarde and de Rousiers, [Moving Frostbite to Physically
+  Based Rendering](https://seblagarde.wordpress.com/wp-content/uploads/2015/07/course_notes_moving_frostbite_to_pbr_v32.pdf)
+  (2014, §4.6). No source code from either engine was copied.

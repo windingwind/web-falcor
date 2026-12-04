@@ -4,7 +4,7 @@
  * via Pyodide (falcor bridge), loads its .hdr asset, and renders.
  */
 
-import { initScripting, runGraphScript, Properties } from "@web-falcor/falcor";
+import { createPass, initScripting, runGraphScript, Properties } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
 
@@ -148,13 +148,18 @@ gpuTest("GraphScript.toneMappingPhysicalExposureMatchesNativePng", async ({ devi
 
 gpuTest("GraphScript.toneMappingAutoExposureMatchesNativePng", async ({ device }) => {
     // The test_ToneMapping.py 'autoExposure.True' variant: same graph with the
-    // log-luminance mip-chain exposure enabled.
+    // log-luminance mip-chain exposure enabled. Web-Falcor meters it in the explicit
+    // AutoExposureMeanPass node (native: a hidden sub-pass of ToneMapper) wired to
+    // ToneMapping.exposure; the image must still match native's.
     // Regenerate: Mogwai --script tests/oracle/render-native-imgtest-tonemap-autoexp.py --headless
     const size = 256;
     const source = await (await fetch("/Falcor/tests/image_tests/renderpasses/graphs/ToneMapping.py")).text();
     await initScripting("/node_modules/pyodide");
     const [graph] = await runGraphScript(device, source);
     graph!.getPass("ToneMapping")!.setProperties(new Properties({ autoExposure: true }));
+    graph!.addPass(createPass(device, "AutoExposureMeanPass"), "Meter");
+    graph!.addEdge("ImageLoader.dst", "Meter.color");
+    graph!.addEdge("Meter.exposure", "ToneMapping.exposure");
     await graph!.init();
     graph!.onResize(size, size);
     const ctx = device.renderContext;
