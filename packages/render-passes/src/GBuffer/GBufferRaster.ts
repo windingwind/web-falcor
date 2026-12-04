@@ -62,7 +62,54 @@ import {
     type UIWidgets, kRenderPassGBufferAdjustShadingNormals
 } from "@web-falcor/falcor";
 
+import { PropertyReader } from "../Utils/PropertyReader.js";
+
 const kShaderFile = "RenderPasses/GBuffer/GBuffer/GBufferRaster.3d.slang";
+const kSamplePatterns = ["Center", "DirectX", "Halton", "Stratified"] as const;
+
+function parseIOSizeStrict(value: unknown): IOSize {
+    if (typeof value === "string" && Object.hasOwn(IOSize, value) && typeof IOSize[value as keyof typeof IOSize] === "number") {
+        return IOSize[value as keyof typeof IOSize] as IOSize;
+    }
+    if (typeof value === "number" && Number.isInteger(value) && IOSize[value] !== undefined) {
+        return value as IOSize;
+    }
+    throw new Error(`must be a valid IOSize (Default, Fixed, Full, Half, Quarter, Double), got ${JSON.stringify(value)}`);
+}
+
+function parseFixedOutputSize(value: unknown): [number, number] {
+    if (Array.isArray(value) && value.length === 2 && value.every((v) => typeof v === "number" && Number.isFinite(v) && v >= 1)) {
+        return [Math.round(value[0] as number), Math.round(value[1] as number)];
+    }
+    if (
+        typeof value === "object" &&
+        value !== null &&
+        typeof (value as { x?: unknown }).x === "number" &&
+        typeof (value as { y?: unknown }).y === "number" &&
+        Number.isFinite((value as { x: number }).x) &&
+        Number.isFinite((value as { y: number }).y) &&
+        (value as { x: number }).x >= 1 &&
+        (value as { y: number }).y >= 1
+    ) {
+        return [Math.round((value as { x: number }).x), Math.round((value as { y: number }).y)];
+    }
+    throw new Error(`must be [width, height] or { x, y } with positive finite numbers, got ${JSON.stringify(value)}`);
+}
+
+function parseSamplePattern(value: unknown): string {
+    if (typeof value === "string" && (kSamplePatterns as readonly string[]).includes(value)) return value;
+    throw new Error(`must be one of ${kSamplePatterns.join(", ")}, got ${JSON.stringify(value)}`);
+}
+
+function parseCullModeStrict(value: unknown): CullMode {
+    if (typeof value === "string" && Object.hasOwn(CullMode, value) && typeof CullMode[value as keyof typeof CullMode] === "number") {
+        return CullMode[value as keyof typeof CullMode] as CullMode;
+    }
+    if (typeof value === "number" && Number.isInteger(value) && CullMode[value] !== undefined) {
+        return value as CullMode;
+    }
+    throw new Error(`must be one of None, Front, Back, got ${JSON.stringify(value)}`);
+}
 
 /** [output name, shader texture name, format] — kGBufferChannels followed by kGBufferExtraChannels (GBufferRaster.cpp). */
 const kChannels: { name: string; texname: string; format: ResourceFormat; desc: string }[] = [
@@ -126,17 +173,54 @@ export class GBufferRaster extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        this.outputSize = parseIOSize(props.getOpt("outputSize"));
-        const fixed = props.getOpt<number[] | { x: number; y: number }>("fixedOutputSize");
-        if (fixed) this.fixedOutputSize = Array.isArray(fixed) ? [fixed[0]!, fixed[1]!] : [fixed.x, fixed.y];
-        this.sampleCount = props.get("sampleCount", 16);
-        this.samplePattern = props.get<string>("samplePattern", "Center");
-        this.useAlphaTest = props.get("useAlphaTest", true);
-        this.adjustShadingNormals = props.get("adjustShadingNormals", true);
-        this.forceCullMode = props.get("forceCullMode", false);
-        const cull = props.getOpt<string | number>("cull");
-        if (cull !== undefined) this.cullMode = (typeof cull === "string" ? CullMode[cull as keyof typeof CullMode] : cull) ?? CullMode.Back;
-        this.updateSamplePattern();
+        this.applyBaseProperties(props, true);
+    }
+
+    /** Parses and validates GBufferRaster properties atomically; subclasses call `prepareBaseProperties` to extend. */
+    protected prepareBaseProperties(reader: PropertyReader): () => void {
+        const outputSize = reader.structured("outputSize", this.outputSize, parseIOSizeStrict);
+        const fixedOutputSize = reader.structured("fixedOutputSize", this.fixedOutputSize, parseFixedOutputSize);
+        const sampleCount = reader.integer("sampleCount", this.sampleCount, 1, 65536);
+        const samplePattern = reader.structured("samplePattern", this.samplePattern, parseSamplePattern);
+        const useAlphaTest = reader.boolean("useAlphaTest", this.useAlphaTest);
+        const adjustShadingNormals = reader.boolean("adjustShadingNormals", this.adjustShadingNormals);
+        const forceCullMode = reader.boolean("forceCullMode", this.forceCullMode);
+        const cullMode = reader.structured("cull", this.cullMode, parseCullModeStrict);
+
+        return () => {
+            const sizeChanged =
+                outputSize !== this.outputSize ||
+                fixedOutputSize[0] !== this.fixedOutputSize[0] ||
+                fixedOutputSize[1] !== this.fixedOutputSize[1];
+            const variantChanged =
+                useAlphaTest !== this.useAlphaTest ||
+                adjustShadingNormals !== this.adjustShadingNormals ||
+                forceCullMode !== this.forceCullMode ||
+                cullMode !== this.cullMode;
+            this.outputSize = outputSize;
+            this.fixedOutputSize = fixedOutputSize;
+            this.sampleCount = sampleCount;
+            this.samplePattern = samplePattern;
+            this.useAlphaTest = useAlphaTest;
+            this.adjustShadingNormals = adjustShadingNormals;
+            this.forceCullMode = forceCullMode;
+            this.cullMode = cullMode;
+            this.updateSamplePattern();
+            if (variantChanged) this.variants.clear();
+            if (sizeChanged) this.requestRecompile();
+        };
+    }
+
+    private applyBaseProperties(props: Properties, initial: boolean): void {
+        const reader = new PropertyReader("GBufferRaster", props);
+        const commit = this.prepareBaseProperties(reader);
+        reader.rejectUnknown();
+        commit();
+        if (initial) this.updateSamplePattern();
+    }
+
+    override setProperties(props: Properties): void {
+        this.applyBaseProperties(props, false);
     }
 
     /** Mirrors GBufferBase::updateSamplePattern (Center -> no generator). */

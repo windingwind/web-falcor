@@ -34,6 +34,11 @@ stay valid.
    render the same scene + render graph in native Falcor and in web-falcor (headless
    Chromium on this host's RTX 5090) and compare with Falcor's own `ImageCompare`
    metrics (MSE / FLIP).
+5. **Everything as Render Graph Node (R1–R7).** Every rendering capability is a
+   `RenderPass` node with declared graph edges and validated, serializable properties
+   (`PropertyReader.rejectUnknown()`), with no hidden sub-passes or side channels.
+   See [architecture-rules.md](architecture-rules.md) for the normative rules R1–R7,
+   violation labels (V1–V4, P9), and the automated conformance suites.
 
 ## 2. Platform decision: WebGPU primary, WebGL2 out of scope for parity
 

@@ -32,6 +32,7 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 /** Camera position and unit forward vector ([0,0,0], [0,0,-1] without a scene). */
 export function cameraFrame(scene: { camera: { getPosition(): { x: number; y: number; z: number }; getTarget(): { x: number; y: number; z: number } } } | null): [number[], number[]] {
@@ -50,7 +51,21 @@ export class DepthOfField extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(this.p) as (keyof typeof this.p)[]) (this.p as Record<string, unknown>)[k] = props.get(k, this.p[k]);
+        this.setProperties(props);
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("DepthOfField", props);
+        const useCamera = reader.boolean("useCamera", this.p.useCamera);
+        const apertureRadius = reader.number("apertureRadius", this.p.apertureRadius, 0, Number.MAX_SAFE_INTEGER);
+        const focalDistance = reader.number("focalDistance", this.p.focalDistance, 0, Number.MAX_SAFE_INTEGER);
+        const maxCoC = reader.number("maxCoC", this.p.maxCoC, 0, 512);
+        const radiusScale = reader.number("radiusScale", this.p.radiusScale, 0, 100);
+        const farDepth = reader.number("farDepth", this.p.farDepth, 0, Number.MAX_SAFE_INTEGER);
+        const fovY = reader.number("fovY", this.p.fovY, 0, 180);
+        reader.rejectUnknown();
+
+        this.p = { useCamera, apertureRadius, focalDistance, maxCoC, radiusScale, farDepth, fovY };
     }
 
     override getProperties(): Properties {

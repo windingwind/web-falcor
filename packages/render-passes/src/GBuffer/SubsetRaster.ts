@@ -29,6 +29,14 @@ import {
     type RenderContext,
 } from "@web-falcor/falcor";
 import { GBufferRaster } from "./GBufferRaster.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
+
+function parseInstanceMask(value: unknown): number[] {
+    if (!Array.isArray(value) || !value.every((v) => typeof v === "number" && Number.isFinite(v))) {
+        throw new Error(`must be a list of finite numbers, got ${JSON.stringify(value)}`);
+    }
+    return value as number[];
+}
 
 const kShaderFile = "RenderPasses/GBuffer/SubsetRaster.cs.slang";
 
@@ -41,9 +49,34 @@ export class SubsetRaster extends GBufferRaster {
     private drawCache: { source: readonly Draw[]; mask: number[]; draws: Draw[] } | null = null;
 
     constructor(device: Device, props: Properties) {
-        super(device, props);
+        const baseProps = new Properties();
+        let hasMask = false;
+        let maskVal: unknown;
+        for (const [k, v] of props.entries()) {
+            if (k === "instanceMask") {
+                hasMask = true;
+                maskVal = v;
+            } else {
+                baseProps.set(k, v);
+            }
+        }
+        super(device, baseProps);
         this.setsCameraJitter = false;
-        this.setInstanceMask(props.get<number[]>("instanceMask", []));
+        if (hasMask) {
+            const reader = new PropertyReader("SubsetRaster", new Properties({ instanceMask: maskVal as never }));
+            const mask = reader.structured("instanceMask", this.instanceMask, parseInstanceMask);
+            reader.rejectUnknown();
+            this.setInstanceMask(mask);
+        }
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("SubsetRaster", props);
+        const commitBase = this.prepareBaseProperties(reader);
+        const instanceMask = reader.structured("instanceMask", this.instanceMask, parseInstanceMask);
+        reader.rejectUnknown();
+        commitBase();
+        this.setInstanceMask(instanceMask);
     }
 
     override getProperties(): Properties {

@@ -18,6 +18,7 @@ the files**, so every `§N` cross-reference in the text resolves via the map bel
 | Sections | Document | Covers |
 |---|---|---|
 | §1–§3 | [architecture.md](architecture.md) | Goals & ground rules · WebGPU-vs-WebGL2 platform decision · architecture overview + repo layout |
+| — | [architecture-rules.md](architecture-rules.md) | Core "Everything as Render Graph Node" principle · normative rules R1–R7 · violation labels (V1–V4, P9) · CPU/GPU conformance suites |
 | §4–§5 | [shader-system.md](shader-system.md) | Slang→WGSL compilation pipeline · reflection-driven binding · WebFalcor platform shims · software ray tracing (no RT hardware) |
 | §6 | [module-mapping.md](module-mapping.md) | Module-by-module Falcor→web mapping (`Core`, `Scene`, `Rendering`, `RenderGraph`, UI, scripting, `Utils`, `DiffRendering`) |
 | §7 | [testing.md](testing.md) | Testing strategy · verified oracle results (web vs native DXR) · upstream image-test graph pass-rate |

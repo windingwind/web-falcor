@@ -30,6 +30,7 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { cameraFrame } from "../DepthOfField/DepthOfField.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/MotionBlur/MotionBlur.cs.slang";
 
@@ -44,7 +45,19 @@ export class MotionBlur extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(this.p) as (keyof typeof this.p)[]) (this.p as Record<string, unknown>)[k] = props.get(k, this.p[k]);
+        this.setProperties(props);
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("MotionBlur", props);
+        const shutter = reader.number("shutter", this.p.shutter, 0, 100);
+        const tileSize = reader.integer("tileSize", this.p.tileSize, 1, 256);
+        const sampleCount = reader.integer("sampleCount", this.p.sampleCount, 1, 256);
+        const softZ = reader.number("softZ", this.p.softZ, 0, 100);
+        const noise = reader.boolean("noise", this.p.noise);
+        reader.rejectUnknown();
+
+        this.p = { shutter, tileSize, sampleCount, softZ, noise };
     }
 
     override getProperties(): Properties {

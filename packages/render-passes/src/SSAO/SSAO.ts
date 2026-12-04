@@ -31,6 +31,7 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/SSAO/SSAO.cs.slang";
 
@@ -43,7 +44,22 @@ export class SSAO extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(this.p) as (keyof typeof this.p)[]) (this.p as Record<string, unknown>)[k] = props.get(k, this.p[k]);
+        this.setProperties(props);
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("SSAO", props);
+        const radius = reader.number("radius", this.p.radius, 0, Number.MAX_SAFE_INTEGER);
+        const falloff = reader.number("falloff", this.p.falloff, 0, 1);
+        const sliceCount = reader.integer("sliceCount", this.p.sliceCount, 1, 64);
+        const stepsPerSlice = reader.integer("stepsPerSlice", this.p.stepsPerSlice, 1, 128);
+        const maxPixelRadius = reader.number("maxPixelRadius", this.p.maxPixelRadius, 0, 4096);
+        const power = reader.number("power", this.p.power, 0, 100);
+        const noise = reader.boolean("noise", this.p.noise);
+        const blur = reader.boolean("blur", this.p.blur);
+        reader.rejectUnknown();
+
+        this.p = { radius, falloff, sliceCount, stepsPerSlice, maxPixelRadius, power, noise, blur };
     }
 
     override getProperties(): Properties {

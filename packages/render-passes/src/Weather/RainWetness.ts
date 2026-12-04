@@ -35,6 +35,7 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, dummyTexture } from "../Stylize/StyleCommon.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/Weather/RainWetness.cs.slang";
 
@@ -84,7 +85,43 @@ export class RainWetness extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(kDefaults) as (keyof RainWetnessParams)[]) (this.p as Record<string, unknown>)[k] = props.get(k, kDefaults[k] as never);
+        this.applyProperties(props, true);
+    }
+
+    private applyProperties(props: Properties, initial: boolean): void {
+        const reader = new PropertyReader("RainWetness", props);
+        const wetness = reader.number("wetness", this.p.wetness, 0, Number.MAX_SAFE_INTEGER);
+        const sideWetness = reader.number("sideWetness", this.p.sideWetness, 0, Number.MAX_SAFE_INTEGER);
+        const darkening = reader.number("darkening", this.p.darkening, 0, Number.MAX_SAFE_INTEGER);
+        const gloss = reader.number("gloss", this.p.gloss, 0, Number.MAX_SAFE_INTEGER);
+        const puddleCoverage = reader.number("puddleCoverage", this.p.puddleCoverage, 0, Number.MAX_SAFE_INTEGER);
+        const puddleEdge = reader.number("puddleEdge", this.p.puddleEdge, 0, Number.MAX_SAFE_INTEGER);
+        const puddleScale = reader.number("puddleScale", this.p.puddleScale, 0, Number.MAX_SAFE_INTEGER);
+        const puddleUpMin = reader.number("puddleUpMin", this.p.puddleUpMin, -1, 1);
+        const puddleRoughness = reader.number("puddleRoughness", this.p.puddleRoughness, 0, 1);
+        const puddleSpecular = reader.number("puddleSpecular", this.p.puddleSpecular, 0, Number.MAX_SAFE_INTEGER);
+        const rippleStrength = reader.number("rippleStrength", this.p.rippleStrength, 0, Number.MAX_SAFE_INTEGER);
+        const rippleScale = reader.number("rippleScale", this.p.rippleScale, 0, Number.MAX_SAFE_INTEGER);
+        const rippleRate = reader.number("rippleRate", this.p.rippleRate, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+        const time = reader.number("time", this.p.time, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+        const seed = reader.number("seed", this.p.seed, 0, Number.MAX_SAFE_INTEGER);
+        const upAxis = reader.vector3("upAxis", [this.p.upAxis[0]!, this.p.upAxis[1]!, this.p.upAxis[2]!], -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+        const skyOcclusion = reader.structured<"None" | "RayTraced">("skyOcclusion", this.p.skyOcclusion, (v) => {
+            if (v !== "None" && v !== "RayTraced") throw new Error(`must be "None" or "RayTraced", got ${JSON.stringify(v)}`);
+            return v;
+        });
+        reader.rejectUnknown();
+
+        const skyChanged = skyOcclusion !== this.p.skyOcclusion;
+        this.p = {
+            wetness, sideWetness, darkening, gloss, puddleCoverage, puddleEdge, puddleScale, puddleUpMin,
+            puddleRoughness, puddleSpecular, rippleStrength, rippleScale, rippleRate, time, seed, upAxis, skyOcclusion,
+        };
+        if (!initial && skyChanged) this.cp = null;
+    }
+
+    override setProperties(props: Properties): void {
+        this.applyProperties(props, false);
     }
 
     override getProperties(): Properties {

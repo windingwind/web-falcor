@@ -22,6 +22,7 @@ import {
     type Sampler,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/TAA/TAA.ps.slang";
 
@@ -36,14 +37,24 @@ export class TAA extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        this.alpha = props.get("alpha", 0.1);
-        this.colorBoxSigma = props.get("colorBoxSigma", 1.0);
-        this.antiFlicker = props.get("antiFlicker", true);
+        this.setProperties(props);
         this.linearSampler = device.createSampler({
             minFilter: TextureFilteringMode.Linear,
             magFilter: TextureFilteringMode.Linear,
             mipFilter: TextureFilteringMode.Linear,
         });
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("TAA", props);
+        const alpha = reader.number("alpha", this.alpha, 0, 1);
+        const colorBoxSigma = reader.number("colorBoxSigma", this.colorBoxSigma, 0, 100);
+        const antiFlicker = reader.boolean("antiFlicker", this.antiFlicker);
+        reader.rejectUnknown();
+
+        this.alpha = alpha;
+        this.colorBoxSigma = colorBoxSigma;
+        this.antiFlicker = antiFlicker;
     }
 
     /** Python properties (TAA's pybind11 binding). */

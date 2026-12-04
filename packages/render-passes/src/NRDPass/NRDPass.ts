@@ -50,6 +50,27 @@ import {
     assetUrl,
 } from "@web-falcor/falcor";
 import { patchNRDShader } from "./NRDShaderPatch.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
+
+function parseDenoisingMethod(value: unknown): DenoisingMethod {
+    if (typeof value === "string" && Object.hasOwn(DenoisingMethod, value) && typeof DenoisingMethod[value as keyof typeof DenoisingMethod] === "number") {
+        return DenoisingMethod[value as keyof typeof DenoisingMethod] as DenoisingMethod;
+    }
+    if (typeof value === "number" && Number.isInteger(value) && DenoisingMethod[value] !== undefined) {
+        return value as DenoisingMethod;
+    }
+    throw new Error(`must be a valid DenoisingMethod, got ${JSON.stringify(value)}`);
+}
+
+function parseIOSizeStrict(value: unknown): IOSize {
+    if (typeof value === "string" && Object.hasOwn(IOSize, value) && typeof IOSize[value as keyof typeof IOSize] === "number") {
+        return IOSize[value as keyof typeof IOSize] as IOSize;
+    }
+    if (typeof value === "number" && Number.isInteger(value) && IOSize[value] !== undefined) {
+        return value as IOSize;
+    }
+    throw new Error(`must be a valid IOSize (Default, Fixed, Full, Half, Quarter, Double), got ${JSON.stringify(value)}`);
+}
 
 /** Mirrors NRDPass::DenoisingMethod. */
 export enum DenoisingMethod {
@@ -220,7 +241,7 @@ export class NRDPass extends RenderPass {
     private frameIndex = 0;
     private recreateDenoiser = false;
     /** Property values applied once the library (and its settings structs) is loaded. */
-    private pendingSettings: [string, unknown][] = [];
+    private pendingSettings = new Map<string, number | boolean>();
 
     private library: NRDLibrary | null = null;
     private common: NRDSettings | null = null;
@@ -247,16 +268,65 @@ export class NRDPass extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const [key, value] of props.entries()) {
-            if (key === "enabled") this.enabled = Boolean(value);
-            else if (key === "method") this.method = typeof value === "string" ? DenoisingMethod[value as keyof typeof DenoisingMethod] : Number(value);
-            else if (key === "outputSize") this.outputSizeSelection = parseIOSize(value as string);
-            else if (key === "worldSpaceMotion") this.worldSpaceMotion = Boolean(value);
-            else if (key === "disocclusionThreshold") this.disocclusionThreshold = Number(value);
-            else if (key === "maxIntensity") this.maxIntensity = Number(value);
-            else this.pendingSettings.push([key, value]);
+        this.applyProperties(props, true);
+    }
+
+    private applyProperties(props: Properties, initial: boolean): void {
+        const reader = new PropertyReader("NRD", props);
+        const enabled = reader.boolean("enabled", this.enabled);
+        const method = reader.structured("method", this.method, parseDenoisingMethod);
+        const outputSizeSelection = reader.structured("outputSize", this.outputSizeSelection, parseIOSizeStrict);
+        const worldSpaceMotion = reader.boolean("worldSpaceMotion", this.worldSpaceMotion);
+        const disocclusionThreshold = reader.number("disocclusionThreshold", this.disocclusionThreshold, 0, Number.MAX_SAFE_INTEGER);
+        const maxIntensity = reader.number("maxIntensity", this.maxIntensity, 0, Number.MAX_SAFE_INTEGER);
+
+        const methodKeys =
+            method === DenoisingMethod.RelaxDiffuseSpecular || method === DenoisingMethod.ReblurDiffuseSpecular
+                ? kRelaxDiffuseSpecularKeys
+                : method === DenoisingMethod.RelaxDiffuse
+                  ? Object.keys(kRelaxDiffuseKeys)
+                  : [];
+
+        const updatedSettings: [string, number | boolean][] = [];
+        for (const key of methodKeys) {
+            const isBool = key.startsWith("enable");
+            if (isBool) {
+                const parsed = reader.structured<boolean | undefined>(key, undefined, (v) => {
+                    if (typeof v !== "boolean") throw new Error(`must be true or false, got ${JSON.stringify(v)}`);
+                    return v;
+                });
+                if (parsed !== undefined) updatedSettings.push([key, parsed]);
+            } else {
+                const parsed = reader.structured<number | undefined>(key, undefined, (v) => {
+                    if (typeof v !== "number" || !Number.isFinite(v)) throw new Error(`must be a finite number, got ${JSON.stringify(v)}`);
+                    return v;
+                });
+                if (parsed !== undefined) updatedSettings.push([key, parsed]);
+            }
         }
-        if (this.method === undefined || Number.isNaN(this.method)) throw new Error("NRDPass: unknown method");
+        reader.rejectUnknown();
+
+        const methodChanged = method !== this.method;
+        const sizeChanged = outputSizeSelection !== this.outputSizeSelection;
+        this.enabled = enabled;
+        this.method = method;
+        this.outputSizeSelection = outputSizeSelection;
+        this.worldSpaceMotion = worldSpaceMotion;
+        this.disocclusionThreshold = disocclusionThreshold;
+        this.maxIntensity = maxIntensity;
+        if (methodChanged) this.pendingSettings.clear();
+        for (const [key, value] of updatedSettings) {
+            if (this.library) this.applyProperty(key, value);
+            else this.pendingSettings.set(key, value);
+        }
+        if (!initial && (methodChanged || sizeChanged)) {
+            this.recreateDenoiser = true;
+            this.requestRecompile();
+        }
+    }
+
+    override setProperties(props: Properties): void {
+        this.applyProperties(props, false);
     }
 
     /** Loads the NRD library and registers its shader sources (native links both at build time). */
@@ -270,7 +340,7 @@ export class NRDPass extends RenderPass {
             for (const [k, v] of Object.entries(kRelaxDiffuseSpecularDefaults)) this.relaxDiffuseSpecular.set(k, v);
             for (const [k, v] of Object.entries(kRelaxDiffuseDefaults)) this.relaxDiffuse.set(k, v);
             for (const [key, value] of this.pendingSettings) this.applyProperty(key, value);
-            this.pendingSettings = [];
+            this.pendingSettings.clear();
         }
         if (!this.shadersRegistered) {
             // A failed fetch is retried by the next pass instead of staying cached.

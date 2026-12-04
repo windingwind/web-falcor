@@ -19,7 +19,9 @@ import { describe, expect, it } from "vitest";
 import { Properties, RenderPassReflection, ResourceFormat, createPass, type CompileData, type Device, type PropertyValue, type RenderContext } from "@web-falcor/falcor";
 import "../src/index.js";
 
-const kStubDevice = {} as Device;
+const kStubDevice = {
+    createSampler: () => ({}),
+} as unknown as Device;
 
 interface PassContractCase {
     readonly type: string;
@@ -164,6 +166,165 @@ const kContractCases: readonly PassContractCase[] = [
     {
         type: "AutoExposureMeanPass",
         nonDefault: {},
+    },
+    {
+        type: "GBufferRaster",
+        nonDefault: {
+            outputSize: "Fixed",
+            fixedOutputSize: [320, 240],
+            samplePattern: "Halton",
+            sampleCount: 8,
+            useAlphaTest: false,
+            adjustShadingNormals: false,
+            forceCullMode: true,
+            cull: "Front",
+        },
+    },
+    {
+        type: "SubsetRaster",
+        nonDefault: {
+            outputSize: "Half",
+            samplePattern: "Center",
+            sampleCount: 4,
+            useAlphaTest: false,
+            adjustShadingNormals: false,
+            forceCullMode: true,
+            cull: "None",
+            instanceMask: [1, 3, 7],
+        },
+    },
+    {
+        type: "VBufferRaster",
+        nonDefault: {
+            outputSize: "Fixed",
+            fixedOutputSize: [256, 128],
+            samplePattern: "Stratified",
+            sampleCount: 4,
+            useAlphaTest: false,
+            adjustShadingNormals: false,
+            forceCullMode: true,
+            cull: "Front",
+        },
+    },
+    {
+        type: "CascadedShadowMap",
+        nonDefault: {
+            lightIndex: 2,
+            cascadeCount: 4,
+            mapSize: 1024,
+            splitLambda: 0.65,
+            maxDistance: 120,
+            useAlphaTest: false,
+        },
+    },
+    {
+        type: "SSAO",
+        nonDefault: {
+            radius: 2.5,
+            falloff: 0.25,
+            sliceCount: 6,
+            stepsPerSlice: 12,
+            maxPixelRadius: 64,
+            power: 1.5,
+            noise: false,
+            blur: false,
+        },
+    },
+    {
+        type: "TAA",
+        nonDefault: {
+            alpha: 0.2,
+            colorBoxSigma: 1.5,
+            antiFlicker: false,
+        },
+    },
+    {
+        type: "NRD",
+        nonDefault: {
+            enabled: false,
+            method: "RelaxDiffuse",
+            outputSize: "Half",
+            worldSpaceMotion: false,
+            disocclusionThreshold: 1.5,
+            maxIntensity: 250,
+            enableReprojectionTestSkippingWithoutMotion: true,
+            spatialVarianceEstimationHistoryThreshold: 2,
+        },
+    },
+    {
+        type: "FroxelFog",
+        nonDefault: {
+            density: 0.08,
+            heightFalloff: 0.2,
+            heightBase: 1.5,
+            upAxis: [0, 0, 1],
+            albedo: [0.8, 0.9, 1.0],
+            anisotropy: 0.6,
+            lightIntensity: 2.5,
+            lightColor: [1.0, 0.9, 0.8],
+            otherLights: 0.5,
+            ambient: [0.05, 0.06, 0.08],
+            noise: 0.3,
+            noiseScale: 0.5,
+            wind: [0.5, 0, -0.2],
+            time: 3.5,
+            volumes: [{ shape: "sphere", center: [1, 2, 3], halfExtent: 2, density: 0.1 }],
+            visMode: "RayTraced",
+            lightIndex: 0,
+            gridX: 80,
+            gridY: 45,
+            gridZ: 32,
+            far: 50,
+            spread: 1.5,
+            skyFog: false,
+            temporal: false,
+            temporalBlend: 0.85,
+            precision: "float",
+        },
+    },
+    {
+        type: "RainWetness",
+        nonDefault: {
+            wetness: 0.6,
+            sideWetness: 0.2,
+            darkening: 0.3,
+            gloss: 0.75,
+            puddleCoverage: 0.5,
+            puddleEdge: 0.12,
+            puddleScale: 0.5,
+            puddleUpMin: 0.85,
+            puddleRoughness: 0.04,
+            puddleSpecular: 0.9,
+            rippleStrength: 0.5,
+            rippleScale: 0.4,
+            rippleRate: 2.0,
+            time: 1.25,
+            seed: 42,
+            upAxis: [0, 0, 1],
+            skyOcclusion: "RayTraced",
+        },
+    },
+    {
+        type: "DepthOfField",
+        nonDefault: {
+            useCamera: false,
+            apertureRadius: 0.12,
+            focalDistance: 8.0,
+            maxCoC: 16,
+            radiusScale: 0.75,
+            farDepth: 5000,
+            fovY: 60,
+        },
+    },
+    {
+        type: "MotionBlur",
+        nonDefault: {
+            shutter: 0.75,
+            tileSize: 16,
+            sampleCount: 21,
+            softZ: 0.05,
+            noise: false,
+        },
     },
 ];
 

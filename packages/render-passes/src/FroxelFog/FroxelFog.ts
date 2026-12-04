@@ -58,6 +58,32 @@ import {
 } from "@web-falcor/falcor";
 import { HistoryTracker } from "../Utils/History.js";
 import { VisibilityService, kDefaultVisibilityParams, kVisibilityModes, type VisibilityMode } from "../RasterLighting/VisibilityService.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
+
+function parseVec3OrScalar(value: unknown, min: number, max: number): number[] {
+    if (typeof value === "number" && Number.isFinite(value) && value >= min && value <= max) return [value, value, value];
+    if (
+        Array.isArray(value) &&
+        value.length === 3 &&
+        value.every((c) => typeof c === "number" && Number.isFinite(c) && c >= min && c <= max)
+    ) {
+        return [value[0] as number, value[1] as number, value[2] as number];
+    }
+    throw new Error(`must be a finite number or three finite numbers in [${min}, ${max}], got ${JSON.stringify(value)}`);
+}
+
+function parseFogVolumes(value: unknown): FogVolume[] {
+    if (!Array.isArray(value)) throw new Error("volumes must be a list");
+    if (value.length > kFroxelFogMaxVolumes) throw new Error(`at most ${kFroxelFogMaxVolumes} volumes (got ${value.length})`);
+    for (const v of value) {
+        if (typeof v !== "object" || v === null) throw new Error("each volume must be an object");
+        const vol = v as FogVolume;
+        if (vol.shape !== undefined && vol.shape !== "box" && vol.shape !== "sphere") {
+            throw new Error(`volume shape must be box|sphere (got ${String(vol.shape)})`);
+        }
+    }
+    return value.map((v) => ({ ...(v as FogVolume) }));
+}
 
 const kScatterShader = "RenderPasses/FroxelFog/FroxelFogScatter.cs.slang";
 const kShader = "RenderPasses/FroxelFog/FroxelFog.cs.slang";
@@ -140,14 +166,52 @@ export class FroxelFog extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(kDefaults) as (keyof typeof kDefaults)[]) (this.p as Record<string, unknown>)[k] = props.get(k, kDefaults[k] as PropertyValue);
-        this.p.visMode = VisibilityService.parseMode("FroxelFog", this.p.visMode);
-        if (!(kPrecisions as readonly string[]).includes(this.p.precision)) throw new Error(`FroxelFog: precision must be one of ${kPrecisions.join("|")} (got ${this.p.precision})`);
-        if (!Array.isArray(this.p.volumes)) throw new Error("FroxelFog: volumes must be a list");
-        if (this.p.volumes.length > kFroxelFogMaxVolumes) throw new Error(`FroxelFog: at most ${kFroxelFogMaxVolumes} volumes (got ${this.p.volumes.length})`);
-        for (const v of this.p.volumes) {
-            if (v.shape !== undefined && v.shape !== "box" && v.shape !== "sphere") throw new Error(`FroxelFog: volume shape must be box|sphere (got ${String(v.shape)})`);
-        }
+        this.setProperties(props);
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("FroxelFog", props);
+        const density = reader.number("density", this.p.density, 0, Number.MAX_SAFE_INTEGER);
+        const heightFalloff = reader.number("heightFalloff", this.p.heightFalloff, 0, Number.MAX_SAFE_INTEGER);
+        const heightBase = reader.number("heightBase", this.p.heightBase, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+        const upAxis = reader.structured("upAxis", this.p.upAxis, (v) => parseVec3OrScalar(v, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER));
+        const albedo = reader.structured("albedo", this.p.albedo, (v) => parseVec3OrScalar(v, 0, Number.MAX_SAFE_INTEGER));
+        const anisotropy = reader.number("anisotropy", this.p.anisotropy, -1, 1);
+        const lightIntensity = reader.number("lightIntensity", this.p.lightIntensity, 0, Number.MAX_SAFE_INTEGER);
+        const lightColor = reader.structured("lightColor", this.p.lightColor, (v) => parseVec3OrScalar(v, 0, Number.MAX_SAFE_INTEGER));
+        const otherLights = reader.number("otherLights", this.p.otherLights, 0, Number.MAX_SAFE_INTEGER);
+        const ambient = reader.structured("ambient", this.p.ambient, (v) => parseVec3OrScalar(v, 0, Number.MAX_SAFE_INTEGER));
+        const noise = reader.number("noise", this.p.noise, 0, Number.MAX_SAFE_INTEGER);
+        const noiseScale = reader.number("noiseScale", this.p.noiseScale, 0, Number.MAX_SAFE_INTEGER);
+        const wind = reader.structured("wind", this.p.wind, (v) => parseVec3OrScalar(v, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER));
+        const time = reader.number("time", this.p.time, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+        const volumes = reader.structured("volumes", this.p.volumes, parseFogVolumes);
+        const visMode = reader.structured("visMode", this.p.visMode, (v) => {
+            if (typeof v !== "string") throw new Error(`must be a string, got ${JSON.stringify(v)}`);
+            return VisibilityService.parseMode("FroxelFog", v);
+        });
+        const lightIndex = reader.integer("lightIndex", this.p.lightIndex, -1, 1_000_000);
+        const gridX = reader.integer("gridX", this.p.gridX, 1, 2048);
+        const gridY = reader.integer("gridY", this.p.gridY, 1, 2048);
+        const gridZ = reader.integer("gridZ", this.p.gridZ, 1, 2048);
+        const far = reader.number("far", this.p.far, 0, Number.MAX_SAFE_INTEGER);
+        const spread = reader.number("spread", this.p.spread, 0, 100);
+        const skyFog = reader.boolean("skyFog", this.p.skyFog);
+        const temporal = reader.boolean("temporal", this.p.temporal);
+        const temporalBlend = reader.number("temporalBlend", this.p.temporalBlend, 0, 1);
+        const precision = reader.structured("precision", this.p.precision, (v) => {
+            if (typeof v !== "string" || !(kPrecisions as readonly string[]).includes(v)) {
+                throw new Error(`precision must be one of ${kPrecisions.join("|")} (got ${String(v)})`);
+            }
+            return v;
+        });
+        reader.rejectUnknown();
+
+        this.p = {
+            density, heightFalloff, heightBase, upAxis, albedo, anisotropy, lightIntensity, lightColor,
+            otherLights, ambient, noise, noiseScale, wind, time, volumes, visMode, lightIndex,
+            gridX, gridY, gridZ, far, spread, skyFog, temporal, temporalBlend, precision,
+        };
     }
 
     override getProperties(): Properties {

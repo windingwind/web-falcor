@@ -49,6 +49,7 @@ import {
     type ShaderVar,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 /** Optional per-instance clip input (GBufferRaster's clip buffer layout: one float4 per geometry instance). */
 const kClipBuffer = "clipBuffer";
@@ -174,12 +175,34 @@ export class CascadedShadowMap extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        this.lightIndex = props.get("lightIndex", -1);
-        this.cascadeCount = Math.min(kMaxCascades, Math.max(1, props.get("cascadeCount", 3)));
-        this.mapSize = props.get("mapSize", 2048);
-        this.splitLambda = props.get("splitLambda", 0.8);
-        this.maxDistance = props.get("maxDistance", 0);
-        this.useAlphaTest = props.get("useAlphaTest", true);
+        this.applyProperties(props, true);
+    }
+
+    private applyProperties(props: Properties, initial: boolean): void {
+        const reader = new PropertyReader("CascadedShadowMap", props);
+        const lightIndex = reader.integer("lightIndex", this.lightIndex, -1, 1_000_000);
+        const cascadeCount = reader.integer("cascadeCount", this.cascadeCount, 1, kMaxCascades);
+        const mapSize = reader.integer("mapSize", this.mapSize, 1, 16384);
+        const splitLambda = reader.number("splitLambda", this.splitLambda, 0, 1);
+        const maxDistance = reader.number("maxDistance", this.maxDistance, 0, Number.MAX_SAFE_INTEGER);
+        const useAlphaTest = reader.boolean("useAlphaTest", this.useAlphaTest);
+        reader.rejectUnknown();
+
+        const sizeChanged = cascadeCount !== this.cascadeCount || mapSize !== this.mapSize;
+        const stateChanged = useAlphaTest !== this.useAlphaTest;
+
+        this.lightIndex = lightIndex;
+        this.cascadeCount = cascadeCount;
+        this.mapSize = mapSize;
+        this.splitLambda = splitLambda;
+        this.maxDistance = maxDistance;
+        this.useAlphaTest = useAlphaTest;
+        if (!initial && stateChanged) this.state = null;
+        if (!initial && sizeChanged) this.requestRecompile();
+    }
+
+    override setProperties(props: Properties): void {
+        this.applyProperties(props, false);
     }
 
     override getProperties(): Properties {
