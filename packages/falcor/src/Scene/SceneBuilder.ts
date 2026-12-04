@@ -20,6 +20,7 @@ import { getRegisteredImporter } from "./Importer/ImporterRegistry.js";
 import { GltfImporter } from "./Importer/GltfImporter.js";
 import { applyImportPlacement, validateImportPlacement } from "./Importer/SceneImportPlacement.js";
 import { FbxImporter, kAssimpSceneExtensions, objMaterialLibraries, type ImportedCamera } from "./Importer/FbxImporter.js";
+import { PlyImporter, isPointCloudPly } from "./Importer/PlyImporter.js";
 import { UsdImporter } from "./Importer/UsdImporter.js";
 import { convertToLinearSweptSphere, convertToPolytube } from "./Curves/CurveTessellation.js";
 import { optimizeMaterialTextures, removeDuplicateMaterials } from "./Material/MaterialOptimizer.js";
@@ -1957,6 +1958,13 @@ export class SceneBuilderBridge {
                             }
                         }
                     }
+                } else if (!plugin && cmd.path.toLowerCase().endsWith(".ply") && isPointCloudPly(bytes)) {
+                    const parsed = await PlyImporter.parseToDescs(bytes, url, textureManager, {
+                        name: cmd.path.slice(cmd.path.lastIndexOf("/") + 1),
+                    });
+                    materials.push(...parsed.materials);
+                    importedMaterialNames.push(...parsed.materials.map((m) => m.name ?? ""));
+                    for (const m of parsed.meshes) meshes.push({ ...m, materialID: m.materialID + materialOffset });
                 } else if (!plugin && kAssimpSceneExtensions.includes(cmd.path.slice(cmd.path.lastIndexOf(".") + 1).toLowerCase())) {
                     // Every format AssimpImporter registers except glTF/USD/pbrt,
                     // which have their own importers (as natively).

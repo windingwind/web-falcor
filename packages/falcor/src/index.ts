@@ -136,6 +136,7 @@ export * from "./Scene/Importer/UsdImporter.js";
 export * from "./Scene/Importer/UsdaScene.js";
 export * from "./Scene/Importer/PbrtImporter.js";
 export * from "./Scene/Importer/MitsubaImporter.js";
+export * from "./Scene/Importer/PlyImporter.js";
 export * from "./Scene/Importer/DDSLoader.js";
 export * from "./Scene/Importer/KTX2Loader.js";
 export * from "./Scene/Material/TextureManager.js";
