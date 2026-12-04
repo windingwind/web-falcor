@@ -3,11 +3,10 @@ import {
     createPass, float2, float3, float4, type Device, type SceneMaterialDesc,
 } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
-import { expectEq, gpuTest } from "../harness/registry.js";
+import { expectClose, expectEq, gpuTest } from "../harness/registry.js";
 import { readOutput } from "./gltf-finite-read.js";
 
-const size = 16;
-const center = (8 * size + 8) * 4;
+const defaultExtent = 33;
 
 function plane(z: number, materialID: number) {
     return {
@@ -23,50 +22,67 @@ function plane(z: number, materialID: number) {
     };
 }
 
-interface Furnace {
+interface Optics {
     thin: boolean;
-    background: number;
+    background: number | ((x: number) => number);
+    angle?: number;
+    thickness?: number;
+    absorption?: number;
+    sky?: boolean;
+    extent?: number;
     roughness?: number;
 }
 
-async function render(device: Device, blend: boolean, weight: number, blocked = false, furnace?: Furnace) {
+async function render(device: Device, blend: boolean, weight: number, blocked = false, furnace?: Optics, project?: (scene: Scene) => void) {
+    const size = furnace?.extent ?? defaultExtent;
+    const centerPixel = Math.floor(size / 2);
+    const center = (centerPixel * size + centerPixel) * 4;
     const glass: SceneMaterialDesc = {
         header: { materialType: MaterialType.Standard, thinSurface: furnace?.thin ?? true, ior: furnace ? 1.5 : 1, alphaMode: AlphaMode.Opaque, alphaBlend: blend },
         basic: {
             baseColor: new float4(0, 0, 0, 0.5), applyBaseColorFactor: true,
             transmission: new float3(1, furnace ? 1 : 0, furnace ? 1 : 0), specularTransmission: weight,
             specular: new float4(0, furnace?.roughness ?? 0, 0, 0),
+            ...(furnace?.absorption !== undefined && { volumeAbsorption: new float3(furnace.absorption, furnace.absorption, furnace.absorption) }),
         },
     };
     const scene = new Scene(device, [plane(1, 0), plane(blocked ? 1.5 : 0, 1)], [glass, { basic: {} }], []);
-    if (furnace) scene.setEnvMap(new EnvMap(device, {
+    const useSky = furnace && furnace.sky !== false;
+    if (useSky) scene.setEnvMap(new EnvMap(device, {
         width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]),
     } as never));
-    scene.camera.setPosition(new float3(0, 0, 3));
-    scene.camera.setTarget(new float3(0, 0, 0));
+    const angle = furnace?.angle ?? 0;
+    scene.camera.setPosition(new float3(2 * Math.sin(angle), 0, 1 + 2 * Math.cos(angle)));
+    scene.camera.setTarget(new float3(0, 0, 1));
     scene.camera.setAspectRatio(1);
+    project?.(scene);
     const graph = new RenderGraph(device, "A217 forward translucency");
     graph.onResize(size, size);
     graph.addPass(createPass(device, "GBufferRaster", { alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" }), "G");
     graph.addPass(createPass(device, "SceneColorPyramid", {}), "P");
-    graph.addPass(createPass(device, "ForwardTranslucency", furnace
-        ? { skyLighting: "SkyVisibility", envSpecularOcclusion: "Off" }
-        : {}), "T");
+    graph.addPass(createPass(device, "ForwardTranslucency", {
+        ...(furnace?.thickness !== undefined && { slabThickness: furnace.thickness }),
+        ...(useSky && { skyLighting: "SkyVisibility", envSpecularOcclusion: "Off" }),
+    }), "T");
     graph.addEdge("P.pyramid", "T.color");
     graph.addEdge("G.depth", "T.depth");
-    function constantTexture(rgba: readonly number[]) {
+    function colorTexture(rgba: (x: number) => readonly number[]) {
         const texture = new Texture(device, {
             type: ResourceType.Texture2D, width: size, height: size, format: ResourceFormat.RGBA32Float,
             bindFlags: ResourceBindFlags.ShaderResource,
         });
         const pixels = new Float32Array(size * size * 4);
-        for (let pixel = 0; pixel < pixels.length; pixel += 4) pixels.set(rgba, pixel);
+        for (let pixel = 0; pixel < size * size; pixel++) pixels.set(rgba(pixel % size), pixel * 4);
         texture.setSubresourceBlob(0, 0, pixels);
         return texture;
     }
     const b = furnace?.background;
-    graph.setInput("P.color", constantTexture(b === undefined ? [0.2, 0.6, 0.8, 1] : [b, b, b, 1]));
-    if (furnace) graph.setInput("T.skyIndirect", constantTexture([0, 0, 0, 1]));
+    graph.setInput("P.color", colorTexture(x => {
+        if (b === undefined) return [0.2, 0.6, 0.8, 1];
+        const value = typeof b === "number" ? b : b(x);
+        return [value, value, value, 1];
+    }));
+    if (useSky) graph.setInput("T.skyIndirect", colorTexture(() => [0, 0, 0, 1]));
     graph.markOutput("T.dst");
     graph.setScene(scene);
     graph.execute(device.renderContext);
@@ -103,4 +119,59 @@ gpuTest("A217.ForwardTranslucency.partitionsDielectricEnvironmentEnergy", async 
     const rough = await render(device, false, 1, false, { thin: true, background: 1, roughness: 0.45 });
     console.log(`# A217_FORWARD_ENERGY roughThin R+T=${rough}`);
     expectEq(rough.every(value => Math.abs(value - 1) < 0.005), true, `rough R+T ${rough} vs 1`);
+});
+
+
+function fresnel(angle: number) {
+    const cosIn = Math.cos(angle);
+    const cosOut = Math.sqrt(1 - (Math.sin(angle) / 1.5) ** 2);
+    const rs = (cosIn - 1.5 * cosOut) / (cosIn + 1.5 * cosOut);
+    const rp = (1.5 * cosIn - cosOut) / (1.5 * cosIn + cosOut);
+    return (rs * rs + rp * rp) / 2;
+}
+
+gpuTest("A217.ForwardTranslucency.thinSheetFresnelAtSixtyDegrees", async ({ device }) => {
+    const angle = Math.PI / 3;
+    const reflected = await render(device, false, 1, false, { thin: true, background: 0, angle });
+    const combined = await render(device, false, 1, false, { thin: true, background: 1, angle });
+    const interfaceR = fresnel(angle);
+    const expectedR = 2 * interfaceR / (1 + interfaceR);
+    console.log(`# A217_FORWARD_THIN_60 R=${reflected} R+T=${combined} expectedR=${expectedR}`);
+    expectClose(reflected[0]!, expectedR, 0.005, "thin-sheet reflectance at 60 degrees");
+    expectClose(combined[0]! - reflected[0]!, 1 - expectedR, 0.005, "thin-sheet transmittance at 60 degrees");
+});
+
+gpuTest("A217.ForwardTranslucency.solidSlabShiftsAndAbsorbsBackground", async ({ device }) => {
+    const angle = Math.PI / 4;
+    const thickness = 0.9;
+    const absorption = 0.7;
+    const refractedAngle = Math.asin(Math.sin(angle) / 1.5);
+    const opts = { thin: false, angle, thickness, sky: false, background: (x: number) => (x + 0.5) / defaultExtent };
+    let expectedU = NaN;
+    const clear = await render(device, false, 1, false, opts, scene => {
+        const exitX = -thickness * Math.tan(refractedAngle);
+        const exitZ = 1 - thickness;
+        const matrix = scene.camera.getViewProjMatrix();
+        const clip = (row: number) => matrix.get(row, 0) * exitX + matrix.get(row, 2) * exitZ + matrix.get(row, 3);
+        expectedU = 0.5 + 0.5 * clip(0) / clip(3);
+    });
+    const absorbed = await render(device, false, 1, false, { ...opts, absorption });
+    const expected = (1 - fresnel(angle)) * expectedU;
+    const beer = Math.exp(-absorption * thickness / Math.cos(refractedAngle));
+    console.log(`# A217_FORWARD_SLAB clear=${clear} absorbed=${absorbed} expected=${expected} beer=${beer}`);
+    expectEq(Math.abs(expectedU - 0.5) > 0.04, true, "the refraction offset is visible in the ramp");
+    expectClose(clear[0]!, expected, 0.01, "background lookup follows Snell's law and projection");
+    expectClose(absorbed[0]! / clear[0]!, beer, 0.01, "Beer-Lambert attenuation follows the refracted path length");
+});
+
+gpuTest("A217.ForwardTranslucency.roughnessSelectsCoarserColorMips", async ({ device }) => {
+    // A power-of-two extent gives each stripe equal weight in the box mip chain.
+    const opts = { thin: true, sky: false, extent: 32, background: (x: number) => x % 2 };
+    const smooth = await render(device, false, 1, false, opts);
+    const rough = await render(device, false, 1, false, { ...opts, roughness: 1 });
+    const roughWhite = await render(device, false, 1, false, { ...opts, roughness: 1, background: 1 });
+    console.log(`# A217_FORWARD_LOD smooth=${smooth} rough=${rough} roughWhite=${roughWhite}`);
+    expectEq(roughWhite[0]! > 0.5, true, "rough transmission supplies a lit reference");
+    expectClose(smooth[0]!, 0, 0.01, "smooth glass resolves the black stripe");
+    expectClose(rough[0]! / roughWhite[0]!, 0.5, 0.08, "rough glass resolves the stripe average from coarser mips");
 });
