@@ -86,9 +86,9 @@ interface IVisibilityQuery
 {
     /** Trace a visibility ray against the scene.
         \param[in] ray Ray.
-        \return Returns true if the ray endpoints are mutually visible (i.e. the ray does NOT intersect the scene).
+        \return Transmittance between the ray endpoints.
     */
-    [mutating] bool traceVisibilityRay(const Ray ray);
+    [mutating] float evalVisibilityTransmittance(const Ray ray);
 };
 
 /** Path tracer.
@@ -1176,13 +1176,13 @@ struct PathTracer
                         }
                     }
 
-                    bool visible = true;
+                    float transmittance = 1.f;
                     if (!ls.shadowDisabled)
                     {
                         logTraceRay(PixelStatsRayType::Visibility);
-                        visible = vq.traceVisibilityRay(ray);
+                        transmittance = vq.evalVisibilityTransmittance(ray);
                     }
-                    if (visible) addToPathContribution(path, Lr, isPrimaryHit);
+                    if (transmittance > 0.f) addToPathContribution(path, Lr * transmittance, isPrimaryHit);
                 }
             }
         }

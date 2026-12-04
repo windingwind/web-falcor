@@ -293,6 +293,7 @@ export class PathTracer extends RenderPass {
     private maxDiffuseBounces = 3;
     private maxSpecularBounces = 3;
     private maxTransmissionBounces = 10;
+    private maxTransparentBounces = 8;
     private useBSDFSampling = true;
     private useRussianRoulette = true;
     private rrStartBounce = 3;
@@ -363,6 +364,7 @@ export class PathTracer extends RenderPass {
             maxDiffuseBounces: diffuse,
             maxSpecularBounces: specular,
             maxTransmissionBounces: transmission,
+            maxTransparentBounces: reader.integer("maxTransparentBounces", this.maxTransparentBounces, 0, kMaxBounces),
             useBSDFSampling: reader.boolean("useBSDFSampling", this.useBSDFSampling),
             useRussianRoulette: reader.boolean("useRussianRoulette", this.useRussianRoulette),
             rrStartBounce: reader.integer("rrStartBounce", this.rrStartBounce, 1, kMaxBounces),
@@ -521,6 +523,7 @@ export class PathTracer extends RenderPass {
             maxDiffuseBounces: this.maxDiffuseBounces,
             maxSpecularBounces: this.maxSpecularBounces,
             maxTransmissionBounces: this.maxTransmissionBounces,
+            maxTransparentBounces: this.maxTransparentBounces,
             sampleGenerator: this.sampleGeneratorType,
             ...(this.params.useFixedSeed ? { fixedSeed: this.params.fixedSeed } : {}),
             useBSDFSampling: this.useBSDFSampling,
@@ -610,6 +613,7 @@ export class PathTracer extends RenderPass {
         ui.slider("Max diffuse bounces", this.maxDiffuseBounces, 0, kMaxBounces, 1, rebuild((v) => (this.maxDiffuseBounces = Math.round(v))));
         ui.slider("Max specular bounces", this.maxSpecularBounces, 0, kMaxBounces, 1, rebuild((v) => (this.maxSpecularBounces = Math.round(v))));
         ui.slider("Max transmission bounces", this.maxTransmissionBounces, 0, kMaxBounces, 1, rebuild((v) => (this.maxTransmissionBounces = Math.round(v))));
+        ui.slider("Max transparent bounces", this.maxTransparentBounces, 0, kMaxBounces, 1, rebuild((v) => (this.maxTransparentBounces = Math.round(v))));
         const generators = ["Tiny uniform (32-bit)", "Uniform (128-bit)", "Scrambled Sobol"];
         ui.dropdown("Sample generator", generators, generators[this.sampleGeneratorType]!, rebuild((v: string) => {
             this.sampleGeneratorType = generators.indexOf(v);
@@ -678,6 +682,7 @@ export class PathTracer extends RenderPass {
             MAX_DIFFUSE_BOUNCES: this.maxDiffuseBounces,
             MAX_SPECULAR_BOUNCES: this.maxSpecularBounces,
             MAX_TRANSMISSON_BOUNCES: this.maxTransmissionBounces,
+            MAX_TRANSPARENT_BOUNCES: this.maxTransparentBounces,
             ADJUST_SHADING_NORMALS: this.adjustShadingNormals ? 1 : 0,
             USE_BSDF_SAMPLING: this.useBSDFSampling ? 1 : 0,
             USE_NEE: this.useNEE ? 1 : 0,

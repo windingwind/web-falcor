@@ -30,6 +30,7 @@ const kShaderFile = "RenderPasses/MinimalPathTracer/MinimalPathTracer.rt.slang";
 const kDefaultMaxBounces = 3;
 const kDefaultMaxTransmissionBounces = 10;
 const kMaxBounceLimit = 254;
+const kDefaultMaxTransparentBounces = 8;
 
 export class MinimalPathTracer extends RenderPass {
     private pass: ComputePass | null = null;
@@ -37,6 +38,7 @@ export class MinimalPathTracer extends RenderPass {
     private maxBounces = kDefaultMaxBounces;
     private maxTransmissionBounces = kDefaultMaxTransmissionBounces;
     private useImportanceSampling = true;
+    private maxTransparentBounces = kDefaultMaxTransparentBounces;
     private computeDirect = true;
     private sampleGenerator: SampleGenerator;
 
@@ -51,11 +53,13 @@ export class MinimalPathTracer extends RenderPass {
         const reader = new PropertyReader("MinimalPathTracer", props);
         const maxBounces = reader.roundedInteger("maxBounces", this.maxBounces, 0, kMaxBounceLimit);
         const maxTransmissionBounces = reader.integer("maxTransmissionBounces", this.maxTransmissionBounces, 0, kMaxBounceLimit);
+        const maxTransparentBounces = reader.integer("maxTransparentBounces", this.maxTransparentBounces, 0, kMaxBounceLimit);
         const computeDirect = reader.boolean("computeDirect", this.computeDirect);
         const useImportanceSampling = reader.boolean("useImportanceSampling", this.useImportanceSampling);
         reader.rejectUnknown();
         this.maxBounces = maxBounces;
         this.maxTransmissionBounces = maxTransmissionBounces;
+        this.maxTransparentBounces = maxTransparentBounces;
         this.computeDirect = computeDirect;
         this.useImportanceSampling = useImportanceSampling;
         this.pass = null;
@@ -84,6 +88,7 @@ export class MinimalPathTracer extends RenderPass {
     override getProperties(): Properties {
         return new Properties({
             maxBounces: this.maxBounces,
+            ...(this.maxTransparentBounces === kDefaultMaxTransparentBounces ? {} : { maxTransparentBounces: this.maxTransparentBounces }),
             computeDirect: this.computeDirect,
             useImportanceSampling: this.useImportanceSampling,
             ...(this.maxTransmissionBounces === kDefaultMaxTransmissionBounces ? {} : { maxTransmissionBounces: this.maxTransmissionBounces }),
@@ -98,6 +103,7 @@ export class MinimalPathTracer extends RenderPass {
         };
         ui.slider("Max bounces", this.maxBounces, 0, 16, 1, rebuild((v) => (this.maxBounces = Math.round(v))));
         ui.slider("Max transmission bounces", this.maxTransmissionBounces, 0, kMaxBounceLimit, 1, rebuild((v) => (this.maxTransmissionBounces = Math.round(v))));
+        ui.slider("Max transparent bounces", this.maxTransparentBounces, 0, kMaxBounceLimit, 1, rebuild((v) => (this.maxTransparentBounces = Math.round(v))));
         ui.checkbox("Evaluate direct illumination", this.computeDirect, rebuild((v) => (this.computeDirect = v)));
         ui.checkbox("Use importance sampling", this.useImportanceSampling, rebuild((v) => (this.useImportanceSampling = v)));
     }
@@ -109,6 +115,7 @@ export class MinimalPathTracer extends RenderPass {
             const defines = this.scene.getSceneDefines().addAll({
                 MAX_BOUNCES: this.maxBounces,
                 MAX_TRANSMISSION_BOUNCES: this.maxTransmissionBounces,
+                MAX_TRANSPARENT_BOUNCES: this.maxTransparentBounces,
                 COMPUTE_DIRECT: this.computeDirect ? 1 : 0,
                 USE_IMPORTANCE_SAMPLING: this.useImportanceSampling ? 1 : 0,
                 USE_ANALYTIC_LIGHTS: this.scene.useAnalyticLights ? 1 : 0,

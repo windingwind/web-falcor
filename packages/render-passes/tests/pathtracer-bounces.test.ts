@@ -256,9 +256,17 @@ describe("A186 Step 1: PathTracer bounce semantics & properties", () => {
         expect(bins(b)).toBe(8);
     });
 
-    it("rejects maxTransparentBounces until its shader consumer lands (no dead property)", () => {
-        expect(() => createPass(kStubDevice, "PathTracer", new Properties({ maxTransparentBounces: 4 }))).toThrow(/maxTransparentBounces/);
-        expect(() => createPass(kStubDevice, "MinimalPathTracer", new Properties({ maxTransparentBounces: 4 }))).toThrow(/maxTransparentBounces/);
+    it.each(["PathTracer", "MinimalPathTracer"])("%s updates and round-trips the transparent budget atomically", (type) => {
+        const pass = createPass(kStubDevice, type, new Properties({ maxTransparentBounces: 4 }));
+        expect(pass.getProperties().getOpt("maxTransparentBounces")).toBe(4);
+        pass.setProperties(new Properties({ maxTransparentBounces: 0 }));
+        const current = pass.getProperties();
+        expect(current.getOpt("maxTransparentBounces")).toBe(0);
+        expect(createPass(kStubDevice, type, current).getProperties().toJSON()).toEqual(current.toJSON());
+        for (const invalid of [-1, 1.5, 255, "2"]) {
+            expect(() => pass.setProperties(new Properties({ maxTransmissionBounces: 1, maxTransparentBounces: invalid }))).toThrow(/maxTransparentBounces/);
+            expect(pass.getProperties().toJSON()).toEqual(current.toJSON());
+        }
     });
 });
 

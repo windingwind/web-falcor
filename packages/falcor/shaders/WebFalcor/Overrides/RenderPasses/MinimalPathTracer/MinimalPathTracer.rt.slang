@@ -220,27 +220,32 @@ float3 getPrimaryRayDir(uint2 launchIndex, uint2 launchDim, const Camera camera)
  * @param[in] origin Ray origin for the shadow ray.
  * @param[in] dir Direction from shading point towards the light source (normalized).
  * @param[in] distance Distance to the light source.
- * @return True if light is visible, false otherwise.
+ * @return Transmittance toward the light.
  */
-bool traceShadowRay(float3 origin, float3 dir, float distance)
+float traceShadowRay(float3 origin, float3 dir, float distance)
 {
     // WebFalcor: shadow ray via software BVH visibility query.
     SceneRayQuery<1> query; // native anyHit shaders alpha-test
     const Ray ray = Ray(origin, dir, 0.f, distance);
-    return query.traceVisibilityRay(ray, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xff);
+    return query.traceAlphaTransmittance(ray, MAX_TRANSPARENT_BOUNCES);
 }
 
 /**
  * Traces a scatter ray based on ray parameters stored in the ray payload.
  * @param[in] rayData Describes the ray parameters. The struct is modified based on the result.
  */
-void traceScatterRay(inout ScatterRayData rayData)
+void traceScatterRay(inout ScatterRayData rayData, inout uint transparentBounces)
 {
     // WebFalcor: closest-hit via software BVH; miss logic inlined from scatterMiss.
     SceneRayQuery<1> query; // native anyHit shaders alpha-test
     const Ray ray = Ray(rayData.origin, rayData.direction, 0.f, kRayTMax);
     float hitT;
-    const HitInfo hit = query.traceRay(ray, hitT, RAY_FLAG_NONE, 0xff);
+    HitInfo hit;
+    if (!query.traceAlphaScatter(ray, MAX_TRANSPARENT_BOUNCES, transparentBounces, rayData.sg, hit, hitT))
+    {
+        rayData.terminated = true;
+        return;
+    }
     if (hit.isValid())
     {
         handleHit(hit, rayData);
@@ -295,12 +300,12 @@ float3 evalDirectAnalytic(const ShadingData sd, const IMaterialInstance mi, inou
     const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, ls.dir) >= 0.f ? sd.faceN : -sd.faceN);
 
     // Test visibility by tracing a shadow ray.
-    bool V = light.shadowDisabled != 0u || traceShadowRay(origin, ls.dir, ls.distance);
-    if (!V)
+    const float transmittance = light.shadowDisabled != 0u ? 1.f : traceShadowRay(origin, ls.dir, ls.distance);
+    if (transmittance == 0.f)
         return float3(0.f);
 
     // Evaluate contribution.
-    return mi.eval(sd, ls.dir, sg) * ls.Li * invPdf;
+    return mi.eval(sd, ls.dir, sg) * ls.Li * (transmittance * invPdf);
 }
 
 /**
@@ -431,7 +436,24 @@ float3 tracePath(const uint2 pixel, const uint2 frameDim)
     const float3 primaryRayOrigin = gScene.camera.getPosition();
     const float3 primaryRayDir = getPrimaryRayDir(pixel, frameDim, gScene.camera);
 
-    const HitInfo hit = HitInfo(gVBuffer[pixel]);
+    HitInfo hit = HitInfo(gVBuffer[pixel]);
+    SampleGenerator sg = SampleGenerator(pixel, gFrameCount);
+    for (uint i = 0; i < gPRNGDimension; i++) sampleNext1D(sg);
+    uint transparentBounces = 0u;
+#ifdef SCENE_HAS_ALPHA_BLEND
+    if (hit.isValid() && sampleAlphaBlendPassThrough(hit, sg))
+    {
+        if (MAX_TRANSPARENT_BOUNCES == 0) return float3(0.f);
+        ++transparentBounces;
+        const ShadingData sd = loadShadingData(hit, primaryRayOrigin, primaryRayDir);
+        const float3 normal = dot(sd.faceN, primaryRayDir) >= 0.f ? sd.faceN : -sd.faceN;
+        const float3 afterHit = computeRayOrigin(sd.posW, normal);
+        const Ray ray = Ray(primaryRayOrigin, primaryRayDir, afterAlphaBlendHit(dot(afterHit - primaryRayOrigin, primaryRayDir)), kRayTMax);
+        SceneRayQuery<1> query;
+        float hitT;
+        if (!query.traceAlphaScatter(ray, MAX_TRANSPARENT_BOUNCES, transparentBounces, sg, hit, hitT)) return float3(0.f);
+    }
+#endif
     if (hit.isValid())
     {
         // Pixel represents a valid primary hit. Compute its contribution.
@@ -444,14 +466,6 @@ float3 tracePath(const uint2 pixel, const uint2 frameDim)
         // Create material instance at shading point.
         let lod = ExplicitLodTextureSampler(0.f);
         let mi = gScene.materials.getMaterialInstance(sd, lod);
-
-        // Create sample generator.
-        SampleGenerator sg = SampleGenerator(pixel, gFrameCount);
-
-        // Advance the generator to the first available dimension.
-        // TODO: This is potentially expensive. We may want to store/restore the state from memory if it becomes a problem.
-        for (uint i = 0; i < gPRNGDimension; i++)
-            sampleNext1D(sg);
 
         // Compute ray origin for new rays spawned from the G-buffer.
         float3 rayOrigin;
@@ -488,7 +502,7 @@ float3 tracePath(const uint2 pixel, const uint2 frameDim)
         {
             // Trace scatter ray. If it hits geometry, the closest hit shader samples
             // direct illumination and generates the next scatter ray.
-            traceScatterRay(rayData);
+            traceScatterRay(rayData, transparentBounces);
         }
 
         // Store contribution from scatter ray.

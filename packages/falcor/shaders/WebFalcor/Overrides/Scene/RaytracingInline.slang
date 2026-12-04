@@ -17,6 +17,12 @@
 
 __exported import Scene.Shading;
 __exported import Scene.SceneRayQueryInterface;
+#if defined(MAX_TRANSPARENT_BOUNCES) && defined(SCENE_HAS_ALPHA_BLEND)
+import Rendering.Materials.TexLODHelpers;
+#endif
+#ifdef MAX_TRANSPARENT_BOUNCES
+import Utils.Sampling.SampleGenerator;
+#endif
 #if SCENE_SDF_GRID_COUNT > 0 || SCENE_HAS_GEOMETRY_TYPE(GEOMETRY_TYPE_CURVE) || SCENE_HAS_GEOMETRY_TYPE(GEOMETRY_TYPE_DISPLACED_TRIANGLE_MESH)
 import Scene.Intersection;
 #endif
@@ -477,6 +483,31 @@ bool intersectDisplaced(const Ray ray, const float tMaxIn, out uint outInstance,
 }
 #endif
 
+#if defined(MAX_TRANSPARENT_BOUNCES) && defined(SCENE_HAS_ALPHA_BLEND)
+/** glTF BLEND mixes the surface BSDF with straight-through transmission. MASK is handled by the intersection filter. */
+float alphaBlendOpacity(const HitInfo hit)
+{
+    if (hit.getType() != HitType::Triangle) return 1.f;
+    const TriangleHit triangle = hit.getTriangleHit();
+    const uint materialID = gScene.getMaterialID(triangle.instanceID);
+    if (!gScene.materials.getMaterialHeader(materialID).isAlphaBlend()) return 1.f;
+    return saturate(gScene.materials.getBaseColorAlpha(gScene.getVertexData(triangle), materialID, ExplicitLodTextureSampler(0.f)));
+}
+
+/** Sample the null-transmission branch without changing the estimator weight or direction. */
+bool sampleAlphaBlendPassThrough(const HitInfo hit, inout SampleGenerator sg)
+{
+    const float opacity = alphaBlendOpacity(hit);
+    return opacity == 0.f || (opacity < 1.f && sampleNext1D(sg) >= opacity);
+}
+
+/** Closest-hit ray intervals are inclusive. Move past the hit without moving the ray or shortening its endpoint. */
+float afterAlphaBlendHit(const float hitT)
+{
+    return asfloat(asuint(abs(hitT)) + 1u);
+}
+#endif
+
 /** Scene ray query (mirrors upstream SceneRayQuery<UseAlphaTest>). */
 struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
 {
@@ -585,4 +616,46 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
 #endif
         return true;
     }
+#ifdef MAX_TRANSPARENT_BOUNCES
+    /** Trace a scatter ray while counting null events separately from BSDF vertices.
+        Returns false when advancing through the last hit would exceed the transparent budget. */
+    bool traceAlphaScatter(Ray ray, const uint maxTransparentBounces, inout uint transparentBounces,
+                           inout SampleGenerator sg, out HitInfo hit, out float hitT)
+    {
+#ifdef SCENE_HAS_ALPHA_BLEND
+        while (true)
+        {
+            hit = traceRay(ray, hitT);
+            if (!hit.isValid() || !sampleAlphaBlendPassThrough(hit, sg)) return true;
+            if (transparentBounces >= maxTransparentBounces) return false;
+            ++transparentBounces;
+            ray.tMin = afterAlphaBlendHit(hitT);
+        }
+#else
+        hit = traceRay(ray, hitT);
+        return true;
+#endif
+    }
+
+    /** Direct-light transmittance for alpha-blended surfaces. Opaque-only scenes keep the any-hit query. */
+    float traceAlphaTransmittance(Ray ray, const uint maxTransparentBounces)
+    {
+#ifdef SCENE_HAS_ALPHA_BLEND
+        float transmittance = 1.f;
+        for (uint layer = 0u; ray.tMin <= ray.tMax; ++layer)
+        {
+            float hitT;
+            const HitInfo hit = traceRay(ray, hitT);
+            if (!hit.isValid()) break;
+            if (layer >= maxTransparentBounces) return 0.f;
+            transmittance *= 1.f - alphaBlendOpacity(hit);
+            if (transmittance == 0.f) return 0.f;
+            ray.tMin = afterAlphaBlendHit(hitT);
+        }
+        return transmittance;
+#else
+        return traceVisibilityRay(ray) ? 1.f : 0.f;
+#endif
+    }
+#endif
 };

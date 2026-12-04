@@ -47,6 +47,8 @@
 #include "Scene/SceneDefines.slangh"
 import Scene.RaytracingInline;
 import Scene.Intersection;
+import Utils.Geometry.GeometryHelpers;
+import LoadShadingData;
 import Rendering.Utils.PixelStats;
 import RenderPasses.Shared.Denoising.NRDConstants;
 import Utils.Math.PackedFormats;
@@ -66,7 +68,6 @@ import PathTracerNRD;
 #endif
 
 #if TRACE_GRID_VOLUMES
-import LoadShadingData;
 import PathTracedGridVolume;
 import Rendering.Volumes.PhaseFunction;
 import Utils.Math.HashUtils;
@@ -148,11 +149,12 @@ struct VisibilityQuery : IVisibilityQuery
     TinyUniformSampleGenerator volumeSampler; ///< Seeded from the path's generator per vertex (createVisibilityQuery).
 
     [mutating]
-    bool traceVisibilityRay(const Ray ray)
+    float evalVisibilityTransmittance(const Ray ray)
     {
         SceneRayQuery<kUseAlphaTest> sceneRayQuery;
-        if (!sceneRayQuery.traceVisibilityRay(ray)) return false;
-        return PathTracedGridVolume::sampleVisibility(ray.origin, ray.dir, ray.tMin, ray.tMax, volumeSampler);
+        const float surfaceT = sceneRayQuery.traceAlphaTransmittance(ray, MAX_TRANSPARENT_BOUNCES);
+        if (surfaceT == 0.f) return 0.f;
+        return PathTracedGridVolume::sampleVisibility(ray.origin, ray.dir, ray.tMin, ray.tMax, volumeSampler) ? surfaceT : 0.f;
     }
 };
 
@@ -166,10 +168,10 @@ VisibilityQuery createVisibilityQuery(inout PathState path)
 #else
 struct VisibilityQuery : IVisibilityQuery
 {
-    bool traceVisibilityRay(const Ray ray)
+    float evalVisibilityTransmittance(const Ray ray)
     {
         SceneRayQuery<kUseAlphaTest> sceneRayQuery;
-        return sceneRayQuery.traceVisibilityRay(ray);
+        return sceneRayQuery.traceAlphaTransmittance(ray, MAX_TRANSPARENT_BOUNCES);
     }
 };
 #endif
@@ -275,10 +277,11 @@ struct Scheduler
                     const Ray ray = ls.getVisibilityRay();
                     logTraceRay(PixelStatsRayType::Visibility);
                     SceneRayQuery<kUseAlphaTest> sceneRayQuery;
-                    if (sceneRayQuery.traceVisibilityRay(ray))
+                    const float surfaceT = sceneRayQuery.traceAlphaTransmittance(ray, MAX_TRANSPARENT_BOUNCES);
+                    if (surfaceT > 0.f)
                     {
                         const float transmittance = PathTracedGridVolume::evalTransmittance(ray.origin, ray.dir, ray.tMin, ray.tMax, path.sg);
-                        gPathTracer.addToPathContribution(path, Lr * transmittance, path.getVertexIndex() <= 1);
+                        gPathTracer.addToPathContribution(path, Lr * (surfaceT * transmittance), path.getVertexIndex() <= 1);
                     }
                 }
             }
@@ -329,34 +332,34 @@ struct Scheduler
     }
 #endif
 
-    /** Trace a ray to find the next hit.
-        This replaces `PathTracer::nextHit` but without support for volume sampling.
+    /** Trace the next path segment through transparent surfaces and the medium.
         \param[in,out] path Path state.
         \param[in,out] lightSamplePos Preserved un-offset receiver position (sd.posW) for reverse area-light MIS.
+        \param[in,out] transparentBounces Number of null interactions along this path.
     */
-    void nextHit(inout PathState path, inout float3 lightSamplePos)
+    void nextHit(inout PathState path, inout float3 lightSamplePos, inout uint transparentBounces,
+                 float tMin = 0.f, bool advanceVertex = true)
     {
-        // Advance to next path vertex.
-        path.incrementVertexIndex();
+        if (advanceVertex) path.incrementVertexIndex();
 
-        // Trace ray.
-        // WebFalcor: software ray query replaces TraceRay + RT pipeline; the
-        // payload pack/unpack roundtrip is kept for quantization parity with
-        // the native payload path.
+        // Keep payload quantization consistent with the native RT pipeline.
         logTraceRay(PixelStatsRayType::ClosestHit);
-        const Ray ray = path.getScatterRay();
+        Ray ray = path.getScatterRay();
+        ray.tMin = max(ray.tMin, tMin);
         SceneRayQuery<kUseAlphaTest> sceneRayQuery;
+        HitInfo hit;
         float hitT;
-        const HitInfo hit = sceneRayQuery.traceRay(ray, hitT, RAY_FLAG_NONE, 0xff);
+        const bool reachedHit = sceneRayQuery.traceAlphaScatter(ray, MAX_TRANSPARENT_BOUNCES, transparentBounces, path.sg, hit, hitT);
         const float segmentMaxT = hit.isValid() ? hitT : ray.tMax;
 #if TRACE_GRID_VOLUMES
-        // Track medium up to the surface hit; accumulate analytic area lights up to the actual collision distance
-        // before handleVolumeScatter mutates path state, so lamps in front of a medium collision are preserved.
-        const GridVolumeSegment volumeSegment = PathTracedGridVolume::trackSegment(ray.origin, ray.dir, ray.tMin, segmentMaxT, path.sg);
+        // A primary continuation skips the rejected surface, but the medium starts at the camera.
+        const float segmentMinT = advanceVertex ? ray.tMin : 0.f;
+        const GridVolumeSegment volumeSegment = PathTracedGridVolume::trackSegment(ray.origin, ray.dir, segmentMinT, segmentMaxT, path.sg);
         gPathTracer.addToPathContribution(path, volumeSegment.emission, path.getVertexIndex() <= 2);
         const float lampMaxT = volumeSegment.scattered ? volumeSegment.distance : segmentMaxT;
 #if !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)
-        gPathTracer.accumulateAnalyticAreaLights(path, lightSamplePos, ray.origin, ray.dir, ray.tMin, lampMaxT);
+        // Reverse area-light MIS applies only to post-scatter segments and must precede volume state updates.
+        if (advanceVertex) gPathTracer.accumulateAnalyticAreaLights(path, lightSamplePos, ray.origin, ray.dir, ray.tMin, lampMaxT);
 #endif
         if (volumeSegment.scattered)
         {
@@ -366,9 +369,14 @@ struct Scheduler
         }
 #else
 #if !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)
-        gPathTracer.accumulateAnalyticAreaLights(path, lightSamplePos, ray.origin, ray.dir, ray.tMin, segmentMaxT);
+        if (advanceVertex) gPathTracer.accumulateAnalyticAreaLights(path, lightSamplePos, ray.origin, ray.dir, ray.tMin, segmentMaxT);
 #endif
 #endif
+        if (!reachedHit)
+        {
+            path.terminate();
+            return;
+        }
         PathPayload payload = PathPayload::pack(path);
         if (hit.isValid()) handleHit(payload, hit, hitT, lightSamplePos);
         else handleMiss(payload);
@@ -386,6 +394,26 @@ struct Scheduler
 
         gPathTracer.generatePath(pathID, path);
         gPathTracer.setupPathLogging(path);
+        uint transparentBounces = 0u;
+
+#ifdef SCENE_HAS_ALPHA_BLEND
+        if (path.isHit() && sampleAlphaBlendPassThrough(path.hit, path.sg))
+        {
+            if (MAX_TRANSPARENT_BOUNCES > 0)
+            {
+                ++transparentBounces;
+                const ShadingData sd = loadShadingData(path.hit, path.origin, path.dir);
+                const float3 normal = dot(sd.faceN, path.dir) >= 0.f ? sd.faceN : -sd.faceN;
+                const float3 afterHit = computeRayOrigin(sd.posW, normal);
+                nextHit(path, lightSamplePos, transparentBounces, afterAlphaBlendHit(dot(afterHit - path.origin, path.dir)), false);
+                while (path.isActive()) nextHit(path, lightSamplePos, transparentBounces);
+            }
+#if !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)
+            gPathTracer.writeOutput(path);
+#endif
+            return;
+        }
+#endif
 
 #if TRACE_GRID_VOLUMES
         // Camera rays through the medium (with or without a surface behind it) take the volume-aware camera segment.
@@ -394,7 +422,7 @@ struct Scheduler
             traceCameraSegmentThroughVolume(path, lightSamplePos);
             while (path.isActive())
             {
-                nextHit(path, lightSamplePos);
+                nextHit(path, lightSamplePos, transparentBounces);
             }
             gPathTracer.writeOutput(path);
             return;
@@ -426,7 +454,7 @@ struct Scheduler
         // Trace path.
         while (path.isActive())
         {
-            nextHit(path, lightSamplePos);
+            nextHit(path, lightSamplePos, transparentBounces);
         }
 
 #if !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)

@@ -370,6 +370,7 @@ const kContractCases: readonly PassContractCase[] = [
             maxDiffuseBounces: 2,
             maxSpecularBounces: 2,
             maxTransmissionBounces: 12,
+            maxTransparentBounces: 3,
             useBSDFSampling: false,
             useRussianRoulette: true,
             useNEE: false,
@@ -386,6 +387,7 @@ const kContractCases: readonly PassContractCase[] = [
         nonDefault: {
             maxBounces: 4,
             maxTransmissionBounces: 12,
+            maxTransparentBounces: 3,
             computeDirect: false,
             useImportanceSampling: false,
         },
