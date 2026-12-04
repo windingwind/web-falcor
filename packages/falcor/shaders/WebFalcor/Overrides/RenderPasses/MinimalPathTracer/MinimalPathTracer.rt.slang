@@ -380,7 +380,8 @@ void handleHit(const HitInfo hit, inout ScatterRayData rayData)
         rayOrigin = sd.computeRayOrigin();
     }
 
-    if (kUseAnalyticLights && (kComputeDirect || rayData.scatterBounces > 1u))
+    // Analytic light at a scatter hit is indirect, including the first scatter hit.
+    if (kUseAnalyticLights)
     {
         const uint remaining = rayData.getTransparentBounceLimit() - rayData.transparentBounces;
         const float3 Lr = evalDirectAnalytic(sd, mi, rayData.sg, remaining);

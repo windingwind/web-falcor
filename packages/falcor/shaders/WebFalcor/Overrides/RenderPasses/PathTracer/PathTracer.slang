@@ -1226,8 +1226,14 @@ struct PathTracer
             setNRDPrimaryHitSeparatedRadiance(outputNRD, kUseNRDDemodulation, path, isPrimaryHit, outSampleIdx);
         }
 
-        // A sample past either cap describes no outgoing ray. Light evaluated at this vertex was already added.
-        if (hasFinishedSurfaceBounces(path)) valid = false;
+        // At the cap a continuous BSDF sample can still query an emitter or the sky.
+        // handleHit() collects emission and ends the path before shading the next surface.
+        // Delta samples have no direct-light estimator and remain subject to the transport cap.
+        if (hasFinishedSurfaceBounces(path))
+        {
+            const bool lightAlreadySampled = kUseNEE && !kUseMIS && path.isLightSampled() && path.isLightSamplable();
+            if (path.isDelta() || lightAlreadySampled) valid = false;
+        }
 
         // Terminate caustics paths.
         if (kDisableCaustics && path.getBounces(BounceType::Diffuse) > 0 && path.isSpecular()) valid = false;
