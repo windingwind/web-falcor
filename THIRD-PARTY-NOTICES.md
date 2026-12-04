@@ -228,17 +228,20 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
   by Kim, Thürey, James and Gross. The implemented detail is seeded value
   noise. No source from either paper was copied.
 
-## Cycles BSDF albedo tables (MaterialLutPass)
+## Cycles BSDF albedo tables (material-system BSDF energy data)
 
 - Project: Blender Cycles, https://projects.blender.org/blender/blender (`intern/cycles/scene/shader.tables`)
 - Revision: Blender v4.4.3
 - Copyright 2011-2023 Blender Foundation
 - License: [Apache-2.0](licenses/Apache-2.0.txt) (that file carries SPDX-License-Identifier: Apache-2.0)
-- `packages/render-passes/src/MaterialLut/BsdfLutTables.ts` holds the `ggx_E`, `ggx_Eavg`,
+- `packages/falcor/src/Scene/Material/BsdfLutTables.ts` holds the `ggx_E`, `ggx_Eavg`,
   `ggx_gen_schlick_ior_s`, `ggx_gen_schlick_s` and `sheen_ltc` tables verbatim as float data.
-  `MaterialLutPass` publishes them on its `bsdfLut` edge. The shader lookups in
-  `WebFalcor/Rendering/Materials/BsdfEnergyLut.slangh` were written independently; no other Blender
-  code was copied.
+  `Scene` appends them to the material system's `materialBuffer0`, and shaders read them through
+  `MaterialSystem` (`IBsdfLut`). The shader lookups in `WebFalcor/Rendering/Materials/BsdfEnergyLut.slangh`
+  were written independently; no other Blender code was copied.
+- Status: copied data, pending an in-repo precompute script that regenerates the tables from their
+  definitions (directional-albedo and average-energy integrals) and matches this data within float
+  tolerance (required before A211 phase 4 lands).
 
 ## Filament (AgX tone mapping)
 
