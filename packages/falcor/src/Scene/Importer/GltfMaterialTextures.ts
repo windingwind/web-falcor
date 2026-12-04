@@ -105,6 +105,8 @@ export enum GltfTextureRole {
     AnisotropyData,
     /** glTF 2.0 occlusionTexture: linear R channel, modulated by occlusionStrength in shader. */
     Occlusion,
+    /** KHR_materials_volume thicknessTexture: linear G times thicknessFactor. */
+    VolumeThickness,
 }
 
 /** A common UV transform can be baked into the renderer's one retained UV set. */
@@ -161,6 +163,7 @@ function gltfTextureSlots(material: GltfMaterialInput): [TextureSlot, GltfMateri
         [TextureSlot.SheenRoughness, material.extensions?.KHR_materials_sheen?.sheenRoughnessTexture],
         [TextureSlot.Anisotropy, material.extensions?.KHR_materials_anisotropy?.anisotropyTexture],
         [TextureSlot.Occlusion, material.occlusionTexture],
+        [TextureSlot.VolumeThickness, material.extensions?.KHR_materials_volume?.thicknessTexture],
     ];
 }
 
@@ -491,10 +494,15 @@ export async function buildGltfMaterials(
         const sheen = await buildGltfSheen(material, texture);
         const anisotropy = await buildGltfAnisotropy(material, texture);
         const occlusion = await buildGltfOcclusion(material, texture);
+        const volume = material.extensions?.KHR_materials_volume;
+        const thickness = volume?.thicknessFactor ?? 0;
+        const volumeThickness = transmission && thickness > 0
+            ? { factor: thickness, texture: await texture(volume?.thicknessTexture, GltfTextureRole.VolumeThickness) }
+            : undefined;
         const hasNormalScale = normalScale !== undefined && normalScale !== 1;
         const extension =
-            specular || clearcoat || sheen || anisotropy || occlusion || hasNormalScale
-                ? { ...plan.extension, specular, clearcoat, sheen, anisotropy, occlusion, ...(hasNormalScale && { normalScale }) }
+            specular || clearcoat || sheen || anisotropy || occlusion || hasNormalScale || volumeThickness
+                ? { ...plan.extension, specular, clearcoat, sheen, anisotropy, occlusion, volumeThickness, ...(hasNormalScale && { normalScale }) }
                 : plan.extension;
         const isEmissive = emissive.some((value) => value > 0) && strength > 0;
         const texSpecularTransmission = transmission && (await texture(transmission.texture, GltfTextureRole.TransmissionWeight));
@@ -619,8 +627,8 @@ export interface GltfTransmission {
  * surface the boundary of a medium (not thin) with absorption (1 - attenuationColor) / attenuationDistance, as Blender 4.4
  * imports it (Volume Absorption, color = attenuationColor, density = 1 / attenuationDistance; Cycles' sigma_a =
  * (1 - color) * density), the COMPAT oracle (render-fix step 8; the KHR spec and the reference viewers use
- * -ln(attenuationColor) / attenuationDistance); without one the material is thin-walled. thicknessTexture is ignored: it only steers
- * the rasterizers' refraction offset, which the engine's ray-traced glass does not need.
+ * -ln(attenuationColor) / attenuationDistance); without one the material is thin-walled. The thickness texture
+ * scales the forward raster refraction offset. Ray-traced glass uses the actual mesh boundaries.
  */
 export function getGltfTransmission(
     material: GltfMaterialInput,
@@ -686,6 +694,7 @@ function withoutTextureSlots(material: GltfMaterialInput, slots: readonly Textur
     const drop = (slot: TextureSlot, reference: GltfMaterialTextureInfo | undefined) => (slots.includes(slot) ? undefined : reference);
     const pbr = material.pbrMetallicRoughness;
     const transmission = material.extensions?.KHR_materials_transmission;
+    const volume = material.extensions?.KHR_materials_volume;
     return {
         ...material,
         pbrMetallicRoughness: pbr && {
@@ -717,6 +726,10 @@ function withoutTextureSlots(material: GltfMaterialInput, slots: readonly Textur
                 ...material.extensions.KHR_materials_specular,
                 specularTexture: drop(TextureSlot.SpecularFactor, material.extensions.KHR_materials_specular.specularTexture),
                 specularColorTexture: drop(TextureSlot.SpecularColor, material.extensions.KHR_materials_specular.specularColorTexture),
+            },
+            KHR_materials_volume: volume && {
+                ...volume,
+                thicknessTexture: drop(TextureSlot.VolumeThickness, volume.thicknessTexture),
             },
             KHR_materials_transmission: transmission && {
                 ...transmission,

@@ -262,6 +262,32 @@ describe("Per-slot UV sets and transforms (A3)", () => {
         expect(m[0] * 1 + m[1] * 1 + m[2]).toBeCloseTo(4, 6);
         expect(m[3] * 1 + m[4] * 1 + m[5]).toBeCloseTo(0, 6);
     });
+    it("retains glTF volume thickness, its texture and UV mapping", async () => {
+        const manager = new TextureManager();
+        const material: GltfMaterialInput = {
+            extensions: {
+                KHR_materials_transmission: { transmissionFactor: 1 },
+                KHR_materials_volume: { thicknessFactor: 0.125, thicknessTexture: { index: 0, texCoord: 1 } },
+            },
+            pbrMetallicRoughness: { metallicFactor: 0 },
+        };
+        const textures = [{ bitmap: {} as ImageBitmap, pixels: new Uint8Array([0, 128, 0, 255]) }];
+        const [solid] = await buildGltfMaterials([material], textures, manager);
+        expect(solid!.header?.thinSurface).toBe(false);
+        const section = solid!.extension!.volumeThickness!;
+        expect(section.factor).toBe(0.125);
+        expect(section.texture).toBeDefined();
+        expect(solid!.extension!.textureSlots![TextureSlot.VolumeThickness]!.uvSet).toBe(1);
+
+        const record = packMaterialExtension(solid!.extension)!;
+        const view = new DataView(record.buffer);
+        const at = kOcclusionSectionOffset + kOcclusionSectionBytes;
+        expect(record.byteLength).toBe(at + 48);
+        expect(view.getUint16(2, true) & 0x80).toBe(0x80);
+        expect(view.getFloat32(at, true)).toBe(section.factor);
+        expect(view.getUint32(at + 4, true)).toBe(section.texture);
+        expect(view.getUint32(at + 16 + 24, true)).toBe(1);
+    });
     it("leaves the 128-byte blob of a material without a record unchanged, with 8 spare bytes", () => {
         const blob = packBasicMaterialBlob({ materialType: MaterialType.Standard }, { specularTransmission: 0.5 });
         expect(kBasicMaterialPackedBytes).toBe(120);

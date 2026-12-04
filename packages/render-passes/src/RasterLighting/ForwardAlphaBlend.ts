@@ -484,7 +484,11 @@ export class ForwardAlphaBlend extends RenderPass {
 
 registerRenderPass("ForwardAlphaBlend", (device, props) => new ForwardAlphaBlend(device, props));
 
-/** Single forward draw stage for BLEND and transmissive meshes. */
+/**
+ * Single forward draw stage for BLEND and transmissive meshes.
+ * The `slabThickness` property supplies the normal thickness in world units for
+ * solid materials that carry no authored volume thickness.
+ */
 export class ForwardTranslucency extends ForwardAlphaBlend {
     constructor(device: Device, props: Properties) {
         super(device, props, true);

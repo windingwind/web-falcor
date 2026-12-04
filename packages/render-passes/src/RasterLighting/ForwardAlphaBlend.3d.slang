@@ -81,8 +81,8 @@ float3 sampleOpaqueRadiance(const float2 uv, const float lod)
 }
 
 float3 evalForwardTransmission<L : ITextureSampler>(
-    const ShadingData sd, const BSDFProperties props, L lod, const float metallic,
-    const float3 dielectricF0, inout float3 forwardSpecularAlbedo)
+    const ShadingData sd, const BSDFProperties props, L lod, const GeometryInstanceID instanceID,
+    const float metallic, const float3 dielectricF0, inout float3 forwardSpecularAlbedo)
 {
     const BasicMaterialData data = gScene.materials.getBasicMaterialData(sd.materialID);
     let s = gScene.materials.getTextureSampler(sd.mtl.getDefaultTextureSamplerID());
@@ -111,8 +111,27 @@ float3 evalForwardTransmission<L : ITextureSampler>(
     forwardSpecularAlbedo = saturate(forwardSpecularAlbedo + weight * (reflection - dielectricAlbedo));
     if (tir) return float3(0.f);
 
-    const float distance = thin ? 0.f : gSlabThickness / max(abs(dot(direction, normal)), 0.01f);
-    const float3 exit = sd.posW + distance * direction;
+    float3 displacement = float3(0.f);
+    if (!thin)
+    {
+        float authoredThickness;
+        if (gScene.materials.getVolumeThickness(data, s, sd.uv, sd.uv1, lod, authoredThickness))
+        {
+            // glTF thickness is in object units. The Khronos sample renderer scales its refracted
+            // displacement by the instance transform's column lengths for nonuniform scaling.
+            const float3x3 world = (float3x3)gScene.getWorldMatrix(instanceID);
+            const float3 scale = float3(length(mul(world, float3(1.f, 0.f, 0.f))),
+                                        length(mul(world, float3(0.f, 1.f, 0.f))),
+                                        length(mul(world, float3(0.f, 0.f, 1.f))));
+            displacement = direction * authoredThickness * scale;
+        }
+        else
+        {
+            const float distance = gSlabThickness / max(abs(dot(direction, normal)), 0.01f);
+            displacement = distance * direction;
+        }
+    }
+    const float3 exit = sd.posW + displacement;
     const float4 clip = mul(gScene.camera.getViewProj(), float4(exit, 1.f));
     float3 radiance = float3(0.f);
 #if FORWARD_HAS_ENV
@@ -125,7 +144,7 @@ float3 evalForwardTransmission<L : ITextureSampler>(
             radiance = sampleOpaqueRadiance(uv, props.roughness * float(gOpaqueMipCount - 1u));
     }
     const float3 tint = gScene.materials.getTransmissionColor(data, s, sd.uv, sd.uv1, lod);
-    return weight * (1.f - reflection) * radiance * tint * exp(-float3(data.volumeAbsorption) * distance);
+    return weight * (1.f - reflection) * radiance * tint * exp(-float3(data.volumeAbsorption) * length(displacement));
 }
 #endif
 
@@ -531,7 +550,7 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
         float3 forwardSpecularAlbedo = energy.specularAlbedo;
 #ifdef FORWARD_TRANSMISSION
         if (hasPrincipledLobes)
-            other += evalForwardTransmission(sd, props, lod, lobeMetallic, lobeDielectricF0, forwardSpecularAlbedo);
+            other += evalForwardTransmission(sd, props, lod, instanceID, lobeMetallic, lobeDielectricF0, forwardSpecularAlbedo);
 #endif
 
 #if USE_ANALYTIC_LIGHTS

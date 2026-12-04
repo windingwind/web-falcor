@@ -27,6 +27,7 @@ interface Optics {
     background: number | ((x: number) => number);
     angle?: number;
     thickness?: number;
+    authoredThickness?: number;
     absorption?: number;
     sky?: boolean;
     extent?: number;
@@ -38,6 +39,9 @@ async function render(device: Device, blend: boolean, weight: number, blocked = 
     const centerPixel = Math.floor(size / 2);
     const center = (centerPixel * size + centerPixel) * 4;
     const glass: SceneMaterialDesc = {
+        ...(furnace?.authoredThickness !== undefined && {
+            extension: { volumeThickness: { factor: furnace.authoredThickness } },
+        }),
         header: { materialType: MaterialType.Standard, thinSurface: furnace?.thin ?? true, ior: furnace ? 1.5 : 1, alphaMode: AlphaMode.Opaque, alphaBlend: blend },
         basic: {
             baseColor: new float4(0, 0, 0, 0.5), applyBaseColorFactor: true,
@@ -162,6 +166,29 @@ gpuTest("A217.ForwardTranslucency.solidSlabShiftsAndAbsorbsBackground", async ({
     expectEq(Math.abs(expectedU - 0.5) > 0.04, true, "the refraction offset is visible in the ramp");
     expectClose(clear[0]!, expected, 0.01, "background lookup follows Snell's law and projection");
     expectClose(absorbed[0]! / clear[0]!, beer, 0.01, "Beer-Lambert attenuation follows the refracted path length");
+});
+
+gpuTest("A217.ForwardTranslucency.authoredVolumeSetsRefractionDistance", async ({ device }) => {
+    const angle = Math.PI / 4;
+    const thickness = 0.9;
+    const absorption = 0.7;
+    const refractedAngle = Math.asin(Math.sin(angle) / 1.5);
+    const opts = { thin: false, angle, thickness: 0.01, authoredThickness: thickness, sky: false,
+        background: (x: number) => (x + 0.5) / defaultExtent };
+    let expectedU = NaN;
+    const clear = await render(device, false, 1, false, opts, scene => {
+        const exitX = -thickness * Math.sin(refractedAngle);
+        const exitZ = 1 - thickness * Math.cos(refractedAngle);
+        const matrix = scene.camera.getViewProjMatrix();
+        const clip = (row: number) => matrix.get(row, 0) * exitX + matrix.get(row, 2) * exitZ + matrix.get(row, 3);
+        expectedU = 0.5 + 0.5 * clip(0) / clip(3);
+    });
+    const absorbed = await render(device, false, 1, false, { ...opts, absorption });
+    const expected = (1 - fresnel(angle)) * expectedU;
+    const beer = Math.exp(-absorption * thickness);
+    expectEq(Math.abs(expectedU - 0.5) > 0.04, true, "authored refraction visibly shifts the ramp");
+    expectClose(clear[0]!, expected, 0.01, "authored distance replaces the graph slab thickness");
+    expectClose(absorbed[0]! / clear[0]!, beer, 0.01, "absorption uses the authored ray length");
 });
 
 gpuTest("A217.ForwardTranslucency.roughnessSelectsCoarserColorMips", async ({ device }) => {

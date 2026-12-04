@@ -35,7 +35,10 @@ import type { BvhBuildResult } from "./SoftwareRT/Bvh.js";
 import { WorkerPool } from "../Utils/Threading/WorkerPool.js";
 
 const kMagic = 0x43534657; // 'WFSC'
-const kVersion = 12; // v4: + animation, skin/morph, SDF recipes, grid volumes; v5: camera list; v6: DDS textures, metadata; v7: keyframe animations; v8: triangle BVH; v9: packed vertices; v10: static BVH of animated scenes; v11: KTX2 texture flag; v12: glTF all-cameras + orthographic + WebP/TGA
+// v4 animation, skin/morph, SDF and grids; v5 camera list; v6 DDS and metadata; v7 keyframes;
+// v8 triangle BVH; v9 packed vertices; v10 static BVH of animated scenes; v11 KTX2 flags;
+// v12 glTF camera and image import extensions (A332); v13 authored glTF volume thickness (A217).
+const kVersion = 13;
 const kFloatsPerVertex = 13; // pos3 + normal3 + tangent4 + texCrd2 + curveRadius
 
 export interface SceneCameraPose {

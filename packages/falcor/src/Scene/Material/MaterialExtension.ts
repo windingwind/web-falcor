@@ -24,6 +24,8 @@
  *   [flag 0x20] occlusion section at kOcclusionSectionOffset (16 B), glTF 2.0 occlusionTexture (reserves the sections
  *       before it): f32 strength, u32 occlusionTexture handle, 8 B reserved
  *   [flag 0x40] normalScale in header bytes 8..11 (f32, glTF normalTexture.scale != 1)
+ *   [flag 0x80] glTF volume thickness section (48 B): f32 thicknessFactor, u32 texture handle, 8 B reserved,
+ *       then a 32 B texture-slot mapping. Existing section offsets are unchanged.
  */
 
 /** Material texture slots that can carry their own UV set and transform. */
@@ -52,8 +54,10 @@ export enum TextureSlot {
     Anisotropy = 12,
     /** glTF 2.0 occlusionTexture (R channel, linear, modulated by occlusionStrength). */
     Occlusion = 13,
+    VolumeThickness = 14,
 }
-export const kTextureSlotCount = 14;
+// The volume mapping is stored with its appended section so older records keep their offsets.
+export const kTextureSlotCount = TextureSlot.VolumeThickness;
 
 export const kMaterialExtensionVersion = 1;
 export const kMaterialExtensionHeaderBytes = 16;
@@ -82,6 +86,10 @@ export const kOcclusionSectionOffset = kAnisotropySectionOffset + kAnisotropySec
 export const kOcclusionSectionBytes = 16;
 /** Section flag: header bytes 8..11 carry the base normalTexture.scale float32. */
 export const kMaterialExtensionNormalScale = 0x40;
+const kMaterialExtensionVolumeThickness = 0x80;
+const kVolumeThicknessSectionOffset = kOcclusionSectionOffset + kOcclusionSectionBytes;
+const kVolumeThicknessMappingOffset = 16;
+const kVolumeThicknessSectionBytes = kVolumeThicknessMappingOffset + kTextureSlotBytes;
 
 /** KHR_texture_transform of one slot plus the UV set it reads. */
 export interface TextureSlotMapping {
@@ -136,6 +144,8 @@ export interface MaterialExtensionDesc {
     };
     /** glTF 2.0 normalTexture.scale when != 1 (stored in extension header bytes 8..11). */
     readonly normalScale?: number;
+    /** KHR_materials_volume thickness in object units, multiplied by the texture's G channel. */
+    readonly volumeThickness?: { readonly factor: number; readonly texture?: number };
 }
 
 /**
@@ -159,19 +169,22 @@ export function packMaterialExtension(desc: MaterialExtensionDesc | undefined): 
     const sheen = desc?.sheen;
     const anisotropy = desc?.anisotropy;
     const occlusion = desc?.occlusion;
+    const volumeThickness = desc?.volumeThickness;
     const hasNormalScale = desc?.normalScale !== undefined && desc.normalScale !== 1;
-    if (!hasSlots && !specular && !clearcoat && !sheen && !anisotropy && !occlusion && !hasNormalScale) return undefined;
-    const length = occlusion
-        ? kOcclusionSectionOffset + kOcclusionSectionBytes
-        : anisotropy
-          ? kAnisotropySectionOffset + kAnisotropySectionBytes
-          : sheen
-            ? kSheenSectionOffset + kSheenSectionBytes
-            : clearcoat
-              ? kClearcoatSectionOffset + kClearcoatSectionBytes
-              : specular
-                ? kSpecularSectionOffset + kSpecularSectionBytes
-                : kSpecularSectionOffset;
+    if (!hasSlots && !specular && !clearcoat && !sheen && !anisotropy && !occlusion && !hasNormalScale && !volumeThickness) return undefined;
+    const length = volumeThickness
+        ? kVolumeThicknessSectionOffset + kVolumeThicknessSectionBytes
+        : occlusion
+          ? kOcclusionSectionOffset + kOcclusionSectionBytes
+          : anisotropy
+            ? kAnisotropySectionOffset + kAnisotropySectionBytes
+            : sheen
+              ? kSheenSectionOffset + kSheenSectionBytes
+              : clearcoat
+                ? kClearcoatSectionOffset + kClearcoatSectionBytes
+                : specular
+                  ? kSpecularSectionOffset + kSpecularSectionBytes
+                  : kSpecularSectionOffset;
     const bytes = new Uint8Array(length);
     const view = new DataView(bytes.buffer);
     view.setUint16(0, kMaterialExtensionVersion, true);
@@ -183,16 +196,19 @@ export function packMaterialExtension(desc: MaterialExtensionDesc | undefined): 
             (sheen ? kMaterialExtensionSheen : 0) |
             (anisotropy ? kMaterialExtensionAnisotropy : 0) |
             (occlusion ? kMaterialExtensionOcclusion : 0) |
-            (hasNormalScale ? kMaterialExtensionNormalScale : 0),
+            (hasNormalScale ? kMaterialExtensionNormalScale : 0) |
+            (volumeThickness ? kMaterialExtensionVolumeThickness : 0),
         true,
     );
     view.setUint32(4, length, true);
     if (hasNormalScale) view.setFloat32(8, desc!.normalScale!, true);
-    for (let slot = 0; slot < kTextureSlotCount; slot++) {
+    const packMapping = (slot: TextureSlot, at: number) => {
         const mapping = slots?.[slot] ?? kIdentitySlotMapping;
-        const at = kMaterialExtensionHeaderBytes + slot * kTextureSlotBytes;
         textureSlotAffine(mapping).forEach((value, index) => view.setFloat32(at + index * 4, value, true));
         view.setUint32(at + 24, mapping.uvSet, true);
+    };
+    for (let slot = 0; slot < kTextureSlotCount; slot++) {
+        packMapping(slot, kMaterialExtensionHeaderBytes + slot * kTextureSlotBytes);
     }
     if (specular) {
         const at = kSpecularSectionOffset;
@@ -225,6 +241,12 @@ export function packMaterialExtension(desc: MaterialExtensionDesc | undefined): 
         const at = kOcclusionSectionOffset;
         view.setFloat32(at, occlusion.strength, true);
         view.setUint32(at + 4, occlusion.texture, true);
+    }
+    if (volumeThickness) {
+        const at = kVolumeThicknessSectionOffset;
+        view.setFloat32(at, volumeThickness.factor, true);
+        view.setUint32(at + 4, volumeThickness.texture ?? 0, true);
+        packMapping(TextureSlot.VolumeThickness, at + kVolumeThicknessMappingOffset);
     }
     return bytes;
 }

@@ -419,6 +419,8 @@ struct MaterialSystem
     static const uint kMaterialExtensionOcclusion = 0x20;
     static const uint kOcclusionSectionOffset = kAnisotropySectionOffset + 16;
     static const uint kMaterialExtensionNormalScale = 0x40;
+    static const uint kMaterialExtensionVolumeThickness = 0x80;
+    static const uint kVolumeThicknessSectionOffset = kOcclusionSectionOffset + 16;
 
     /** True when the basic material has an extension record with a texture-slot section. */
     bool hasTextureSlotMapping(const BasicMaterialData data)
@@ -435,6 +437,11 @@ struct MaterialSystem
     float2 getTextureSlotUV(const BasicMaterialData data, const uint slot, const float2 uv, const float2 uv1, out float footprint)
     {
         const uint at = (data.extensionIndex - 1) * 16 + kMaterialExtensionHeaderBytes + slot * kTextureSlotBytes;
+        return loadTextureMapping(at, uv, uv1, footprint);
+    }
+
+    float2 loadTextureMapping(const uint at, const float2 uv, const float2 uv1, out float footprint)
+    {
         const float4 row0 = asfloat(materialBuffer0.Load4(at));      // m00 m01 m02 m10
         const float4 row1 = asfloat(materialBuffer0.Load4(at + 16)); // m11 m12 uvSet reserved
         const float2 source = asuint(row1.z) == 1 ? uv1 : uv;
@@ -650,6 +657,22 @@ struct MaterialSystem
         const uint base = (data.extensionIndex - 1) * 16;
         if (((materialBuffer0.Load(base) >> 16) & kMaterialExtensionNormalScale) == 0) return 1.f;
         return asfloat(materialBuffer0.Load(base + 8));
+    }
+
+    /** Raster refraction thickness in object units. A zero texture sample is authored thickness zero. */
+    bool getVolumeThickness<L:ITextureSampler>(const BasicMaterialData data, SamplerState s,
+        const float2 uv, const float2 uv1, L lod, out float thickness)
+    {
+        thickness = 0.f;
+        if (data.extensionIndex == 0) return false;
+        const uint base = (data.extensionIndex - 1) * 16;
+        if (((materialBuffer0.Load(base) >> 16) & kMaterialExtensionVolumeThickness) == 0) return false;
+        const uint at = base + kVolumeThicknessSectionOffset;
+        const uint2 volume = materialBuffer0.Load2(at);
+        float footprint;
+        const float2 mapped = loadTextureMapping(at + 16, uv, uv1, footprint);
+        thickness = asfloat(volume.x) * sampleTexture(TextureHandle(volume.y), s, mapped, float4(1.f), lod, footprint).g;
+        return true;
     }
 
     /** WebFalcor: glTF 2.0 occlusionTexture factor at uv: lerp(1, occ.r, strength), 1.0 when absent (A199). */
