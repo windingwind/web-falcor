@@ -595,3 +595,18 @@ describe("ArchConformance CPU: static source guards (R2, R5)", () => {
         expect(violations).toEqual([]);
     });
 });
+
+describe("G/V-buffer alpha blend policy", () => {
+    it.each(["GBufferRaster", "VBufferRaster", "GBufferRT", "VBufferRT"])("%s updates and round-trips the policy", (type) => {
+        const pass = createPass(kStubDevice, type, {});
+        expect(pass.getProperties().getOpt("alphaBlendPolicy")).toBe(type.endsWith("Raster") ? "Exclude" : "Include");
+        pass.setProperties(new Properties({ alphaBlendPolicy: "Include" }));
+        const include = pass.getProperties();
+        expect(include.getOpt("alphaBlendPolicy")).toBe("Include");
+        expect(createPass(kStubDevice, type, include).getProperties().toJSON()).toEqual(include.toJSON());
+        for (const props of [{ alphaBlendPolicy: "Blend", sampleCount: 2 }, { alphaBlendPolicy: "Exclude", unknown: "x" }]) {
+            expect(() => pass.setProperties(new Properties(props))).toThrow(/alphaBlendPolicy|unknown property/);
+            expect(pass.getProperties().toJSON()).toEqual(include.toJSON());
+        }
+    });
+});

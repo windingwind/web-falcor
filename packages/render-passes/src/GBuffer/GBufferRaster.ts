@@ -63,54 +63,9 @@ import {
 } from "@web-falcor/falcor";
 
 import { PropertyReader } from "../Utils/PropertyReader.js";
+import { parseIOSizeStrict, parseFixedOutputSize, parseSamplePattern, parseCullModeStrict, readAlphaBlendPolicy, type AlphaBlendPolicy } from "./GBufferProperties.js";
 
 const kShaderFile = "RenderPasses/GBuffer/GBuffer/GBufferRaster.3d.slang";
-const kSamplePatterns = ["Center", "DirectX", "Halton", "Stratified"] as const;
-
-function parseIOSizeStrict(value: unknown): IOSize {
-    if (typeof value === "string" && Object.hasOwn(IOSize, value) && typeof IOSize[value as keyof typeof IOSize] === "number") {
-        return IOSize[value as keyof typeof IOSize] as IOSize;
-    }
-    if (typeof value === "number" && Number.isInteger(value) && IOSize[value] !== undefined) {
-        return value as IOSize;
-    }
-    throw new Error(`must be a valid IOSize (Default, Fixed, Full, Half, Quarter, Double), got ${JSON.stringify(value)}`);
-}
-
-function parseFixedOutputSize(value: unknown): [number, number] {
-    if (Array.isArray(value) && value.length === 2 && value.every((v) => typeof v === "number" && Number.isFinite(v) && v >= 1)) {
-        return [Math.round(value[0] as number), Math.round(value[1] as number)];
-    }
-    if (
-        typeof value === "object" &&
-        value !== null &&
-        typeof (value as { x?: unknown }).x === "number" &&
-        typeof (value as { y?: unknown }).y === "number" &&
-        Number.isFinite((value as { x: number }).x) &&
-        Number.isFinite((value as { y: number }).y) &&
-        (value as { x: number }).x >= 1 &&
-        (value as { y: number }).y >= 1
-    ) {
-        return [Math.round((value as { x: number }).x), Math.round((value as { y: number }).y)];
-    }
-    throw new Error(`must be [width, height] or { x, y } with positive finite numbers, got ${JSON.stringify(value)}`);
-}
-
-function parseSamplePattern(value: unknown): string {
-    if (typeof value === "string" && (kSamplePatterns as readonly string[]).includes(value)) return value;
-    throw new Error(`must be one of ${kSamplePatterns.join(", ")}, got ${JSON.stringify(value)}`);
-}
-
-function parseCullModeStrict(value: unknown): CullMode {
-    if (typeof value === "string" && Object.hasOwn(CullMode, value) && typeof CullMode[value as keyof typeof CullMode] === "number") {
-        return CullMode[value as keyof typeof CullMode] as CullMode;
-    }
-    if (typeof value === "number" && Number.isInteger(value) && CullMode[value] !== undefined) {
-        return value as CullMode;
-    }
-    throw new Error(`must be one of None, Front, Back, got ${JSON.stringify(value)}`);
-}
-
 /** [output name, shader texture name, format] — kGBufferChannels followed by kGBufferExtraChannels (GBufferRaster.cpp). */
 const kChannels: { name: string; texname: string; format: ResourceFormat; desc: string }[] = [
     { name: "posW", texname: "gPosW", format: ResourceFormat.RGBA32Float, desc: "World space position" },
@@ -127,7 +82,7 @@ const kChannels: { name: string; texname: string; format: ResourceFormat; desc: 
     { name: "emissive", texname: "gEmissive", format: ResourceFormat.RGBA32Float, desc: "Emissive color" },
     { name: "viewW", texname: "gViewW", format: ResourceFormat.RGBA32Float, desc: "View direction in world space" },
     { name: "pnFwidth", texname: "gPosNormalFwidth", format: ResourceFormat.RG32Float, desc: "Position and guide normal filter width" },
-    { name: "linearZ", texname: "gLinearZAndDeriv", format: ResourceFormat.RG32Float, desc: "Linear z (and derivative)" },
+    { name: "linearZ", texname: "gLinearZAndDeriv", format: ResourceFormat.RG32Float, desc: "View-space depth and maximum absolute pixel derivative (zero on miss)" },
     { name: "mask", texname: "gMask", format: ResourceFormat.R32Float, desc: "Mask" },
     { name: "vbuffer", texname: "gVBuffer", format: ResourceFormat.RGBA32Uint, desc: "Visibility buffer" },
 ];
@@ -164,6 +119,7 @@ export class GBufferRaster extends RenderPass {
     private samplePattern = "Center";
     private motionReset = false;
     private useAlphaTest = true;
+    private alphaBlendPolicy: AlphaBlendPolicy = "Exclude";
     private adjustShadingNormals = true;
     /** Native GBufferBase forceCullMode/cull; web default without forcing is None (raster == software-RT coverage). */
     private forceCullMode = false;
@@ -183,6 +139,7 @@ export class GBufferRaster extends RenderPass {
         const sampleCount = reader.roundedInteger("sampleCount", this.sampleCount, 1, 65536);
         const samplePattern = reader.structured("samplePattern", this.samplePattern, parseSamplePattern);
         const useAlphaTest = reader.boolean("useAlphaTest", this.useAlphaTest);
+        const alphaBlendPolicy = readAlphaBlendPolicy(reader, this.alphaBlendPolicy);
         const adjustShadingNormals = reader.boolean("adjustShadingNormals", this.adjustShadingNormals);
         const forceCullMode = reader.boolean("forceCullMode", this.forceCullMode);
         const cullMode = reader.structured("cull", this.cullMode, parseCullModeStrict);
@@ -202,6 +159,7 @@ export class GBufferRaster extends RenderPass {
             this.sampleCount = sampleCount;
             this.samplePattern = samplePattern;
             this.useAlphaTest = useAlphaTest;
+            this.alphaBlendPolicy = alphaBlendPolicy;
             this.adjustShadingNormals = adjustShadingNormals;
             this.forceCullMode = forceCullMode;
             this.cullMode = cullMode;
@@ -246,6 +204,7 @@ export class GBufferRaster extends RenderPass {
             samplePattern: this.samplePattern,
             sampleCount: this.sampleCount,
             useAlphaTest: this.useAlphaTest,
+            alphaBlendPolicy: this.alphaBlendPolicy,
             adjustShadingNormals: this.adjustShadingNormals,
             forceCullMode: this.forceCullMode,
             cull: CullMode[this.cullMode]!,
@@ -254,6 +213,9 @@ export class GBufferRaster extends RenderPass {
 
     /** Mirrors GBufferBase::renderUI. */
     override renderUI(ui: UIWidgets): void {
+        ui.dropdown("Alpha blend policy", ["Exclude", "Include"], this.alphaBlendPolicy, (value) => {
+            this.setProperties(new Properties({ alphaBlendPolicy: value }));
+        });
         // Native GBufferBase/ImageLoader/ToneMapper/... "Output size" controls: I/O size changes recompile the graph.
         ui.dropdown("Output size", ["Default", "Fixed", "Full", "Half", "Quarter", "Double"], IOSize[this.outputSize]!, (v) => {
             this.outputSize = IOSize[v as keyof typeof IOSize];
@@ -414,7 +376,7 @@ export class GBufferRaster extends RenderPass {
     /** The draws of one geometry pass (opaque/masked scene meshes; BLEND meshes render in ForwardAlphaBlend). */
     protected getDraws(): readonly { indexCount: number; firstIndex: number; baseVertex: number; firstInstance: number }[] {
         const draws = this.scene!.getMeshDrawData().draws;
-        return this.scene!.hasAlphaBlend() ? draws.filter((d) => !this.scene!.isAlphaBlendInstance(d.firstInstance)) : draws;
+        return this.alphaBlendPolicy === "Exclude" && this.scene!.hasAlphaBlend() ? draws.filter((d) => !this.scene!.isAlphaBlendInstance(d.firstInstance)) : draws;
     }
 
     override execute(ctx: RenderContext, renderData: RenderData): void {

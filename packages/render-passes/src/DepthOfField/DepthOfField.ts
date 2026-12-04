@@ -6,7 +6,6 @@
  * counterpart uses the same camera model, so it can be checked against GBufferRT with apertureRadius > 0.
  *
  * Inputs : color (linear colour), posW (GBuffer posW, w = 0: no geometry); depth z = (posW - camera position) . camera forward.
- *          (GBufferRaster's linearZ is posH.z * posH.w, which is not the view depth under WebGPU's 1/w fragment position.)
  * Outputs: dst (RGBA32Float).
  * Circle of confusion, in pixels, for Falcor's thin-lens camera (lens radius A, focal plane at distance zf):
  *     coc(z) = A * |z - zf| / (z * zf) * H / (2 tan(fovY / 2)),   clamped to maxCoC.

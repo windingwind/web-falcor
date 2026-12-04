@@ -40,7 +40,7 @@ import {
     type UIWidgets, kRenderPassGBufferAdjustShadingNormals
 } from "@web-falcor/falcor";
 import { cullRayFlags } from "./VBufferRT.js";
-import { kSamplePatterns, readGBufferBase, type GBufferBaseState } from "./GBufferProperties.js";
+import { kSamplePatterns, readAlphaBlendPolicy, readGBufferBase, type AlphaBlendPolicy, type GBufferBaseState } from "./GBufferProperties.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/GBuffer/GBuffer/GBufferRT.cs.slang";
@@ -79,6 +79,7 @@ export class GBufferRT extends RenderPass {
     private passes = new Map<string, ComputePass>();
     private frameCount = 0;
     private useAlphaTest = true;
+    private alphaBlendPolicy: AlphaBlendPolicy = "Include";
     private adjustShadingNormals = true;
     private forceCullMode = false;
     private cullMode = CullMode.Back;
@@ -120,13 +121,14 @@ export class GBufferRT extends RenderPass {
         const reader = new PropertyReader("GBufferRT", props);
         const base = readGBufferBase(reader, props, this.baseState());
         const lodMode = reader.enumeration("texLOD", this.lodMode, kLODModes);
+        const alphaBlendPolicy = readAlphaBlendPolicy(reader, this.alphaBlendPolicy);
         reader.rejectUnknown();
 
         if (base.outputSize !== this.outputSize || base.fixedOutputSize[0] !== this.fixedOutputSize[0] || base.fixedOutputSize[1] !== this.fixedOutputSize[1]) {
             this.requestRecompile(); // reflected I/O size changes
         }
         if (
-            base.useAlphaTest !== this.useAlphaTest || base.adjustShadingNormals !== this.adjustShadingNormals || base.forceCullMode !== this.forceCullMode ||
+            alphaBlendPolicy !== this.alphaBlendPolicy || base.useAlphaTest !== this.useAlphaTest || base.adjustShadingNormals !== this.adjustShadingNormals || base.forceCullMode !== this.forceCullMode ||
             base.cullMode !== this.cullMode || base.useDOF !== this.useDOF || lodMode !== this.lodMode
         ) {
             this.passes.clear(); // shader defines
@@ -137,6 +139,7 @@ export class GBufferRT extends RenderPass {
         this.samplePattern = base.samplePattern;
         this.sampleCount = base.sampleCount;
         this.useAlphaTest = base.useAlphaTest;
+        this.alphaBlendPolicy = alphaBlendPolicy;
         this.adjustShadingNormals = base.adjustShadingNormals;
         this.forceCullMode = base.forceCullMode;
         this.cullMode = base.cullMode;
@@ -163,6 +166,7 @@ export class GBufferRT extends RenderPass {
             samplePattern: this.samplePattern,
             sampleCount: this.sampleCount,
             useAlphaTest: this.useAlphaTest,
+            alphaBlendPolicy: this.alphaBlendPolicy,
             adjustShadingNormals: this.adjustShadingNormals,
             forceCullMode: this.forceCullMode,
             cull: CullMode[this.cullMode]!,
@@ -174,6 +178,9 @@ export class GBufferRT extends RenderPass {
 
     /** Mirrors GBufferBase::renderUI + GBufferRT::renderUI (define changes drop the kernels). */
     override renderUI(ui: UIWidgets): void {
+        ui.dropdown("Alpha blend policy", ["Exclude", "Include"], this.alphaBlendPolicy, (value) => {
+            this.setProperties(new Properties({ alphaBlendPolicy: value }));
+        });
         const rebuild = <T>(set: (v: T) => void) => (v: T) => {
             set(v);
             this.passes.clear();
@@ -262,6 +269,7 @@ export class GBufferRT extends RenderPass {
             if (!pass) {
                 const defines = this.scene.getSceneDefines().addAll({
                     USE_ALPHA_TEST: this.useAlphaTest ? 1 : 0,
+                    GBUFFER_EXCLUDE_ALPHA_BLEND: this.alphaBlendPolicy === "Exclude" ? 1 : 0,
                     ADJUST_SHADING_NORMALS: this.adjustShadingNormals ? 1 : 0,
                     LOD_MODE: this.lodMode,
                     RAY_FLAGS: cullRayFlags(this.forceCullMode, this.cullMode),

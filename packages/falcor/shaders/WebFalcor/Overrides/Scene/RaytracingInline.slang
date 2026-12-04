@@ -75,6 +75,12 @@ struct AlphaTestHitFilter : ITriangleHitFilter
     bool enabled;
     bool accept(const uint instance, const uint primitive, const float2 barycentrics, const float t)
     {
+#if defined(GBUFFER_EXCLUDE_ALPHA_BLEND) && GBUFFER_EXCLUDE_ALPHA_BLEND
+        GeometryInstanceID instanceID;
+        instanceID.index = instance;
+        const uint hitMaterial = gScene.getMaterialID(instanceID);
+        if (gScene.materials.getMaterialHeader(hitMaterial).isAlphaBlend()) return false;
+#endif
         if (!enabled) return true;
         TriangleHit candidate;
         candidate.instanceID.index = instance;

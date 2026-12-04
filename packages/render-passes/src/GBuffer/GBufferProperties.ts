@@ -36,7 +36,7 @@ function parseFixedSize(value: unknown): [number, number] {
     return [pair[0], pair[1]];
 }
 
-function parseSamplePattern(value: unknown): string {
+export function parseSamplePattern(value: unknown): string {
     if (typeof value !== "string" || !kSamplePatterns.includes(value)) throw new Error(`expected one of ${kSamplePatterns.join(", ")}, got ${JSON.stringify(value)}`);
     return value;
 }
@@ -56,4 +56,53 @@ export function readGBufferBase(reader: PropertyReader, props: Properties, curre
     const useTraceRayInline = reader.boolean("useTraceRayInline", current.useTraceRayInline);
     const useDOF = reader.boolean("useDOF", current.useDOF);
     return { outputSize, fixedOutputSize, samplePattern, sampleCount, useAlphaTest, adjustShadingNormals, forceCullMode, cullMode, useTraceRayInline, useDOF };
+}
+
+export type AlphaBlendPolicy = "Include" | "Exclude";
+
+/** BLEND surfaces can write the closest hit, or be omitted for a later transparent draw. */
+export function readAlphaBlendPolicy(reader: PropertyReader, current: AlphaBlendPolicy): AlphaBlendPolicy {
+    return reader.structured("alphaBlendPolicy", current, (value) => {
+        if (value === "Include" || value === "Exclude") return value;
+        throw new Error("must be Include or Exclude");
+    });
+}
+
+export function parseIOSizeStrict(value: unknown): IOSize {
+    if (typeof value === "string" && Object.hasOwn(IOSize, value) && typeof IOSize[value as keyof typeof IOSize] === "number") {
+        return IOSize[value as keyof typeof IOSize] as IOSize;
+    }
+    if (typeof value === "number" && Number.isInteger(value) && IOSize[value] !== undefined) {
+        return value as IOSize;
+    }
+    throw new Error(`must be a valid IOSize (Default, Fixed, Full, Half, Quarter, Double), got ${JSON.stringify(value)}`);
+}
+
+export function parseFixedOutputSize(value: unknown): [number, number] {
+    if (Array.isArray(value) && value.length === 2 && value.every((v) => typeof v === "number" && Number.isFinite(v) && v >= 1)) {
+        return [Math.round(value[0] as number), Math.round(value[1] as number)];
+    }
+    if (
+        typeof value === "object" &&
+        value !== null &&
+        typeof (value as { x?: unknown }).x === "number" &&
+        typeof (value as { y?: unknown }).y === "number" &&
+        Number.isFinite((value as { x: number }).x) &&
+        Number.isFinite((value as { y: number }).y) &&
+        (value as { x: number }).x >= 1 &&
+        (value as { y: number }).y >= 1
+    ) {
+        return [Math.round((value as { x: number }).x), Math.round((value as { y: number }).y)];
+    }
+    throw new Error(`must be [width, height] or { x, y } with positive finite numbers, got ${JSON.stringify(value)}`);
+}
+
+export function parseCullModeStrict(value: unknown): CullMode {
+    if (typeof value === "string" && Object.hasOwn(CullMode, value) && typeof CullMode[value as keyof typeof CullMode] === "number") {
+        return CullMode[value as keyof typeof CullMode] as CullMode;
+    }
+    if (typeof value === "number" && Number.isInteger(value) && CullMode[value] !== undefined) {
+        return value as CullMode;
+    }
+    throw new Error(`must be one of None, Front, Back, got ${JSON.stringify(value)}`);
 }

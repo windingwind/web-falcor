@@ -48,54 +48,9 @@ import {
 } from "@web-falcor/falcor";
 
 import { PropertyReader } from "../Utils/PropertyReader.js";
+import { parseIOSizeStrict, parseFixedOutputSize, parseSamplePattern, parseCullModeStrict, readAlphaBlendPolicy, type AlphaBlendPolicy } from "./GBufferProperties.js";
 
 const kShaderFile = "RenderPasses/GBuffer/VBuffer/VBufferRaster.3d.slang";
-const kSamplePatterns = ["Center", "DirectX", "Halton", "Stratified"] as const;
-
-function parseIOSizeStrict(value: unknown): IOSize {
-    if (typeof value === "string" && Object.hasOwn(IOSize, value) && typeof IOSize[value as keyof typeof IOSize] === "number") {
-        return IOSize[value as keyof typeof IOSize] as IOSize;
-    }
-    if (typeof value === "number" && Number.isInteger(value) && IOSize[value] !== undefined) {
-        return value as IOSize;
-    }
-    throw new Error(`must be a valid IOSize (Default, Fixed, Full, Half, Quarter, Double), got ${JSON.stringify(value)}`);
-}
-
-function parseFixedOutputSize(value: unknown): [number, number] {
-    if (Array.isArray(value) && value.length === 2 && value.every((v) => typeof v === "number" && Number.isFinite(v) && v >= 1)) {
-        return [Math.round(value[0] as number), Math.round(value[1] as number)];
-    }
-    if (
-        typeof value === "object" &&
-        value !== null &&
-        typeof (value as { x?: unknown }).x === "number" &&
-        typeof (value as { y?: unknown }).y === "number" &&
-        Number.isFinite((value as { x: number }).x) &&
-        Number.isFinite((value as { y: number }).y) &&
-        (value as { x: number }).x >= 1 &&
-        (value as { y: number }).y >= 1
-    ) {
-        return [Math.round((value as { x: number }).x), Math.round((value as { y: number }).y)];
-    }
-    throw new Error(`must be [width, height] or { x, y } with positive finite numbers, got ${JSON.stringify(value)}`);
-}
-
-function parseSamplePattern(value: unknown): string {
-    if (typeof value === "string" && (kSamplePatterns as readonly string[]).includes(value)) return value;
-    throw new Error(`must be one of ${kSamplePatterns.join(", ")}, got ${JSON.stringify(value)}`);
-}
-
-function parseCullModeStrict(value: unknown): CullMode {
-    if (typeof value === "string" && Object.hasOwn(CullMode, value) && typeof CullMode[value as keyof typeof CullMode] === "number") {
-        return CullMode[value as keyof typeof CullMode] as CullMode;
-    }
-    if (typeof value === "number" && Number.isInteger(value) && CullMode[value] !== undefined) {
-        return value as CullMode;
-    }
-    throw new Error(`must be one of None, Front, Back, got ${JSON.stringify(value)}`);
-}
-
 /** Optional extra channels (kVBufferExtraChannels): [output name, shader texture name, format]. */
 const kExtraChannels: { name: string; texname: string; format: ResourceFormat; desc: string }[] = [
     { name: "mvec", texname: "gMotionVector", format: ResourceFormat.RG32Float, desc: "Motion vector" },
@@ -116,6 +71,7 @@ export class VBufferRaster extends RenderPass {
     private sampleCount = 16;
     private sampleGenerator: CPUSampleGenerator | null = null;
     private useAlphaTest = true;
+    private alphaBlendPolicy: AlphaBlendPolicy = "Exclude";
     /** GBufferBase::mAdjustShadingNormals: serialized; the V-buffer has no shading normals to adjust. */
     private adjustShadingNormals = true;
     private samplePattern = "Center";
@@ -134,6 +90,7 @@ export class VBufferRaster extends RenderPass {
         const fixedOutputSize = reader.structured("fixedOutputSize", this.fixedOutputSize, parseFixedOutputSize);
         const sampleCount = reader.roundedInteger("sampleCount", this.sampleCount, 1, 65536);
         const useAlphaTest = reader.boolean("useAlphaTest", this.useAlphaTest);
+        const alphaBlendPolicy = readAlphaBlendPolicy(reader, this.alphaBlendPolicy);
         const adjustShadingNormals = reader.boolean("adjustShadingNormals", this.adjustShadingNormals);
         const samplePattern = reader.structured("samplePattern", this.samplePattern, parseSamplePattern);
         const forceCullMode = reader.boolean("forceCullMode", this.forceCullMode);
@@ -153,6 +110,7 @@ export class VBufferRaster extends RenderPass {
         this.fixedOutputSize = fixedOutputSize;
         this.sampleCount = sampleCount;
         this.useAlphaTest = useAlphaTest;
+        this.alphaBlendPolicy = alphaBlendPolicy;
         this.adjustShadingNormals = adjustShadingNormals;
         this.samplePattern = samplePattern;
         this.forceCullMode = forceCullMode;
@@ -185,6 +143,7 @@ export class VBufferRaster extends RenderPass {
             samplePattern: this.samplePattern,
             sampleCount: this.sampleCount,
             useAlphaTest: this.useAlphaTest,
+            alphaBlendPolicy: this.alphaBlendPolicy,
             adjustShadingNormals: this.adjustShadingNormals,
             forceCullMode: this.forceCullMode,
             cull: CullMode[this.cullMode]!,
@@ -193,6 +152,9 @@ export class VBufferRaster extends RenderPass {
 
     /** Mirrors GBufferBase::renderUI (alpha test is a define -> program rebuild; output size ⏳). */
     override renderUI(ui: UIWidgets): void {
+        ui.dropdown("Alpha blend policy", ["Exclude", "Include"], this.alphaBlendPolicy, (value) => {
+            this.setProperties(new Properties({ alphaBlendPolicy: value }));
+        });
         // Native GBufferBase/ImageLoader/ToneMapper/... "Output size" controls: I/O size changes recompile the graph.
         ui.dropdown("Output size", ["Default", "Fixed", "Full", "Half", "Quarter", "Double"], IOSize[this.outputSize]!, (v) => {
             this.outputSize = IOSize[v as keyof typeof IOSize];
@@ -355,6 +317,7 @@ export class VBufferRaster extends RenderPass {
         vao.vertexBuffers.forEach((vb, i) => pass.setVertexBuffer(i, vb.gpuBuffer));
         // Non-indexed: vertexID counts 0..3*triCount per draw (vertex pulling).
         for (const draw of this.scene.getMeshDrawData().draws) {
+            if (this.alphaBlendPolicy === "Exclude" && this.scene.isAlphaBlendInstance(draw.firstInstance)) continue;
             pass.draw(draw.indexCount, 1, 0, draw.firstInstance);
         }
         pass.end();
