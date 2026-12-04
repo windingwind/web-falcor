@@ -3,7 +3,7 @@
  * disagree goes through the extension record and must render like an equivalent material that the importer bakes.
  */
 import { encode } from "fast-png";
-import { EnvMap, GltfImporter, LightType, float3, type Device, type Scene } from "@web-falcor/falcor";
+import { EnvMap, GltfImporter, LightType, RenderGraph, createPass, float3, type Device, type Scene } from "@web-falcor/falcor";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { buildGraph, type PassDecl } from "./fx-helpers.js";
 import { readOutput } from "./gltf-finite-read.js";
@@ -27,14 +27,17 @@ function quadGltf(
     size: number,
     uv1?: (u: number, v: number) => [number, number],
     uv0Map: (u: number, v: number) => [number, number] = (u, v) => [u, v],
+    normal: [number, number, number] = [0, 0, 1],
+    tangent?: [number, number, number, number],
 ): Uint8Array {
     const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const;
     const uv0 = corners.map(([x, y]) => uv0Map((x + 1) / 2, (1 - y) / 2));
     const floats = [
         ...corners.flatMap(([x, y]) => [x * size, y * size, 0]),
-        ...corners.flatMap(() => [0, 0, 1]),
+        ...corners.flatMap(() => normal),
         ...uv0.flat(),
         ...(uv1 ? uv0.flatMap(([u, v]) => uv1(u, v)) : []),
+        ...(tangent ? corners.flatMap(() => tangent) : []),
     ];
     const geometry = new Uint8Array(new Float32Array(floats).buffer);
     const indices = new Uint8Array(new Uint16Array([0, 1, 2, 0, 2, 3]).buffer);
@@ -53,7 +56,7 @@ function quadGltf(
         scene: 0,
         scenes: [{ nodes: [0] }],
         nodes: [{ mesh: 0 }],
-        meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_0: 2, ...(uv1 ? { TEXCOORD_1: 3 } : {}) }, indices: uv1 ? 4 : 3, material: 0 }] }],
+        meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_0: 2, ...(uv1 ? { TEXCOORD_1: 3 } : {}), ...(tangent ? { TANGENT: uv1 ? 5 : 4 } : {}) }, indices: uv1 ? 4 : 3, material: 0 }] }],
         materials: [material],
         textures: images.map((_image, i) => ({ source: i })),
         images: images.map((image, i) => ({ bufferView: (uv1 ? 6 : 5) + i, mimeType: "image/png" })),
@@ -63,6 +66,7 @@ function quadGltf(
             { bufferView: 2, componentType: 5126, count: 4, type: "VEC2" },
             ...(uv1 ? [{ bufferView: 3, componentType: 5126, count: 4, type: "VEC2" }] : []),
             { bufferView: uv1 ? 4 : 3, componentType: 5123, count: 6, type: "SCALAR" },
+            ...(tangent ? [{ bufferView: (uv1 ? 6 : 5) + images.length, componentType: 5126, count: 4, type: "VEC4" }] : []),
         ],
         bufferViews: [
             view(0, 48, 0),
@@ -72,6 +76,7 @@ function quadGltf(
             view(1, 12),
             view(1, 12), // unused placeholder keeps image views at a fixed index
             ...images.map((image, i) => view(2 + i, image.byteLength)),
+            ...(tangent ? [view(0, 64, uv1 ? 160 : 128)] : []),
         ],
         buffers: [{ byteLength: length, uri: `data:application/octet-stream;base64,${btoa(String.fromCharCode(...buffer))}` }],
     };
@@ -318,4 +323,63 @@ gpuTest("GltfTextureSlots.anisotropyUsesGeneratedTangents", async ({ device }) =
     const straight = await stretch();
     const rotated = await stretch((u, v) => [v, 1 - u]);
     expectEq(Math.abs(Math.log(straight)) > 0.4 && Math.abs(Math.log(rotated)) > 0.4 && Math.sign(Math.log(straight)) !== Math.sign(Math.log(rotated)), true, `generated tangents follow the UVs (xx/yy ${straight} vs rotated UVs ${rotated})`);
+});
+
+gpuTest("SkyVisibility.followsItsConnectedVBufferNormalPolicy", async ({ device }) => {
+    const normalMap = png(1, 1, () => [204, 128, 230, 255]);
+    const material = { pbrMetallicRoughness: { metallicFactor: 0, roughnessFactor: 1 }, normalTexture: { index: 0 } };
+    const scene = await load(device, quadGltf(material, [normalMap], 2, undefined, undefined, [Math.sqrt(0.84), 0, -0.4],
+        [0.4, 0, Math.sqrt(0.84), 1]), new float3(0, 0, -1), 1);
+    scene.camera.setPosition(new float3(-3, 0, 0.6));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    const graph = new RenderGraph(device, "SkyVisibilityConnectedVBufferPolicy");
+    graph.onResize(kSize, kSize);
+    graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center", adjustShadingNormals: false }), "Raw");
+    graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center", adjustShadingNormals: true }), "Adjusted");
+    for (const [producer, sky] of [["Raw", "RawSky"], ["Adjusted", "AdjustedSky"]]) {
+        graph.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX", analyticLights: false, gridSize: 16 }), sky!);
+        graph.addEdge(`${producer}.vbuffer`, `${sky}.vbuffer`);
+        graph.addEdge(`${producer}.viewW`, `${sky}.viewW`);
+        graph.markOutput(`${sky}.skyIndirect`);
+    }
+    graph.markOutput("Raw.posW");
+    graph.markOutput("Raw.guideNormalW");
+    graph.markOutput("Adjusted.guideNormalW");
+    graph.setScene(scene);
+    await graph.init();
+    graph.execute(device.renderContext);
+    const [raw, adjusted, pos, rawNormal, adjustedNormal] = await Promise.all(["RawSky.skyIndirect", "AdjustedSky.skyIndirect", "Raw.posW", "Raw.guideNormalW", "Adjusted.guideNormalW"].map(
+        name => readOutput(device, graph, name)));
+    let rawVisibility = 0, adjustedVisibility = 0, pixels = 0;
+    for (let i = 0; i < raw!.length; i += 4) {
+        if (pos![i + 3] === 0) continue;
+        rawVisibility += raw![i + 3]!;
+        adjustedVisibility += adjusted![i + 3]!;
+        pixels++;
+    }
+    expectEq(pixels > 100, true, "grazing panel covers sufficient pixels");
+    rawVisibility /= pixels;
+    adjustedVisibility /= pixels;
+    const pixel = (kSize / 2 * kSize + kSize / 2) * 4;
+    console.error(`# per-V-buffer sky: pixels=${pixels} raw=${rawVisibility}, normal=${rawNormal!.slice(pixel, pixel + 3)} adjusted=${adjustedVisibility}, normal=${adjustedNormal!.slice(pixel, pixel + 3)}`);
+    expectEq(adjustedVisibility - rawVisibility > 0.15, true, "SkyVisibility reads the policy from its own V-buffer producer");
+
+    // Keep the actual textures alive and rebind them as externals after deleting their producer.
+    // Nothing publishes a policy for these textures in the next execution.
+    const rebindVBuffer = graph.getOutput("Adjusted.vbuffer")!;
+    const rebindView = graph.getOutput("Adjusted.viewW")!;
+    graph.unmarkOutput("Adjusted.guideNormalW");
+    graph.removePass("Adjusted");
+    graph.setInput("AdjustedSky.vbuffer", rebindVBuffer);
+    graph.setInput("AdjustedSky.viewW", rebindView);
+    graph.execute(device.renderContext);
+    const rebound = await readOutput(device, graph, "AdjustedSky.skyIndirect");
+    const freshRaw = await readOutput(device, graph, "RawSky.skyIndirect");
+    let differentComponents = 0;
+    for (let i = 0; i < rebound.length; i++) {
+        if (rebound[i] !== freshRaw[i]) differentComponents++;
+    }
+    console.error(`# rebind V-buffer sky: components differing from raw=${differentComponents}`);
+    expectEq(differentComponents, 0, "external V-buffer must not retain the removed producer's adjustment policy");
 });

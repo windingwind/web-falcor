@@ -58,10 +58,14 @@ function makeScene(device: Device, sky: number[] | null, occluder: boolean, grou
     return scene;
 }
 
-async function renderLighting(device: Device, scene: Scene, lightingProps: Record<string, unknown>, outputs: string[], connectSky = true) {
+async function renderLighting(device: Device, scene: Scene, lightingProps: Record<string, unknown>, outputs: string[], connectSky = true,
+                              adjustShadingNormals?: boolean) {
     const graph = new RenderGraph(device, "SkyVisibilityTest");
     graph.onResize(size, size);
-    graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
+    graph.addPass(createPass(device, "GBufferRaster", {
+        samplePattern: "Center",
+        ...(adjustShadingNormals === undefined ? {} : { adjustShadingNormals }),
+    }), "GBuffer");
     graph.addPass(createPass(device, "CascadedShadowMap", { cascadeCount: 2, mapSize: 1024 }), "CSM");
     if (connectSky) graph.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX", analyticLights: Boolean(lightingProps["analyticLights"] ?? false) }), "SkyVis");
     graph.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", analyticLights: false, shadowMode: "None", ...lightingProps }), "Lighting");
@@ -77,6 +81,7 @@ async function renderLighting(device: Device, scene: Scene, lightingProps: Recor
     for (const o of outputs) graph.markOutput(`Lighting.${o}`);
     graph.markOutput("GBuffer.mask");
     graph.markOutput("GBuffer.posW");
+    if (adjustShadingNormals !== undefined) graph.markOutput("GBuffer.guideNormalW");
     graph.setScene(scene);
     await graph.init();
     const ctx = device.renderContext;
@@ -86,6 +91,7 @@ async function renderLighting(device: Device, scene: Scene, lightingProps: Recor
     for (const o of outputs) out[o] = await read(`Lighting.${o}`);
     out["mask"] = await read("GBuffer.mask");
     out["posW"] = await read("GBuffer.posW");
+    if (adjustShadingNormals !== undefined) out["guide"] = await read("GBuffer.guideNormalW");
     return out;
 }
 
@@ -485,4 +491,34 @@ gpuTest("DeferredLighting.texturedSkyRetainsWhiteMetalEnergy", async ({ device }
     expectEq(traced.every((c, i) => Math.abs(c - broad[i]!) < 1e-6), true, "unblocked rays retain the textured-sky unit response");
     expectEq(plain.every((c) => Math.abs(c - 1) < 0.002), true, "unit solid-sky control");
     expectEq(broad.every((c) => Math.abs(c - 1) < 0.015), true, "rough white metal preserves unit radiance under textured sky");
+});
+
+gpuTest("DeferredLighting.respectsGBufferNormalAdjustment", async ({ device }) => {
+    const mesh = { ...quad(0, 0, 0, 2), materialID: 0 };
+    // Author a shading normal that faces away at this grazing camera while the geometric normal is visible.
+    for (const vertex of mesh.vertices) vertex.normal = new float3(0, Math.sqrt(0.19), -0.9);
+    const scene = new Scene(device, [mesh], [
+        { basic: { baseColor: new float4(0.2, 0.2, 0.2, 1), specular: new float4(0, 0.8, 0, 0) } },
+    ]);
+    const eye = [0, 0.55, 3] as const;
+    scene.camera.setPosition(new float3(...eye));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]) }));
+    const props = { envSpecularOcclusion: "Off" };
+    const center = (size / 2) * size + size / 2;
+    const run = async (adjustShadingNormals: boolean) => {
+        const data = await renderLighting(device, scene, props, ["specular"], true, adjustShadingNormals);
+        expectEq(data["mask"]![center], 1, "center ray hits the grazing plane");
+        const pixel = center * 4;
+        const toEye = eye.map((axis, channel) => axis - data["posW"]![pixel + channel]!);
+        const length = Math.hypot(...toEye);
+        const viewCosine = toEye.reduce((sum, axis, channel) => sum + axis * data["guide"]![pixel + channel]! / length, 0);
+        return { viewCosine, specular: data["specular"]![pixel]! };
+    };
+    const raw = await run(false);
+    const adjusted = await run(true);
+    console.error(`# grazing normal hint: raw=${JSON.stringify(raw)} adjusted=${JSON.stringify(adjusted)}`);
+    expectEq(raw.viewCosine < 0 && raw.specular === 0, true, "unadjusted back-facing guide preserves zero environment specular");
+    expectEq(adjusted.viewCosine > 0 && adjusted.specular > 0.001, true, "deferred shading follows the adjusted forward-facing guide");
 });

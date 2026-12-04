@@ -593,12 +593,13 @@ export class RenderGraph {
         this.scene?.camera.beginFrame();
         const profiler = ctx.device.profilerHook;
         profiler?.startEvent("RenderGraphExe::execute()");
+        const executionDictionary = new Map<string, unknown>();
         gExecuteDepth++;
         try {
             for (const { pass, resources } of this.compiled!) {
                 const label = pass.name || pass.constructor.name;
                 profiler?.startEvent(label);
-                pass.execute(ctx, new RenderData(resources, this.defaultDims, this.passDictionary));
+                pass.execute(ctx, new RenderData(resources, this.defaultDims, this.passDictionary, executionDictionary));
                 profiler?.endEvent(label);
             }
         } finally {

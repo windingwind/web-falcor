@@ -19,6 +19,7 @@
  * and `clipEdge` (if connected) is cleared to 0. Clipping keeps no history.
  */
 
+import { setVBufferNormalPolicy } from "./GBufferNormalPolicy.js";
 import {
     DepthStencilState,
     DepthStencilStateDesc,
@@ -334,6 +335,7 @@ export class GBufferRaster extends RenderPass {
 
     override execute(ctx: RenderContext, renderData: RenderData): void {
         // GBufferBase::execute: consumers re-adjust shading normals the VBuffer can't carry.
+        setVBufferNormalPolicy(renderData, this.adjustShadingNormals);
         if (this.setsCameraJitter) renderData.dictionary.set(kRenderPassGBufferAdjustShadingNormals, this.adjustShadingNormals);
         const depth = renderData.getTexture("depth")!;
         const [w, h] = [depth.width, depth.height];

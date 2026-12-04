@@ -29,6 +29,7 @@
  * Outputs: color, diffuse (optional), specular (optional).
  */
 
+import { getVBufferNormalPolicy } from "../GBuffer/GBufferNormalPolicy.js";
 import {
     Buffer,
     ComputePass,
@@ -318,6 +319,7 @@ export class StyleShade extends RenderPass {
         const viewW = rd.getTexture("viewW"), vis = rd.getTexture("visibility"), mat = rd.getTexture("materialId");
         const skyIndirect = rd.getTexture("skyIndirect");
         const useSkyIndirect = useEnv && skyIndirect !== undefined;
+        const vbuffer = rd.getTexture("vbuffer")!;
         const diff = rd.getTexture("diffuse"), spec = rd.getTexture("specular");
         const cascadeBuf = rd.getBuffer(kCascadeDataField);
         const useCsmBuffer = this.shadowLight < 0 && !!cascadeBuf;
@@ -332,6 +334,7 @@ export class StyleShade extends RenderPass {
             ...(useSkyIndirect && { SKY_INDIRECT_INPUT: 1 }),
             ...(useSkyIndirect && scene.worldBounds !== null && this.envSpecularOcclusion !== "Off" && { SKY_SPECULAR_OCCLUSION: 1 }),
             HAS_FINITE_EMITTERS: scene.activeLights.some((light) => light.type >= LightType.Distant) ? 1 : 0,
+            ADJUST_VBUFFER_SHADING_NORMALS: useSkyIndirect && getVBufferNormalPolicy(rd, vbuffer) ? 1 : 0,
             BRDF_MODEL: 1, // the reference model is DeferredLighting's LambertGGX (also for the sky rays' secondary hits)
             is_valid_gViewW: viewW ? 1 : 0,
             is_valid_gVisibility: vis ? 1 : 0,
@@ -372,7 +375,7 @@ export class StyleShade extends RenderPass {
         if (useCsmBuffer) root["gCascadeData"] = cascadeBuf!;
         root["gStyles"] = this.styleBuffer!;
         root["gPrincipledTables"] = (this.principledTables ??= createPrincipledTablesBuffer(this.device));
-        root["gVBuffer"] = rd.getTexture("vbuffer")!;
+        root["gVBuffer"] = vbuffer;
         root["gViewW"] = viewW ?? dummyTexture(this.device, "ss:viewW");
         root["gVisibility"] = vis ?? dummyTexture(this.device, "ss:vis");
         root["gMaterialId"] = mat ?? dummyTexture(this.device, "ss:mat");

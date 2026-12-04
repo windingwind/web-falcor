@@ -629,7 +629,11 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 #else
         let lod = ExplicitLodTextureSampler(0.f);
 #endif
-        let mi = gScene.materials.getMaterialInstance(sd, lod);
+        uint hints = 0u;
+#if ADJUST_VBUFFER_SHADING_NORMALS
+        hints = (uint)MaterialInstanceHints::AdjustShadingNormal;
+#endif
+        let mi = gScene.materials.getMaterialInstance(sd, lod, hints);
         BSDFProperties props = mi.getProperties(sd);
 #if BRDF_MODEL != 0
         // LambertGGX layers coat and sheen itself: use the plain diffuse albedo (getProperties' albedo already folds the

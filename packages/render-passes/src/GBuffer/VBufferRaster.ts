@@ -5,6 +5,7 @@
  * optional mvec/mask channels are extra render targets (no ROVs on WebGPU).
  */
 
+import { setVBufferNormalPolicy } from "./GBufferNormalPolicy.js";
 import {
     DepthStencilState,
     DepthStencilStateDesc,
@@ -230,6 +231,7 @@ export class VBufferRaster extends RenderPass {
 
     override execute(ctx: RenderContext, renderData: RenderData): void {
         // GBufferBase::execute: consumers re-adjust shading normals the VBuffer can't carry.
+        setVBufferNormalPolicy(renderData, this.adjustShadingNormals);
         renderData.dictionary.set(kRenderPassGBufferAdjustShadingNormals, this.adjustShadingNormals);
         const vbuffer = renderData.getTexture("vbuffer")!;
         const extras = kExtraChannels.map((ch) => renderData.getTexture(ch.name));

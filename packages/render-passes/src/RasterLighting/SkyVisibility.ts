@@ -6,6 +6,7 @@
  * `.rgb = irradianceVisible + irradianceBounce`, `.a = visibility`) over a graph edge to `DeferredLighting` / `StyleShade`.
  * Every control is a validated, scriptable pass property (`PropertyReader` + `rejectUnknown`).
  */
+import { getVBufferNormalPolicy } from "../GBuffer/GBufferNormalPolicy.js";
 import {
     Buffer,
     ComputePass,
@@ -143,8 +144,10 @@ export class SkyVisibility extends RenderPass {
         const clipCount = clipBuffer ? Math.floor(clipBuffer.size / kClipStride) : 0;
         const clip = clipBuffer !== undefined && clipCount > 0;
 
+        const vbuffer = renderData.getTexture("vbuffer")!;
         const defines = scene.getSceneDefines().addAll({
             BRDF_MODEL: this.brdf === "Material" ? 0 : 1,
+            ADJUST_VBUFFER_SHADING_NORMALS: getVBufferNormalPolicy(renderData, vbuffer) ? 1 : 0,
             HAS_FINITE_EMITTERS: scene.activeLights.some((light) => light.type >= LightType.Distant) ? 1 : 0,
             USE_ANALYTIC_LIGHTS: this.analyticLights && scene.useAnalyticLights ? 1 : 0,
             USE_ENV_LIGHT: 1,
@@ -170,7 +173,7 @@ export class SkyVisibility extends RenderPass {
         cb["gFrameDim"] = [dst.width, dst.height];
         const env = scene.getEnvMap();
         cb["gEnvSpecLodScale"] = env ? Math.max(0, env.texture.mipCount - 1) : 0;
-        root["gVBuffer"] = renderData.getTexture("vbuffer")!;
+        root["gVBuffer"] = vbuffer;
         const viewW = renderData.getTexture("viewW");
         if (viewW) root["gViewW"] = viewW;
         root["gEnvSH"] = this.shBuffer!;

@@ -21,6 +21,7 @@
  * lights project it over the cone. Without a bound cookie the pass compiles and runs exactly as before.
  */
 
+import { getVBufferNormalPolicy } from "../GBuffer/GBufferNormalPolicy.js";
 import {
     Buffer,
     ComputePass,
@@ -358,8 +359,10 @@ export class DeferredLighting extends RenderPass {
 
         const envOcclusion = useEnv && this.useEnvSpecOcclusion();
         const legacyEnvSpecOcc = envOcclusion && !useSkyIndirect;
+        const vbuffer = renderData.getTexture("vbuffer")!;
         const defines = scene.getSceneDefines().addAll({
             BRDF_MODEL: this.brdf === "Material" ? 0 : 1,
+            ADJUST_VBUFFER_SHADING_NORMALS: useSkyIndirect && getVBufferNormalPolicy(renderData, vbuffer) ? 1 : 0,
             SHADOW_MODE: shadowMode,
             HAS_FINITE_EMITTERS: scene.activeLights.some((light) => light.type >= LightType.Distant) ? 1 : 0,
             AREA_LIGHT_GRID: this.mAreaGrid,
@@ -453,7 +456,7 @@ export class DeferredLighting extends RenderPass {
             root["InstanceClipCB"]["gClipCount"] = clipCount;
             root["gInstanceClip"] = clipBuffer!;
         }
-        root["gVBuffer"] = renderData.getTexture("vbuffer")!;
+        root["gVBuffer"] = vbuffer;
         const viewW = renderData.getTexture("viewW");
         if (viewW) root["gViewW"] = viewW;
         if (cookieLight >= 0) {

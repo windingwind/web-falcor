@@ -228,7 +228,11 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         uint materialID;
         const ShadingData sd = loadShadingData(hit, rayDir, materialID);
         let lod = ExplicitLodTextureSampler(0.f);
-        let mi = gScene.materials.getMaterialInstance(sd, lod);
+        uint hints = 0u;
+#if ADJUST_VBUFFER_SHADING_NORMALS
+        hints = (uint)MaterialInstanceHints::AdjustShadingNormal;
+#endif
+        let mi = gScene.materials.getMaterialInstance(sd, lod, hints);
         BSDFProperties props = mi.getProperties(sd);
         {
             // As DeferredLighting's LambertGGX: the plain diffuse albedo (coat and sheen are layered by the model).
@@ -241,7 +245,11 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
             if (m.a > 0.f) materialID = uint(m.g + 0.5f);
         }
         const StyleRecord st = loadRecord(findRecord(materialID));
+#if ADJUST_VBUFFER_SHADING_NORMALS
+        const float3 N = props.guideNormal;
+#else
         const float3 N = sd.frame.N;
+#endif
         const float NoVs = dot(N, sd.V);
         const float3 albedo = props.diffuseReflectionAlbedo;
         // Reference model = DeferredLighting LambertGGX, including its Principled energy terms (PrincipledEnergy.slangh).

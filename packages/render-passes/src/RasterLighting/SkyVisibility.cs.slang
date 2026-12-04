@@ -112,7 +112,11 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     const float3 rayDir = is_valid(gViewW) ? -gViewW[pixel].xyz : gScene.camera.computeRayPinhole(pixel, gFrameDim).dir;
     const ShadingData sd = loadShadingData(hit, rayDir);
     let lod = ExplicitRayConesLodTextureSampler(computePrimaryRayConeLod(pixel, hit, sd, rayDir));
-    let mi = gScene.materials.getMaterialInstance(sd, lod);
+    uint hints = 0u;
+#if ADJUST_VBUFFER_SHADING_NORMALS
+    hints = (uint)MaterialInstanceHints::AdjustShadingNormal;
+#endif
+    let mi = gScene.materials.getMaterialInstance(sd, lod, hints);
     const BSDFProperties props = mi.getProperties(sd);
     const float3 shadingN = props.guideNormal;
 

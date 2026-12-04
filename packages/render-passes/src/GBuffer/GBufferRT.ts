@@ -12,6 +12,7 @@
  * values, ~Nx trace cost for N groups).
  */
 
+import { setVBufferNormalPolicy } from "./GBufferNormalPolicy.js";
 import {
     ComputePass,
     DxSamplePattern,
@@ -200,6 +201,7 @@ export class GBufferRT extends RenderPass {
 
     override execute(ctx: RenderContext, renderData: RenderData): void {
         // GBufferBase::execute: consumers re-adjust shading normals the VBuffer can't carry.
+        setVBufferNormalPolicy(renderData, this.adjustShadingNormals);
         renderData.dictionary.set(kRenderPassGBufferAdjustShadingNormals, this.adjustShadingNormals);
         if (!this.scene) return;
         const anyOutput = kChannels.map(([name]) => renderData.getTexture(name)).find((t) => t !== undefined);

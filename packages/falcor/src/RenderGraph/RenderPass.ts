@@ -37,6 +37,8 @@ export class RenderData {
         public readonly defaultTexDims: [number, number],
         /** Graph-wide key/value store (mirrors InternalDictionary; e.g. PRNG dimension). */
         public readonly dictionary: Map<string, unknown> = new Map(),
+        /** Metadata shared by passes during only the current graph execution. */
+        public readonly executionDictionary: Map<string, unknown> = new Map(),
     ) {}
 
     /** Mirrors RenderData::getResource (textures and raw buffers). */
