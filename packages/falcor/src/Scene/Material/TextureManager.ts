@@ -39,6 +39,8 @@ export interface TextureSource {
     compressed?: { format: ResourceFormat; width: number; height: number; levels: Uint8Array[] };
     /** The source file was a DDS (the SceneCache stores `bytes` as DDS, not PNG). */
     dds?: boolean;
+    /** The source file was a KTX2 container (the SceneCache stores `bytes` as KTX2, not PNG). */
+    ktx2?: boolean;
     /** Mip levels 1.. of a `<MIP>` file set (bitmap is mip 0), uploaded as is. */
     mips?: ImageBitmap[];
 }

@@ -411,6 +411,7 @@ export async function buildGltfMaterials(
                     compressed,
                     ...(source.rawBytes && { bytes: source.rawBytes }),
                     ...(source.isDds && { dds: true }),
+                    ...(source.isKtx2 && { ktx2: true }),
                 }),
             );
             cache.set(key, handle);
@@ -425,7 +426,16 @@ export async function buildGltfMaterials(
                 colorSpaceConversion: "none",
             });
         }
-        const handle = packTextureHandle(TextureHandleMode.Texture, manager.addTexture({ bitmap, srgb }));
+        const handle = packTextureHandle(
+            TextureHandleMode.Texture,
+            manager.addTexture({
+                bitmap,
+                srgb,
+                ...(!forceOpaque && source.rawBytes && (source.isDds || source.isKtx2) && { bytes: source.rawBytes }),
+                ...(!forceOpaque && source.isDds && { dds: true }),
+                ...(!forceOpaque && source.isKtx2 && { ktx2: true }),
+            }),
+        );
         cache.set(key, handle);
         return handle;
     };

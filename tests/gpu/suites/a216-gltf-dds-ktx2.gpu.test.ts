@@ -130,9 +130,10 @@ gpuTest("A216GltfDdsKtx2.gltfWithDdsBc1BaseColorRendersOnGpu", async ({ device }
     expectClose(diff[c + 2]!, 0.0, 0.02, "BC1 DDS red B=0");
 });
 
-gpuTest("A216GltfDdsKtx2.gltfWithKhrTextureBasisuKtx2Bc1RendersOnGpu", async ({ device }) => {
+gpuTest("A216GltfDdsKtx2.gltfWithKtx2Bc1ContainerRendersOnGpu", async ({ device }) => {
     const ktx2 = makeBc1Ktx2Bytes(0x07e0); // pure green (0, 255, 0) in RGB565
-    const gltf = makeQuadGltf({ extensions: { KHR_texture_basisu: { source: 0 } } }, ktx2, "image/ktx2");
+    // Direct KTX 2.0 container (non-BasisU BC1) — does not falsely wrap BC1 inside KHR_texture_basisu (A216 B1).
+    const gltf = makeQuadGltf({ source: 0 }, ktx2, "image/ktx2");
     const manager = new TextureManager();
     const parsed = await GltfImporter.parseToDescs(gltf, "", manager);
     expectEq(manager.getGpuFormat(0), ResourceFormat.BC1UnormSrgb, "KTX2 BC1 baseColor uploads as native BC1UnormSrgb");

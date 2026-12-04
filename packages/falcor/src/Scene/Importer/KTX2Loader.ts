@@ -107,8 +107,13 @@ export function vkFormatToResourceFormat(vkFormat: number, srgb: boolean): Resou
 }
 
 function expandUncompressedToRgba8(src: Uint8Array, vkFormat: number, width: number, height: number): Uint8Array {
-    if (vkFormat === 37 || vkFormat === 43) return src; // already RGBA8
     const count = width * height;
+    const bpp = vkFormat === 9 ? 1 : vkFormat === 16 ? 2 : vkFormat === 23 || vkFormat === 29 ? 3 : 4;
+    const expected = count * bpp;
+    if (src.byteLength < expected) {
+        throw new Error(`KTX2Loader: level data truncated (${src.byteLength} < ${expected} bytes for ${width}x${height} VkFormat ${vkFormat})`);
+    }
+    if (vkFormat === 37 || vkFormat === 43) return src.byteLength === expected ? src : src.subarray(0, expected);
     const out = new Uint8Array(count * 4);
     if (vkFormat === 9) {
         for (let i = 0; i < count; i++) {
@@ -189,11 +194,15 @@ export async function parseKTX2(buffer: ArrayBuffer, srgb: boolean): Promise<KTX
         const entry = 80 + m * 24;
         const byteOffset = Number(dv.getBigUint64(entry, true));
         const byteLength = Number(dv.getBigUint64(entry + 8, true));
+        const uncompressedByteLength = Number(dv.getBigUint64(entry + 16, true));
         if (byteOffset + byteLength > bytes.byteLength) {
             throw new Error(`KTX2Loader: level ${m} out of bounds (${byteOffset} + ${byteLength} > ${bytes.byteLength})`);
         }
         const slice = bytes.subarray(byteOffset, byteOffset + byteLength);
         const raw = supercompressionScheme === Ktx2Supercompression.ZLIB ? await decompressZlib(slice) : slice;
+        if (uncompressedByteLength > 0 && raw.byteLength !== uncompressedByteLength) {
+            throw new Error(`KTX2Loader: level ${m} uncompressed size mismatch (${raw.byteLength} !== ${uncompressedByteLength})`);
+        }
         const data = compressed ? raw : expandUncompressedToRgba8(raw, vkFormat, w, h);
         levels.push({ data, width: w, height: h });
         w = Math.max(1, w >> 1);

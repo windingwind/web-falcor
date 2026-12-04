@@ -43,6 +43,8 @@ interface GltfLight {
 
 interface GltfJson {
     asset: { version: string };
+    extensionsUsed?: string[];
+    extensionsRequired?: string[];
     scene?: number;
     scenes?: { nodes: number[] }[];
     nodes?: {
@@ -136,6 +138,39 @@ export interface GltfImportOptions {
     readonly nestedPriorities?: Readonly<Record<string, number>>;
 }
 
+/**
+ * glTF 2.0 extensions fully implemented by GltfImporter.
+ * Note: KHR_texture_basisu is intentionally NOT listed here because Basis Universal (ETC1S/UASTC)
+ * transcoding is not yet bundled; assets listing it in `extensionsRequired` fail per glTF 2.0 spec,
+ * while assets listing it only in `extensionsUsed` fall back to MSFT_texture_dds or core `source`.
+ */
+export const kSupportedGltfExtensions = new Set<string>([
+    "KHR_draco_mesh_compression",
+    "KHR_mesh_quantization",
+    "KHR_lights_punctual",
+    "KHR_animation_pointer",
+    "KHR_texture_transform",
+    "KHR_materials_emissive_strength",
+    "KHR_materials_unlit",
+    "KHR_materials_ior",
+    "KHR_materials_specular",
+    "KHR_materials_clearcoat",
+    "KHR_materials_sheen",
+    "KHR_materials_anisotropy",
+    "KHR_materials_transmission",
+    "KHR_materials_volume",
+    "MSFT_texture_dds",
+]);
+
+/** Validates glTF 2.0 `extensionsRequired`; throws RuntimeError if any required extension is unsupported (R7). */
+export function validateGltfExtensionsRequired(extensionsRequired?: readonly string[]): void {
+    if (!extensionsRequired || extensionsRequired.length === 0) return;
+    const unsupported = extensionsRequired.filter((ext) => !kSupportedGltfExtensions.has(ext));
+    if (unsupported.length > 0) {
+        throw new RuntimeError(`GltfImporter: unsupported required glTF extension(s): ${unsupported.join(", ")}`);
+    }
+}
+
 export class GltfImporter {
     /** Imports a .gltf (JSON, embedded/external buffers) or .glb from a URL. */
     static async importFromUrl(device: Device, url: string, lights: AnalyticLight[] = [], options: GltfImportOptions = {}): Promise<Scene> {
@@ -211,6 +246,9 @@ export class GltfImporter {
         } else {
             json = JSON.parse(new TextDecoder().decode(bytes));
         }
+
+        // glTF 2.0 spec §3.12: fail immediately if any extension in extensionsRequired is unsupported.
+        validateGltfExtensionsRequired(json.extensionsRequired);
 
         // Resolve buffers (GLB bin chunk, data: URIs, or relative fetches).
         const buffers: Uint8Array[] = [];
@@ -316,26 +354,46 @@ export class GltfImporter {
                 (img.uri && !img.uri.startsWith("data:") ? img.uri : `texture[${texIndex}]/image[${imgIndex}]`);
             return { blob, label };
         };
+        const importNotes: Record<string, number> = {};
         const decodeTexture = async (t: number): Promise<GltfDecodedTexture | null> => {
             const tex = json.textures![t]!;
             const basisuSource = tex.extensions?.KHR_texture_basisu?.source;
             const ddsSource = tex.extensions?.MSFT_texture_dds?.source;
-            const primarySource = basisuSource ?? ddsSource ?? tex.source;
-            if (primarySource === undefined) return null;
-            const { blob, label } = await loadImageBlob(primarySource, t);
-            try {
-                return await decodeGltfTextureImage(blob, label);
-            } catch (err) {
-                if (err instanceof KTX2UnsupportedError && basisuSource !== undefined && tex.source !== undefined && tex.source !== basisuSource) {
-                    Logger.warning(`GltfImporter: KHR_texture_basisu image '${label}' unsupported (${err.message}); using glTF fallback source[${tex.source}]`);
-                    const fallback = await loadImageBlob(tex.source, t);
-                    return decodeGltfTextureImage(fallback.blob, fallback.label);
-                }
-                throw err;
+            const candidates: { imgIndex: number; kind: "basisu" | "dds" | "core" }[] = [];
+            if (basisuSource !== undefined) candidates.push({ imgIndex: basisuSource, kind: "basisu" });
+            if (ddsSource !== undefined && ddsSource !== basisuSource) candidates.push({ imgIndex: ddsSource, kind: "dds" });
+            if (tex.source !== undefined && tex.source !== basisuSource && tex.source !== ddsSource) {
+                candidates.push({ imgIndex: tex.source, kind: "core" });
             }
+            if (candidates.length === 0) return null;
+
+            for (let i = 0; i < candidates.length; i++) {
+                const { imgIndex, kind } = candidates[i]!;
+                const { blob, label } = await loadImageBlob(imgIndex, t);
+                try {
+                    return await decodeGltfTextureImage(blob, label);
+                } catch (err) {
+                    const hasFallback = i + 1 < candidates.length;
+                    if (kind === "basisu" && err instanceof KTX2UnsupportedError && hasFallback) {
+                        importNotes.basisuFallback = (importNotes.basisuFallback ?? 0) + 1;
+                        Logger.warning(
+                            `GltfImporter: KHR_texture_basisu image '${label}' unsupported (${err.message}); falling back to image[${candidates[i + 1]!.imgIndex}]`,
+                        );
+                        continue;
+                    }
+                    if (kind === "dds" && hasFallback && !(json.extensionsRequired ?? []).includes("MSFT_texture_dds")) {
+                        importNotes.ddsFallback = (importNotes.ddsFallback ?? 0) + 1;
+                        Logger.warning(
+                            `GltfImporter: MSFT_texture_dds image '${label}' failed (${err instanceof Error ? err.message : String(err)}); falling back to image[${candidates[i + 1]!.imgIndex}]`,
+                        );
+                        continue;
+                    }
+                    throw err;
+                }
+            }
+            return null;
         };
         const decoded = await Promise.all(Array.from({ length: (json.textures ?? []).length }, (_v, t) => decodeTexture(t)));
-        const importNotes: Record<string, number> = {};
         const materials = await buildGltfMaterials(
             json.materials ?? [],
             decoded,

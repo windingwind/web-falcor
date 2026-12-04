@@ -278,16 +278,28 @@ function decodeBC4Channel(data: Uint8Array, o: number, out: Uint8Array, ox: numb
     }
 }
 
-/** Decode one BC level to RGBA8 (BC1/BC3/BC5). */
+/** Decode one BC level to RGBA8 (BC1/BC2/BC3/BC4/BC5; opaque neutral preview for BC6H/BC7 so alpha is never 0). */
 function decodeLevelToRGBA(data: Uint8Array, format: ResourceFormat, w: number, h: number): Uint8Array {
     if (format === ResourceFormat.RGBA8Unorm || format === ResourceFormat.RGBA8UnormSrgb) return data; // already RGBA8
     const out = new Uint8Array(w * h * 4);
     const blocksW = Math.max(1, Math.ceil(w / 4));
     const blocksH = Math.max(1, Math.ceil(h / 4));
     const isBC1 = format === ResourceFormat.BC1Unorm || format === ResourceFormat.BC1UnormSrgb;
+    const isBC2 = format === ResourceFormat.BC2Unorm || format === ResourceFormat.BC2UnormSrgb;
     const isBC3 = format === ResourceFormat.BC3Unorm || format === ResourceFormat.BC3UnormSrgb;
-    const isBC5 = format === ResourceFormat.BC5Unorm;
-    const stride = isBC1 ? 8 : 16;
+    const isBC4 = format === ResourceFormat.BC4Unorm || format === ResourceFormat.BC4Snorm;
+    const isBC5 = format === ResourceFormat.BC5Unorm || format === ResourceFormat.BC5Snorm;
+    if (!isBC1 && !isBC2 && !isBC3 && !isBC4 && !isBC5) {
+        // BC6H / BC7: fill opaque neutral gray (128, 128, 128, 255) for CPU preview so alpha=0 never distorts alpha analysis or over-budget fallback (A216 B5).
+        for (let i = 0; i < out.length; i += 4) {
+            out[i] = 128;
+            out[i + 1] = 128;
+            out[i + 2] = 128;
+            out[i + 3] = 255;
+        }
+        return out;
+    }
+    const stride = isBC1 || isBC4 ? 8 : 16;
     for (let by = 0; by < blocksH; by++) {
         for (let bx = 0; bx < blocksW; bx++) {
             const o = (by * blocksW + bx) * stride;
@@ -295,11 +307,34 @@ function decodeLevelToRGBA(data: Uint8Array, format: ResourceFormat, w: number, 
             const oy = by * 4;
             if (isBC1) {
                 decodeBC1Color(data, o, out, ox, oy, w, h);
+            } else if (isBC2) {
+                decodeBC1Color(data, o + 8, out, ox, oy, w, h);
+                // BC2 explicit 4-bit alpha block (first 8 bytes, 2 bytes per row).
+                for (let py = 0; py < 4; py++) {
+                    const rowBits = data[o + py * 2]! | (data[o + py * 2 + 1]! << 8);
+                    for (let px = 0; px < 4; px++) {
+                        const x = ox + px;
+                        const y = oy + py;
+                        if (x >= w || y >= h) continue;
+                        const a4 = (rowBits >> (px * 4)) & 0xf;
+                        out[(y * w + x) * 4 + 3] = (a4 << 4) | a4;
+                    }
+                }
             } else if (isBC3) {
-                decodeBC4Channel(data, o, out, ox, oy, w, h, 3); // 8-byte alpha block first
-                decodeBC1Color(data, o + 8, out, ox, oy, w, h); // then BC1 color (overwrites a=255)
-                // BC3 alpha is the BC4 block; re-apply it after color set a to 255.
-                decodeBC4Channel(data, o, out, ox, oy, w, h, 3);
+                decodeBC1Color(data, o + 8, out, ox, oy, w, h); // BC1 color first (sets a=255)
+                decodeBC4Channel(data, o, out, ox, oy, w, h, 3); // then 8-byte BC4 alpha block
+            } else if (isBC4) {
+                decodeBC4Channel(data, o, out, ox, oy, w, h, 0);
+                for (let py = 0; py < 4; py++)
+                    for (let px = 0; px < 4; px++) {
+                        const x = ox + px;
+                        const y = oy + py;
+                        if (x >= w || y >= h) continue;
+                        const d = (y * w + x) * 4;
+                        out[d + 1] = out[d]!;
+                        out[d + 2] = out[d]!;
+                        out[d + 3] = 255;
+                    }
             } else if (isBC5) {
                 decodeBC4Channel(data, o, out, ox, oy, w, h, 0); // R = normal.x
                 decodeBC4Channel(data, o + 8, out, ox, oy, w, h, 1); // G = normal.y
