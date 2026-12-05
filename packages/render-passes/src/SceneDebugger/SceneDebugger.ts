@@ -5,7 +5,9 @@
  * buffer is still bound so the kernel is unmodified.
  *
  * Web note: instances are baked one-mesh-per-instance by the SceneBuilder, so
- * meshToBlasID is the identity and no geometry is flagged IsInstanced.
+ * the BLAS ID is the geometry ID and no geometry is flagged IsInstanced; the kernel
+ * therefore binds neither native's meshToBlasID nor its instanceInfo buffer (A248:
+ * two storage buffers fewer, SDF-grid scenes needed 17 of the 16 a stage may bind).
  */
 
 import {
@@ -99,8 +101,6 @@ export class SceneDebugger extends RenderPass {
     private selectedPixel: [number, number] = [0, 0];
     private pixelData: Buffer | null = null;
     private dummyVbuffer: Texture | null = null;
-    private meshToBlasID: Buffer | null = null;
-    private instanceInfo: Buffer | null = null;
 
     constructor(device: Device, props: Properties) {
         super(device);
@@ -161,8 +161,6 @@ export class SceneDebugger extends RenderPass {
     override setScene(scene: typeof this.scene): void {
         super.setScene(scene);
         this.pass = null;
-        this.meshToBlasID = null;
-        this.instanceInfo = null;
         this.frameCount = 0;
     }
 
@@ -178,24 +176,7 @@ export class SceneDebugger extends RenderPass {
             if (this.pixelDebug.enabled) defines.addAll(PixelDebug.getDefines());
             this.pass = ComputePass.create(this.device, { path: kShaderFile, defines });
         }
-        if (!this.meshToBlasID) {
-            // Web scenes bake one mesh per instance: identity mapping, no shared BLAS.
-            const count = Math.max(1, this.scene.getMeshDrawData().draws.length);
-            const ids = new Uint32Array(count);
-            for (let i = 0; i < count; i++) ids[i] = i;
-            const make = (data: Uint32Array, name: string) => {
-                const buf = new Buffer(this.device, {
-                    size: data.byteLength,
-                    structSize: 4,
-                    bindFlags: ResourceBindFlags.ShaderResource,
-                    memoryType: MemoryType.DeviceLocal,
-                    name,
-                });
-                buf.setBlob(new Uint8Array(data.buffer));
-                return buf;
-            };
-            this.meshToBlasID = make(ids, "SceneDebugger::meshToBlasID");
-            this.instanceInfo = make(new Uint32Array(count), "SceneDebugger::instanceInfo");
+        if (!this.pixelData) {
             // WGSL std430 PixelData (float3 members pad to 16B): 176 bytes.
             this.pixelData = new Buffer(this.device, {
                 size: 176,
@@ -226,8 +207,6 @@ export class SceneDebugger extends RenderPass {
         p["profileSecondaryLoadHit"] = 0;
         p["profileSecondaryConeAngle"] = 90;
         p["triangleDensityLogRange"] = this.triangleDensityLogRange;
-        sd["meshToBlasID"] = this.meshToBlasID!;
-        sd["instanceInfo"] = this.instanceInfo!;
         // vbuffer is gated by a runtime flag, so the binding survives DCE.
         this.dummyVbuffer ??= new Texture(this.device, {
             type: ResourceType.Texture2D,

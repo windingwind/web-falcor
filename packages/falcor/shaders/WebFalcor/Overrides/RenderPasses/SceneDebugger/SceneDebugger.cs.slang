@@ -52,8 +52,9 @@ struct SceneDebugger
     static const int kUseAlphaTest = 1;
 
     SceneDebuggerParams params;
-    StructuredBuffer<uint> meshToBlasID;
-    StructuredBuffer<InstanceInfo> instanceInfo;
+    // Web scenes bake one mesh per instance (no shared BLAS, nothing flagged IsInstanced): meshToBlasID is the identity and
+    // every InstanceInfo flag is 0, so neither buffer is bound (they cost 2 of the 16 storage buffers a stage may bind;
+    // SDF-grid scenes needed 17).
     Texture2D<PackedHitInfo> vbuffer;
 
     WTexture2D<float4> output;
@@ -166,7 +167,7 @@ struct SceneDebugger
             instanceID = triangleHit.instanceID.index;
             geometryID = gScene.getGeometryInstance(triangleHit.instanceID).geometryID;
             primitiveID = triangleHit.primitiveIndex;
-            blasID = meshToBlasID[geometryID];
+            blasID = geometryID;
             materialID = gScene.getMaterialID(triangleHit.instanceID);
 
             // Load vertex attributes.
@@ -178,7 +179,7 @@ struct SceneDebugger
             const DisplacedTriangleHit displacedTriangleHit = hit.getDisplacedTriangleHit();
             instanceID = displacedTriangleHit.instanceID.index;
             geometryID = gScene.getGeometryInstance(displacedTriangleHit.instanceID).geometryID;
-            blasID = meshToBlasID[geometryID];
+            blasID = geometryID;
             materialID = gScene.getMaterialID(displacedTriangleHit.instanceID);
 
             // Load vertex attributes.
@@ -280,8 +281,8 @@ struct SceneDebugger
             float v = 0.75f * luminance(abs(sd.faceN)) + 0.25f;
             if (hit.getType() == HitType::Triangle && instanceID != PixelData::kInvalidID)
             {
-                bool isInstanced = (instanceInfo[instanceID].flags & (uint)InstanceInfoFlags::IsInstanced) != 0;
-                return isInstanced ? float3(0, v, 0) : float3(v, 0, 0);
+                // Baked one-mesh-per-instance: no triangle instance is ever instanced.
+                return float3(v, 0, 0);
             }
             else
             {
@@ -440,7 +441,7 @@ struct SceneDebugger
             instanceID = triangleHit.instanceID.index;
             geometryID = gScene.getGeometryInstance(triangleHit.instanceID).geometryID;
             primitiveID = triangleHit.primitiveIndex;
-            blasID = meshToBlasID[geometryID];
+            blasID = geometryID;
             materialID = gScene.getMaterialID(triangleHit.instanceID);
 
             // Load vertex attributes.
@@ -452,7 +453,7 @@ struct SceneDebugger
             const DisplacedTriangleHit displacedTriangleHit = hit.getDisplacedTriangleHit();
             instanceID = displacedTriangleHit.instanceID.index;
             geometryID = gScene.getGeometryInstance(displacedTriangleHit.instanceID).geometryID;
-            blasID = meshToBlasID[geometryID];
+            blasID = geometryID;
             materialID = gScene.getMaterialID(displacedTriangleHit.instanceID);
 
             // Load vertex attributes.
