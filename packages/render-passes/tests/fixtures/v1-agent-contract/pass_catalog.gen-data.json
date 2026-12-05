@@ -1,0 +1,6527 @@
+[
+ {
+  "type": "AccumulatePass",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/AccumulatePass/AccumulatePass.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "input",
+    "desc": "Input data to be temporally accumulated",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "output",
+    "desc": "Accumulated output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "enabled": true,
+   "outputSize": "Default",
+   "autoReset": true,
+   "precisionMode": "Single",
+   "maxFrameCount": 0,
+   "overflowMode": "Stop"
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "Composite",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/Utils/Composite.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "A",
+    "desc": "Input A",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "B",
+    "desc": "Input B",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "out",
+    "desc": "Output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "mode": "Add",
+   "scaleA": 1,
+   "scaleB": 1,
+   "outputFormat": "RGBA32Float"
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "CrossFade",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/Utils/CrossFade.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "A",
+    "desc": "Input A",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "B",
+    "desc": "Input B",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "out",
+    "desc": "Output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "outputFormat": "RGBA32Float",
+   "enableAutoFade": true,
+   "waitFrameCount": 10,
+   "fadeFrameCount": 100,
+   "fadeFactor": 0.5
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "GBufferRT",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/GBuffer/GBufferRT.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "posW",
+    "desc": "G-buffer posW",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "normW",
+    "desc": "G-buffer normW",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "tangentW",
+    "desc": "G-buffer tangentW",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "faceNormalW",
+    "desc": "G-buffer faceNormalW",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "texC",
+    "desc": "G-buffer texC",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RG32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "texGrads",
+    "desc": "G-buffer texGrads",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA16Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mvec",
+    "desc": "G-buffer mvec",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RG32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mtlData",
+    "desc": "G-buffer mtlData",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Uint",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "vbuffer",
+    "desc": "G-buffer vbuffer",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Uint",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "depth",
+    "desc": "G-buffer depth",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "R32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "linearZ",
+    "desc": "G-buffer linearZ",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RG32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mvecW",
+    "desc": "G-buffer mvecW",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA16Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "normWRoughnessMaterialID",
+    "desc": "G-buffer normWRoughnessMaterialID",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA16Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "guideNormalW",
+    "desc": "G-buffer guideNormalW",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "diffuseOpacity",
+    "desc": "G-buffer diffuseOpacity",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "specRough",
+    "desc": "G-buffer specRough",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "emissive",
+    "desc": "G-buffer emissive",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "viewW",
+    "desc": "G-buffer viewW",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "time",
+    "desc": "G-buffer time",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "R32Uint",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "disocclusion",
+    "desc": "G-buffer disocclusion",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "R32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mask",
+    "desc": "G-buffer mask",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "R32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "outputSize": "Default",
+   "samplePattern": "Center",
+   "sampleCount": 16,
+   "useAlphaTest": true,
+   "adjustShadingNormals": true,
+   "forceCullMode": false,
+   "cull": "Back",
+   "texLOD": "Mip0",
+   "useTraceRayInline": false,
+   "useDOF": true
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "GBufferRaster",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/GBuffer/GBufferRaster.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "posW",
+    "desc": "World space position",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "normW",
+    "desc": "World space normal",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "tangentW",
+    "desc": "World space tangent",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "faceNormalW",
+    "desc": "Face normal in world space",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "texC",
+    "desc": "Texture coordinate",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RG32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "texGrads",
+    "desc": "Texture gradients (ddx, ddy)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA16Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mvec",
+    "desc": "Motion vector",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RG32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mtlData",
+    "desc": "Material data",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Uint",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "guideNormalW",
+    "desc": "Guide normal in world space",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "diffuseOpacity",
+    "desc": "Diffuse reflection albedo and opacity",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "specRough",
+    "desc": "Specular reflectance and roughness",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "emissive",
+    "desc": "Emissive color",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "viewW",
+    "desc": "View direction in world space",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "pnFwidth",
+    "desc": "Position and guide normal filter width",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RG32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "linearZ",
+    "desc": "Linear z (and derivative)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RG32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mask",
+    "desc": "Mask",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "R32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "vbuffer",
+    "desc": "Visibility buffer",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Uint",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "depth",
+    "desc": "Depth buffer",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "D32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "outputSize": "Default",
+   "samplePattern": "Center",
+   "sampleCount": 16,
+   "useAlphaTest": true,
+   "adjustShadingNormals": true,
+   "forceCullMode": false,
+   "cull": "Back"
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "GaussianBlur",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/Utils/GaussianBlur.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "input image to be blurred",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "output blurred image",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "kernelWidth": 5,
+   "sigma": 2
+  },
+  "ranges": {
+   "kernelWidth": {
+    "range": [
+     1,
+     99
+    ],
+    "from": "hint"
+   },
+   "sigma": {
+    "range": [
+     0.1,
+     50
+    ],
+    "from": "hint"
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "MinimalPathTracer",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/MinimalPathTracer/MinimalPathTracer.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "vbuffer",
+    "desc": "Packed hit information",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "viewW",
+    "desc": "View direction (world)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "color",
+    "desc": "Output radiance",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "maxBounces": 3,
+   "computeDirect": true,
+   "useImportanceSampling": true
+  },
+  "ranges": {
+   "maxBounces": {
+    "range": [
+     0,
+     10
+    ],
+    "from": "hint"
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "ModulateIllumination",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/Utils/ModulateIllumination.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "emission",
+    "desc": "emission",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "diffuseReflectance",
+    "desc": "diffuseReflectance",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "diffuseRadiance",
+    "desc": "diffuseRadiance",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "specularReflectance",
+    "desc": "specularReflectance",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "specularRadiance",
+    "desc": "specularRadiance",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "deltaReflectionEmission",
+    "desc": "deltaReflectionEmission",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "deltaReflectionReflectance",
+    "desc": "deltaReflectionReflectance",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "deltaReflectionRadiance",
+    "desc": "deltaReflectionRadiance",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "deltaTransmissionEmission",
+    "desc": "deltaTransmissionEmission",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "deltaTransmissionReflectance",
+    "desc": "deltaTransmissionReflectance",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "deltaTransmissionRadiance",
+    "desc": "deltaTransmissionRadiance",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "residualRadiance",
+    "desc": "residualRadiance",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "output",
+    "desc": "output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "useEmission": true,
+   "useDiffuseReflectance": true,
+   "useDiffuseRadiance": true,
+   "useSpecularReflectance": true,
+   "useSpecularRadiance": true,
+   "useDeltaReflectionEmission": true,
+   "useDeltaReflectionReflectance": true,
+   "useDeltaReflectionRadiance": true,
+   "useDeltaTransmissionEmission": true,
+   "useDeltaTransmissionReflectance": true,
+   "useDeltaTransmissionRadiance": true,
+   "useResidualRadiance": true,
+   "outputSize": "Default"
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "NRD",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/NRDPass/NRDPass.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "diffuseRadianceHitDist",
+    "desc": "Diffuse radiance and hit distance",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "specularRadianceHitDist",
+    "desc": "Specular radiance and hit distance",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "viewZ",
+    "desc": "View Z",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "normWRoughnessMaterialID",
+    "desc": "World normal, roughness, and material ID",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mvec",
+    "desc": "Motion vectors",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "filteredDiffuseRadianceHitDist",
+    "desc": "Filtered diffuse radiance and hit distance",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA16Float",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "filteredSpecularRadianceHitDist",
+    "desc": "Filtered specular radiance and hit distance",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA16Float",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "enabled": true,
+   "method": "RelaxDiffuseSpecular",
+   "outputSize": "Default",
+   "worldSpaceMotion": true,
+   "disocclusionThreshold": 2,
+   "maxIntensity": 1000
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "PathTracer",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/PathTracer/PathTracer.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "vbuffer",
+    "desc": "Fullscreen V-buffer for the primary hits",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "viewW",
+    "desc": "World-space view direction (xyz float format)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mvec",
+    "desc": "Motion vector buffer (float format; RTXDI temporal resampling)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "sampleCount",
+    "desc": "Sample count buffer (integer format)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "R8Uint",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "color",
+    "desc": "Output color (linear)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "albedo",
+    "desc": "Output albedo (linear)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA8Unorm",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "specularAlbedo",
+    "desc": "Output specular albedo (linear)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA8Unorm",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "indirectAlbedo",
+    "desc": "Output indirect albedo (linear)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA8Unorm",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "guideNormal",
+    "desc": "Output guide normal (linear)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA16Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "reflectionPosW",
+    "desc": "Output reflection pos (world space)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "rayCount",
+    "desc": "Per-pixel ray count",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "R32Uint",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "pathLength",
+    "desc": "Per-pixel path length",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "R32Uint",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdDiffuseRadianceHitDist",
+    "desc": "Output demodulated diffuse color (linear) and hit distance",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdSpecularRadianceHitDist",
+    "desc": "Output demodulated specular color (linear) and hit distance",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdEmission",
+    "desc": "Output primary surface emission",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdDiffuseReflectance",
+    "desc": "Output primary surface diffuse reflectance",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA16Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdSpecularReflectance",
+    "desc": "Output primary surface specular reflectance",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA16Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdDeltaReflectionRadianceHitDist",
+    "desc": "Output demodulated delta reflection color (linear)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdDeltaReflectionReflectance",
+    "desc": "Output delta reflection reflectance color (linear)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA16Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdDeltaReflectionEmission",
+    "desc": "Output delta reflection emission color (linear)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdDeltaReflectionNormWRoughMaterialID",
+    "desc": "Output delta reflection world normal, roughness, and material ID",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA16Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdDeltaReflectionPathLength",
+    "desc": "Output delta reflection path length",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "R32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdDeltaReflectionHitDist",
+    "desc": "Output delta reflection hit distance",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "R32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdDeltaTransmissionRadianceHitDist",
+    "desc": "Output demodulated delta transmission color (linear)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdDeltaTransmissionReflectance",
+    "desc": "Output delta transmission reflectance color (linear)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA16Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdDeltaTransmissionEmission",
+    "desc": "Output delta transmission emission color (linear)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdDeltaTransmissionNormWRoughMaterialID",
+    "desc": "Output delta transmission world normal, roughness, and material ID",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA16Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdDeltaTransmissionPathLength",
+    "desc": "Output delta transmission path length",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "R32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdDeltaTransmissionPosW",
+    "desc": "Output delta transmission position",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "nrdResidualRadianceHitDist",
+    "desc": "Output residual color (linear) and hit distance",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "samplesPerPixel": 1,
+   "maxSurfaceBounces": 10,
+   "maxDiffuseBounces": 3,
+   "maxSpecularBounces": 3,
+   "maxTransmissionBounces": 10,
+   "sampleGenerator": 0,
+   "useBSDFSampling": true,
+   "useRussianRoulette": false,
+   "useNEE": true,
+   "useMIS": true,
+   "misHeuristic": "Balance",
+   "misPowerExponent": 2,
+   "emissiveSampler": "LightBVH",
+   "lightBVHOptions": {
+    "buildOptions": {
+     "splitHeuristicSelection": "BinnedSAOH",
+     "maxTriangleCountPerLeaf": 10,
+     "binCount": 16,
+     "volumeEpsilon": 0.001,
+     "splitAlongLargest": false,
+     "useVolumeOverSA": false,
+     "useLeafCreationCost": true,
+     "createLeavesASAP": true,
+     "allowRefitting": true,
+     "usePreintegration": true,
+     "useLightingCones": true
+    },
+    "useBoundingCone": true,
+    "useLightingCone": true,
+    "disableNodeFlux": false,
+    "useUniformTriangleSampling": true,
+    "solidAngleBoundMethod": "Sphere"
+   },
+   "useRTXDI": false,
+   "RTXDIOptions": {
+    "mode": "SpatiotemporalResampling",
+    "presampledTileCount": 128,
+    "presampledTileSize": 1024,
+    "storeCompactLightInfo": true,
+    "localLightCandidateCount": 24,
+    "infiniteLightCandidateCount": 8,
+    "envLightCandidateCount": 8,
+    "brdfCandidateCount": 1,
+    "brdfCutoff": 0,
+    "testCandidateVisibility": true,
+    "biasCorrection": "Basic",
+    "depthThreshold": 0.1,
+    "normalThreshold": 0.5,
+    "samplingRadius": 30,
+    "spatialSampleCount": 1,
+    "spatialIterations": 5,
+    "maxHistoryLength": 20,
+    "boilingFilterStrength": 0,
+    "rayEpsilon": 0.001,
+    "useEmissiveTextures": false,
+    "enableVisibilityShortcut": false,
+    "enablePermutationSampling": false
+   },
+   "useAlphaTest": true,
+   "adjustShadingNormals": false,
+   "maxNestedMaterials": 2,
+   "useLightsInDielectricVolumes": false,
+   "disableCaustics": false,
+   "specularRoughnessThreshold": 0.25,
+   "primaryLodMode": "Mip0",
+   "lodBias": 0,
+   "useNRDDemodulation": true,
+   "useSER": true,
+   "outputSize": "Default",
+   "colorFormat": "LogLuvHDR"
+  },
+  "ranges": {
+   "samplesPerPixel": {
+    "range": [
+     1,
+     64
+    ],
+    "from": "hint"
+   },
+   "maxSurfaceBounces": {
+    "range": [
+     0,
+     10
+    ],
+    "from": "hint"
+   },
+   "maxDiffuseBounces": {
+    "range": [
+     0,
+     10
+    ],
+    "from": "hint"
+   },
+   "maxSpecularBounces": {
+    "range": [
+     0,
+     10
+    ],
+    "from": "hint"
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "RTXDIPass",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/RTXDIPass/RTXDIPass.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "vbuffer",
+    "desc": "Visibility buffer in packed format",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "texGrads",
+    "desc": "Texture gradients",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mvec",
+    "desc": "Motion vector buffer (float format)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "color",
+    "desc": "Final color",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "name": "emission",
+    "desc": "Emissive color",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "name": "diffuseIllumination",
+    "desc": "Diffuse illumination",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "name": "diffuseReflectance",
+    "desc": "Diffuse reflectance",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "name": "specularIllumination",
+    "desc": "Specular illumination",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "name": "specularReflectance",
+    "desc": "Specular reflectance",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "options": {
+    "mode": "SpatiotemporalResampling",
+    "presampledTileCount": 128,
+    "presampledTileSize": 1024,
+    "storeCompactLightInfo": true,
+    "localLightCandidateCount": 24,
+    "infiniteLightCandidateCount": 8,
+    "envLightCandidateCount": 8,
+    "brdfCandidateCount": 1,
+    "brdfCutoff": 0,
+    "testCandidateVisibility": true,
+    "biasCorrection": "Basic",
+    "depthThreshold": 0.1,
+    "normalThreshold": 0.5,
+    "samplingRadius": 30,
+    "spatialSampleCount": 1,
+    "spatialIterations": 5,
+    "maxHistoryLength": 20,
+    "boilingFilterStrength": 0,
+    "rayEpsilon": 0.001,
+    "useEmissiveTextures": false,
+    "enableVisibilityShortcut": false,
+    "enablePermutationSampling": false
+   }
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "SVGFPass",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/SVGFPass/SVGFPass.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "Albedo",
+    "desc": "Albedo",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "Color",
+    "desc": "Color",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "Emission",
+    "desc": "Emission",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "WorldPosition",
+    "desc": "World Position",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "WorldNormal",
+    "desc": "World Normal",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "PositionNormalFwidth",
+    "desc": "PositionNormalFwidth",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "LinearZ",
+    "desc": "LinearZ",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "MotionVec",
+    "desc": "Motion vectors",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "Filtered image",
+    "desc": "Filtered image",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA16Float",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "Enabled": true,
+   "Iterations": 4,
+   "FeedbackTap": 1,
+   "VarianceEpsilon": 0.0001,
+   "PhiColor": 10,
+   "PhiNormal": 128,
+   "Alpha": 0.05,
+   "MomentsAlpha": 0.2
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "SimplePostFX",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/Utils/SimplePostFX.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "Source texture",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "post-effected output texture",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "enabled": true,
+   "outputSize": "Default",
+   "wipe": 0,
+   "bloomAmount": 0,
+   "starAmount": 0,
+   "starAngle": 0.1,
+   "vignetteAmount": 0,
+   "chromaticAberrationAmount": 0,
+   "barrelDistortAmount": 0,
+   "saturationCurve": [
+    1,
+    1,
+    1
+   ],
+   "colorOffset": [
+    0.5,
+    0.5,
+    0.5
+   ],
+   "colorScale": [
+    0.5,
+    0.5,
+    0.5
+   ],
+   "colorPower": [
+    0.5,
+    0.5,
+    0.5
+   ],
+   "colorOffsetScalar": 0,
+   "colorScaleScalar": 0,
+   "colorPowerScalar": 0
+  },
+  "ranges": {
+   "bloomAmount": {
+    "range": [
+     0,
+     1
+    ],
+    "from": "hint"
+   },
+   "starAmount": {
+    "range": [
+     0,
+     1
+    ],
+    "from": "hint"
+   },
+   "vignetteAmount": {
+    "range": [
+     0,
+     1
+    ],
+    "from": "hint"
+   },
+   "chromaticAberrationAmount": {
+    "range": [
+     0,
+     1
+    ],
+    "from": "hint"
+   },
+   "barrelDistortAmount": {
+    "range": [
+     0,
+     1
+    ],
+    "from": "hint"
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "TAA",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/TAA/TAA.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "motionVecs",
+    "desc": "Screen-space motion vectors",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "colorIn",
+    "desc": "Color-buffer of the current frame",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "colorOut",
+    "desc": "Anti-aliased color buffer",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "alpha": 0.1,
+   "colorBoxSigma": 1,
+   "antiFlicker": true
+  },
+  "ranges": {
+   "alpha": {
+    "range": [
+     0.0,
+     1.0
+    ],
+    "from": "hint"
+   },
+   "colorBoxSigma": {
+    "range": [
+     0.0,
+     15.0
+    ],
+    "from": "hint"
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "ToneMapper",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/ToneMapper/ToneMapper.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "Source texture",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Tone-mapped output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA8UnormSrgb",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "outputSize": "Default",
+   "useSceneMetadata": true,
+   "exposureCompensation": 0,
+   "autoExposure": false,
+   "filmSpeed": 100,
+   "whiteBalance": false,
+   "whitePoint": 6500,
+   "operator": "Aces",
+   "clamp": true,
+   "whiteMaxLuminance": 1,
+   "whiteScale": 11.2,
+   "fNumber": 1,
+   "shutter": 1,
+   "exposureMode": "AperturePriority"
+  },
+  "ranges": {
+   "exposureCompensation": {
+    "range": [
+     "-12",
+     "12"
+    ],
+    "from": "clamp in code"
+   },
+   "filmSpeed": {
+    "range": [
+     "1",
+     "6400"
+    ],
+    "from": "clamp in code"
+   },
+   "whitePoint": {
+    "range": [
+     "1905",
+     "25000"
+    ],
+    "from": "clamp in code"
+   },
+   "operator": {
+    "choices": [
+     "Linear",
+     "Reinhard",
+     "ReinhardModified",
+     "HejiHableAlu",
+     "HableUc2",
+     "Aces"
+    ],
+    "from": "hint"
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "VBufferRT",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/GBuffer/VBufferRT.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "vbuffer",
+    "desc": "Packed hit information",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Uint",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "viewW",
+    "desc": "View direction (world)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "depth",
+    "desc": "Depth buffer (NDC)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "R32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mvec",
+    "desc": "Motion vector",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RG32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mask",
+    "desc": "Mask",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "R32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "outputSize": "Default",
+   "samplePattern": "Center",
+   "sampleCount": 16,
+   "useAlphaTest": true,
+   "adjustShadingNormals": true,
+   "forceCullMode": false,
+   "cull": "Back",
+   "useTraceRayInline": false,
+   "useDOF": true
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "VBufferRaster",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/GBuffer/VBufferRaster.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "vbuffer",
+    "desc": "V-buffer in packed format (indices + barycentrics)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Uint",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "depth",
+    "desc": "Depth buffer",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "D32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mvec",
+    "desc": "Motion vector",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RG32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mask",
+    "desc": "Mask",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "R32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "outputSize": "Default",
+   "samplePattern": "Center",
+   "sampleCount": 16,
+   "useAlphaTest": true,
+   "adjustShadingNormals": true,
+   "forceCullMode": false,
+   "cull": "Back"
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "WhittedRayTracer",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/WhittedRayTracer/WhittedRayTracer.ts",
+  "desc": "",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "posW",
+    "desc": "posW",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "normalW",
+    "desc": "normalW",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "tangentW",
+    "desc": "tangentW",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "faceNormalW",
+    "desc": "faceNormalW",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "texC",
+    "desc": "texC",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "texGrads",
+    "desc": "texGrads",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mtlData",
+    "desc": "mtlData",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "vbuffer",
+    "desc": "vbuffer",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "color",
+    "desc": "Output color (sum of direct and indirect)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "maxBounces": 3,
+   "texLODMode": "Mip0",
+   "rayConeMode": "Combo",
+   "rayConeFilterMode": "Isotropic",
+   "rayDiffFilterMode": "Isotropic",
+   "useRoughnessToVariance": false
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "CascadedShadowMap",
+  "layer": "upstream-candidate",
+  "src": "packages/render-passes/src/RasterLighting/CascadedShadowMap.ts",
+  "desc": "Cascaded shadow map (R32F atlas) for a directional light",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "shadowMap",
+    "desc": "Light-space depth atlas (R32F, cascades side by side)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "R32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 6144,
+    "h": 2048
+   }
+  ],
+  "params": {
+   "lightIndex": -1,
+   "cascadeCount": 3,
+   "mapSize": 2048,
+   "splitLambda": 0.8,
+   "maxDistance": 0,
+   "useAlphaTest": true
+  },
+  "ranges": {
+   "cascadeCount": {
+    "range": [
+     "1",
+     "4"
+    ],
+    "from": "clamp in code"
+   },
+   "mapSize": {
+    "range": [
+     512,
+     4096
+    ],
+    "from": "hint"
+   },
+   "splitLambda": {
+    "range": [
+     0.0,
+     1.0
+    ],
+    "from": "hint"
+   },
+   "maxDistance": {
+    "range": [
+     0,
+     1000
+    ],
+    "from": "hint"
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "DeferredLighting",
+  "layer": "upstream-candidate",
+  "src": "packages/render-passes/src/RasterLighting/DeferredLighting.ts",
+  "desc": "Raster deferred direct lighting (analytic lights + shadow map, SH sky, emission) from a V-buffer",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "vbuffer",
+    "desc": "Packed hit information (V-buffer)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "viewW",
+    "desc": "View direction (world)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "shadowMap",
+    "desc": "CascadedShadowMap.shadowMap",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "color",
+    "desc": "Direct radiance",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "name": "visibility",
+    "desc": "Visibility of the shadowed light (1 = lit)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "R32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "name": "diffuse",
+    "desc": "Direct diffuse radiance (Material model: whole analytic-light BSDF term)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "name": "specular",
+    "desc": "Direct specular radiance",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "brdf": "Material",
+   "shadowMode": "ShadowMap",
+   "envLighting": true,
+   "analyticLights": true,
+   "emissive": true,
+   "envBackground": true,
+   "depthBias": 0.002,
+   "normalBias": 1.5,
+   "pcfRadius": 1
+  },
+  "ranges": {
+   "brdf": {
+    "choices": [
+     "Material",
+     "LambertGGX"
+    ],
+    "from": "hint"
+   },
+   "shadowMode": {
+    "choices": [
+     "ShadowMap",
+     "RayTraced",
+     "None"
+    ],
+    "from": "hint"
+   },
+   "depthBias": {
+    "range": [
+     0.0,
+     0.05
+    ],
+    "from": "hint"
+   },
+   "normalBias": {
+    "range": [
+     0.0,
+     4.0
+    ],
+    "from": "hint"
+   },
+   "pcfRadius": {
+    "range": [
+     0,
+     3
+    ],
+    "from": "hint"
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "DepthOfField",
+  "layer": "upstream-candidate",
+  "src": "packages/render-passes/src/DepthOfField/DepthOfField.ts",
+  "desc": "Gather-based thin-lens depth of field",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "color",
+    "desc": "Linear colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "posW",
+    "desc": "World position (w = 0: background)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Colour with depth of field",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "useCamera": true,
+   "apertureRadius": 0.05,
+   "focalDistance": 5,
+   "maxCoC": 24,
+   "radiusScale": 1,
+   "farDepth": 1000000,
+   "fovY": 45
+  },
+  "ranges": {
+   "apertureRadius": {
+    "range": [
+     0.0,
+     0.5
+    ],
+    "from": "hint"
+   },
+   "focalDistance": {
+    "range": [
+     0.1,
+     1000
+    ],
+    "from": "hint"
+   },
+   "maxCoC": {
+    "range": [
+     1,
+     32
+    ],
+    "from": "hint"
+   },
+   "radiusScale": {
+    "range": [
+     0.05,
+     2.0
+    ],
+    "from": "hint"
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "FXAA",
+  "layer": "upstream-candidate",
+  "src": "packages/render-passes/src/FXAA/FXAA.ts",
+  "desc": "FXAA 3.11 quality anti-aliasing",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "Tone-mapped colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Anti-aliased colour",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "edgeThresholdMin": 0.0312,
+   "edgeThresholdMax": 0.125,
+   "subpixelQuality": 0.75,
+   "iterations": 12,
+   "enabled": true
+  },
+  "ranges": {
+   "edgeThresholdMin": {
+    "range": [
+     0.0,
+     0.1
+    ],
+    "from": "hint"
+   },
+   "edgeThresholdMax": {
+    "range": [
+     0.03,
+     0.35
+    ],
+    "from": "hint"
+   },
+   "subpixelQuality": {
+    "range": [
+     0.0,
+     1.0
+    ],
+    "from": "hint"
+   },
+   "iterations": {
+    "range": [
+     1,
+     24
+    ],
+    "from": "hint"
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "MotionBlur",
+  "layer": "upstream-candidate",
+  "src": "packages/render-passes/src/MotionBlur/MotionBlur.ts",
+  "desc": "Motion blur from motion vectors (McGuire 2012 reconstruction)",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "color",
+    "desc": "Linear colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mvec",
+    "desc": "Screen-space motion vectors (UV units, previous - current)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "posW",
+    "desc": "World position (w = 0: background)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Motion-blurred colour",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "shutter": 0.5,
+   "tileSize": 20,
+   "sampleCount": 15,
+   "softZ": 0.02,
+   "noise": true
+  },
+  "ranges": {
+   "shutter": {
+    "range": [
+     0.0,
+     1.0
+    ],
+    "from": "hint"
+   },
+   "tileSize": {
+    "range": [
+     4,
+     40
+    ],
+    "from": "hint"
+   },
+   "sampleCount": {
+    "range": [
+     3,
+     31
+    ],
+    "from": "hint"
+   },
+   "softZ": {
+    "range": [
+     0.001,
+     0.2
+    ],
+    "from": "hint"
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "PhysicalSky",
+  "layer": "upstream-candidate",
+  "src": "packages/render-passes/src/PhysicalSky/PhysicalSky.ts",
+  "desc": "Preetham analytic sky + sun disk (background / env map)",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "color",
+    "desc": "Scene color (optional)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "posW",
+    "desc": "World position, w = 0 marks background (optional)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Sky behind the scene",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "sunDir": [
+    0.3,
+    0.6,
+    0.4
+   ],
+   "turbidity": 2.5,
+   "skyScale": 0.05,
+   "sunIntensity": 2000,
+   "sunAngularRadiusDeg": 0.27,
+   "groundAlbedo": [
+    0.3,
+    0.3,
+    0.3
+   ]
+  },
+  "ranges": {
+   "turbidity": {
+    "range": [
+     1.7,
+     10.0
+    ],
+    "from": "hint"
+   },
+   "skyScale": {
+    "range": [
+     0.0,
+     1.0
+    ],
+    "from": "hint"
+   },
+   "sunIntensity": {
+    "range": [
+     0,
+     100000.0
+    ],
+    "from": "hint"
+   },
+   "sunAngularRadiusDeg": {
+    "range": [
+     0.1,
+     2.0
+    ],
+    "from": "hint"
+   },
+   "groundAlbedo": {
+    "range": [
+     0.0,
+     1.0
+    ],
+    "from": "hint"
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "SSAO",
+  "layer": "upstream-candidate",
+  "src": "packages/render-passes/src/SSAO/SSAO.ts",
+  "desc": "Screen-space ambient occlusion (GTAO)",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "posW",
+    "desc": "World-space position (w = 0: background)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "normW",
+    "desc": "World-space normal",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "ao",
+    "desc": "Ambient occlusion (cosine-weighted visibility)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "radius": 1,
+   "falloff": 0.4,
+   "sliceCount": 4,
+   "stepsPerSlice": 8,
+   "maxPixelRadius": 128,
+   "power": 1,
+   "noise": true,
+   "blur": true
+  },
+  "ranges": {
+   "radius": {
+    "range": [
+     0.05,
+     5.0
+    ],
+    "from": "hint"
+   },
+   "falloff": {
+    "range": [
+     0.0,
+     1.0
+    ],
+    "from": "hint"
+   },
+   "sliceCount": {
+    "range": [
+     1,
+     8
+    ],
+    "from": "hint"
+   },
+   "stepsPerSlice": {
+    "range": [
+     2,
+     16
+    ],
+    "from": "hint"
+   },
+   "maxPixelRadius": {
+    "range": [
+     8,
+     256
+    ],
+    "from": "hint"
+   },
+   "power": {
+    "range": [
+     0.5,
+     4.0
+    ],
+    "from": "hint"
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Blend",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI two-input blend modes",
+  "rpi": "blend",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "a",
+    "desc": "base colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "b",
+    "desc": "blend colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Blend output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "mode": "mix",
+   "opacity": 1
+  },
+  "ranges": {
+   "mode": {
+    "kind": "cat",
+    "choices": [
+     "mix",
+     "multiply",
+     "screen",
+     "overlay",
+     "add",
+     "soft_light"
+    ]
+   },
+   "opacity": {
+    "kind": "float",
+    "lo": 0.2,
+    "hi": 1.0,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Bloom",
+  "layer": "research plugin",
+  "src": "research:base",
+  "desc": "RPI bloom (pyramid-free 3-sigma Gaussian bloom)",
+  "rpi": "bloom",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour (linear)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "colour + bloom",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "threshold": 0.8,
+   "intensity": 0.5,
+   "radius": 10
+  },
+  "ranges": {
+   "threshold": {
+    "kind": "float",
+    "lo": 0.5,
+    "hi": 1.2,
+    "log": false
+   },
+   "intensity": {
+    "kind": "float",
+    "lo": 0.1,
+    "hi": 1.0,
+    "log": false
+   },
+   "radius": {
+    "kind": "float",
+    "lo": 4,
+    "hi": 24,
+    "log": true
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Blur",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI separable Gaussian blur (replicate border)",
+  "rpi": "blur",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Blur output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "sigma": 1.5
+  },
+  "ranges": {
+   "sigma": {
+    "kind": "float",
+    "lo": 0.6,
+    "hi": 4.0,
+    "log": true
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "ChromaticAberration",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI radial chromatic aberration (R/B radial rescale, bilinear border)",
+  "rpi": "chromatic_aberration",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "ChromaticAberration output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "shift": 2
+  },
+  "ranges": {
+   "shift": {
+    "kind": "float",
+    "lo": 0.5,
+    "hi": 5,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "ColorBalance",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI saturation / temperature / tint",
+  "rpi": "color_balance",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "ColorBalance output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "saturation": 1,
+   "temperature": 0,
+   "tint": 0
+  },
+  "ranges": {
+   "saturation": {
+    "kind": "float",
+    "lo": 0,
+    "hi": 2,
+    "log": false
+   },
+   "temperature": {
+    "kind": "float",
+    "lo": -0.5,
+    "hi": 0.5,
+    "log": false
+   },
+   "tint": {
+    "kind": "float",
+    "lo": -0.5,
+    "hi": 0.5,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Curves",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI lift/gamma/gain curves",
+  "rpi": "curves",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Curves output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "lift": 0,
+   "gamma": 1,
+   "gain": 1
+  },
+  "ranges": {
+   "lift": {
+    "kind": "float",
+    "lo": -0.1,
+    "hi": 0.15,
+    "log": false
+   },
+   "gamma": {
+    "kind": "float",
+    "lo": 0.6,
+    "hi": 1.6,
+    "log": true
+   },
+   "gain": {
+    "kind": "float",
+    "lo": 0.7,
+    "hi": 1.3,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Dither",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI ordered (4x4 Bayer) dither",
+  "rpi": "dither",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Dither output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "levels": 4,
+   "strength": 1
+  },
+  "ranges": {
+   "levels": {
+    "kind": "int",
+    "lo": 2,
+    "hi": 8,
+    "log": false
+   },
+   "strength": {
+    "kind": "float",
+    "lo": 0.5,
+    "hi": 1.0,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Dof",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI depth of field (CoC-indexed blend of 3 Gaussian levels)",
+  "rpi": "dof",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "depth",
+    "desc": "normalised depth (r)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Dof output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "focus": 0.4,
+   "max_coc": 6
+  },
+  "ranges": {
+   "focus": {
+    "kind": "float",
+    "lo": 0.05,
+    "hi": 0.95,
+    "log": false
+   },
+   "max_coc": {
+    "kind": "float",
+    "lo": 2,
+    "hi": 10,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Exposure",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI exposure (x * 2^ev)",
+  "rpi": "exposure",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Exposure output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "ev": 0
+  },
+  "ranges": {
+   "ev": {
+    "kind": "float",
+    "lo": -2,
+    "hi": 2,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Fog",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI exponential depth fog",
+  "rpi": "fog",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "depth",
+    "desc": "normalised depth (r), far = 1",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Fog output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "density": 1.5,
+   "start": 0.1,
+   "r": 0.7,
+   "g": 0.75,
+   "b": 0.8
+  },
+  "ranges": {
+   "density": {
+    "kind": "float",
+    "lo": 0.5,
+    "hi": 5,
+    "log": true
+   },
+   "start": {
+    "kind": "float",
+    "lo": 0,
+    "hi": 0.5,
+    "log": false
+   },
+   "r": {
+    "kind": "float",
+    "lo": 0.4,
+    "hi": 1,
+    "log": false
+   },
+   "g": {
+    "kind": "float",
+    "lo": 0.4,
+    "hi": 1,
+    "log": false
+   },
+   "b": {
+    "kind": "float",
+    "lo": 0.4,
+    "hi": 1,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Gooch",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI Gooch cool-to-warm shading",
+  "rpi": "gooch",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "shading",
+    "desc": "white-diffuse shading (r)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Gooch output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "cool": 0.5,
+   "warm": 0.5,
+   "strength": 0.7
+  },
+  "ranges": {
+   "cool": {
+    "kind": "float",
+    "lo": 0,
+    "hi": 1,
+    "log": false
+   },
+   "warm": {
+    "kind": "float",
+    "lo": 0,
+    "hi": 1,
+    "log": false
+   },
+   "strength": {
+    "kind": "float",
+    "lo": 0.3,
+    "hi": 1.0,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Grain",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI film grain (blurred static Gaussian noise, normalised by its global std)",
+  "rpi": "grain",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Grain output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "amount": 0.05,
+   "size": 1.5,
+   "noiseSource": "hash"
+  },
+  "ranges": {
+   "amount": {
+    "kind": "float",
+    "lo": 0.01,
+    "hi": 0.12,
+    "log": true
+   },
+   "size": {
+    "kind": "float",
+    "lo": 1,
+    "hi": 3,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Halftone",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI rotated-grid halftone dots",
+  "rpi": "halftone",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Halftone output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "cell": 8,
+   "angle": 0.4,
+   "strength": 0.9
+  },
+  "ranges": {
+   "cell": {
+    "kind": "float",
+    "lo": 4,
+    "hi": 14,
+    "log": false
+   },
+   "angle": {
+    "kind": "float",
+    "lo": 0,
+    "hi": 1.5707963267948966,
+    "log": false
+   },
+   "strength": {
+    "kind": "float",
+    "lo": 0.5,
+    "hi": 1.0,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Hatching",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI luminance-driven (cross-)hatching",
+  "rpi": "hatching",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Hatching output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "angle": 0.8,
+   "period": 8,
+   "strength": 0.8,
+   "cross": 0.5
+  },
+  "ranges": {
+   "angle": {
+    "kind": "float",
+    "lo": 0,
+    "hi": 3.141592653589793,
+    "log": false
+   },
+   "period": {
+    "kind": "float",
+    "lo": 4,
+    "hi": 14,
+    "log": false
+   },
+   "strength": {
+    "kind": "float",
+    "lo": 0.4,
+    "hi": 1.0,
+    "log": false
+   },
+   "cross": {
+    "kind": "float",
+    "lo": 0,
+    "hi": 1,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Kuwahara",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI soft (softmax-weighted) 4-quadrant Kuwahara",
+  "rpi": "kuwahara",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Kuwahara output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "radius": 3
+  },
+  "ranges": {
+   "radius": {
+    "kind": "int",
+    "lo": 2,
+    "hi": 6,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Lut",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI 3D-LUT colour look (17^3 lattice, trilinear)",
+  "rpi": "lut",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Lut output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "name": "teal_orange",
+   "strength": 1
+  },
+  "ranges": {
+   "name": {
+    "kind": "cat",
+    "choices": [
+     "teal_orange",
+     "bleach_bypass",
+     "sepia",
+     "cross_process",
+     "mono",
+     "warm",
+     "cool"
+    ]
+   },
+   "strength": {
+    "kind": "float",
+    "lo": 0.4,
+    "hi": 1.0,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "MaskBlend",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI AOV/luma-masked blend (the mask's AOV port appears per the `mask` param)",
+  "rpi": "mask_blend",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "a",
+    "desc": "base colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "b",
+    "desc": "blend colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "MaskBlend output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "mask": "luma",
+   "threshold": 0.5,
+   "softness": 0.1
+  },
+  "ranges": {
+   "mask": {
+    "kind": "cat",
+    "choices": [
+     "ao",
+     "shadow",
+     "depth_near",
+     "depth_far",
+     "fresnel",
+     "specular",
+     "luma"
+    ]
+   },
+   "threshold": {
+    "kind": "float",
+    "lo": 0.2,
+    "hi": 0.8,
+    "log": false
+   },
+   "softness": {
+    "kind": "float",
+    "lo": 0.02,
+    "hi": 0.3,
+    "log": true
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Outline",
+  "layer": "research plugin",
+  "src": "research:base",
+  "desc": "RPI outline (depth/normal edges)",
+  "rpi": "outline",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "depth",
+    "desc": "normalised depth (r), far = 1",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "normal",
+    "desc": "normal (rgb)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "outlined colour",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "threshold": 0.15,
+   "thickness": 1,
+   "opacity": 1,
+   "color": 0.05
+  },
+  "ranges": {
+   "threshold": {
+    "kind": "float",
+    "lo": 0.05,
+    "hi": 0.5,
+    "log": true
+   },
+   "thickness": {
+    "kind": "int",
+    "lo": 1,
+    "hi": 3,
+    "log": false
+   },
+   "opacity": {
+    "kind": "float",
+    "lo": 0.5,
+    "hi": 1.0,
+    "log": false
+   },
+   "color": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 0.15,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Painterly",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI/SPG painterly strokes (structure-tensor LIC + brush-streak noise)",
+  "rpi": "painterly",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "normal",
+    "desc": "normal (rgb)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Painterly output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "length": 8,
+   "smooth": 4,
+   "texture": 0.5,
+   "strength": 1
+  },
+  "ranges": {
+   "length": {
+    "kind": "float",
+    "lo": 3.0,
+    "hi": 16.0,
+    "log": false
+   },
+   "smooth": {
+    "kind": "float",
+    "lo": 2.0,
+    "hi": 8.0,
+    "log": false
+   },
+   "texture": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 1.0,
+    "log": false
+   },
+   "strength": {
+    "kind": "float",
+    "lo": 0.4,
+    "hi": 1.0,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Palette",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI/SPG 3-colour palette mapping of soft-quantised luminance",
+  "rpi": "palette",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Palette output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "dark_r": 0.1,
+   "dark_g": 0.1,
+   "dark_b": 0.2,
+   "mid_r": 0.5,
+   "mid_g": 0.45,
+   "mid_b": 0.4,
+   "light_r": 0.95,
+   "light_g": 0.9,
+   "light_b": 0.8,
+   "levels": 4,
+   "softness": 0.08,
+   "chroma": 0.3,
+   "strength": 1
+  },
+  "ranges": {
+   "dark_r": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 1.0,
+    "log": false
+   },
+   "dark_g": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 1.0,
+    "log": false
+   },
+   "dark_b": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 1.0,
+    "log": false
+   },
+   "mid_r": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 1.0,
+    "log": false
+   },
+   "mid_g": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 1.0,
+    "log": false
+   },
+   "mid_b": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 1.0,
+    "log": false
+   },
+   "light_r": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 1.0,
+    "log": false
+   },
+   "light_g": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 1.0,
+    "log": false
+   },
+   "light_b": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 1.0,
+    "log": false
+   },
+   "levels": {
+    "kind": "int",
+    "lo": 2,
+    "hi": 8,
+    "log": false
+   },
+   "softness": {
+    "kind": "float",
+    "lo": 0.02,
+    "hi": 0.3,
+    "log": true
+   },
+   "chroma": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 1.0,
+    "log": false
+   },
+   "strength": {
+    "kind": "float",
+    "lo": 0.3,
+    "hi": 1.0,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Pixelate",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI pixelate (adaptive avg-pool + nearest upsample)",
+  "rpi": "pixelate",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Pixelate output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "block": 4
+  },
+  "ranges": {
+   "block": {
+    "kind": "int",
+    "lo": 2,
+    "hi": 16,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Posterise",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI soft per-channel posterisation",
+  "rpi": "posterise",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Posterise output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "levels": 5,
+   "softness": 0.05
+  },
+  "ranges": {
+   "levels": {
+    "kind": "int",
+    "lo": 2,
+    "hi": 12,
+    "log": false
+   },
+   "softness": {
+    "kind": "float",
+    "lo": 0.02,
+    "hi": 0.3,
+    "log": true
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "RPIAovs",
+  "layer": "research plugin",
+  "src": "research:base",
+  "desc": "live RPI v1 AOVs from the scene (ray-traced sun/sky terms)",
+  "rpi": null,
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "vbuffer",
+    "desc": "packed hit info",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "albedo",
+    "desc": "GBuffer diffuseOpacity",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "specRough",
+    "desc": "GBuffer specRough",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "shading",
+    "desc": "RPI AOV shading",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "name": "ao",
+    "desc": "RPI AOV ao",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "name": "shadow",
+    "desc": "RPI AOV shadow",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "name": "depth",
+    "desc": "RPI AOV depth",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "name": "normal",
+    "desc": "RPI AOV normal",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "name": "diffuse",
+    "desc": "RPI AOV diffuse",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "name": "specular",
+    "desc": "RPI AOV specular",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "sunDir": [
+    0,
+    -1,
+    0
+   ],
+   "sunE": 3,
+   "sky": [
+    0.35,
+    0.45,
+    0.6
+   ],
+   "far": 20,
+   "shadingK": 1,
+   "exposureK": 1,
+   "rays": 64,
+   "sunScale": 1,
+   "skyScale": 1
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "RPIAutoExposure",
+  "layer": "research plugin",
+  "src": "research:temporal",
+  "desc": "RPI auto exposure / eye adaptation",
+  "rpi": "auto_exposure",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour (linear HDR)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "RPIAutoExposure output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "key": 0.3,
+   "speed": 1,
+   "limit": 3,
+   "strength": 1,
+   "autoCut": 0
+  },
+  "ranges": {
+   "key": {
+    "kind": "float",
+    "lo": 0.08,
+    "hi": 0.4,
+    "log": true
+   },
+   "speed": {
+    "kind": "float",
+    "lo": 0.5,
+    "hi": 8.0,
+    "log": true
+   },
+   "limit": {
+    "kind": "float",
+    "lo": 1.0,
+    "hi": 4.0,
+    "log": false
+   },
+   "strength": {
+    "kind": "float",
+    "lo": 0.5,
+    "hi": 1.0,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "RPIBoilingLines",
+  "layer": "research plugin",
+  "src": "research:temporal",
+  "desc": "RPI boiling (hand-drawn, wobbling) outlines",
+  "rpi": "boiling_lines",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour (linear)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "depth",
+    "desc": "depth (x)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "normal",
+    "desc": "normal (rgb)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "RPIBoilingLines output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "threshold": 0.1,
+   "thickness": 2,
+   "opacity": 1,
+   "color": 0,
+   "amplitude": 2.5,
+   "cell": 10,
+   "hold": 2,
+   "autoCut": 0
+  },
+  "ranges": {
+   "threshold": {
+    "kind": "float",
+    "lo": 0.05,
+    "hi": 0.5,
+    "log": true
+   },
+   "thickness": {
+    "kind": "int",
+    "lo": 1,
+    "hi": 3,
+    "log": false
+   },
+   "opacity": {
+    "kind": "float",
+    "lo": 0.5,
+    "hi": 1.0,
+    "log": false
+   },
+   "color": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 0.15,
+    "log": false
+   },
+   "amplitude": {
+    "kind": "float",
+    "lo": 0.5,
+    "hi": 3.0,
+    "log": false
+   },
+   "cell": {
+    "kind": "float",
+    "lo": 4.0,
+    "hi": 24.0,
+    "log": true
+   },
+   "hold": {
+    "kind": "int",
+    "lo": 1,
+    "hi": 4,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "RPIGrainT",
+  "layer": "research plugin",
+  "src": "research:temporal",
+  "desc": "RPI animated film grain",
+  "rpi": "grain_t",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour (linear)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "RPIGrainT output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "amount": 0.08,
+   "size": 1.5,
+   "chroma": 0.3,
+   "hold": 1,
+   "autoCut": 0
+  },
+  "ranges": {
+   "amount": {
+    "kind": "float",
+    "lo": 0.01,
+    "hi": 0.12,
+    "log": true
+   },
+   "size": {
+    "kind": "float",
+    "lo": 1.0,
+    "hi": 3.0,
+    "log": false
+   },
+   "chroma": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 1.0,
+    "log": false
+   },
+   "hold": {
+    "kind": "int",
+    "lo": 1,
+    "hi": 3,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "RPIMotionBlur",
+  "layer": "research plugin",
+  "src": "research:temporal",
+  "desc": "RPI MV gather motion blur",
+  "rpi": "motion_blur",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour (linear)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mv",
+    "desc": "motion vectors (xy)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "RPIMotionBlur output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "shutter": 1,
+   "samples": 12
+  },
+  "ranges": {
+   "shutter": {
+    "kind": "float",
+    "lo": 0.2,
+    "hi": 1.0,
+    "log": false
+   },
+   "samples": {
+    "kind": "int",
+    "lo": 4,
+    "hi": 16,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "RPITaa",
+  "layer": "research plugin",
+  "src": "research:temporal",
+  "desc": "RPI temporal AA (jitter + MV-reprojected, clamped history)",
+  "rpi": "taa",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour (linear)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mv",
+    "desc": "motion vectors (xy)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "disocc",
+    "desc": "disocclusion (x)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "RPITaa output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "alpha": 0.1,
+   "jitter": 1,
+   "clamp": "variance",
+   "gamma": 1,
+   "autoCut": 0
+  },
+  "ranges": {
+   "alpha": {
+    "kind": "float",
+    "lo": 0.04,
+    "hi": 0.5,
+    "log": true
+   },
+   "jitter": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 1.0,
+    "log": false
+   },
+   "clamp": {
+    "kind": "cat",
+    "choices": [
+     "none",
+     "minmax",
+     "variance"
+    ]
+   },
+   "gamma": {
+    "kind": "float",
+    "lo": 0.75,
+    "hi": 2.5,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "RPITrails",
+  "layer": "research plugin",
+  "src": "research:temporal",
+  "desc": "RPI trails / ghosting (history feedback)",
+  "rpi": "trails",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour (linear)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mv",
+    "desc": "motion vectors (xy)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "RPITrails output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "decay": 0.85,
+   "mode": "max",
+   "reproject": "screen",
+   "autoCut": 0
+  },
+  "ranges": {
+   "decay": {
+    "kind": "float",
+    "lo": 0.3,
+    "hi": 0.95,
+    "log": false
+   },
+   "mode": {
+    "kind": "cat",
+    "choices": [
+     "mix",
+     "max"
+    ]
+   },
+   "reproject": {
+    "kind": "cat",
+    "choices": [
+     "screen",
+     "mv"
+    ]
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Sharpen",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI unsharp mask",
+  "rpi": "sharpen",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Sharpen output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "amount": 1,
+   "sigma": 1.2
+  },
+  "ranges": {
+   "amount": {
+    "kind": "float",
+    "lo": 0.3,
+    "hi": 2.0,
+    "log": false
+   },
+   "sigma": {
+    "kind": "float",
+    "lo": 0.6,
+    "hi": 2.5,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Sketch",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI/SPG jittered multi-stroke sketch lines",
+  "rpi": "sketch",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "depth",
+    "desc": "normalised depth (r)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "normal",
+    "desc": "normal (rgb)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Sketch output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "strokes": 2,
+   "jitter": 1.5,
+   "threshold": 0.1,
+   "wash": 0.5,
+   "strength": 1
+  },
+  "ranges": {
+   "strokes": {
+    "kind": "int",
+    "lo": 1,
+    "hi": 4,
+    "log": false
+   },
+   "jitter": {
+    "kind": "float",
+    "lo": 0.5,
+    "hi": 4.0,
+    "log": false
+   },
+   "threshold": {
+    "kind": "float",
+    "lo": 0.03,
+    "hi": 0.5,
+    "log": true
+   },
+   "wash": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 1.0,
+    "log": false
+   },
+   "strength": {
+    "kind": "float",
+    "lo": 0.4,
+    "hi": 1.0,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "TonemapAces",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI ACES (Narkowicz) tonemap",
+  "rpi": "tonemap_aces",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour (linear HDR)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "TonemapAces output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "prescale": 1
+  },
+  "ranges": {
+   "prescale": {
+    "kind": "float",
+    "lo": 0.4,
+    "hi": 2.5,
+    "log": true
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "TonemapFilmic",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI Hable/Uncharted2 filmic tonemap",
+  "rpi": "tonemap_filmic",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour (linear HDR)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "TonemapFilmic output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "prescale": 1.6,
+   "white": 6
+  },
+  "ranges": {
+   "prescale": {
+    "kind": "float",
+    "lo": 0.8,
+    "hi": 4.0,
+    "log": true
+   },
+   "white": {
+    "kind": "float",
+    "lo": 3,
+    "hi": 12,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "TonemapReinhard",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI extended Reinhard tonemap",
+  "rpi": "tonemap_reinhard",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour (linear HDR)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "TonemapReinhard output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "prescale": 1,
+   "white": 4
+  },
+  "ranges": {
+   "prescale": {
+    "kind": "float",
+    "lo": 0.4,
+    "hi": 2.5,
+    "log": true
+   },
+   "white": {
+    "kind": "float",
+    "lo": 1,
+    "hi": 8,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Toon",
+  "layer": "research plugin",
+  "src": "research:base",
+  "desc": "RPI toon (soft shading quantisation)",
+  "rpi": "toon",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "shading",
+    "desc": "white-diffuse shading (r)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "toon colour",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "levels": 3,
+   "softness": 0.1
+  },
+  "ranges": {
+   "levels": {
+    "kind": "int",
+    "lo": 2,
+    "hi": 6,
+    "log": false
+   },
+   "softness": {
+    "kind": "float",
+    "lo": 0.02,
+    "hi": 0.3,
+    "log": true
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Vignette",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI smoothstep vignette",
+  "rpi": "vignette",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Vignette output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "strength": 0.5,
+   "radius": 0.6,
+   "softness": 0.5
+  },
+  "ranges": {
+   "strength": {
+    "kind": "float",
+    "lo": 0.2,
+    "hi": 1.0,
+    "log": false
+   },
+   "radius": {
+    "kind": "float",
+    "lo": 0.3,
+    "hi": 0.9,
+    "log": false
+   },
+   "softness": {
+    "kind": "float",
+    "lo": 0.2,
+    "hi": 0.8,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Watercolor",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI/SPG watercolour (wet blur, edge darkening, paper + granulation noise)",
+  "rpi": "watercolor",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "depth",
+    "desc": "normalised depth (r)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "normal",
+    "desc": "normal (rgb)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Watercolor output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "wetness": 2.5,
+   "edge": 0.6,
+   "paper": 0.5,
+   "granulation": 0.5,
+   "grain_scale": 5,
+   "strength": 1
+  },
+  "ranges": {
+   "wetness": {
+    "kind": "float",
+    "lo": 1.0,
+    "hi": 6.0,
+    "log": true
+   },
+   "edge": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 1.0,
+    "log": false
+   },
+   "paper": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 1.0,
+    "log": false
+   },
+   "granulation": {
+    "kind": "float",
+    "lo": 0.0,
+    "hi": 1.0,
+    "log": false
+   },
+   "grain_scale": {
+    "kind": "float",
+    "lo": 2.0,
+    "hi": 12.0,
+    "log": true
+   },
+   "strength": {
+    "kind": "float",
+    "lo": 0.4,
+    "hi": 1.0,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "Xdog",
+  "layer": "research plugin",
+  "src": "research:npr",
+  "desc": "RPI XDoG-style line darkening (DoG of luminance)",
+  "rpi": "xdog",
+  "library": true,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "colour",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Xdog output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "sigma": 1.2,
+   "threshold": 0.01,
+   "strength": 0.9
+  },
+  "ranges": {
+   "sigma": {
+    "kind": "float",
+    "lo": 0.6,
+    "hi": 2.5,
+    "log": false
+   },
+   "threshold": {
+    "kind": "float",
+    "lo": 0.003,
+    "hi": 0.05,
+    "log": true
+   },
+   "strength": {
+    "kind": "float",
+    "lo": 0.5,
+    "hi": 1.0,
+    "log": false
+   }
+  },
+  "error": null
+ },
+ {
+  "type": "BSDFOptimizer",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/BSDFOptimizer/BSDFOptimizer.ts",
+  "desc": "",
+  "rpi": null,
+  "library": false,
+  "note": "",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "output",
+    "desc": "Output buffer",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "initMaterialID": 0,
+   "refMaterialID": 1
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "BSDFViewer",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/BSDFViewer/BSDFViewer.ts",
+  "desc": "",
+  "rpi": null,
+  "library": false,
+  "note": "",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "output",
+    "desc": "Output buffer",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "materialID": 0,
+   "viewerMode": "Material",
+   "useEnvMap": true
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "BlitPass",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/BlitPass/BlitPass.ts",
+  "desc": "",
+  "rpi": null,
+  "library": false,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "Source texture",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Destination texture",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "filter": "Linear"
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "ColorMapPass",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/DebugPasses/ColorMapPass.ts",
+  "desc": "",
+  "rpi": null,
+  "library": false,
+  "note": "",
+  "inputs": [
+   {
+    "name": "input",
+    "desc": "Input image",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "output",
+    "desc": "Output image",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "colorMap": "Jet",
+   "channel": 0,
+   "autoRange": true,
+   "minValue": 0,
+   "maxValue": 1
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "ErrorMeasurePass",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/ErrorMeasurePass/ErrorMeasurePass.ts",
+  "desc": "",
+  "rpi": null,
+  "library": false,
+  "note": "",
+  "inputs": [
+   {
+    "name": "Source",
+    "desc": "Source image",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "Reference",
+    "desc": "Reference image (optional)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "WorldPosition",
+    "desc": "World-space position",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "Output",
+    "desc": "Output image",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "ReferenceImagePath": "",
+   "MeasurementsFilePath": "",
+   "IgnoreBackground": true,
+   "ComputeSquaredDifference": true,
+   "ComputeAverage": false,
+   "UseLoadedReference": false,
+   "ReportRunningError": true,
+   "RunningErrorSigma": 0.995,
+   "SelectedOutputId": "Source"
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "FLIPPass",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/Utils/FLIPPass.ts",
+  "desc": "",
+  "rpi": null,
+  "library": false,
+  "note": "",
+  "inputs": [
+   {
+    "name": "testImage",
+    "desc": "Test image",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "referenceImage",
+    "desc": "Reference image",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "errorMap",
+    "desc": "FLIP error map for computations",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "errorMapDisplay",
+    "desc": "FLIP error map for display",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA8UnormSrgb",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "exposureMapDisplay",
+    "desc": "HDR-FLIP exposure map for display",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA8UnormSrgb",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "enabled": true,
+   "useMagma": true,
+   "clampInput": false,
+   "isHDR": false,
+   "toneMapper": "ACES",
+   "useCustomExposureParameters": false,
+   "startExposure": 0,
+   "stopExposure": 0,
+   "numExposures": 2,
+   "monitorWidthPixels": 3840,
+   "monitorWidthMeters": 0.7,
+   "monitorDistanceMeters": 0.7,
+   "computePooledFLIPValues": false,
+   "useRealMonitorInfo": false
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "ImageLoader",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/ImageLoader/ImageLoader.ts",
+  "desc": "",
+  "rpi": null,
+  "library": false,
+  "note": "",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Destination texture",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "outputSize": "Default",
+   "filename": "",
+   "mips": false,
+   "srgb": true,
+   "arrayIndex": 0,
+   "mipLevel": 0
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "InvalidPixelDetectionPass",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/DebugPasses/InvalidPixelDetectionPass.ts",
+  "desc": "",
+  "rpi": null,
+  "library": false,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "Input image to be checked",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Output where pixels are red if NaN, green if Inf, and black otherwise",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {},
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "OverlaySamplePass",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/OverlaySamplePass.ts",
+  "desc": "",
+  "rpi": null,
+  "library": false,
+  "note": "",
+  "inputs": [
+   {
+    "name": "input",
+    "desc": "Input buffer",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "output",
+    "desc": "Output buffer of the solution",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {},
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "PixelInspectorPass",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/PixelInspectorPass/PixelInspectorPass.ts",
+  "desc": "",
+  "rpi": null,
+  "library": false,
+  "note": "",
+  "inputs": [
+   {
+    "name": "posW",
+    "desc": "PixelInspector input posW",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "normW",
+    "desc": "PixelInspector input normW",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "tangentW",
+    "desc": "PixelInspector input tangentW",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "faceNormalW",
+    "desc": "PixelInspector input faceNormalW",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "texC",
+    "desc": "PixelInspector input texC",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "texGrads",
+    "desc": "PixelInspector input texGrads",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mtlData",
+    "desc": "PixelInspector input mtlData",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "linColor",
+    "desc": "PixelInspector input linColor",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "outColor",
+    "desc": "PixelInspector input outColor",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "vbuffer",
+    "desc": "PixelInspector input vbuffer",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [],
+  "params": {},
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "RenderPassTemplate",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/RenderPassTemplate.ts",
+  "desc": "",
+  "rpi": null,
+  "library": false,
+  "note": "",
+  "inputs": [
+   {
+    "name": "src",
+    "desc": "Input data",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "Output data",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {},
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "SDFEditor",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/SDFEditor/SDFEditor.ts",
+  "desc": "",
+  "rpi": null,
+  "library": false,
+  "note": "",
+  "inputs": [
+   {
+    "name": "vbuffer",
+    "desc": "Visibility buffer in packed format",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "linearZ",
+    "desc": "Linear Z and slope",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "inputColor",
+    "desc": "The input image (2D GUI will be drawn on top)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "output",
+    "desc": "Input image with 2D GUI drawn on top",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {},
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "SceneDebugger",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/SceneDebugger/SceneDebugger.ts",
+  "desc": "",
+  "rpi": null,
+  "library": false,
+  "note": "",
+  "inputs": [
+   {
+    "name": "vbuffer",
+    "desc": "V-buffer (optional)",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": true,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "output",
+    "desc": "Scene debugger output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "mode": "FaceNormal",
+   "showVolumes": 1,
+   "useVBuffer": 0
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "SideBySidePass",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/DebugPasses/ComparisonPass.ts",
+  "desc": "",
+  "rpi": null,
+  "library": false,
+  "note": "",
+  "inputs": [
+   {
+    "name": "leftInput",
+    "desc": "Left side image",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "rightInput",
+    "desc": "Right side image",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "output",
+    "desc": "Output image",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "splitLocation": -1,
+   "showTextLabels": false,
+   "leftLabel": "Left side",
+   "rightLabel": "Right side"
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "SplitScreenPass",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/DebugPasses/ComparisonPass.ts",
+  "desc": "",
+  "rpi": null,
+  "library": false,
+  "note": "",
+  "inputs": [
+   {
+    "name": "leftInput",
+    "desc": "Left side image",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "rightInput",
+    "desc": "Right side image",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "output",
+    "desc": "Output image",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "splitLocation": -1,
+   "showTextLabels": false,
+   "leftLabel": "Left side",
+   "rightLabel": "Right side"
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "TestRtProgram",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/TestPasses/TestRtProgram.ts",
+  "desc": "",
+  "rpi": null,
+  "library": false,
+  "note": "",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "output",
+    "desc": "Output image",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "params": {
+   "mode": 0
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "WARDiffPathTracer",
+  "layer": "web-falcor native",
+  "src": "packages/render-passes/src/WARDiffPathTracer/WARDiffPathTracer.ts",
+  "desc": "",
+  "rpi": null,
+  "library": false,
+  "note": "",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "color",
+    "desc": "Output color (sum of direct and indirect)",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "name": "dColor",
+    "desc": "Output derivatives computed via auto-diff",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "samplesPerPixel": 1,
+   "maxBounces": 0,
+   "diffMode": "ForwardDiffDebug",
+   "diffVarName": "",
+   "sampleGenerator": 0,
+   "useBSDFSampling": true,
+   "useNEE": true,
+   "useMIS": true,
+   "useWAR": true,
+   "auxSampleCount": 16,
+   "Log10vMFConcentration": 5,
+   "Log10vMFConcentrationScreen": 5,
+   "boundaryTermBeta": 0.01,
+   "useAntitheticSampling": true
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "TemporalDisocc",
+  "layer": "research plugin",
+  "src": "research:temporal",
+  "desc": "disocclusion mask (RPI definition) from GBuffer + history",
+  "rpi": null,
+  "library": false,
+  "note": "helper for live temporal graphs (RPI disocc from GBuffer)",
+  "inputs": [
+   {
+    "name": "posW",
+    "desc": "GBuffer posW",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   },
+   {
+    "name": "mv",
+    "desc": "GBuffer mvec",
+    "io": "in",
+    "type": "Texture2D",
+    "format": "Unknown",
+    "optional": false,
+    "persistent": false,
+    "w": 0,
+    "h": 0
+   }
+  ],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "TemporalDisocc output",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "tol": 0.01,
+   "autoCut": 0
+  },
+  "ranges": {},
+  "error": null
+ },
+ {
+  "type": "V2RInput",
+  "layer": "research plugin",
+  "src": "research:driver",
+  "desc": "host image source (V2R)",
+  "rpi": null,
+  "library": false,
+  "note": "driver source pass (host image upload)",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "dst",
+    "desc": "host image",
+    "io": "out",
+    "type": "Texture2D",
+    "format": "RGBA32Float",
+    "optional": false,
+    "persistent": false,
+    "w": 512,
+    "h": 512
+   }
+  ],
+  "params": {
+   "key": ""
+  },
+  "ranges": {},
+  "error": null
+ }
+]

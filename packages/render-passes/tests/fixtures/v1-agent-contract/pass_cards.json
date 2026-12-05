@@ -1,0 +1,6111 @@
+{
+ "schema": "v2r-pass-cards/0",
+ "source": "int/out/pass_catalog.json",
+ "cards": [
+  {
+   "name": "AccumulatePass",
+   "layer": "web-falcor native",
+   "variants": [],
+   "stage": "lighting",
+   "rpi_name": null,
+   "semantics": "Progressive average of its input over frames (resets on camera/scene change); turns 1-spp path tracing into a converged image.",
+   "inputs": [
+    {
+     "name": "input",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "output",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "enabled",
+     "type": "bool",
+     "default": true,
+     "prior": "fixed True"
+    },
+    {
+     "name": "outputSize",
+     "type": "enum/string",
+     "default": "Default"
+    },
+    {
+     "name": "autoReset",
+     "type": "bool",
+     "default": true,
+     "prior": "fixed True"
+    },
+    {
+     "name": "precisionMode",
+     "type": "enum/string",
+     "default": "Single",
+     "prior": "fixed Single"
+    },
+    {
+     "name": "maxFrameCount",
+     "type": "int",
+     "default": 0
+    },
+    {
+     "name": "overflowMode",
+     "type": "enum/string",
+     "default": "Stop"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "AccumulatePass",
+      "params": {
+       "enabled": true,
+       "outputSize": "Default",
+       "autoReset": true,
+       "precisionMode": "Single"
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.input"
+    ],
+    "outputs": [
+     "P.output"
+    ]
+   }
+  },
+  {
+   "name": "Blend",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "blend",
+   "semantics": "RPI two-input blend modes",
+   "inputs": [
+    {
+     "name": "a",
+     "optional": false
+    },
+    {
+     "name": "b",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "mode",
+     "type": "enum",
+     "default": "mix",
+     "range": [
+      "mix",
+      "multiply",
+      "screen",
+      "overlay",
+      "add",
+      "soft_light"
+     ],
+     "prior": "choice uniform {mix|multiply|screen|overlay|add|soft_light}",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "opacity",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.2,
+      1.0
+     ],
+     "prior": "U(0.2, 1.0)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Blend",
+      "params": {
+       "mode": "mix",
+       "opacity": 1
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.a",
+     "other.dst -> P.b"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Bloom",
+   "layer": "research plugin",
+   "variants": [
+    {
+     "stage": "hdr_post",
+     "note": "HDR bloom before tone mapping (frozen RPI ranges)"
+    },
+    {
+     "stage": "npr",
+     "note": "LDR bloom/glow on the tone-mapped image: threshold U(0.5, 0.65)"
+    }
+   ],
+   "stage": "NPR/post",
+   "rpi_name": "bloom",
+   "semantics": "RPI bloom (pyramid-free 3-sigma Gaussian bloom)",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "threshold",
+     "type": "float",
+     "default": 0.8,
+     "range": [
+      0.5,
+      1.2
+     ],
+     "prior": "U(0.5, 0.65)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "intensity",
+     "type": "float",
+     "default": 0.5,
+     "range": [
+      0.1,
+      1.0
+     ],
+     "prior": "U(0.6, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "radius",
+     "type": "float",
+     "default": 10,
+     "range": [
+      4,
+      24
+     ],
+     "scale": "log",
+     "prior": "logU(4.0, 12.0)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Bloom",
+      "params": {
+       "threshold": 0.8,
+       "intensity": 0.5,
+       "radius": 10
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Blur",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "blur",
+   "semantics": "RPI separable Gaussian blur (replicate border)",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "sigma",
+     "type": "float",
+     "default": 1.5,
+     "range": [
+      0.6,
+      4.0
+     ],
+     "scale": "log",
+     "prior": "logU(0.6, 4.0)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Blur",
+      "params": {
+       "sigma": 1.5
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "CascadedShadowMap",
+   "layer": "upstream-candidate",
+   "variants": [],
+   "stage": "shadow/AO",
+   "rpi_name": null,
+   "semantics": "Cascaded shadow map (R32F atlas) for a directional light",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "shadowMap",
+     "optional": false,
+     "format": "R32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "lightIndex",
+     "type": "int",
+     "default": -1
+    },
+    {
+     "name": "cascadeCount",
+     "type": "int",
+     "default": 3,
+     "range": [
+      1,
+      4
+     ],
+     "range_from": "clamp in code",
+     "prior": "int U{2..4}"
+    },
+    {
+     "name": "mapSize",
+     "type": "int",
+     "default": 2048,
+     "range": [
+      512,
+      4096
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "choice 1024:0.3, 2048:0.5, 4096:0.2"
+    },
+    {
+     "name": "splitLambda",
+     "type": "float",
+     "default": 0.8,
+     "range": [
+      0,
+      1
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "U(0.4, 1.0)"
+    },
+    {
+     "name": "maxDistance",
+     "type": "int",
+     "default": 0,
+     "range": [
+      0,
+      1000
+     ],
+     "range_from": "hand-curated working range (not enforced)"
+    },
+    {
+     "name": "useAlphaTest",
+     "type": "bool",
+     "default": true
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "CSM",
+      "type": "CascadedShadowMap",
+      "params": {
+       "lightIndex": -1,
+       "cascadeCount": 3,
+       "mapSize": 2048,
+       "splitLambda": 0.8
+      }
+     }
+    ],
+    "edges": [],
+    "outputs": [
+     "CSM.shadowMap"
+    ]
+   }
+  },
+  {
+   "name": "ChromaticAberration",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "chromatic_aberration",
+   "semantics": "RPI radial chromatic aberration (R/B radial rescale, bilinear border)",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "shift",
+     "type": "float",
+     "default": 2,
+     "range": [
+      0.5,
+      5
+     ],
+     "prior": "U(0.5, 5)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "ChromaticAberration",
+      "params": {
+       "shift": 2
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "ColorBalance",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "color_balance",
+   "semantics": "RPI saturation / temperature / tint",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "saturation",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0,
+      2
+     ],
+     "prior": "U(0, 2)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "temperature",
+     "type": "float",
+     "default": 0,
+     "range": [
+      -0.5,
+      0.5
+     ],
+     "prior": "U(-0.5, 0.5)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "tint",
+     "type": "float",
+     "default": 0,
+     "range": [
+      -0.5,
+      0.5
+     ],
+     "prior": "U(-0.5, 0.5)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "ColorBalance",
+      "params": {
+       "saturation": 1,
+       "temperature": 0,
+       "tint": 0
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Composite",
+   "layer": "web-falcor native",
+   "variants": [],
+   "stage": "utility",
+   "rpi_name": null,
+   "semantics": "Combines two images per pixel: Add (scaleA*A + scaleB*B) or Multiply (A*B), e.g. lighting x ambient occlusion.",
+   "inputs": [
+    {
+     "name": "A",
+     "optional": true
+    },
+    {
+     "name": "B",
+     "optional": true
+    }
+   ],
+   "outputs": [
+    {
+     "name": "out",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "mode",
+     "type": "enum/string",
+     "default": "Add",
+     "prior": "fixed Multiply"
+    },
+    {
+     "name": "scaleA",
+     "type": "int",
+     "default": 1
+    },
+    {
+     "name": "scaleB",
+     "type": "int",
+     "default": 1
+    },
+    {
+     "name": "outputFormat",
+     "type": "enum/string",
+     "default": "RGBA32Float"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Composite",
+      "params": {
+       "mode": "Add",
+       "scaleA": 1,
+       "scaleB": 1,
+       "outputFormat": "RGBA32Float"
+      }
+     }
+    ],
+    "edges": [],
+    "outputs": [
+     "P.out"
+    ]
+   }
+  },
+  {
+   "name": "CrossFade",
+   "layer": "web-falcor native",
+   "variants": [],
+   "stage": "utility",
+   "rpi_name": null,
+   "semantics": "Time-based cross-fade between two inputs (A to B over frames).",
+   "inputs": [
+    {
+     "name": "A",
+     "optional": true
+    },
+    {
+     "name": "B",
+     "optional": true
+    }
+   ],
+   "outputs": [
+    {
+     "name": "out",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "outputFormat",
+     "type": "enum/string",
+     "default": "RGBA32Float"
+    },
+    {
+     "name": "enableAutoFade",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "waitFrameCount",
+     "type": "int",
+     "default": 10
+    },
+    {
+     "name": "fadeFrameCount",
+     "type": "int",
+     "default": 100
+    },
+    {
+     "name": "fadeFactor",
+     "type": "float",
+     "default": 0.5
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "CrossFade",
+      "params": {
+       "outputFormat": "RGBA32Float",
+       "enableAutoFade": true,
+       "waitFrameCount": 10,
+       "fadeFrameCount": 100
+      }
+     }
+    ],
+    "edges": [],
+    "outputs": [
+     "P.out"
+    ]
+   }
+  },
+  {
+   "name": "Curves",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "curves",
+   "semantics": "RPI lift/gamma/gain curves",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "lift",
+     "type": "float",
+     "default": 0,
+     "range": [
+      -0.1,
+      0.15
+     ],
+     "prior": "U(-0.1, 0.15)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "gamma",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.6,
+      1.6
+     ],
+     "scale": "log",
+     "prior": "logU(0.6, 1.6)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "gain",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.7,
+      1.3
+     ],
+     "prior": "U(0.7, 1.3)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Curves",
+      "params": {
+       "lift": 0,
+       "gamma": 1,
+       "gain": 1
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "DeferredLighting",
+   "layer": "upstream-candidate",
+   "variants": [],
+   "stage": "lighting",
+   "rpi_name": null,
+   "semantics": "Raster deferred direct lighting (analytic lights + shadow map, SH sky, emission) from a V-buffer",
+   "inputs": [
+    {
+     "name": "vbuffer",
+     "optional": false
+    },
+    {
+     "name": "viewW",
+     "optional": true
+    },
+    {
+     "name": "shadowMap",
+     "optional": true
+    }
+   ],
+   "outputs": [
+    {
+     "name": "color",
+     "optional": false,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "visibility",
+     "optional": true,
+     "format": "R32Float"
+    },
+    {
+     "name": "diffuse",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "specular",
+     "optional": true,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "brdf",
+     "type": "enum/string",
+     "default": "Material",
+     "choices": [
+      "Material",
+      "LambertGGX"
+     ],
+     "prior": "choice Material:0.7, LambertGGX:0.3"
+    },
+    {
+     "name": "shadowMode",
+     "type": "enum/string",
+     "default": "ShadowMap",
+     "choices": [
+      "ShadowMap",
+      "RayTraced",
+      "None"
+     ],
+     "prior": "choice RayTraced:0.45, ShadowMap:0.35, None:0.2"
+    },
+    {
+     "name": "envLighting",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "analyticLights",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "emissive",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "envBackground",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "depthBias",
+     "type": "float",
+     "default": 0.002,
+     "range": [
+      0,
+      0.05
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "logU(0.001, 0.004)"
+    },
+    {
+     "name": "normalBias",
+     "type": "float",
+     "default": 1.5,
+     "range": [
+      0,
+      4
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "U(0.75, 3.0)"
+    },
+    {
+     "name": "pcfRadius",
+     "type": "int",
+     "default": 1,
+     "range": [
+      0,
+      3
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "int U{0..2}"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "DeferredLighting",
+      "params": {
+       "brdf": "Material",
+       "shadowMode": "ShadowMap",
+       "envLighting": true,
+       "analyticLights": true
+      }
+     }
+    ],
+    "edges": [
+     "GBuffer.vbuffer -> P.vbuffer",
+     "GBuffer.viewW -> P.viewW",
+     "CSM.shadowMap -> P.shadowMap"
+    ],
+    "outputs": [
+     "P.color"
+    ]
+   }
+  },
+  {
+   "name": "DepthOfField",
+   "layer": "upstream-candidate",
+   "variants": [],
+   "stage": "HDR post",
+   "rpi_name": null,
+   "semantics": "Gather-based thin-lens depth of field",
+   "inputs": [
+    {
+     "name": "color",
+     "optional": false
+    },
+    {
+     "name": "posW",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "useCamera",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "apertureRadius",
+     "type": "float",
+     "default": 0.05,
+     "range": [
+      0,
+      0.5
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "logU(0.025, 0.1)"
+    },
+    {
+     "name": "focalDistance",
+     "type": "int",
+     "default": 5,
+     "range": [
+      0.1,
+      1000
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "camera distance x U(0.8, 1.2)"
+    },
+    {
+     "name": "maxCoC",
+     "type": "int",
+     "default": 24,
+     "range": [
+      1,
+      32
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "int U{12..32}"
+    },
+    {
+     "name": "radiusScale",
+     "type": "int",
+     "default": 1,
+     "range": [
+      0.05,
+      2
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "U(0.5, 2.0)"
+    },
+    {
+     "name": "farDepth",
+     "type": "int",
+     "default": 1000000
+    },
+    {
+     "name": "fovY",
+     "type": "int",
+     "default": 45
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "DepthOfField",
+      "params": {
+       "useCamera": true,
+       "apertureRadius": 0.05,
+       "focalDistance": 5,
+       "maxCoC": 24
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.color",
+     "GBuffer.posW -> P.posW"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Dither",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "dither",
+   "semantics": "RPI ordered (4x4 Bayer) dither",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "levels",
+     "type": "int",
+     "default": 4,
+     "range": [
+      2,
+      8
+     ],
+     "prior": "int U{2..8}",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "strength",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.5,
+      1.0
+     ],
+     "prior": "U(0.5, 1.0)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Dither",
+      "params": {
+       "levels": 4,
+       "strength": 1
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Dof",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "dof",
+   "semantics": "RPI depth of field (CoC-indexed blend of 3 Gaussian levels) Auxiliary inputs depth come from RPIAovs (AOV.<name>).",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    },
+    {
+     "name": "depth",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "focus",
+     "type": "float",
+     "default": 0.4,
+     "range": [
+      0.05,
+      0.95
+     ],
+     "prior": "U(0.05, 0.95)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "max_coc",
+     "type": "float",
+     "default": 6,
+     "range": [
+      2,
+      10
+     ],
+     "prior": "U(2, 10)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Dof",
+      "params": {
+       "focus": 0.4,
+       "max_coc": 6
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src",
+     "AOV.depth -> P.depth"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Exposure",
+   "layer": "research plugin",
+   "variants": [
+    {
+     "stage": "hdr_post",
+     "note": "HDR exposure (x 2^ev) before tone mapping (frozen RPI range)"
+    }
+   ],
+   "stage": "NPR/post",
+   "rpi_name": "exposure",
+   "semantics": "RPI exposure (x * 2^ev)",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "ev",
+     "type": "float",
+     "default": 0,
+     "range": [
+      -2,
+      2
+     ],
+     "prior": "U(-2, 2)",
+     "range_from": "frozen RPI library spec",
+     "typical": "typical = legal = -2..+2 EV (v1 RPI range); on top of the tone mapper's scene-normalised EV"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Exposure",
+      "params": {
+       "ev": 0
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "FXAA",
+   "layer": "upstream-candidate",
+   "variants": [],
+   "stage": "AA",
+   "rpi_name": null,
+   "semantics": "FXAA 3.11 quality anti-aliasing",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "edgeThresholdMin",
+     "type": "float",
+     "default": 0.0312,
+     "range": [
+      0,
+      0.1
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "U(0.0, 0.0312)"
+    },
+    {
+     "name": "edgeThresholdMax",
+     "type": "float",
+     "default": 0.125,
+     "range": [
+      0.03,
+      0.35
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "U(0.03, 0.125)"
+    },
+    {
+     "name": "subpixelQuality",
+     "type": "float",
+     "default": 0.75,
+     "range": [
+      0,
+      1
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "U(0.75, 1.0)"
+    },
+    {
+     "name": "iterations",
+     "type": "int",
+     "default": 12,
+     "range": [
+      1,
+      24
+     ],
+     "range_from": "hand-curated working range (not enforced)"
+    },
+    {
+     "name": "enabled",
+     "type": "bool",
+     "default": true
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "FXAA",
+      "params": {
+       "edgeThresholdMin": 0.0312,
+       "edgeThresholdMax": 0.125,
+       "subpixelQuality": 0.75,
+       "iterations": 12
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Fog",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "fog",
+   "semantics": "RPI exponential depth fog Auxiliary inputs depth come from RPIAovs (AOV.<name>).",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    },
+    {
+     "name": "depth",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "density",
+     "type": "float",
+     "default": 1.5,
+     "range": [
+      0.5,
+      5
+     ],
+     "scale": "log",
+     "prior": "logU(0.5, 5)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "start",
+     "type": "float",
+     "default": 0.1,
+     "range": [
+      0,
+      0.5
+     ],
+     "prior": "U(0, 0.5)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "r",
+     "type": "float",
+     "default": 0.7,
+     "range": [
+      0.4,
+      1
+     ],
+     "prior": "U(0.4, 1)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "g",
+     "type": "float",
+     "default": 0.75,
+     "range": [
+      0.4,
+      1
+     ],
+     "prior": "U(0.4, 1)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "b",
+     "type": "float",
+     "default": 0.8,
+     "range": [
+      0.4,
+      1
+     ],
+     "prior": "U(0.4, 1)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Fog",
+      "params": {
+       "density": 1.5,
+       "start": 0.1,
+       "r": 0.7,
+       "g": 0.75
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src",
+     "AOV.depth -> P.depth"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "GBufferRT",
+   "layer": "web-falcor native",
+   "variants": [],
+   "stage": "geometry",
+   "rpi_name": null,
+   "semantics": "Ray-traced G-buffer: world position, normals, texture coords, material data, motion vectors, depth, vbuffer.",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "posW",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "normW",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "tangentW",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "faceNormalW",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "texC",
+     "optional": true,
+     "format": "RG32Float"
+    },
+    {
+     "name": "texGrads",
+     "optional": true,
+     "format": "RGBA16Float"
+    },
+    {
+     "name": "mvec",
+     "optional": true,
+     "format": "RG32Float"
+    },
+    {
+     "name": "mtlData",
+     "optional": true,
+     "format": "RGBA32Uint"
+    },
+    {
+     "name": "vbuffer",
+     "optional": true,
+     "format": "RGBA32Uint"
+    },
+    {
+     "name": "depth",
+     "optional": true,
+     "format": "R32Float"
+    },
+    {
+     "name": "linearZ",
+     "optional": true,
+     "format": "RG32Float"
+    },
+    {
+     "name": "mvecW",
+     "optional": true,
+     "format": "RGBA16Float"
+    },
+    {
+     "name": "normWRoughnessMaterialID",
+     "optional": true,
+     "format": "RGBA16Float"
+    },
+    {
+     "name": "guideNormalW",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "diffuseOpacity",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "specRough",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "emissive",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "viewW",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "time",
+     "optional": true,
+     "format": "R32Uint"
+    },
+    {
+     "name": "disocclusion",
+     "optional": true,
+     "format": "R32Float"
+    },
+    {
+     "name": "mask",
+     "optional": true,
+     "format": "R32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "outputSize",
+     "type": "enum/string",
+     "default": "Default"
+    },
+    {
+     "name": "samplePattern",
+     "type": "enum/string",
+     "default": "Center"
+    },
+    {
+     "name": "sampleCount",
+     "type": "int",
+     "default": 16
+    },
+    {
+     "name": "useAlphaTest",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "adjustShadingNormals",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "forceCullMode",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "cull",
+     "type": "enum/string",
+     "default": "Back"
+    },
+    {
+     "name": "texLOD",
+     "type": "enum/string",
+     "default": "Mip0"
+    },
+    {
+     "name": "useTraceRayInline",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "useDOF",
+     "type": "bool",
+     "default": true
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "GBufferRT",
+      "params": {
+       "outputSize": "Default",
+       "samplePattern": "Center",
+       "sampleCount": 16,
+       "useAlphaTest": true
+      }
+     }
+    ],
+    "edges": [],
+    "outputs": [
+     "P.posW"
+    ]
+   }
+  },
+  {
+   "name": "GBufferRaster",
+   "layer": "web-falcor native",
+   "variants": [],
+   "stage": "geometry",
+   "rpi_name": null,
+   "semantics": "Rasterized G-buffer (the geometry source): posW (w=0 background), normW, diffuseOpacity (albedo), specRough, mvec, linearZ, vbuffer, depth.",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "posW",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "normW",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "tangentW",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "faceNormalW",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "texC",
+     "optional": true,
+     "format": "RG32Float"
+    },
+    {
+     "name": "texGrads",
+     "optional": true,
+     "format": "RGBA16Float"
+    },
+    {
+     "name": "mvec",
+     "optional": true,
+     "format": "RG32Float"
+    },
+    {
+     "name": "mtlData",
+     "optional": true,
+     "format": "RGBA32Uint"
+    },
+    {
+     "name": "guideNormalW",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "diffuseOpacity",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "specRough",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "emissive",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "viewW",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "pnFwidth",
+     "optional": true,
+     "format": "RG32Float"
+    },
+    {
+     "name": "linearZ",
+     "optional": true,
+     "format": "RG32Float"
+    },
+    {
+     "name": "mask",
+     "optional": true,
+     "format": "R32Float"
+    },
+    {
+     "name": "vbuffer",
+     "optional": true,
+     "format": "RGBA32Uint"
+    },
+    {
+     "name": "depth",
+     "optional": false,
+     "format": "D32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "outputSize",
+     "type": "enum/string",
+     "default": "Default"
+    },
+    {
+     "name": "samplePattern",
+     "type": "enum/string",
+     "default": "Center"
+    },
+    {
+     "name": "sampleCount",
+     "type": "int",
+     "default": 16
+    },
+    {
+     "name": "useAlphaTest",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "adjustShadingNormals",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "forceCullMode",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "cull",
+     "type": "enum/string",
+     "default": "Back"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "GBuffer",
+      "type": "GBufferRaster",
+      "params": {
+       "outputSize": "Default",
+       "samplePattern": "Center",
+       "sampleCount": 16,
+       "useAlphaTest": true
+      }
+     }
+    ],
+    "edges": [],
+    "outputs": [
+     "GBuffer.depth"
+    ]
+   }
+  },
+  {
+   "name": "GaussianBlur",
+   "layer": "web-falcor native",
+   "variants": [],
+   "stage": "post",
+   "rpi_name": null,
+   "semantics": "Separable Gaussian blur (kernelWidth taps, sigma in px).",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false
+    }
+   ],
+   "params": [
+    {
+     "name": "kernelWidth",
+     "type": "int",
+     "default": 5,
+     "range": [
+      1,
+      99
+     ],
+     "range_from": "hand-curated working range (not enforced)"
+    },
+    {
+     "name": "sigma",
+     "type": "int",
+     "default": 2,
+     "range": [
+      0.1,
+      50
+     ],
+     "range_from": "hand-curated working range (not enforced)"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "GaussianBlur",
+      "params": {
+       "kernelWidth": 5,
+       "sigma": 2
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Gooch",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "gooch",
+   "semantics": "RPI Gooch cool-to-warm shading Auxiliary inputs shading come from RPIAovs (AOV.<name>).",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    },
+    {
+     "name": "shading",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "cool",
+     "type": "float",
+     "default": 0.5,
+     "range": [
+      0,
+      1
+     ],
+     "prior": "U(0, 1)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "warm",
+     "type": "float",
+     "default": 0.5,
+     "range": [
+      0,
+      1
+     ],
+     "prior": "U(0, 1)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "strength",
+     "type": "float",
+     "default": 0.7,
+     "range": [
+      0.3,
+      1.0
+     ],
+     "prior": "U(0.3, 1.0)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Gooch",
+      "params": {
+       "cool": 0.5,
+       "warm": 0.5,
+       "strength": 0.7
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src",
+     "AOV.shading -> P.shading"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Grain",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "grain",
+   "semantics": "RPI film grain (blurred static Gaussian noise, normalised by its global std)",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "amount",
+     "type": "float",
+     "default": 0.05,
+     "range": [
+      0.01,
+      0.12
+     ],
+     "scale": "log",
+     "prior": "logU(0.01, 0.12)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "size",
+     "type": "float",
+     "default": 1.5,
+     "range": [
+      1,
+      3
+     ],
+     "prior": "U(1, 3)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "noiseSource",
+     "type": "enum/string",
+     "default": "hash"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Grain",
+      "params": {
+       "amount": 0.05,
+       "size": 1.5,
+       "noiseSource": "hash"
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Halftone",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "halftone",
+   "semantics": "RPI rotated-grid halftone dots",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "cell",
+     "type": "float",
+     "default": 8,
+     "range": [
+      4,
+      14
+     ],
+     "prior": "U(4, 14)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "angle",
+     "type": "float",
+     "default": 0.4,
+     "range": [
+      0,
+      1.5707963267948966
+     ],
+     "prior": "U(0, 1.5707963267948966)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "strength",
+     "type": "float",
+     "default": 0.9,
+     "range": [
+      0.5,
+      1.0
+     ],
+     "prior": "U(0.5, 1.0)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Halftone",
+      "params": {
+       "cell": 8,
+       "angle": 0.4,
+       "strength": 0.9
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Hatching",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "hatching",
+   "semantics": "RPI luminance-driven (cross-)hatching",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "angle",
+     "type": "float",
+     "default": 0.8,
+     "range": [
+      0,
+      3.141592653589793
+     ],
+     "prior": "U(0, 3.141592653589793)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "period",
+     "type": "float",
+     "default": 8,
+     "range": [
+      4,
+      14
+     ],
+     "prior": "U(4, 14)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "strength",
+     "type": "float",
+     "default": 0.8,
+     "range": [
+      0.4,
+      1.0
+     ],
+     "prior": "U(0.4, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "cross",
+     "type": "float",
+     "default": 0.5,
+     "range": [
+      0,
+      1
+     ],
+     "prior": "U(0, 1)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Hatching",
+      "params": {
+       "angle": 0.8,
+       "period": 8,
+       "strength": 0.8,
+       "cross": 0.5
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Kuwahara",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "kuwahara",
+   "semantics": "RPI soft (softmax-weighted) 4-quadrant Kuwahara",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "radius",
+     "type": "int",
+     "default": 3,
+     "range": [
+      2,
+      6
+     ],
+     "prior": "int U{2..6}",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Kuwahara",
+      "params": {
+       "radius": 3
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Lut",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "lut",
+   "semantics": "RPI 3D-LUT colour look (17^3 lattice, trilinear)",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "name",
+     "type": "enum",
+     "default": "teal_orange",
+     "range": [
+      "teal_orange",
+      "bleach_bypass",
+      "sepia",
+      "cross_process",
+      "mono",
+      "warm",
+      "cool"
+     ],
+     "prior": "choice uniform {teal_orange|bleach_bypass|sepia|cross_process|mono|warm|cool}",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "strength",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.4,
+      1.0
+     ],
+     "prior": "U(0.65, 1.0)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Lut",
+      "params": {
+       "name": "teal_orange",
+       "strength": 1
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "MaskBlend",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "mask_blend",
+   "semantics": "RPI AOV/luma-masked blend (the mask's AOV port appears per the `mask` param)",
+   "inputs": [
+    {
+     "name": "a",
+     "optional": false
+    },
+    {
+     "name": "b",
+     "optional": false
+    },
+    {
+     "name": "<mask AOV>",
+     "optional": false,
+     "note": "ao | shadow | depth | normal | specular port appears per `mask` (luma: none)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "mask",
+     "type": "enum",
+     "default": "luma",
+     "range": [
+      "ao",
+      "shadow",
+      "depth_near",
+      "depth_far",
+      "fresnel",
+      "specular",
+      "luma"
+     ],
+     "prior": "choice uniform {ao|shadow|depth_near|depth_far|fresnel|specular|luma}",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "threshold",
+     "type": "float",
+     "default": 0.5,
+     "range": [
+      0.2,
+      0.8
+     ],
+     "prior": "U(0.2, 0.8)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "softness",
+     "type": "float",
+     "default": 0.1,
+     "range": [
+      0.02,
+      0.3
+     ],
+     "scale": "log",
+     "prior": "logU(0.02, 0.3)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "MaskBlend",
+      "params": {
+       "mask": "luma",
+       "threshold": 0.5,
+       "softness": 0.1
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.a",
+     "other.dst -> P.b"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "MinimalPathTracer",
+   "layer": "web-falcor native",
+   "variants": [],
+   "stage": "lighting",
+   "rpi_name": null,
+   "semantics": "Minimal path tracer: direct light + maxBounces diffuse/specular bounces, 1 spp per frame (pair with AccumulatePass).",
+   "inputs": [
+    {
+     "name": "vbuffer",
+     "optional": false
+    },
+    {
+     "name": "viewW",
+     "optional": true
+    }
+   ],
+   "outputs": [
+    {
+     "name": "color",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "maxBounces",
+     "type": "int",
+     "default": 3,
+     "range": [
+      0,
+      10
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "choice 0:0.5, 1:0.3, 2:0.2"
+    },
+    {
+     "name": "computeDirect",
+     "type": "bool",
+     "default": true,
+     "prior": "fixed True"
+    },
+    {
+     "name": "useImportanceSampling",
+     "type": "bool",
+     "default": true
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "MinimalPathTracer",
+      "params": {
+       "maxBounces": 3,
+       "computeDirect": true,
+       "useImportanceSampling": true
+      }
+     }
+    ],
+    "edges": [
+     "GBuffer.vbuffer -> P.vbuffer",
+     "GBuffer.viewW -> P.viewW"
+    ],
+    "outputs": [
+     "P.color"
+    ]
+   }
+  },
+  {
+   "name": "ModulateIllumination",
+   "layer": "web-falcor native",
+   "variants": [],
+   "stage": "denoise",
+   "rpi_name": null,
+   "semantics": "Re-multiplies demodulated radiance components by their reflectances (after denoising).",
+   "inputs": [
+    {
+     "name": "emission",
+     "optional": true
+    },
+    {
+     "name": "diffuseReflectance",
+     "optional": true
+    },
+    {
+     "name": "diffuseRadiance",
+     "optional": true
+    },
+    {
+     "name": "specularReflectance",
+     "optional": true
+    },
+    {
+     "name": "specularRadiance",
+     "optional": true
+    },
+    {
+     "name": "deltaReflectionEmission",
+     "optional": true
+    },
+    {
+     "name": "deltaReflectionReflectance",
+     "optional": true
+    },
+    {
+     "name": "deltaReflectionRadiance",
+     "optional": true
+    },
+    {
+     "name": "deltaTransmissionEmission",
+     "optional": true
+    },
+    {
+     "name": "deltaTransmissionReflectance",
+     "optional": true
+    },
+    {
+     "name": "deltaTransmissionRadiance",
+     "optional": true
+    },
+    {
+     "name": "residualRadiance",
+     "optional": true
+    }
+   ],
+   "outputs": [
+    {
+     "name": "output",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "useEmission",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "useDiffuseReflectance",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "useDiffuseRadiance",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "useSpecularReflectance",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "useSpecularRadiance",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "useDeltaReflectionEmission",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "useDeltaReflectionReflectance",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "useDeltaReflectionRadiance",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "useDeltaTransmissionEmission",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "useDeltaTransmissionReflectance",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "useDeltaTransmissionRadiance",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "useResidualRadiance",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "outputSize",
+     "type": "enum/string",
+     "default": "Default"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "ModulateIllumination",
+      "params": {
+       "useEmission": true,
+       "useDiffuseReflectance": true,
+       "useDiffuseRadiance": true,
+       "useSpecularReflectance": true
+      }
+     }
+    ],
+    "edges": [],
+    "outputs": [
+     "P.output"
+    ]
+   }
+  },
+  {
+   "name": "MotionBlur",
+   "layer": "upstream-candidate",
+   "variants": [],
+   "stage": "HDR post",
+   "rpi_name": null,
+   "semantics": "Motion blur from motion vectors (McGuire 2012 reconstruction)",
+   "inputs": [
+    {
+     "name": "color",
+     "optional": false
+    },
+    {
+     "name": "mvec",
+     "optional": false
+    },
+    {
+     "name": "posW",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "shutter",
+     "type": "float",
+     "default": 0.5,
+     "range": [
+      0,
+      1
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "U(0.25, 1.0)"
+    },
+    {
+     "name": "tileSize",
+     "type": "int",
+     "default": 20,
+     "range": [
+      4,
+      40
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "int U{10..40}"
+    },
+    {
+     "name": "sampleCount",
+     "type": "int",
+     "default": 15,
+     "range": [
+      3,
+      31
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "int U{8..30}"
+    },
+    {
+     "name": "softZ",
+     "type": "float",
+     "default": 0.02,
+     "range": [
+      0.001,
+      0.2
+     ],
+     "range_from": "hand-curated working range (not enforced)"
+    },
+    {
+     "name": "noise",
+     "type": "bool",
+     "default": true
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "MotionBlur",
+      "params": {
+       "shutter": 0.5,
+       "tileSize": 20,
+       "sampleCount": 15,
+       "softZ": 0.02
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.color",
+     "GBuffer.mvec -> P.mvec",
+     "GBuffer.posW -> P.posW"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "NRD",
+   "layer": "web-falcor native",
+   "variants": [],
+   "stage": "denoise",
+   "rpi_name": null,
+   "semantics": "NVIDIA Real-time Denoiser (ReLAX/ReBLUR) on demodulated diffuse/specular radiance.",
+   "inputs": [
+    {
+     "name": "diffuseRadianceHitDist",
+     "optional": false
+    },
+    {
+     "name": "specularRadianceHitDist",
+     "optional": false
+    },
+    {
+     "name": "viewZ",
+     "optional": false
+    },
+    {
+     "name": "normWRoughnessMaterialID",
+     "optional": false
+    },
+    {
+     "name": "mvec",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "filteredDiffuseRadianceHitDist",
+     "optional": false,
+     "format": "RGBA16Float"
+    },
+    {
+     "name": "filteredSpecularRadianceHitDist",
+     "optional": false,
+     "format": "RGBA16Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "enabled",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "method",
+     "type": "enum/string",
+     "default": "RelaxDiffuseSpecular"
+    },
+    {
+     "name": "outputSize",
+     "type": "enum/string",
+     "default": "Default"
+    },
+    {
+     "name": "worldSpaceMotion",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "disocclusionThreshold",
+     "type": "int",
+     "default": 2
+    },
+    {
+     "name": "maxIntensity",
+     "type": "int",
+     "default": 1000
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "NRD",
+      "params": {
+       "enabled": true,
+       "method": "RelaxDiffuseSpecular",
+       "outputSize": "Default",
+       "worldSpaceMotion": true
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.diffuseRadianceHitDist",
+     "TM.dst -> P.specularRadianceHitDist",
+     "TM.dst -> P.viewZ",
+     "TM.dst -> P.normWRoughnessMaterialID",
+     "GBuffer.mvec -> P.mvec"
+    ],
+    "outputs": [
+     "P.filteredDiffuseRadianceHitDist"
+    ]
+   }
+  },
+  {
+   "name": "Outline",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "outline",
+   "semantics": "RPI outline (depth/normal edges) Auxiliary inputs depth, normal come from RPIAovs (AOV.<name>).",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    },
+    {
+     "name": "depth",
+     "optional": false
+    },
+    {
+     "name": "normal",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "threshold",
+     "type": "float",
+     "default": 0.15,
+     "range": [
+      0.05,
+      0.5
+     ],
+     "scale": "log",
+     "prior": "logU(0.05, 0.2)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "thickness",
+     "type": "int",
+     "default": 1,
+     "range": [
+      1,
+      3
+     ],
+     "prior": "int U{2..3}",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "opacity",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.5,
+      1.0
+     ],
+     "prior": "U(0.7, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "color",
+     "type": "float",
+     "default": 0.05,
+     "range": [
+      0.0,
+      0.15
+     ],
+     "prior": "U(0.0, 0.15)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Outline",
+      "params": {
+       "threshold": 0.15,
+       "thickness": 1,
+       "opacity": 1,
+       "color": 0.05
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src",
+     "AOV.depth -> P.depth",
+     "AOV.normal -> P.normal"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Painterly",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "painterly",
+   "semantics": "RPI/SPG painterly strokes (structure-tensor LIC + brush-streak noise) Auxiliary inputs normal come from RPIAovs (AOV.<name>).",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    },
+    {
+     "name": "normal",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "length",
+     "type": "float",
+     "default": 8,
+     "range": [
+      3.0,
+      16.0
+     ],
+     "prior": "U(3.0, 16.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "smooth",
+     "type": "float",
+     "default": 4,
+     "range": [
+      2.0,
+      8.0
+     ],
+     "prior": "U(2.0, 8.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "texture",
+     "type": "float",
+     "default": 0.5,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "prior": "U(0.0, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "strength",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.4,
+      1.0
+     ],
+     "prior": "U(0.4, 1.0)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Painterly",
+      "params": {
+       "length": 8,
+       "smooth": 4,
+       "texture": 0.5,
+       "strength": 1
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src",
+     "AOV.normal -> P.normal"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Palette",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "palette",
+   "semantics": "RPI/SPG 3-colour palette mapping of soft-quantised luminance",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "dark_r",
+     "type": "float",
+     "default": 0.1,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "prior": "U(0.0, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "dark_g",
+     "type": "float",
+     "default": 0.1,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "prior": "U(0.0, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "dark_b",
+     "type": "float",
+     "default": 0.2,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "prior": "U(0.0, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "mid_r",
+     "type": "float",
+     "default": 0.5,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "prior": "U(0.0, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "mid_g",
+     "type": "float",
+     "default": 0.45,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "prior": "U(0.0, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "mid_b",
+     "type": "float",
+     "default": 0.4,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "prior": "U(0.0, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "light_r",
+     "type": "float",
+     "default": 0.95,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "prior": "U(0.0, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "light_g",
+     "type": "float",
+     "default": 0.9,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "prior": "U(0.0, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "light_b",
+     "type": "float",
+     "default": 0.8,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "prior": "U(0.0, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "levels",
+     "type": "int",
+     "default": 4,
+     "range": [
+      2,
+      8
+     ],
+     "prior": "int U{2..8}",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "softness",
+     "type": "float",
+     "default": 0.08,
+     "range": [
+      0.02,
+      0.3
+     ],
+     "scale": "log",
+     "prior": "logU(0.02, 0.3)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "chroma",
+     "type": "float",
+     "default": 0.3,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "prior": "U(0.0, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "strength",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.3,
+      1.0
+     ],
+     "prior": "U(0.3, 1.0)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Palette",
+      "params": {
+       "dark_r": 0.1,
+       "dark_g": 0.1,
+       "dark_b": 0.2,
+       "mid_r": 0.5
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "PathTracer",
+   "layer": "web-falcor native",
+   "variants": [],
+   "stage": "lighting",
+   "rpi_name": null,
+   "semantics": "Reference path tracer (NEE, MIS, Russian roulette, many options), samplesPerPixel per frame; pair with AccumulatePass.",
+   "inputs": [
+    {
+     "name": "vbuffer",
+     "optional": false
+    },
+    {
+     "name": "viewW",
+     "optional": true
+    },
+    {
+     "name": "mvec",
+     "optional": true
+    },
+    {
+     "name": "sampleCount",
+     "optional": true,
+     "format": "R8Uint"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "color",
+     "optional": false,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "albedo",
+     "optional": true,
+     "format": "RGBA8Unorm"
+    },
+    {
+     "name": "specularAlbedo",
+     "optional": true,
+     "format": "RGBA8Unorm"
+    },
+    {
+     "name": "indirectAlbedo",
+     "optional": true,
+     "format": "RGBA8Unorm"
+    },
+    {
+     "name": "guideNormal",
+     "optional": true,
+     "format": "RGBA16Float"
+    },
+    {
+     "name": "reflectionPosW",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "rayCount",
+     "optional": true,
+     "format": "R32Uint"
+    },
+    {
+     "name": "pathLength",
+     "optional": true,
+     "format": "R32Uint"
+    },
+    {
+     "name": "nrdDiffuseRadianceHitDist",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "nrdSpecularRadianceHitDist",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "nrdEmission",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "nrdDiffuseReflectance",
+     "optional": true,
+     "format": "RGBA16Float"
+    },
+    {
+     "name": "nrdSpecularReflectance",
+     "optional": true,
+     "format": "RGBA16Float"
+    },
+    {
+     "name": "nrdDeltaReflectionRadianceHitDist",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "nrdDeltaReflectionReflectance",
+     "optional": true,
+     "format": "RGBA16Float"
+    },
+    {
+     "name": "nrdDeltaReflectionEmission",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "nrdDeltaReflectionNormWRoughMaterialID",
+     "optional": true,
+     "format": "RGBA16Float"
+    },
+    {
+     "name": "nrdDeltaReflectionPathLength",
+     "optional": true,
+     "format": "R32Float"
+    },
+    {
+     "name": "nrdDeltaReflectionHitDist",
+     "optional": true,
+     "format": "R32Float"
+    },
+    {
+     "name": "nrdDeltaTransmissionRadianceHitDist",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "nrdDeltaTransmissionReflectance",
+     "optional": true,
+     "format": "RGBA16Float"
+    },
+    {
+     "name": "nrdDeltaTransmissionEmission",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "nrdDeltaTransmissionNormWRoughMaterialID",
+     "optional": true,
+     "format": "RGBA16Float"
+    },
+    {
+     "name": "nrdDeltaTransmissionPathLength",
+     "optional": true,
+     "format": "R32Float"
+    },
+    {
+     "name": "nrdDeltaTransmissionPosW",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "nrdResidualRadianceHitDist",
+     "optional": true,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "samplesPerPixel",
+     "type": "int",
+     "default": 1,
+     "range": [
+      1,
+      64
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "fixed 1"
+    },
+    {
+     "name": "maxSurfaceBounces",
+     "type": "int",
+     "default": 10,
+     "range": [
+      0,
+      10
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "int U{1..4}"
+    },
+    {
+     "name": "maxDiffuseBounces",
+     "type": "int",
+     "default": 3,
+     "range": [
+      0,
+      10
+     ],
+     "range_from": "hand-curated working range (not enforced)"
+    },
+    {
+     "name": "maxSpecularBounces",
+     "type": "int",
+     "default": 3,
+     "range": [
+      0,
+      10
+     ],
+     "range_from": "hand-curated working range (not enforced)"
+    },
+    {
+     "name": "maxTransmissionBounces",
+     "type": "int",
+     "default": 10
+    },
+    {
+     "name": "sampleGenerator",
+     "type": "int",
+     "default": 0
+    },
+    {
+     "name": "useBSDFSampling",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "useRussianRoulette",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "useNEE",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "useMIS",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "misHeuristic",
+     "type": "enum/string",
+     "default": "Balance"
+    },
+    {
+     "name": "misPowerExponent",
+     "type": "int",
+     "default": 2
+    },
+    {
+     "name": "emissiveSampler",
+     "type": "enum/string",
+     "default": "LightBVH"
+    },
+    {
+     "name": "lightBVHOptions",
+     "type": "object",
+     "default": "(nested options, see source)"
+    },
+    {
+     "name": "useRTXDI",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "RTXDIOptions",
+     "type": "object",
+     "default": "(nested options, see source)"
+    },
+    {
+     "name": "useAlphaTest",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "adjustShadingNormals",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "maxNestedMaterials",
+     "type": "int",
+     "default": 2
+    },
+    {
+     "name": "useLightsInDielectricVolumes",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "disableCaustics",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "specularRoughnessThreshold",
+     "type": "float",
+     "default": 0.25
+    },
+    {
+     "name": "primaryLodMode",
+     "type": "enum/string",
+     "default": "Mip0"
+    },
+    {
+     "name": "lodBias",
+     "type": "int",
+     "default": 0
+    },
+    {
+     "name": "useNRDDemodulation",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "useSER",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "outputSize",
+     "type": "enum/string",
+     "default": "Default"
+    },
+    {
+     "name": "colorFormat",
+     "type": "enum/string",
+     "default": "LogLuvHDR"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "PathTracer",
+      "params": {
+       "samplesPerPixel": 1,
+       "maxSurfaceBounces": 10,
+       "maxDiffuseBounces": 3,
+       "maxSpecularBounces": 3
+      }
+     }
+    ],
+    "edges": [
+     "GBuffer.vbuffer -> P.vbuffer",
+     "GBuffer.viewW -> P.viewW"
+    ],
+    "outputs": [
+     "P.color"
+    ]
+   }
+  },
+  {
+   "name": "PhysicalSky",
+   "layer": "upstream-candidate",
+   "variants": [],
+   "stage": "sky",
+   "rpi_name": null,
+   "semantics": "Preetham analytic sky + sun disk (background / env map)",
+   "inputs": [
+    {
+     "name": "color",
+     "optional": true
+    },
+    {
+     "name": "posW",
+     "optional": true
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "sunDir",
+     "type": "vec",
+     "default": [
+      0.3,
+      0.6,
+      0.4
+     ]
+    },
+    {
+     "name": "turbidity",
+     "type": "float",
+     "default": 2.5,
+     "range": [
+      1.7,
+      10
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "U(1.7, 5.0)"
+    },
+    {
+     "name": "skyScale",
+     "type": "float",
+     "default": 0.05,
+     "range": [
+      0,
+      1
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "logU(0.025, 0.1)"
+    },
+    {
+     "name": "sunIntensity",
+     "type": "int",
+     "default": 2000,
+     "range": [
+      0,
+      100000
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "logU(1000.0, 4000.0)"
+    },
+    {
+     "name": "sunAngularRadiusDeg",
+     "type": "float",
+     "default": 0.27,
+     "range": [
+      0.1,
+      2
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "U(0.2, 0.54)"
+    },
+    {
+     "name": "groundAlbedo",
+     "type": "vec",
+     "default": [
+      0.3,
+      0.3,
+      0.3
+     ],
+     "range": [
+      0,
+      1
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "grey U(0.15, 0.6)"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "PhysicalSky",
+      "params": {
+       "turbidity": 2.5,
+       "skyScale": 0.05,
+       "sunIntensity": 2000
+      }
+     }
+    ],
+    "edges": [
+     "Light.color -> P.color",
+     "GBuffer.posW -> P.posW"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Pixelate",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "pixelate",
+   "semantics": "RPI pixelate (adaptive avg-pool + nearest upsample)",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "block",
+     "type": "int",
+     "default": 4,
+     "range": [
+      2,
+      16
+     ],
+     "prior": "int U{2..16}",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Pixelate",
+      "params": {
+       "block": 4
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Posterise",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "posterise",
+   "semantics": "RPI soft per-channel posterisation",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "levels",
+     "type": "int",
+     "default": 5,
+     "range": [
+      2,
+      12
+     ],
+     "prior": "int U{2..12}",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "softness",
+     "type": "float",
+     "default": 0.05,
+     "range": [
+      0.02,
+      0.3
+     ],
+     "scale": "log",
+     "prior": "logU(0.02, 0.3)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Posterise",
+      "params": {
+       "levels": 5,
+       "softness": 0.05
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "RPIAovs",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "AOV source",
+   "rpi_name": null,
+   "semantics": "Live RPI AOVs from the scene: shading (white-diffuse sun+sky), ao, shadow, depth (z/far), normal (camera space), diffuse, specular. Source of the NPR passes' auxiliary inputs.",
+   "inputs": [
+    {
+     "name": "vbuffer",
+     "optional": false
+    },
+    {
+     "name": "albedo",
+     "optional": false
+    },
+    {
+     "name": "specRough",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "shading",
+     "optional": false,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "ao",
+     "optional": false,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "shadow",
+     "optional": false,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "depth",
+     "optional": false,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "normal",
+     "optional": false,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "diffuse",
+     "optional": false,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "specular",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "sunDir",
+     "type": "vec",
+     "default": [
+      0,
+      -1,
+      0
+     ]
+    },
+    {
+     "name": "sunE",
+     "type": "int",
+     "default": 3
+    },
+    {
+     "name": "sky",
+     "type": "vec",
+     "default": [
+      0.35,
+      0.45,
+      0.6
+     ]
+    },
+    {
+     "name": "far",
+     "type": "int",
+     "default": 20
+    },
+    {
+     "name": "shadingK",
+     "type": "int",
+     "default": 1
+    },
+    {
+     "name": "exposureK",
+     "type": "int",
+     "default": 1
+    },
+    {
+     "name": "rays",
+     "type": "int",
+     "default": 64,
+     "prior": "fixed 32"
+    },
+    {
+     "name": "sunScale",
+     "type": "int",
+     "default": 1,
+     "prior": "fixed 1"
+    },
+    {
+     "name": "skyScale",
+     "type": "int",
+     "default": 1,
+     "prior": "fixed 1"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "AOV",
+      "type": "RPIAovs",
+      "params": {
+       "sunE": 3,
+       "far": 20
+      }
+     }
+    ],
+    "edges": [
+     "GBuffer.vbuffer -> AOV.vbuffer",
+     "GBuffer.diffuseOpacity -> AOV.albedo",
+     "GBuffer.specRough -> AOV.specRough"
+    ],
+    "outputs": [
+     "AOV.shading"
+    ]
+   }
+  },
+  {
+   "name": "RPIAutoExposure",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "temporal",
+   "rpi_name": "auto_exposure",
+   "semantics": "RPI auto exposure / eye adaptation",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "key",
+     "type": "float",
+     "default": 0.3,
+     "range": [
+      0.08,
+      0.4
+     ],
+     "scale": "log",
+     "prior": "logU(0.08, 0.14)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "speed",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.5,
+      8.0
+     ],
+     "scale": "log",
+     "prior": "logU(0.5, 8.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "limit",
+     "type": "float",
+     "default": 3,
+     "range": [
+      1.0,
+      4.0
+     ],
+     "prior": "U(1.0, 4.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "strength",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.5,
+      1.0
+     ],
+     "prior": "U(0.7, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "autoCut",
+     "type": "int",
+     "default": 0
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "RPIAutoExposure",
+      "params": {
+       "key": 0.3,
+       "speed": 1,
+       "limit": 3,
+       "strength": 1
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "RPIBoilingLines",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "temporal",
+   "rpi_name": "boiling_lines",
+   "semantics": "RPI boiling (hand-drawn, wobbling) outlines Auxiliary inputs depth, normal come from RPIAovs (AOV.<name>).",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    },
+    {
+     "name": "depth",
+     "optional": false
+    },
+    {
+     "name": "normal",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "threshold",
+     "type": "float",
+     "default": 0.1,
+     "range": [
+      0.05,
+      0.5
+     ],
+     "scale": "log",
+     "prior": "logU(0.05, 0.5)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "thickness",
+     "type": "int",
+     "default": 2,
+     "range": [
+      1,
+      3
+     ],
+     "prior": "int U{1..3}",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "opacity",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.5,
+      1.0
+     ],
+     "prior": "U(0.5, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "color",
+     "type": "float",
+     "default": 0,
+     "range": [
+      0.0,
+      0.15
+     ],
+     "prior": "U(0.0, 0.15)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "amplitude",
+     "type": "float",
+     "default": 2.5,
+     "range": [
+      0.5,
+      3.0
+     ],
+     "prior": "U(0.5, 3.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "cell",
+     "type": "float",
+     "default": 10,
+     "range": [
+      4.0,
+      24.0
+     ],
+     "scale": "log",
+     "prior": "logU(4.0, 24.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "hold",
+     "type": "int",
+     "default": 2,
+     "range": [
+      1,
+      4
+     ],
+     "prior": "int U{1..4}",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "autoCut",
+     "type": "int",
+     "default": 0
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "RPIBoilingLines",
+      "params": {
+       "threshold": 0.1,
+       "thickness": 2,
+       "opacity": 1,
+       "color": 0
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src",
+     "AOV.depth -> P.depth",
+     "AOV.normal -> P.normal"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "RPIGrainT",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "temporal",
+   "rpi_name": "grain_t",
+   "semantics": "RPI animated film grain",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "amount",
+     "type": "float",
+     "default": 0.08,
+     "range": [
+      0.01,
+      0.12
+     ],
+     "scale": "log",
+     "prior": "logU(0.01, 0.12)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "size",
+     "type": "float",
+     "default": 1.5,
+     "range": [
+      1.0,
+      3.0
+     ],
+     "prior": "U(1.0, 3.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "chroma",
+     "type": "float",
+     "default": 0.3,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "prior": "U(0.0, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "hold",
+     "type": "int",
+     "default": 1,
+     "range": [
+      1,
+      3
+     ],
+     "prior": "int U{1..3}",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "autoCut",
+     "type": "int",
+     "default": 0
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "RPIGrainT",
+      "params": {
+       "amount": 0.08,
+       "size": 1.5,
+       "chroma": 0.3,
+       "hold": 1
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "RPIMotionBlur",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "temporal",
+   "rpi_name": "motion_blur",
+   "semantics": "RPI MV gather motion blur",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    },
+    {
+     "name": "mv",
+     "optional": true
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "shutter",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.2,
+      1.0
+     ],
+     "prior": "U(0.2, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "samples",
+     "type": "int",
+     "default": 12,
+     "range": [
+      4,
+      16
+     ],
+     "prior": "int U{4..16}",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "RPIMotionBlur",
+      "params": {
+       "shutter": 1,
+       "samples": 12
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src",
+     "GBuffer.mvec -> P.mv"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "RPITaa",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "temporal",
+   "rpi_name": "taa",
+   "semantics": "RPI temporal AA (jitter + MV-reprojected, clamped history)",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    },
+    {
+     "name": "mv",
+     "optional": true
+    },
+    {
+     "name": "disocc",
+     "optional": true
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "alpha",
+     "type": "float",
+     "default": 0.1,
+     "range": [
+      0.04,
+      0.5
+     ],
+     "scale": "log",
+     "prior": "logU(0.04, 0.5)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "jitter",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "prior": "U(0.0, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "clamp",
+     "type": "enum",
+     "default": "variance",
+     "range": [
+      "none",
+      "minmax",
+      "variance"
+     ],
+     "prior": "choice uniform {none|minmax|variance}",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "gamma",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.75,
+      2.5
+     ],
+     "prior": "U(0.75, 2.5)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "autoCut",
+     "type": "int",
+     "default": 0
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "RPITaa",
+      "params": {
+       "alpha": 0.1,
+       "jitter": 1,
+       "clamp": "variance",
+       "gamma": 1
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src",
+     "GBuffer.mvec -> P.mv",
+     "Disocc.dst -> P.disocc"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "RPITrails",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "temporal",
+   "rpi_name": "trails",
+   "semantics": "RPI trails / ghosting (history feedback)",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    },
+    {
+     "name": "mv",
+     "optional": true
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "decay",
+     "type": "float",
+     "default": 0.85,
+     "range": [
+      0.3,
+      0.95
+     ],
+     "prior": "U(0.3, 0.95)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "mode",
+     "type": "enum",
+     "default": "max",
+     "range": [
+      "mix",
+      "max"
+     ],
+     "prior": "choice uniform {mix|max}",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "reproject",
+     "type": "enum",
+     "default": "screen",
+     "range": [
+      "screen",
+      "mv"
+     ],
+     "prior": "choice uniform {screen|mv}",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "autoCut",
+     "type": "int",
+     "default": 0
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "RPITrails",
+      "params": {
+       "decay": 0.85,
+       "mode": "max",
+       "reproject": "screen",
+       "autoCut": 0
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src",
+     "GBuffer.mvec -> P.mv"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "RTXDIPass",
+   "layer": "web-falcor native",
+   "variants": [],
+   "stage": "lighting",
+   "rpi_name": null,
+   "semantics": "ReSTIR direct illumination from many lights (RTXDI).",
+   "inputs": [
+    {
+     "name": "vbuffer",
+     "optional": false
+    },
+    {
+     "name": "texGrads",
+     "optional": true
+    },
+    {
+     "name": "mvec",
+     "optional": true
+    }
+   ],
+   "outputs": [
+    {
+     "name": "color",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "emission",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "diffuseIllumination",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "diffuseReflectance",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "specularIllumination",
+     "optional": true,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "specularReflectance",
+     "optional": true,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "options",
+     "type": "object",
+     "default": "(nested options, see source)"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "RTXDIPass",
+      "params": {}
+     }
+    ],
+    "edges": [
+     "GBuffer.vbuffer -> P.vbuffer"
+    ],
+    "outputs": [
+     "P.color"
+    ]
+   }
+  },
+  {
+   "name": "SSAO",
+   "layer": "upstream-candidate",
+   "variants": [],
+   "stage": "shadow/AO",
+   "rpi_name": null,
+   "semantics": "Screen-space ambient occlusion (GTAO)",
+   "inputs": [
+    {
+     "name": "posW",
+     "optional": false
+    },
+    {
+     "name": "normW",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "ao",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "radius",
+     "type": "int",
+     "default": 1,
+     "range": [
+      0.05,
+      5
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "logU(0.25, 0.6)"
+    },
+    {
+     "name": "falloff",
+     "type": "float",
+     "default": 0.4,
+     "range": [
+      0,
+      1
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "U(0.2, 0.8)"
+    },
+    {
+     "name": "sliceCount",
+     "type": "int",
+     "default": 4,
+     "range": [
+      1,
+      8
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "int U{2..6}"
+    },
+    {
+     "name": "stepsPerSlice",
+     "type": "int",
+     "default": 8,
+     "range": [
+      2,
+      16
+     ],
+     "range_from": "hand-curated working range (not enforced)"
+    },
+    {
+     "name": "maxPixelRadius",
+     "type": "int",
+     "default": 128,
+     "range": [
+      8,
+      256
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "choice 32:0.4, 64:0.3, 128:0.3"
+    },
+    {
+     "name": "power",
+     "type": "int",
+     "default": 1,
+     "range": [
+      0.5,
+      4
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "logU(1.0, 2.5)"
+    },
+    {
+     "name": "noise",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "blur",
+     "type": "bool",
+     "default": true
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "SSAO",
+      "params": {
+       "radius": 1,
+       "falloff": 0.4,
+       "sliceCount": 4,
+       "stepsPerSlice": 8
+      }
+     }
+    ],
+    "edges": [
+     "GBuffer.posW -> P.posW",
+     "GBuffer.normW -> P.normW"
+    ],
+    "outputs": [
+     "P.ao"
+    ]
+   }
+  },
+  {
+   "name": "SVGFPass",
+   "layer": "web-falcor native",
+   "variants": [],
+   "stage": "denoise",
+   "rpi_name": null,
+   "semantics": "Spatiotemporal variance-guided filtering denoiser for 1-spp path tracing.",
+   "inputs": [
+    {
+     "name": "Albedo",
+     "optional": false
+    },
+    {
+     "name": "Color",
+     "optional": false
+    },
+    {
+     "name": "Emission",
+     "optional": false
+    },
+    {
+     "name": "WorldPosition",
+     "optional": false
+    },
+    {
+     "name": "WorldNormal",
+     "optional": false
+    },
+    {
+     "name": "PositionNormalFwidth",
+     "optional": false
+    },
+    {
+     "name": "LinearZ",
+     "optional": false
+    },
+    {
+     "name": "MotionVec",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "Filtered image",
+     "optional": false,
+     "format": "RGBA16Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "Enabled",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "Iterations",
+     "type": "int",
+     "default": 4
+    },
+    {
+     "name": "FeedbackTap",
+     "type": "int",
+     "default": 1
+    },
+    {
+     "name": "VarianceEpsilon",
+     "type": "float",
+     "default": 0.0001
+    },
+    {
+     "name": "PhiColor",
+     "type": "int",
+     "default": 10
+    },
+    {
+     "name": "PhiNormal",
+     "type": "int",
+     "default": 128
+    },
+    {
+     "name": "Alpha",
+     "type": "float",
+     "default": 0.05
+    },
+    {
+     "name": "MomentsAlpha",
+     "type": "float",
+     "default": 0.2
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "SVGFPass",
+      "params": {
+       "Enabled": true,
+       "Iterations": 4,
+       "FeedbackTap": 1,
+       "VarianceEpsilon": 0.0001
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.Albedo",
+     "TM.dst -> P.Color",
+     "TM.dst -> P.Emission",
+     "TM.dst -> P.WorldPosition",
+     "TM.dst -> P.WorldNormal",
+     "TM.dst -> P.PositionNormalFwidth",
+     "TM.dst -> P.LinearZ",
+     "TM.dst -> P.MotionVec"
+    ],
+    "outputs": [
+     "P.Filtered image"
+    ]
+   }
+  },
+  {
+   "name": "Sharpen",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "sharpen",
+   "semantics": "RPI unsharp mask",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "amount",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.3,
+      2.0
+     ],
+     "prior": "U(0.3, 2.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "sigma",
+     "type": "float",
+     "default": 1.2,
+     "range": [
+      0.6,
+      2.5
+     ],
+     "prior": "U(0.6, 2.5)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Sharpen",
+      "params": {
+       "amount": 1,
+       "sigma": 1.2
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "SimplePostFX",
+   "layer": "web-falcor native",
+   "variants": [
+    {
+     "stage": "hdr_post",
+     "note": "HDR glare: bloomAmount U(0.4, 0.9), starAmount U(0.2, 0.7) with p 0.5 (star needs bloom), other effects 0"
+    },
+    {
+     "stage": "post",
+     "note": "LDR post: 1-2 of chromaticAberration/barrelDistort ~ U(0.15, 0.7), vignette U(0.15, 0.7) with p 0.5 (vignette alone is a blit in the pass), bloom/star 0"
+    }
+   ],
+   "stage": "post",
+   "rpi_name": null,
+   "semantics": "Combined post effects: bloom, star glare, vignette, chromatic aberration, barrel distortion, colour grading (offset/scale/power).",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "enabled",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "outputSize",
+     "type": "enum/string",
+     "default": "Default"
+    },
+    {
+     "name": "wipe",
+     "type": "int",
+     "default": 0
+    },
+    {
+     "name": "bloomAmount",
+     "type": "int",
+     "default": 0,
+     "range": [
+      0,
+      1
+     ],
+     "range_from": "hand-curated working range (not enforced)"
+    },
+    {
+     "name": "starAmount",
+     "type": "int",
+     "default": 0,
+     "range": [
+      0,
+      1
+     ],
+     "range_from": "hand-curated working range (not enforced)"
+    },
+    {
+     "name": "starAngle",
+     "type": "float",
+     "default": 0.1
+    },
+    {
+     "name": "vignetteAmount",
+     "type": "int",
+     "default": 0,
+     "range": [
+      0,
+      1
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "U(0.15, 0.7) with p 0.5, else 0"
+    },
+    {
+     "name": "chromaticAberrationAmount",
+     "type": "int",
+     "default": 0,
+     "range": [
+      0,
+      1
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "1-2 of ['chromaticAberrationAmount', 'barrelDistortAmount'] ~ U(0.15, 0.7), others 0"
+    },
+    {
+     "name": "barrelDistortAmount",
+     "type": "int",
+     "default": 0,
+     "range": [
+      0,
+      1
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "1-2 of ['chromaticAberrationAmount', 'barrelDistortAmount'] ~ U(0.15, 0.7), others 0"
+    },
+    {
+     "name": "saturationCurve",
+     "type": "vec",
+     "default": [
+      1,
+      1,
+      1
+     ]
+    },
+    {
+     "name": "colorOffset",
+     "type": "vec",
+     "default": [
+      0.5,
+      0.5,
+      0.5
+     ]
+    },
+    {
+     "name": "colorScale",
+     "type": "vec",
+     "default": [
+      0.5,
+      0.5,
+      0.5
+     ]
+    },
+    {
+     "name": "colorPower",
+     "type": "vec",
+     "default": [
+      0.5,
+      0.5,
+      0.5
+     ]
+    },
+    {
+     "name": "colorOffsetScalar",
+     "type": "int",
+     "default": 0
+    },
+    {
+     "name": "colorScaleScalar",
+     "type": "int",
+     "default": 0
+    },
+    {
+     "name": "colorPowerScalar",
+     "type": "int",
+     "default": 0
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "SimplePostFX",
+      "params": {
+       "enabled": true,
+       "outputSize": "Default",
+       "wipe": 0,
+       "bloomAmount": 0
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Sketch",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "sketch",
+   "semantics": "RPI/SPG jittered multi-stroke sketch lines Auxiliary inputs depth, normal come from RPIAovs (AOV.<name>).",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    },
+    {
+     "name": "depth",
+     "optional": false
+    },
+    {
+     "name": "normal",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "strokes",
+     "type": "int",
+     "default": 2,
+     "range": [
+      1,
+      4
+     ],
+     "prior": "int U{1..4}",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "jitter",
+     "type": "float",
+     "default": 1.5,
+     "range": [
+      0.5,
+      4.0
+     ],
+     "prior": "U(0.5, 4.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "threshold",
+     "type": "float",
+     "default": 0.1,
+     "range": [
+      0.03,
+      0.5
+     ],
+     "scale": "log",
+     "prior": "logU(0.03, 0.5)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "wash",
+     "type": "float",
+     "default": 0.5,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "prior": "U(0.0, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "strength",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.4,
+      1.0
+     ],
+     "prior": "U(0.4, 1.0)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Sketch",
+      "params": {
+       "strokes": 2,
+       "jitter": 1.5,
+       "threshold": 0.1,
+       "wash": 0.5
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src",
+     "AOV.depth -> P.depth",
+     "AOV.normal -> P.normal"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "TAA",
+   "layer": "web-falcor native",
+   "variants": [],
+   "stage": "AA",
+   "rpi_name": null,
+   "semantics": "Temporal anti-aliasing: blends the current frame with the motion-reprojected history (alpha), colour-box clamped history.",
+   "inputs": [
+    {
+     "name": "motionVecs",
+     "optional": false
+    },
+    {
+     "name": "colorIn",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "colorOut",
+     "optional": false
+    }
+   ],
+   "params": [
+    {
+     "name": "alpha",
+     "type": "float",
+     "default": 0.1,
+     "range": [
+      0,
+      1
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "logU(0.05, 0.2)"
+    },
+    {
+     "name": "colorBoxSigma",
+     "type": "int",
+     "default": 1,
+     "range": [
+      0,
+      15
+     ],
+     "range_from": "hand-curated working range (not enforced)",
+     "prior": "U(0.5, 2.0)"
+    },
+    {
+     "name": "antiFlicker",
+     "type": "bool",
+     "default": true
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "TAA",
+      "params": {
+       "alpha": 0.1,
+       "colorBoxSigma": 1,
+       "antiFlicker": true
+      }
+     }
+    ],
+    "edges": [
+     "GBuffer.mvec -> P.motionVecs",
+     "TM.dst -> P.colorIn"
+    ],
+    "outputs": [
+     "P.colorOut"
+    ]
+   }
+  },
+  {
+   "name": "ToneMapper",
+   "layer": "web-falcor native",
+   "variants": [],
+   "stage": "tone",
+   "rpi_name": null,
+   "semantics": "HDR -> LDR tone mapping with exposure compensation (EV) and operator (Linear, Reinhard, ReinhardModified, HejiHableAlu, HableUc2, Aces); output 8-bit sRGB.",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA8UnormSrgb"
+    }
+   ],
+   "params": [
+    {
+     "name": "outputSize",
+     "type": "enum/string",
+     "default": "Default"
+    },
+    {
+     "name": "useSceneMetadata",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "exposureCompensation",
+     "type": "int",
+     "default": 0,
+     "range": [
+      -12,
+      12
+     ],
+     "range_from": "clamp in code",
+     "prior": "log2(scene exposure_k) + U(-1.0, 1.0)",
+     "typical": "legal range -12..+12 EV (the agent may use any value); typical range in the generated data about -1.5..+2 EV = log2(scene exposure_k) (-0.5..+1.0 over the v1 scenes) + U(-1, 1), i.e. within the v1 +-2 EV"
+    },
+    {
+     "name": "autoExposure",
+     "type": "bool",
+     "default": false,
+     "prior": "fixed False"
+    },
+    {
+     "name": "filmSpeed",
+     "type": "int",
+     "default": 100,
+     "range": [
+      1,
+      6400
+     ],
+     "range_from": "clamp in code"
+    },
+    {
+     "name": "whiteBalance",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "whitePoint",
+     "type": "int",
+     "default": 6500,
+     "range": [
+      1905,
+      25000
+     ],
+     "range_from": "clamp in code"
+    },
+    {
+     "name": "operator",
+     "type": "enum/string",
+     "default": "Aces",
+     "choices": [
+      "Linear",
+      "Reinhard",
+      "ReinhardModified",
+      "HejiHableAlu",
+      "HableUc2",
+      "Aces"
+     ],
+     "prior": "choice Aces:0.5, Reinhard:0.15, ReinhardModified:0.1, HableUc2:0.15, Linear:0.1"
+    },
+    {
+     "name": "clamp",
+     "type": "bool",
+     "default": true,
+     "prior": "fixed True"
+    },
+    {
+     "name": "whiteMaxLuminance",
+     "type": "int",
+     "default": 1
+    },
+    {
+     "name": "whiteScale",
+     "type": "float",
+     "default": 11.2
+    },
+    {
+     "name": "fNumber",
+     "type": "int",
+     "default": 1
+    },
+    {
+     "name": "shutter",
+     "type": "int",
+     "default": 1
+    },
+    {
+     "name": "exposureMode",
+     "type": "enum/string",
+     "default": "AperturePriority"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "ToneMapper",
+      "params": {
+       "outputSize": "Default",
+       "useSceneMetadata": true,
+       "exposureCompensation": 0,
+       "autoExposure": false
+      }
+     }
+    ],
+    "edges": [
+     "Light.color -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "TonemapAces",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "tonemap_aces",
+   "semantics": "RPI ACES (Narkowicz) tonemap",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "prescale",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.4,
+      2.5
+     ],
+     "scale": "log",
+     "prior": "logU(0.4, 2.5)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "TonemapAces",
+      "params": {
+       "prescale": 1
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "TonemapFilmic",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "tonemap_filmic",
+   "semantics": "RPI Hable/Uncharted2 filmic tonemap",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "prescale",
+     "type": "float",
+     "default": 1.6,
+     "range": [
+      0.8,
+      4.0
+     ],
+     "scale": "log",
+     "prior": "logU(0.8, 4.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "white",
+     "type": "float",
+     "default": 6,
+     "range": [
+      3,
+      12
+     ],
+     "prior": "U(3, 12)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "TonemapFilmic",
+      "params": {
+       "prescale": 1.6,
+       "white": 6
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "TonemapReinhard",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "tonemap_reinhard",
+   "semantics": "RPI extended Reinhard tonemap",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "prescale",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.4,
+      2.5
+     ],
+     "scale": "log",
+     "prior": "logU(0.4, 2.5)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "white",
+     "type": "float",
+     "default": 4,
+     "range": [
+      1,
+      8
+     ],
+     "prior": "U(1, 8)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "TonemapReinhard",
+      "params": {
+       "prescale": 1,
+       "white": 4
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Toon",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "toon",
+   "semantics": "RPI toon (soft shading quantisation) Auxiliary inputs shading come from RPIAovs (AOV.<name>).",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    },
+    {
+     "name": "shading",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "levels",
+     "type": "int",
+     "default": 3,
+     "range": [
+      2,
+      6
+     ],
+     "prior": "int U{2..4}",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "softness",
+     "type": "float",
+     "default": 0.1,
+     "range": [
+      0.02,
+      0.3
+     ],
+     "scale": "log",
+     "prior": "logU(0.02, 0.1)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Toon",
+      "params": {
+       "levels": 3,
+       "softness": 0.1
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src",
+     "AOV.shading -> P.shading"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "VBufferRT",
+   "layer": "web-falcor native",
+   "variants": [],
+   "stage": "geometry",
+   "rpi_name": null,
+   "semantics": "Ray-traced visibility buffer (packed hit info) + view direction, depth, mvec.",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "vbuffer",
+     "optional": false,
+     "format": "RGBA32Uint"
+    },
+    {
+     "name": "viewW",
+     "optional": false,
+     "format": "RGBA32Float"
+    },
+    {
+     "name": "depth",
+     "optional": true,
+     "format": "R32Float"
+    },
+    {
+     "name": "mvec",
+     "optional": true,
+     "format": "RG32Float"
+    },
+    {
+     "name": "mask",
+     "optional": true,
+     "format": "R32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "outputSize",
+     "type": "enum/string",
+     "default": "Default"
+    },
+    {
+     "name": "samplePattern",
+     "type": "enum/string",
+     "default": "Center"
+    },
+    {
+     "name": "sampleCount",
+     "type": "int",
+     "default": 16
+    },
+    {
+     "name": "useAlphaTest",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "adjustShadingNormals",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "forceCullMode",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "cull",
+     "type": "enum/string",
+     "default": "Back"
+    },
+    {
+     "name": "useTraceRayInline",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "useDOF",
+     "type": "bool",
+     "default": true
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "VBufferRT",
+      "params": {
+       "outputSize": "Default",
+       "samplePattern": "Center",
+       "sampleCount": 16,
+       "useAlphaTest": true
+      }
+     }
+    ],
+    "edges": [],
+    "outputs": [
+     "P.vbuffer"
+    ]
+   }
+  },
+  {
+   "name": "VBufferRaster",
+   "layer": "web-falcor native",
+   "variants": [],
+   "stage": "geometry",
+   "rpi_name": null,
+   "semantics": "Rasterized visibility buffer (packed hit info) + depth, mvec.",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "vbuffer",
+     "optional": false,
+     "format": "RGBA32Uint"
+    },
+    {
+     "name": "depth",
+     "optional": false,
+     "format": "D32Float"
+    },
+    {
+     "name": "mvec",
+     "optional": true,
+     "format": "RG32Float"
+    },
+    {
+     "name": "mask",
+     "optional": true,
+     "format": "R32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "outputSize",
+     "type": "enum/string",
+     "default": "Default"
+    },
+    {
+     "name": "samplePattern",
+     "type": "enum/string",
+     "default": "Center"
+    },
+    {
+     "name": "sampleCount",
+     "type": "int",
+     "default": 16
+    },
+    {
+     "name": "useAlphaTest",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "adjustShadingNormals",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "forceCullMode",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "cull",
+     "type": "enum/string",
+     "default": "Back"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "VBufferRaster",
+      "params": {
+       "outputSize": "Default",
+       "samplePattern": "Center",
+       "sampleCount": 16,
+       "useAlphaTest": true
+      }
+     }
+    ],
+    "edges": [],
+    "outputs": [
+     "P.vbuffer"
+    ]
+   }
+  },
+  {
+   "name": "Vignette",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "vignette",
+   "semantics": "RPI smoothstep vignette",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "strength",
+     "type": "float",
+     "default": 0.5,
+     "range": [
+      0.2,
+      1.0
+     ],
+     "prior": "U(0.6, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "radius",
+     "type": "float",
+     "default": 0.6,
+     "range": [
+      0.3,
+      0.9
+     ],
+     "prior": "U(0.3, 0.5)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "softness",
+     "type": "float",
+     "default": 0.5,
+     "range": [
+      0.2,
+      0.8
+     ],
+     "prior": "U(0.2, 0.5)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Vignette",
+      "params": {
+       "strength": 0.5,
+       "radius": 0.6,
+       "softness": 0.5
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "Watercolor",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "watercolor",
+   "semantics": "RPI/SPG watercolour (wet blur, edge darkening, paper + granulation noise) Auxiliary inputs depth, normal come from RPIAovs (AOV.<name>).",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    },
+    {
+     "name": "depth",
+     "optional": false
+    },
+    {
+     "name": "normal",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "wetness",
+     "type": "float",
+     "default": 2.5,
+     "range": [
+      1.0,
+      6.0
+     ],
+     "scale": "log",
+     "prior": "logU(1.0, 6.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "edge",
+     "type": "float",
+     "default": 0.6,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "prior": "U(0.0, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "paper",
+     "type": "float",
+     "default": 0.5,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "prior": "U(0.0, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "granulation",
+     "type": "float",
+     "default": 0.5,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "prior": "U(0.0, 1.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "grain_scale",
+     "type": "float",
+     "default": 5,
+     "range": [
+      2.0,
+      12.0
+     ],
+     "scale": "log",
+     "prior": "logU(2.0, 12.0)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "strength",
+     "type": "float",
+     "default": 1,
+     "range": [
+      0.4,
+      1.0
+     ],
+     "prior": "U(0.4, 1.0)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Watercolor",
+      "params": {
+       "wetness": 2.5,
+       "edge": 0.6,
+       "paper": 0.5,
+       "granulation": 0.5
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src",
+     "AOV.depth -> P.depth",
+     "AOV.normal -> P.normal"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "WhittedRayTracer",
+   "layer": "web-falcor native",
+   "variants": [],
+   "stage": "lighting",
+   "rpi_name": null,
+   "semantics": "Whitted-style recursive ray tracer (mirror reflection/refraction) from G-buffer inputs.",
+   "inputs": [
+    {
+     "name": "posW",
+     "optional": false
+    },
+    {
+     "name": "normalW",
+     "optional": false
+    },
+    {
+     "name": "tangentW",
+     "optional": false
+    },
+    {
+     "name": "faceNormalW",
+     "optional": false
+    },
+    {
+     "name": "texC",
+     "optional": false
+    },
+    {
+     "name": "texGrads",
+     "optional": true
+    },
+    {
+     "name": "mtlData",
+     "optional": false
+    },
+    {
+     "name": "vbuffer",
+     "optional": true
+    }
+   ],
+   "outputs": [
+    {
+     "name": "color",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "maxBounces",
+     "type": "int",
+     "default": 3
+    },
+    {
+     "name": "texLODMode",
+     "type": "enum/string",
+     "default": "Mip0"
+    },
+    {
+     "name": "rayConeMode",
+     "type": "enum/string",
+     "default": "Combo"
+    },
+    {
+     "name": "rayConeFilterMode",
+     "type": "enum/string",
+     "default": "Isotropic"
+    },
+    {
+     "name": "rayDiffFilterMode",
+     "type": "enum/string",
+     "default": "Isotropic"
+    },
+    {
+     "name": "useRoughnessToVariance",
+     "type": "bool",
+     "default": false
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "WhittedRayTracer",
+      "params": {
+       "maxBounces": 3,
+       "texLODMode": "Mip0",
+       "rayConeMode": "Combo",
+       "rayConeFilterMode": "Isotropic"
+      }
+     }
+    ],
+    "edges": [
+     "GBuffer.posW -> P.posW",
+     "TM.dst -> P.normalW",
+     "TM.dst -> P.tangentW",
+     "TM.dst -> P.faceNormalW",
+     "TM.dst -> P.texC",
+     "TM.dst -> P.mtlData"
+    ],
+    "outputs": [
+     "P.color"
+    ]
+   }
+  },
+  {
+   "name": "Xdog",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "NPR/post",
+   "rpi_name": "xdog",
+   "semantics": "RPI XDoG-style line darkening (DoG of luminance)",
+   "inputs": [
+    {
+     "name": "src",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "sigma",
+     "type": "float",
+     "default": 1.2,
+     "range": [
+      0.6,
+      2.5
+     ],
+     "prior": "U(0.6, 2.5)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "threshold",
+     "type": "float",
+     "default": 0.01,
+     "range": [
+      0.003,
+      0.05
+     ],
+     "scale": "log",
+     "prior": "logU(0.003, 0.05)",
+     "range_from": "frozen RPI library spec"
+    },
+    {
+     "name": "strength",
+     "type": "float",
+     "default": 0.9,
+     "range": [
+      0.5,
+      1.0
+     ],
+     "prior": "U(0.5, 1.0)",
+     "range_from": "frozen RPI library spec"
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "P",
+      "type": "Xdog",
+      "params": {
+       "sigma": 1.2,
+       "threshold": 0.01,
+       "strength": 0.9
+      }
+     }
+    ],
+    "edges": [
+     "TM.dst -> P.src"
+    ],
+    "outputs": [
+     "P.dst"
+    ]
+   }
+  },
+  {
+   "name": "TemporalDisocc",
+   "layer": "research plugin",
+   "variants": [],
+   "stage": "temporal helper",
+   "rpi_name": null,
+   "semantics": "Helper: disocclusion mask (1 = newly visible) from G-buffer posW + mvec and the previous frame's view depth; feeds RPITaa.disocc.",
+   "inputs": [
+    {
+     "name": "posW",
+     "optional": false
+    },
+    {
+     "name": "mv",
+     "optional": false
+    }
+   ],
+   "outputs": [
+    {
+     "name": "dst",
+     "optional": false,
+     "format": "RGBA32Float"
+    }
+   ],
+   "params": [
+    {
+     "name": "tol",
+     "type": "float",
+     "default": 0.01
+    },
+    {
+     "name": "autoCut",
+     "type": "int",
+     "default": 0
+    }
+   ],
+   "example": {
+    "passes": [
+     {
+      "id": "Disocc",
+      "type": "TemporalDisocc",
+      "params": {
+       "tol": 0.01,
+       "autoCut": 0
+      }
+     }
+    ],
+    "edges": [
+     "GBuffer.posW -> Disocc.posW",
+     "GBuffer.mvec -> Disocc.mv"
+    ],
+    "outputs": [
+     "Disocc.dst"
+    ]
+   }
+  }
+ ]
+}
