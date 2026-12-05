@@ -8,24 +8,45 @@ import {
     registerRenderPass, type CompileData, type Device, type RenderContext,
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput } from "../Stylize/StyleCommon.js";
+import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/Lightning/LightningLight.cs.slang";
 // Scene-scaled position/radius are overridden by each graph recipe.
+const kPassName = "LightningLight";
+/** Generous finite bound for positions, radii and intensities. */
+const kLimit = 1e9;
 const kDefaults = { position: [0, 18, -18], colour: [0.65, 0.78, 1], intensity: 80, radius: 12, shadowed: true };
 
 /** Add geometry-aware lightning illumination before atmospheric composition. */
 export class LightningLight extends RenderPass {
-    private mParameters = { ...kDefaults };
+    private mParameters = { ...kDefaults, position: [...kDefaults.position], colour: [...kDefaults.colour] };
     private mPass: ComputePass | null = null;
 
     constructor(device: Device, properties: Properties) {
         super(device);
-        for (const key of Object.keys(kDefaults) as (keyof typeof kDefaults)[]) {
-            (this.mParameters as Record<string, unknown>)[key] = properties.get(key, kDefaults[key]);
-        }
+        this.setProperties(properties);
     }
 
-    override getProperties(): Properties { return new Properties({ ...this.mParameters }); }
+    /** Reads and validates every property first; a throwing update leaves the previous state unchanged. */
+    override setProperties(properties: Properties): void {
+        const reader = new PropertyReader(kPassName, properties);
+        const cur = this.mParameters;
+        const next = {
+            position: reader.vector3("position", cur.position as Vector3, -kLimit, kLimit),
+            colour: reader.vector3("colour", cur.colour as Vector3, 0, kLimit),
+            intensity: reader.number("intensity", cur.intensity, 0, kLimit),
+            radius: reader.number("radius", cur.radius, 0, kLimit),
+            shadowed: reader.boolean("shadowed", cur.shadowed),
+        };
+        reader.rejectUnknown();
+        if (next.shadowed !== cur.shadowed) this.mPass = null; // VIS_MODE define
+        this.mParameters = next;
+    }
+
+    override getProperties(): Properties {
+        const p = this.mParameters;
+        return new Properties({ ...p, position: [...p.position], colour: [...p.colour] });
+    }
 
     override setScene(scene: typeof this.scene): void {
         super.setScene(scene);

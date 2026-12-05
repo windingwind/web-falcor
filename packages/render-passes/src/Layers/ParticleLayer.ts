@@ -45,6 +45,8 @@ import {
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, dummyTexture, parseColour } from "../Stylize/StyleCommon.js";
 import { HistoryTracker } from "../Utils/History.js";
+import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
+import { parseColourProperty, type ColourValue } from "./LayerProperties.js";
 
 const kShaderFile = "RenderPasses/Layers/ParticleLayer.cs.slang";
 const kEntries = ["init", "simulate", "clearAccum", "splat", "resolve"] as const;
@@ -64,7 +66,7 @@ const kDefaults = {
     turbulenceScale: 2,
     size: 0.01,
     maxRadiusPx: 6,
-    colour: [1, 0.85, 0.6] as number[] | string,
+    colour: [1, 0.85, 0.6] as ColourValue,
     colourJitter: 0.2,
     intensity: 1,
     twinkle: 0,
@@ -74,6 +76,12 @@ const kDefaults = {
     thickness: 0.05,
 };
 export type ParticleLayerParams = typeof kDefaults;
+
+const kPassName = "ParticleLayer";
+const kMaxCount = 1 << 20;
+const kMaxSeed = 4294967295;
+/** Generous finite bound for world-space and rate values (no property of this pass is meaningful beyond it). */
+const kLimit = 1e6;
 
 export class ParticleLayer extends RenderPass {
     private p: ParticleLayerParams = JSON.parse(JSON.stringify(kDefaults));
@@ -85,8 +93,38 @@ export class ParticleLayer extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(kDefaults) as (keyof ParticleLayerParams)[]) (this.p as Record<string, unknown>)[k] = props.get(k, kDefaults[k] as never);
-        this.p.count = Math.max(0, Math.min(Math.round(this.p.count), 1 << 20));
+        this.setProperties(props);
+    }
+
+    /** Reads and validates every property first; a throwing update leaves the previous state unchanged. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader(kPassName, props);
+        const cur = this.p;
+        const next: ParticleLayerParams = {
+            count: Math.round(reader.number("count", cur.count, 0, kMaxCount)),
+            seed: reader.number("seed", cur.seed, 0, kMaxSeed),
+            boundsMin: reader.vector3("boundsMin", cur.boundsMin as Vector3, -kLimit, kLimit),
+            boundsMax: reader.vector3("boundsMax", cur.boundsMax as Vector3, -kLimit, kLimit),
+            dt: reader.number("dt", cur.dt, 0, kLimit),
+            lifetime: reader.number("lifetime", cur.lifetime, 0, kLimit),
+            gravity: reader.vector3("gravity", cur.gravity as Vector3, -kLimit, kLimit),
+            wind: reader.vector3("wind", cur.wind as Vector3, -kLimit, kLimit),
+            drag: reader.number("drag", cur.drag, 0, kLimit),
+            turbulence: reader.number("turbulence", cur.turbulence, 0, kLimit),
+            turbulenceScale: reader.number("turbulenceScale", cur.turbulenceScale, 0, kLimit),
+            size: reader.number("size", cur.size, 0, kLimit),
+            maxRadiusPx: reader.number("maxRadiusPx", cur.maxRadiusPx, 0, kLimit),
+            colour: reader.structured("colour", cur.colour, parseColourProperty),
+            colourJitter: reader.number("colourJitter", cur.colourJitter, 0, 1),
+            intensity: reader.number("intensity", cur.intensity, 0, kLimit),
+            twinkle: reader.number("twinkle", cur.twinkle, 0, 1),
+            twinkleRate: reader.number("twinkleRate", cur.twinkleRate, 0, kLimit),
+            collide: reader.boolean("collide", cur.collide),
+            restitution: reader.number("restitution", cur.restitution, 0, 1),
+            thickness: reader.number("thickness", cur.thickness, 0, kLimit),
+        };
+        reader.rejectUnknown();
+        this.p = next;
     }
 
     override getProperties(): Properties {

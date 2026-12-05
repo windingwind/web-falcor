@@ -18,6 +18,7 @@ import {
     type OverlayColor,
     type RenderContext,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "./Utils/PropertyReader.js";
 
 type V = [number, number];
 const add = (a: V, b: V | number): V => (typeof b === "number" ? [a[0] + b, a[1] + b] : [a[0] + b[0], a[1] + b[1]]);
@@ -28,8 +29,14 @@ export class OverlaySamplePass extends RenderPass {
     private frameDim: V = [0, 0];
     private frameCount = 0;
 
-    constructor(device: Device, _props: Properties) {
+    constructor(device: Device, props: Properties) {
         super(device);
+        this.setProperties(props);
+    }
+
+    /** The pass has no properties (native neither); any key is rejected. */
+    override setProperties(props: Properties): void {
+        new PropertyReader("OverlaySamplePass", props).rejectUnknown();
     }
 
     override getProperties(): Properties {

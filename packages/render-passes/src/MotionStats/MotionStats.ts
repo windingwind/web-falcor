@@ -36,7 +36,9 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
+const kPassName = "MotionStats";
 const kShaderFile = "RenderPasses/MotionStats/MotionStats.cs.slang";
 const kMaxBins = 64;
 
@@ -52,17 +54,22 @@ export class MotionStats extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(this.p) as (keyof typeof this.p)[]) this.p[k] = Number(props.get(k, this.p[k]));
-        this.p.magBins = MotionStats.bins(this.p.magBins);
-        this.p.dirBins = MotionStats.bins(this.p.dirBins);
-        if (!(this.p.magRange > 0)) throw new Error(`MotionStats: magRange must be > 0 (got ${this.p.magRange})`);
-        if (!(this.p.minMotion >= 0)) throw new Error(`MotionStats: minMotion must be >= 0 (got ${this.p.minMotion})`);
+        this.setProperties(props);
     }
 
-    private static bins(v: number): number {
-        const n = Math.round(v);
-        if (!(n >= 1 && n <= kMaxBins)) throw new Error(`MotionStats: bin counts must be in 1..${kMaxBins} (got ${v})`);
-        return n;
+    /** Reads and validates every property first; a throwing update leaves the previous state unchanged. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader(kPassName, props);
+        const cur = this.p;
+        const next = {
+            magBins: reader.integer("magBins", cur.magBins, 1, kMaxBins),
+            dirBins: reader.integer("dirBins", cur.dirBins, 1, kMaxBins),
+            magRange: reader.number("magRange", cur.magRange, 1e-6, 1e9),
+            minMotion: reader.number("minMotion", cur.minMotion, 0, 1e9),
+        };
+        reader.rejectUnknown();
+        if (next.magBins !== cur.magBins || next.dirBins !== cur.dirBins) this.requestRecompile(); // histogram size is reflected I/O
+        this.p = next;
     }
 
     override getProperties(): Properties {

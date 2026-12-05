@@ -9,27 +9,50 @@ import {
 } from "@web-falcor/falcor";
 import { addColorOutput } from "../Stylize/StyleCommon.js";
 import { lightningFlash } from "../Lightning/FlashEnvelope.js";
+import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 
 const kDefaults = {
     sunScale: 1, environmentScale: 1, tint: [1, 1, 1],
     pulseStrength: 0, period: 0.5, duration: 0.09, offset: 0, time: 0,
 };
 
+const kPassName = "SceneLighting";
+/** Generous finite bound for scales, times and offsets. */
+const kLimit = 1e6;
+/** lightningFlash() clamps the period and duration to these minima; lower values are rejected instead. */
+const kMinPeriod = 0.1, kMinDuration = 0.01;
+
 /** Set reproducible scene illumination as an explicit graph operation. */
 export class SceneLighting extends RenderPass {
-    private mParameters = { ...kDefaults };
+    private mParameters = { ...kDefaults, tint: [...kDefaults.tint] };
     private mLightIntensities: number[][] = [];
     private mEnvironmentIntensity = 1;
     private mHasSnapshot = false;
 
     constructor(device: Device, properties: Properties) {
         super(device);
-        for (const key of Object.keys(kDefaults) as (keyof typeof kDefaults)[]) {
-            (this.mParameters as Record<string, unknown>)[key] = properties.get(key, kDefaults[key]);
-        }
+        this.setProperties(properties);
     }
 
-    override getProperties(): Properties { return new Properties({ ...this.mParameters }); }
+    /** Reads and validates every property first; a throwing update leaves the previous state unchanged. */
+    override setProperties(properties: Properties): void {
+        const reader = new PropertyReader(kPassName, properties);
+        const cur = this.mParameters;
+        const next = {
+            sunScale: reader.number("sunScale", cur.sunScale, 0, kLimit),
+            environmentScale: reader.number("environmentScale", cur.environmentScale, 0, kLimit),
+            tint: reader.vector3("tint", cur.tint as Vector3, 0, kLimit),
+            pulseStrength: reader.number("pulseStrength", cur.pulseStrength, 0, kLimit),
+            period: reader.number("period", cur.period, kMinPeriod, kLimit),
+            duration: reader.number("duration", cur.duration, kMinDuration, kLimit),
+            offset: reader.number("offset", cur.offset, -kLimit, kLimit),
+            time: reader.number("time", cur.time, -kLimit, kLimit),
+        };
+        reader.rejectUnknown();
+        this.mParameters = next;
+    }
+
+    override getProperties(): Properties { return new Properties({ ...this.mParameters, tint: [...this.mParameters.tint] }); }
 
     /** Sample the shared lightning envelope at a prescribed frame time. */
     setTime(time: number): void { this.mParameters.time = time; }

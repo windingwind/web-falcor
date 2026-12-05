@@ -44,6 +44,8 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, dummyTexture, parseColour } from "../Stylize/StyleCommon.js";
+import { parseColourProperty, type ColourValue } from "../Layers/LayerProperties.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/LensFlare/LensFlare.cs.slang";
 const kEntries = ["prefilter", "flare", "composite"] as const;
@@ -57,17 +59,21 @@ const kDefaults = {
     ghostCount: 4,
     ghostSpacing: 0.3,
     ghostIntensity: 1,
-    ghostTint: [1, 0.9, 0.8] as number[] | string,
+    ghostTint: [1, 0.9, 0.8] as ColourValue,
     haloRadius: 0.45,
     haloFalloff: 5,
     haloIntensity: 0.5,
-    haloTint: [0.8, 0.9, 1] as number[] | string,
+    haloTint: [0.8, 0.9, 1] as ColourValue,
     chromatic: 0.006,
     streakIntensity: 0,
     streakLength: 0.4,
-    streakTint: [0.55, 0.7, 1] as number[] | string,
+    streakTint: [0.55, 0.7, 1] as ColourValue,
 };
 export type LensFlareParams = typeof kDefaults;
+
+const kPassName = "LensFlare";
+/** Generous finite bound for the intensity, threshold and distance values. */
+const kLimit = 1e6;
 
 export class LensFlare extends RenderPass {
     private p: LensFlareParams = JSON.parse(JSON.stringify(kDefaults));
@@ -79,8 +85,29 @@ export class LensFlare extends RenderPass {
         this.setProperties(props);
     }
 
+    /** Reads and validates every property first; a throwing update leaves the previous state unchanged. */
     override setProperties(props: Properties): void {
-        for (const k of Object.keys(kDefaults) as (keyof LensFlareParams)[]) if (props.has(k)) (this.p as Record<string, unknown>)[k] = props.get(k, kDefaults[k] as never);
+        const reader = new PropertyReader(kPassName, props);
+        const cur = this.p;
+        const next: LensFlareParams = {
+            intensity: reader.number("intensity", cur.intensity, 0, kLimit),
+            threshold: reader.number("threshold", cur.threshold, 0, kLimit),
+            knee: reader.number("knee", cur.knee, 0, kLimit),
+            ghostCount: reader.integer("ghostCount", cur.ghostCount, 0, kLensFlareMaxGhosts),
+            ghostSpacing: reader.number("ghostSpacing", cur.ghostSpacing, -kLimit, kLimit),
+            ghostIntensity: reader.number("ghostIntensity", cur.ghostIntensity, 0, kLimit),
+            ghostTint: reader.structured("ghostTint", cur.ghostTint, parseColourProperty),
+            haloRadius: reader.number("haloRadius", cur.haloRadius, -kLimit, kLimit),
+            haloFalloff: reader.number("haloFalloff", cur.haloFalloff, 0, kLimit),
+            haloIntensity: reader.number("haloIntensity", cur.haloIntensity, 0, kLimit),
+            haloTint: reader.structured("haloTint", cur.haloTint, parseColourProperty),
+            chromatic: reader.number("chromatic", cur.chromatic, -kLimit, kLimit),
+            streakIntensity: reader.number("streakIntensity", cur.streakIntensity, 0, kLimit),
+            streakLength: reader.number("streakLength", cur.streakLength, 0, kLimit),
+            streakTint: reader.structured("streakTint", cur.streakTint, parseColourProperty),
+        };
+        reader.rejectUnknown();
+        this.p = next;
     }
 
     override getProperties(): Properties {

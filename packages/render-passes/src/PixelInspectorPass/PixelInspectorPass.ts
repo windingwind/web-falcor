@@ -25,6 +25,7 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/PixelInspectorPass/PixelInspector.cs.slang";
 
@@ -133,8 +134,14 @@ export class PixelInspectorPass extends RenderPass {
     /** Latest readback (async, ~1 frame late); null until the first record lands. */
     pixelData: PixelData | null = null;
 
-    constructor(device: Device, _props: Properties) {
+    constructor(device: Device, props: Properties) {
         super(device);
+        this.setProperties(props);
+    }
+
+    /** The pass has no properties (native neither; picking and scaling are host calls); any key is rejected. */
+    override setProperties(props: Properties): void {
+        new PropertyReader("PixelInspectorPass", props).rejectUnknown();
     }
 
     /** Mirrors the native mouse picking: normalized [0,1) cursor position. */

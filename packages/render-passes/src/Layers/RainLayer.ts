@@ -43,6 +43,8 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, dummyTexture, parseColour } from "../Stylize/StyleCommon.js";
+import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
+import { parseColourProperty, type ColourValue } from "./LayerProperties.js";
 
 const kShaderFile = "RenderPasses/Layers/RainLayer.cs.slang";
 const kEntries = ["clearAccum", "skyVisibility", "splat", "resolve"] as const;
@@ -58,7 +60,7 @@ const kDefaults = {
     exposure: 0.02,
     width: 1,
     maxLengthPx: 48,
-    colour: [0.75, 0.8, 0.9] as number[] | string,
+    colour: [0.75, 0.8, 0.9] as ColourValue,
     intensity: 1,
     opacity: 0.35,
     near: 0.2,
@@ -71,6 +73,24 @@ export const kRainSkyOcclusionModes = ["None", "RayTraced"] as const;
 export type RainSkyOcclusion = (typeof kRainSkyOcclusionModes)[number];
 export type RainLayerParams = typeof kDefaults;
 
+const kPassName = "RainLayer";
+const kMaxCount = 1 << 20;
+const kMaxSeed = 4294967295;
+/** Generous finite bound for world-space, rate and intensity values. */
+const kLimit = 1e6;
+/** The shader clamps below these (the minimum box edge, line width, streak length and near distance): lower values are rejected. */
+const kMinBox = 1e-3, kMinWidth = 0.1, kMinMaxLengthPx = 1, kMinNear = 1e-3, kMinSkyDistance = 1e-3;
+/** execute() clamps speedJitter to [0, 1.9]; values outside are rejected instead. */
+const kMaxSpeedJitter = 1.9;
+const kMaxSkyDistance = 3e38;
+
+function parseSkyOcclusion(value: unknown): RainSkyOcclusion {
+    if (typeof value !== "string" || !(kRainSkyOcclusionModes as readonly string[]).includes(value)) {
+        throw new Error(`expected one of ${kRainSkyOcclusionModes.join(", ")}, got ${JSON.stringify(value)}`);
+    }
+    return value as RainSkyOcclusion;
+}
+
 export class RainLayer extends RenderPass {
     private p: RainLayerParams = JSON.parse(JSON.stringify(kDefaults));
     private passes = new Map<Entry, ComputePass>();
@@ -82,11 +102,34 @@ export class RainLayer extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(kDefaults) as (keyof RainLayerParams)[]) (this.p as Record<string, unknown>)[k] = props.get(k, kDefaults[k] as never);
-        this.p.count = Math.max(0, Math.min(Math.round(this.p.count), 1 << 20));
-        if (!(kRainSkyOcclusionModes as readonly string[]).includes(this.p.skyOcclusion)) {
-            throw new Error(`RainLayer: unknown skyOcclusion '${this.p.skyOcclusion}' (${kRainSkyOcclusionModes.join(", ")})`);
-        }
+        this.setProperties(props);
+    }
+
+    /** Reads and validates every property first; a throwing update leaves the previous state unchanged. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader(kPassName, props);
+        const cur = this.p;
+        const next: RainLayerParams = {
+            count: Math.round(reader.number("count", cur.count, 0, kMaxCount)),
+            seed: reader.number("seed", cur.seed, 0, kMaxSeed),
+            box: reader.number("box", cur.box, kMinBox, kLimit),
+            speed: reader.number("speed", cur.speed, -kLimit, kLimit),
+            speedJitter: reader.number("speedJitter", cur.speedJitter, 0, kMaxSpeedJitter),
+            wind: reader.vector3("wind", cur.wind as Vector3, -kLimit, kLimit),
+            exposure: reader.number("exposure", cur.exposure, 0, kLimit),
+            width: reader.number("width", cur.width, kMinWidth, kLimit),
+            maxLengthPx: reader.number("maxLengthPx", cur.maxLengthPx, kMinMaxLengthPx, kLimit),
+            colour: reader.structured("colour", cur.colour, parseColourProperty),
+            intensity: reader.number("intensity", cur.intensity, 0, kLimit),
+            opacity: reader.number("opacity", cur.opacity, 0, kLimit),
+            near: reader.number("near", cur.near, kMinNear, kLimit),
+            time: reader.number("time", cur.time, -kLimit, kLimit),
+            upAxis: reader.vector3("upAxis", cur.upAxis as Vector3, -kLimit, kLimit),
+            skyOcclusion: reader.structured("skyOcclusion", cur.skyOcclusion, parseSkyOcclusion),
+            skyOcclusionDistance: reader.number("skyOcclusionDistance", cur.skyOcclusionDistance, kMinSkyDistance, kMaxSkyDistance),
+        };
+        reader.rejectUnknown();
+        this.p = next;
     }
 
     override setScene(scene: typeof this.scene): void {

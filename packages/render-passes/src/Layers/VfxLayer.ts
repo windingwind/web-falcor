@@ -51,6 +51,8 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, dummyTexture, parseColour } from "../Stylize/StyleCommon.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
+import { parseColourProperty } from "./LayerProperties.js";
 
 const kShaderFile = "RenderPasses/Layers/VfxLayer.cs.slang";
 const kTypes = ["fire", "electric", "plasma"] as const;
@@ -94,6 +96,45 @@ const kDefaults = {
 };
 export type VfxLayerParams = typeof kDefaults;
 
+const kPassName = "VfxLayer";
+/** Generous finite bound for world-space, rate and intensity values. */
+const kLimit = 1e6;
+const kEmitterKeys = new Set(["type", "position", "target", "up", "size", "colour", "intensity", "seed", "speed", "width", "turbulence", "amplitude", "strands", "filaments", "corona"]);
+const kEmitterNumbers = ["size", "intensity", "seed", "speed", "width", "turbulence", "amplitude", "strands", "filaments", "corona"];
+
+/** Validates the emitter list (at most kVfxMaxEmitters objects with a known type, known keys and finite values); returns a deep copy. */
+function parseEmitters(value: unknown): VfxEmitter[] {
+    if (!Array.isArray(value)) throw new Error("expected a list of emitters");
+    if (value.length > kVfxMaxEmitters) throw new Error(`at most ${kVfxMaxEmitters} emitters are supported, got ${value.length}`);
+    return value.map((item, index) => {
+        if (typeof item !== "object" || item === null || Array.isArray(item)) throw new Error(`emitter ${index} must be an object`);
+        const e = item as Record<string, unknown>;
+        for (const key of Object.keys(e)) if (!kEmitterKeys.has(key)) throw new Error(`emitter ${index}: unknown key '${key}' (known: ${[...kEmitterKeys].join(", ")})`);
+        if (!(kTypes as readonly unknown[]).includes(e.type)) throw new Error(`emitter ${index}: type must be one of ${kTypes.join(", ")}, got ${JSON.stringify(e.type)}`);
+        for (const key of ["position", "target", "up"]) {
+            const v = e[key];
+            if (v !== undefined && !(Array.isArray(v) && v.length === 3 && v.every((c) => typeof c === "number" && Number.isFinite(c) && Math.abs(c) <= kLimit))) {
+                throw new Error(`emitter ${index}: ${key} must be three finite numbers, got ${JSON.stringify(v)}`);
+            }
+        }
+        for (const key of kEmitterNumbers) {
+            const v = e[key];
+            const min = key === "speed" ? -kLimit : 0;
+            if (v !== undefined && !(typeof v === "number" && Number.isFinite(v) && v >= min && v <= kLimit)) {
+                throw new Error(`emitter ${index}: ${key} must be a finite number in [${min}, ${kLimit}], got ${JSON.stringify(v)}`);
+            }
+        }
+        if (e.colour !== undefined) {
+            try {
+                parseColourProperty(e.colour);
+            } catch (error) {
+                throw new Error(`emitter ${index}: colour: ${error instanceof Error ? error.message : String(error)}`);
+            }
+        }
+        return JSON.parse(JSON.stringify(e)) as VfxEmitter;
+    });
+}
+
 const vec3 = (v: unknown, fb: number[]): number[] => (Array.isArray(v) && v.length === 3 ? v.map(Number) : fb);
 
 /** Packs emitters into 16 floats each (see VfxLayer.cs.slang). Exported for tests. */
@@ -127,26 +168,29 @@ export class VfxLayer extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(kDefaults) as (keyof VfxLayerParams)[]) (this.p as Record<string, unknown>)[k] = props.get(k, kDefaults[k] as never);
-        this.setEmitters(this.p.emitters);
-    }
-
-    private setEmitters(e: VfxEmitter[]): void {
-        if (!Array.isArray(e)) throw new RuntimeError("VfxLayer: emitters must be a list");
-        this.packed = packVfxEmitters(e);
-        this.p.emitters = JSON.parse(JSON.stringify(e.slice(0, kVfxMaxEmitters)));
+        this.setProperties(props);
     }
 
     override getProperties(): Properties {
         return new Properties(JSON.parse(JSON.stringify(this.p)));
     }
 
+    /** Reads and validates every property first; a throwing update leaves the previous state unchanged. */
     override setProperties(props: Properties): void {
-        for (const k of Object.keys(kDefaults) as (keyof VfxLayerParams)[]) {
-            if (!props.has(k)) continue;
-            if (k === "emitters") this.setEmitters(props.get(k, [] as never));
-            else (this.p as Record<string, unknown>)[k] = props.get(k, kDefaults[k] as never);
-        }
+        const reader = new PropertyReader(kPassName, props);
+        const cur = this.p;
+        const emitters = reader.structured("emitters", cur.emitters, parseEmitters);
+        const next: VfxLayerParams = {
+            emitters,
+            time: reader.number("time", cur.time, -kLimit, kLimit),
+            intensity: reader.number("intensity", cur.intensity, 0, kLimit),
+            softness: reader.number("softness", cur.softness, 0, kLimit),
+            maxRadiusPx: reader.number("maxRadiusPx", cur.maxRadiusPx, 0, kLimit),
+        };
+        reader.rejectUnknown();
+        const packed = emitters === cur.emitters ? this.packed : packVfxEmitters(emitters);
+        this.p = next;
+        this.packed = packed;
     }
 
     override renderUI(ui: UIWidgets): void {

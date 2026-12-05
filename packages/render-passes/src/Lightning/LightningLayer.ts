@@ -10,6 +10,7 @@ import {
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, cameraData } from "../Stylize/StyleCommon.js";
 import { lightningFlash } from "./FlashEnvelope.js";
+import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 export { lightningFlash } from "./FlashEnvelope.js";
 
 const kShaderFile = "RenderPasses/Lightning/LightningLayer.cs.slang";
@@ -39,6 +40,12 @@ const kDefaults: LightningParameters = {
     seed: 17, time: 0, period: 0.5, duration: 0.09, offset: 0,
     width: 0.04, intensity: 12, jaggedness: 0.07,
 };
+
+const kPassName = "LightningLayer";
+/** Generous finite bound for positions, scales, times and offsets. */
+const kLimit = 1e9;
+/** lightningFlash() and lightningSegments() clamp the period and duration to these minima; lower values are rejected instead. */
+const kMinPeriod = 0.1, kMinDuration = 0.01;
 
 /** Deterministic integer hash used only to generate event geometry on the CPU. */
 function hashUnit(value: number): number {
@@ -86,17 +93,34 @@ export class LightningLayer extends RenderPass {
 
     constructor(device: Device, properties: Properties) {
         super(device);
-        this.mParameters = { ...kDefaults };
+        this.mParameters = { ...kDefaults, start: [...kDefaults.start], end: [...kDefaults.end], colour: [...kDefaults.colour] };
         this.setProperties(properties);
     }
 
     override setProperties(properties: Properties): void {
-        for (const key of Object.keys(kDefaults) as (keyof LightningParameters)[]) {
-            (this.mParameters as unknown as Record<string, unknown>)[key] = properties.get(key, this.mParameters[key]);
-        }
+        const reader = new PropertyReader(kPassName, properties);
+        const cur = this.mParameters;
+        const next: LightningParameters = {
+            start: reader.vector3("start", cur.start as Vector3, -kLimit, kLimit),
+            end: reader.vector3("end", cur.end as Vector3, -kLimit, kLimit),
+            colour: reader.vector3("colour", cur.colour as Vector3, 0, kLimit),
+            seed: reader.number("seed", cur.seed, -4294967295, 4294967295),
+            time: reader.number("time", cur.time, -kLimit, kLimit),
+            period: reader.number("period", cur.period, kMinPeriod, kLimit),
+            duration: reader.number("duration", cur.duration, kMinDuration, kLimit),
+            offset: reader.number("offset", cur.offset, -kLimit, kLimit),
+            width: reader.number("width", cur.width, 0, kLimit),
+            intensity: reader.number("intensity", cur.intensity, 0, kLimit),
+            jaggedness: reader.number("jaggedness", cur.jaggedness, 0, kLimit),
+        };
+        reader.rejectUnknown();
+        this.mParameters = next;
     }
 
-    override getProperties(): Properties { return new Properties({ ...this.mParameters }); }
+    override getProperties(): Properties {
+        const p = this.mParameters;
+        return new Properties({ ...p, start: [...p.start], end: [...p.end], colour: [...p.colour] });
+    }
 
     /** Change sampling time without introducing cross-frame state. */
     setTime(time: number): void { this.mParameters.time = time; }
