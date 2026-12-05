@@ -89,17 +89,81 @@ struct RTXDI
     RWStructuredBuffer<PackedPolymorphicLight> lightInfo;           ///< Buffer storing information about all the lights in the scene + compact light info region.
     uint webfalcorCompactLightOffset;                               ///< First compact-light-info element in lightInfo.
     RWStructuredBuffer<uint2> risBuffer;                                      ///< Buffer storing presampled light tiles.
-    RWStructuredBuffer<PackedSurfaceData> surfaceData;              ///< Buffer storing the surface data for the current and previous frames.
+    // WebFalcor: surface data (2 frames, 8 uints each) and reservoirs (6 uints each)
+    // share ONE uint pool (16-storage-buffer budget; TracePass with RTXDI +
+    // emissive + analytic lights bound 17). Surface data at [0, webfalcorReservoirOffset),
+    // reservoirs after it. Access goes through RTXDISurfaceView / RTXDIReservoirView.
+    RWStructuredBuffer<uint> pool;                                  ///< Surface data + reservoirs.
+    uint webfalcorReservoirOffset;                                  ///< First reservoir uint in pool.
     // WebFalcor: the neighbor-offset table lives in a texture (16-storage-buffer
     // budget — a 17th buffer invalidates PathTracer+RTXDI kernels); the
     // __subscript wrapper keeps the SDK's buffer-style [i] indexing.
     NeighborOffsetsTexture neighborOffsets;                         ///< Poisson(-ish) offset distribution for sampling randomized neighbors.
-    RWStructuredBuffer<RTXDI_PackedReservoir> reservoirs;           ///< Buffer storing reservoirs.
     Texture2D<float2> motionVectors;                                ///< Texture storing screen-space motion vectors.
 
     Texture2D localLightPdfTexture;                     ///< PDF texture for sampling local lights (emissive triangles, local analytical lights).
     Texture2D envLightLuminanceTexture;                 ///< Luminance texture for evaluating the environment light.
     Texture2D envLightPdfTexture;                       ///< PDF texture for sampling environment light.
+};
+
+/** WebFalcor: stateless buffer-style views over RTXDI.pool (see the RTXDI struct). */
+struct RTXDISurfaceView
+{
+    __subscript(uint i) -> PackedSurfaceData
+    {
+        get
+        {
+            uint o = i * 8u;
+            PackedSurfaceData d = {};
+            d.position = uint3(gRTXDI.pool[o], gRTXDI.pool[o + 1], gRTXDI.pool[o + 2]);
+            d.viewDepth = gRTXDI.pool[o + 3];
+            d.normal = gRTXDI.pool[o + 4];
+            d.weights = gRTXDI.pool[o + 5];
+            d._pad = uint2(gRTXDI.pool[o + 6], gRTXDI.pool[o + 7]);
+            return d;
+        }
+        [nonmutating] set
+        {
+            uint o = i * 8u;
+            gRTXDI.pool[o] = newValue.position.x;
+            gRTXDI.pool[o + 1] = newValue.position.y;
+            gRTXDI.pool[o + 2] = newValue.position.z;
+            gRTXDI.pool[o + 3] = newValue.viewDepth;
+            gRTXDI.pool[o + 4] = newValue.normal;
+            gRTXDI.pool[o + 5] = newValue.weights;
+            gRTXDI.pool[o + 6] = newValue._pad.x;
+            gRTXDI.pool[o + 7] = newValue._pad.y;
+        }
+    }
+};
+
+struct RTXDIReservoirView
+{
+    __subscript(uint i) -> RTXDI_PackedReservoir
+    {
+        get
+        {
+            uint o = gRTXDI.webfalcorReservoirOffset + i * 6u;
+            RTXDI_PackedReservoir r;
+            r.lightData = gRTXDI.pool[o];
+            r.uvData = gRTXDI.pool[o + 1];
+            r.mVisibility = gRTXDI.pool[o + 2];
+            r.distanceAge = gRTXDI.pool[o + 3];
+            r.targetPdf = asfloat(gRTXDI.pool[o + 4]);
+            r.weight = asfloat(gRTXDI.pool[o + 5]);
+            return r;
+        }
+        [nonmutating] set
+        {
+            uint o = gRTXDI.webfalcorReservoirOffset + i * 6u;
+            gRTXDI.pool[o] = newValue.lightData;
+            gRTXDI.pool[o + 1] = newValue.uvData;
+            gRTXDI.pool[o + 2] = newValue.mVisibility;
+            gRTXDI.pool[o + 3] = newValue.distanceAge;
+            gRTXDI.pool[o + 4] = asuint(newValue.targetPdf);
+            gRTXDI.pool[o + 5] = asuint(newValue.weight);
+        }
+    }
 };
 
 // HACK: PolymorphicLight.slang contains light sampling functions accessing data in gRTXDI.
@@ -117,7 +181,7 @@ struct RTXDI
 
 // Define buffers for RTXDI to access data from.
 #define RTXDI_RIS_BUFFER gRTXDI.risBuffer
-#define RTXDI_LIGHT_RESERVOIR_BUFFER gRTXDI.reservoirs
+#define RTXDI_LIGHT_RESERVOIR_BUFFER RTXDIReservoirView()
 #define RTXDI_NEIGHBOR_OFFSETS_BUFFER gRTXDI.neighborOffsets
 
 // WebFalcor: the boiling filter is compiled out — its WaveActiveCountBits
@@ -171,7 +235,7 @@ extension RTXDI
         sd.roughness = specularRoughness;
 
         // Store surface data.
-        gRTXDI.surfaceData[bufferIdx] = sd.pack();
+        RTXDISurfaceView()[bufferIdx] = sd.pack();
 #endif
     }
 
@@ -187,7 +251,7 @@ extension RTXDI
         uint bufferIdx = pixel.x + (pixel.y * gRTXDI.frameDim.x) + gRTXDI.currentSurfaceBufferIndex * gRTXDI.pixelCount;
 
         // Store invalid surface data.
-        gRTXDI.surfaceData[bufferIdx] = SurfaceData().pack();
+        RTXDISurfaceView()[bufferIdx] = SurfaceData().pack();
 #endif
     }
 

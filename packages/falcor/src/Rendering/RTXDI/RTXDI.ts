@@ -219,8 +219,9 @@ export class RTXDI {
     private lightInfoBuffer: Buffer | null = null;
     private lightTileBuffer: Buffer | null = null;
     private compactLightOffset = 1;
-    private reservoirBuffer: Buffer | null = null;
-    private surfaceDataBuffer: Buffer | null = null;
+    /** Surface data (2 frames) followed by the reservoirs, as uints: one storage binding (A250). */
+    private poolBuffer: Buffer | null = null;
+    private reservoirPoolOffset = 0;
     private neighborOffsetsTexture: Texture | null = null;
     private analyticLightIDBuffer: Buffer | null = null;
     private localLightPdfTexture: Texture | null = null;
@@ -371,9 +372,13 @@ export class RTXDI {
 
         const { lightTileBytes } = getRTXDITileLayout(this.options, this.device.gpuDevice.limits);
         this.lightTileBuffer = makeBuffer("RTXDI::lightTile", lightTileBytes, kPackedLightTileEntrySize);
-        this.reservoirBuffer = makeBuffer("RTXDI::reservoirs", this.reservoirArrayPitch * kMaxReservoirs * kPackedReservoirSize, kPackedReservoirSize);
-        ctx.clearBuffer(this.reservoirBuffer);
-        this.surfaceDataBuffer = makeBuffer("RTXDI::surfaceData", 2 * this.frameDim[0] * this.frameDim[1] * kPackedSurfaceDataSize, kPackedSurfaceDataSize);
+        // One uint pool instead of separate surfaceData/reservoirs buffers: TracePass with RTXDI +
+        // emissive + analytic lights bound 17 storage buffers (cap 16). Layout mirrors RTXDI.slang's views.
+        const surfaceUints = 2 * this.frameDim[0] * this.frameDim[1] * (kPackedSurfaceDataSize / 4);
+        const reservoirUints = this.reservoirArrayPitch * kMaxReservoirs * (kPackedReservoirSize / 4);
+        this.reservoirPoolOffset = surfaceUints;
+        this.poolBuffer = makeBuffer("RTXDI::pool", (surfaceUints + reservoirUints) * 4, 4);
+        ctx.clearBuffer(this.poolBuffer);
 
         const offsets = fillNeighborOffsets(kNeighborOffsetCount);
         // 1-row texture instead of a buffer: the 17th storage buffer would
@@ -671,9 +676,9 @@ export class RTXDI {
         // fall back to 1-element dummies.
         v["lightInfo"] = this.lightInfoBuffer ?? this.dummyLightInfoBuffer();
         v["webfalcorCompactLightOffset"] = this.compactLightOffset;
-        v["surfaceData"] = this.surfaceDataBuffer!;
+        v["pool"] = this.poolBuffer!;
+        v["webfalcorReservoirOffset"] = this.reservoirPoolOffset;
         v["risBuffer"] = this.lightTileBuffer!;
-        v["reservoirs"] = this.reservoirBuffer!;
         (v["neighborOffsets"] as ShaderVar)["tex"] = this.neighborOffsetsTexture!;
         if (motionVectors) v["motionVectors"] = motionVectors;
 

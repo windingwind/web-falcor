@@ -148,7 +148,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixelPosition, bool previousFrame)
     float3 rayDir = computeRayDirection(pixelPosition, previousFrame);
 
     // Load surface data.
-    return SurfaceData(gRTXDI.surfaceData[bufferIdx], -rayDir);
+    return SurfaceData(RTXDISurfaceView()[bufferIdx], -rayDir);
 }
 
 /** Tests if the provided surface contains valid geometry.
