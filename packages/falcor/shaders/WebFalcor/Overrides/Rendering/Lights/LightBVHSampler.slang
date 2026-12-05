@@ -344,8 +344,10 @@ struct LightBVHSampler : IEmissiveLightSampler
     {
         const EmissiveTriangle tri = gScene.lightCollection.getTriangle(triangleIndex);
 
-        // Check if we are on the back-facing side. If so the importance is zero.
-        if (dot(posW - tri.posW[0], tri.normal) <= 0.f) return 0.f;
+        // Match sampleTriangle's emission support for both leaf sampling and its reverse PMF.
+        const bool twoSided = gScene.materials.getMaterialHeader(tri.materialID).isTwoSidedEmission();
+        const float side = dot(posW - tri.posW[0], tri.normal);
+        if ((twoSided ? abs(side) : side) <= 0.f) return 0.f;
 
         // Compute minimum distance to triangle.
         // TODO: Use an approximation for this. The exact formulation is math heavy.
