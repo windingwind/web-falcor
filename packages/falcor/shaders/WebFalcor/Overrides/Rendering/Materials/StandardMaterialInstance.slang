@@ -5,7 +5,8 @@
  *  - top: KHR_materials_sheen as the Zeltner et al. 2022 LTC lobe ("Practical Multiple-Scattering Sheen Using Linearly
  *    Transformed Cosines"), weight W = sheenColor * albedo_ltc(n.v), layered over everything below by 1 - max_c W, with
  *    exact LTC importance sampling;
- *  - middle: KHR_materials_clearcoat, a multiscatter GGX coat (F0 0.04) in its own frame, layered by 1 - c E_coat(n_c.v);
+ *  - middle: KHR_materials_clearcoat, a single-scatter GGX coat with the dielectric Fresnel (ior 1.5) in its own frame,
+ *    layered by 1 - c F(n_c.v, 1.5) (Cycles' Principled coat: no energy preservation, smooth-surface albedo estimate);
  *  - base: the parallel mixture of the metallic and dielectric lobes (one multiscatter GGX specular lobe with
  *    F0 = lerp(F0_d, baseColor, metallic), scaled by 1 + Fms (1 - E) / E), the Lambertian diffuse reflection and
  *    transmission layered under the dielectric specular by 1 - max_c E_d(n.v), and upstream's specular transmission lobe
@@ -110,8 +111,7 @@ struct StandardEnergyTerms
     float3 specularMultiscatter; ///< Base GGX lobe scale 1 + Fms (1 - E) / E (metal and dielectric Fss mixed by metallic).
     float3 specularAlbedo;       ///< Directional albedo of the base specular lobe, m E_metal + (1 - m) E_dielectric.
     float diffuseLayerWeight;    ///< 1 - max_c E_dielectric: the diffuse under the dielectric specular layer.
-    float coatAlbedo;            ///< Directional albedo of the clearcoat, E_coat(n_c . v).
-    float coatMultiscatter;      ///< Clearcoat GGX lobe scale 1 + Fms (1 - E) / E.
+    float coatAlbedo;            ///< Albedo estimate of the clearcoat, F(n_c . v, 1.5) (Cycles bsdf_albedo of the coat).
     float sheenLtcA;             ///< Sheen LTC transform a (Zeltner 2022).
     float sheenLtcB;             ///< Sheen LTC transform b.
     float sheenAlbedo;           ///< Sheen LTC directional albedo; 0 = no valid sheen lobe.
@@ -124,7 +124,6 @@ struct StandardEnergyTerms
         specularAlbedo = float3(0.f);
         diffuseLayerWeight = 1.f;
         coatAlbedo = 0.f;
-        coatMultiscatter = 1.f;
         sheenLtcA = 1.f;
         sheenLtcB = 0.f;
         sheenAlbedo = 0.f;
@@ -319,7 +318,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         return specularReflectionLobe(sd).evalPdf(wi, wo, BSDFContext());
     }
 
-    // ---- Clearcoat (KHR_materials_clearcoat): multiscatter GGX, F0 0.04, its own frame ----
+    // ---- Clearcoat (KHR_materials_clearcoat): single-scatter GGX, dielectric Fresnel ior 1.5, its own frame ----
 
     /// Orthonormal frame around coatN (Duff et al. 2017 branchless basis).
     ShadingFrame coatFrame()
@@ -337,7 +336,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
 
     bool hasCoat(const ShadingData sd) { return coatWeight > 0.f && (sd.mtl.getActiveLobes() & (uint)LobeType::SpecularReflection) != 0; }
 
-    /// Transmittance of the coat layer to everything below it: 1 - c E_coat.
+    /// Transmittance of the coat layer to everything below it: 1 - c F(n_c . v, 1.5).
     float coatLayerWeight(const ShadingData sd) { return hasCoat(sd) ? saturate(1.f - coatWeight * energy.coatAlbedo) : 1.f; }
 
     /// Single-scatter coat GGX reflection f * cos in the coat frame.
@@ -347,7 +346,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         const float3 h = normalize(wiC + woC);
         const float D = evalNdfGGX(coatAlpha, h.z);
         const float G = evalMaskingSmithGGXCorrelated(coatAlpha, wiC.z, woC.z);
-        const float F = evalFresnelSchlick(0.04f, 1.f, saturate(dot(wiC, h)));
+        const float F = principledFresnelDielectric(dot(wiC, h), 1.5f);
         return D * G * F / (4.f * wiC.z);
     }
 
@@ -450,7 +449,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         {
             const float t = coatLayerWeight(sd);
             c.diffuse *= t;
-            c.specular = c.specular * t + coatWeight * energy.coatMultiscatter * evalCoatLobe(coatFrame().toLocal(sd.V), coatFrame().toLocal(woWorld));
+            c.specular = c.specular * t + coatWeight * evalCoatLobe(coatFrame().toLocal(sd.V), coatFrame().toLocal(woWorld));
         }
         // Sheen over coat and base.
         if (hasSheen(sd))

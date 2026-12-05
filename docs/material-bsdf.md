@@ -22,7 +22,7 @@ per-stage storage-buffer budget is unchanged.
 Shaders read them through `MaterialSystem`, which implements `IBsdfLut`
 (`WebFalcor/Rendering/Materials/BsdfEnergyLut.slangh`), for example
 `evalPrincipledEnergy(ms, metallic, baseColor, dielectricF0, roughness, NoV)` with a `MaterialSystem` value, or
-`gScene.materials.bsdfEnergy(...)` / `bsdfCoatAlbedo` / `bsdfSheen` from code that holds the parameter block (a
+`gScene.materials.bsdfEnergy(...)` / `bsdfSheen` from code that holds the parameter block (a
 `ParameterBlock<MaterialSystem>` is not a valid generic argument for `IBsdfLut`).
 
 Layout (float offsets; `Scene/Material/BsdfLutTables.ts` and `BsdfEnergyLut.slangh` must agree, a CPU test checks it):
@@ -58,10 +58,10 @@ Principled v2 energy model, layer by layer:
 
 | Layer | Lobe | Energy term (from the tables, at the view direction) |
 |---|---|---|
-| base specular | GGX (`SpecularMicrofacetBRDF` with F = 1, times `principledSpecularFresnel`: metal Schlick from base colour, dielectric with Cycles' real-Fresnel shape), anisotropic GGX with KHR anisotropy | scaled by 1 + Fms (1 - E) / E (multiscatter; metal Fss = lerp(base, 1, 2/42); the dielectric lobe is compensated as white, Fss = 1, i.e. 1 / E, which reproduces Cycles 4.4's default Principled white furnace to 0.002) |
-| diffuse | Lambert reflection / transmission | weighted by 1 - max_c E_dielectric (under the dielectric specular layer) |
+| base specular | GGX (`SpecularMicrofacetBRDF` with F = 1, times `principledSpecularFresnel`: metal Schlick from base colour, dielectric with Cycles' real-Fresnel shape), anisotropic GGX with KHR anisotropy | scaled by 1 + Fms (1 - E) / E (Cycles `microfacet_ggx_preserve_energy`: energy_scale 1 / E times darkening; Fss = the lobe's average Fresnel: metal lerp(base, 1, 1/21), dielectric Kulla-Conty mix(F0, 1, s_real)); albedo estimate per lobe = darkening x table albedo (Cycles `bsdf_albedo`) |
+| diffuse | Lambert reflection / transmission | weighted by 1 - max_c (darkening x E_dielectric) (Cycles `closure_layering_weight` of the dielectric closure, whose weight carries the darkening) |
 | specular transmission | upstream `SpecularMicrofacetBSDF` (unchanged; ThinDielectric is A217's) | none |
-| clearcoat | GGX, IoR 1.5, own normal | coat lobe x multiscatter (white compensation, as the base dielectric); layers below x (1 - c E_coat) |
+| clearcoat | GGX, IoR 1.5, own normal | single scatter, dielectric Fresnel (Cycles' coat has no energy preservation); layers below x (1 - c F(n_c.v, 1.5)), the smooth-surface albedo estimate Cycles uses for a non-Schlick Fresnel |
 | sheen | Zeltner 2022 LTC | layers below x (1 - sheen albedo) |
 
 All table reads happen once in `StandardMaterial.setupMaterialInstance` (`evalEnergyTerms`, through `MaterialSystem`'s
@@ -72,17 +72,17 @@ differentiable path (`evalAD`) keeps upstream's analytic StandardBSDF because th
 
 Node contract: no node, property, edge or permutation is added or changed. Every material evaluator (MinimalPathTracer,
 PathTracer, the BSDF integrator/viewer, DeferredLighting `brdf: "Material"`) now evaluates this BSDF through
-`gScene.materials`. Evidence: `BsdfFurnace.whiteOpaqueConservesEnergy` (white metals and dielectrics, roughness 0..1,
+`gScene.materials`. Every term follows Cycles 4.4.3's Principled closure term by term (no fitted factor); offline, these terms reproduce Cycles' 16-cell multiscatter white furnace to 0.0018 (`.scratch/A211/lutgen/cycles_terms.py`). Evidence: `BsdfFurnace.whiteOpaqueConservesEnergy` (white metals and dielectrics, roughness 0..1,
 within 2%) and `DeferredLighting.lambertGgxMatchesPathTracerBsdf` (the raster LambertGGX model equals the path
 tracer's BSDF for direct light). Native-Falcor oracle images diverge on purpose (the target is Cycles); they are
 re-baselined through `check_tolerance` with the old values kept.
 
 Raster consequence: `evalPrincipledEnergy` is shared, so DeferredLighting / ForwardAlphaBlend / StyleShade's LambertGGX
-direct dielectric specular now carries the same white (1 / E) compensation; metals are unchanged. Their direct
+direct dielectric specular now carries the same Kulla-Conty compensation and diffuse layering; metals are unchanged. Their direct
 dielectric Fresnel is still Schlick until phase 3 moves the raster passes onto the material BSDF
 (`DeferredLighting.lambertGgxMatchesPathTracerBsdf` is strict for metals, logged for dielectrics).
 
-The material instance must fit `FALCOR_MATERIAL_INSTANCE_SIZE` (256 B; it packs to 244 B):
+The material instance must fit `FALCOR_MATERIAL_INSTANCE_SIZE` (256 B; it packs to 240 B):
 `packages/falcor/tests/material-instance-size.test.ts` fails with the byte count otherwise, because a larger instance
 makes the WGSL backend emit nothing for every material-dispatching program without a diagnostic.
 

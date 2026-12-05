@@ -117,17 +117,6 @@ struct MaterialSystem : IBsdfLut
         return evalPrincipledEnergy(this, metallic, baseColor, dielectricF0, roughness, cosTheta);
     }
 
-    float bsdfCoatAlbedo(const float roughness, const float cosTheta)
-    {
-        return principledCoatAlbedo(this, roughness, cosTheta);
-    }
-
-    /// Albedo interpolant s of a dielectric lobe with the real-Fresnel shape (albedo = lerp(F0, 1, s)).
-    float bsdfDielectricS(const float roughness, const float cosTheta, const float f0)
-    {
-        return principledDielectricS(this, roughness, cosTheta, f0);
-    }
-
     PrincipledSheen bsdfSheen(const float3 N, const float3 V, const float sheenRoughness)
     {
         return evalPrincipledSheen(this, N, V, sheenRoughness);
@@ -137,7 +126,6 @@ struct MaterialSystem : IBsdfLut
     static bool kUseLightProfile = MATERIAL_SYSTEM_USE_LIGHT_PROFILE;
     /// IES light profile to use with materials `hasLightProfile(id)` == true
     LightProfile lightProfile;
-
 
     /**
      * When UDIMs are used, this array contains indirection from <UDIM>-1001 to materialTextures.

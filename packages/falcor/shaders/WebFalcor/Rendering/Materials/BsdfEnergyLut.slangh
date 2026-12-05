@@ -5,8 +5,11 @@
  * Cycles' KernelData lookup tables, no graph edge). One copy of this math for the path tracers and the raster passes:
  *  - multiscatter GGX (Principled's default distribution): each GGX lobe is scaled by 1 + Fms (1 - E) / E,
  *    E = ggx_E(roughness, cos), Fms = Fss Eavg / (1 - Fss (1 - Eavg))  [Cycles microfacet_ggx_preserve_energy];
- *  - the dielectric specular layer over the diffuse: diffuse weight 1 - max_c E_spec, E_spec = mix(F0, 1, s) with s
- *    from the generalised-Schlick albedo table  [Cycles closure_layering_weight + bsdf_microfacet_estimate_albedo];
+ *    with Fss = the lobe's average single-scatter Fresnel (Kulla-Conty); for Fss < 1 Cycles folds the ratio
+ *    darkening = (1 + Fms (1 - E) / E) / (1 / E) into the closure weight;
+ *  - the dielectric specular layer over the diffuse: diffuse weight 1 - max_c A_spec, with the lobe's albedo estimate
+ *    A_spec = darkening * mix(F0, 1, s), s from the generalised-Schlick albedo table (Cycles bsdf_albedo = closure
+ *    weight, which carries the darkening, times bsdf_microfacet_estimate_albedo; closure_layering_weight);
  *  - the env (split-sum) specular weight: the lobe's directional albedo mix(F0, F90, s), which already includes the
  *    multiscatter energy (the tables assume an energy-preserving lobe), instead of Karis' analytic fit.
  * Lobes as Principled builds them: metallic lobe (F0 = base colour, F90 = 1, Schlick exponent 5, weight metallic) and
@@ -75,6 +78,29 @@ float principledSchlickS<L : IBsdfLut>(const L lut, const float roughness, const
     return principledRead3D(lut, roughness, cosTheta, 0.5f, kBsdfLutGenSchlickS, 16u, 16u, 16u);
 }
 
+/**
+ * Kulla-Conty interpolant of the real-Fresnel shape's average: Fss = mix(F0, 1, s), s = (Fss_real - F0_real) /
+ * (1 - F0_real), Fss_real = the cosine-weighted average of the dielectric Fresnel for eta > 1 (Kulla & Conty 2017,
+ * "Revisiting Physically Based Shading at Imageworks", rational fit), eta from F0 (Cycles generalized_schlick, exponent < 0).
+ */
+float principledDielectricFssS(const float f0)
+{
+    const float sf0 = sqrt(saturate(f0));
+    if (!(sf0 > 0.f) || sf0 >= 1.f) return 0.f;
+    const float eta = (1.f + sf0) / (1.f - sf0);
+    const float realFss = (eta - 1.f) / (4.08567f + 1.00071f * eta);
+    return saturate((realFss - f0) / (1.f - f0));
+}
+
+/** Cycles' darkening (1 + Fms (1 - E) / E) / (1 / E) of a GGX lobe with average Fresnel fss (1 where fss = 1 or E = 0). */
+float3 principledGgxDarkening(const float E, const float Eavg, const float3 fss)
+{
+    if (!(E > 0.f)) return float3(1.f);
+    const float3 Fms = fss * Eavg / (float3(1.f) - fss * (1.f - Eavg));
+    const float missing = (1.f - E) / E;
+    return (float3(1.f) + Fms * missing) / (1.f + missing);
+}
+
 struct PrincipledEnergy
 {
     float3 specularAlbedo; ///< Directional albedo of the base specular (metal + dielectric lobes): the env specular weight.
@@ -93,44 +119,42 @@ PrincipledEnergy evalPrincipledEnergy<L : IBsdfLut>(const L lut, const float met
     const float m = saturate(metallic);
     const float f0d = max(dielectricF0.r, max(dielectricF0.g, dielectricF0.b));
     const bool hasDielectric = f0d > 0.f && m < 1.f;
-    // Metallic lobe (F82 tint not modelled: Schlick to 1, Cycles' F82 term only tints the grazing colour).
-    const float3 albedoMetal = lerp(baseColor, float3(1.f), principledSchlickS(lut, roughness, mu));
-    const float3 albedoDielectric = hasDielectric ? lerp(dielectricF0, float3(1.f), principledDielectricS(lut, roughness, mu, f0d)) : float3(0.f);
-    e.specularAlbedo = m * albedoMetal + (1.f - m) * albedoDielectric;
-    e.diffuseWeight = saturate(1.f - max(albedoDielectric.r, max(albedoDielectric.g, albedoDielectric.b)));
-    // Multiscatter compensation of the single GGX lobe the direct term evaluates (F0 = lerp(F0d, base, metallic)).
     const float E = principledRead2D(lut, roughness, mu, kBsdfLutGgxE, 32u, 32u);
     const float Eavg = principledRead(lut, roughness, kBsdfLutGgxEavg, 32u);
-    const float3 fssMetal = lerp(baseColor, float3(1.f), 2.f / 42.f);
-    // The dielectric lobe is compensated as a white lobe (Fss = 1, i.e. scaled by 1 / E) with its Fresnel on top: this
-    // reproduces Cycles 4.4's default (Multiscatter GGX) Principled white furnace to 0.002 at roughness 0.25..1, while the
-    // Kulla-Conty average-Fresnel Fss leaves the lobe nearly single-scatter (Cycles' single-scatter furnace, -3%).
-    const float3 fssDielectric = hasDielectric ? float3(1.f) : float3(0.f);
+    // Average single-scatter Fresnel per lobe (Cycles bsdf_microfacet_setup_fresnel_{f82_tint,generalized_schlick}):
+    // metal = Schlick to 1 (F82 tint not modelled), dielectric = the real-Fresnel shape's Kulla-Conty average.
+    const float3 fssMetal = lerp(baseColor, float3(1.f), 1.f / 21.f);
+    const float3 fssDielectric = hasDielectric ? lerp(dielectricF0, float3(1.f), principledDielectricFssS(f0d)) : float3(0.f);
+    const float3 darkMetal = principledGgxDarkening(E, Eavg, fssMetal);
+    const float3 darkDielectric = principledGgxDarkening(E, Eavg, fssDielectric);
+    // Albedo estimates (Cycles bsdf_albedo): darkening * table albedo.
+    const float3 albedoMetal = darkMetal * lerp(baseColor, float3(1.f), principledSchlickS(lut, roughness, mu));
+    const float3 albedoDielectric = hasDielectric ? darkDielectric * lerp(dielectricF0, float3(1.f), principledDielectricS(lut, roughness, mu, f0d)) : float3(0.f);
+    e.specularAlbedo = m * albedoMetal + (1.f - m) * albedoDielectric;
+    e.diffuseWeight = saturate(1.f - max(albedoDielectric.r, max(albedoDielectric.g, albedoDielectric.b)));
+    // Lobe scale energy_scale * darkening = 1 + Fms (1 - E) / E of the single GGX lobe the BSDF evaluates
+    // (F = principledSpecularFresnel, the metallic mix of both lobes; Fss mixed the same way).
     const float3 Fss = m * fssMetal + (1.f - m) * fssDielectric;
     const float3 Fms = Fss * Eavg / (float3(1.f) - Fss * (1.f - Eavg));
     e.multiscatter = E > 0.f ? float3(1.f) + Fms * ((1.f - E) / E) : float3(1.f);
     return e;
 }
 
-/** Multiscatter scale 1 + Fms (1 - E) / E of a single GGX lobe whose average single-scatter Fresnel is fss. */
-float principledGgxMultiscatter<L : IBsdfLut>(const L lut, const float roughness, const float cosTheta, const float fss)
+/**
+ * Albedo estimate of the clearcoat (KHR_materials_clearcoat: ior 1.5). Cycles' coat closure uses the plain dielectric
+ * Fresnel without energy preservation (bsdf_microfacet_setup_fresnel_dielectric), so its albedo estimate is the smooth
+ * surface reflectance F(n_c . v, 1.5) (bsdf_microfacet_estimate_albedo uses the tables only for generalized Schlick).
+ */
+float principledCoatAlbedo(const float cosTheta)
 {
-    const float E = principledRead2D(lut, roughness, saturate(cosTheta), kBsdfLutGgxE, 32u, 32u);
-    const float Eavg = principledRead(lut, roughness, kBsdfLutGgxEavg, 32u);
-    const float Fms = fss * Eavg / (1.f - fss * (1.f - Eavg));
-    return E > 0.f ? 1.f + Fms * ((1.f - E) / E) : 1.f;
-}
-
-/** Multiscatter scale of the clearcoat lobe: a dielectric lobe, compensated as white (Fss = 1) like the base dielectric. */
-float principledCoatMultiscatter<L : IBsdfLut>(const L lut, const float roughness, const float cosTheta)
-{
-    return principledGgxMultiscatter(lut, roughness, cosTheta, 1.f);
-}
-
-/** Directional albedo of the clearcoat (KHR_materials_clearcoat: ior 1.5, F0 0.04, F90 1, real-Fresnel shape). */
-float principledCoatAlbedo<L : IBsdfLut>(const L lut, const float roughness, const float cosTheta)
-{
-    return lerp(0.04f, 1.f, principledDielectricS(lut, roughness, saturate(cosTheta), 0.04f));
+    const float c = saturate(cosTheta);
+    const float eta = 1.5f;
+    const float g2 = eta * eta - 1.f + c * c;
+    if (!(c > 0.f)) return 1.f;
+    const float g = sqrt(g2);
+    const float A = (g - c) / (g + c);
+    const float B = (c * (g + c) - 1.f) / (c * (g - c) + 1.f);
+    return 0.5f * A * A * (1.f + B * B);
 }
 
 /**
