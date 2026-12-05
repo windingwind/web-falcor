@@ -30,7 +30,7 @@
 
 import type { Device } from "../../Core/API/Device.js";
 import type { Scene } from "../Scene.js";
-import { MaterialType } from "../Material/MaterialData.js";
+import { AlphaMode, MaterialType } from "../Material/MaterialData.js";
 import { LightType } from "../SceneData.js";
 import { float2, float3, float4, normalize3, sub3, cross, length3 } from "../../Utils/Math/Vector.js";
 import { float4x4, mulMat, matrixFromTranslation, matrixFromScaling, matrixFromRotationAxisAngle, transformPoint, transformVector, extractEulerAngleXYZ } from "../../Utils/Math/Matrix.js";
@@ -130,6 +130,10 @@ class Properties {
     }
     has(type: string, name: string): boolean {
         return this.values.get(name)?.type === type;
+    }
+    /** All scalar/vector/transform property names present on this object. */
+    valueEntries(): [string, { type: string; value: PropValue }][] {
+        return [...this.values.entries()];
     }
     private get<T extends PropValue>(type: string, name: string, def?: T): T {
         const entry = this.values.get(name);
@@ -329,6 +333,31 @@ function upgradeTree(root: Element): void {
     }
 }
 
+const kMaxIncludeDepth = 32;
+
+/** Normalizes a relative path against `dir` (resolving `.` and `..`) for canonical include paths & cycle keys (B6). */
+function resolveCanonicalIncludePath(dir: string, filename: string): string {
+    const isAbs = filename.startsWith("/");
+    const raw = isAbs || !dir ? filename : `${dir.replace(/\/+$/, "")}/${filename}`;
+    const parts = raw.split("/");
+    const norm: string[] = [];
+    for (const p of parts) {
+        if (p === "" || p === ".") continue;
+        if (p === "..") {
+            if (norm.length > 0 && norm[norm.length - 1] !== "..") norm.pop();
+            else if (!isAbs) norm.push("..");
+        } else {
+            norm.push(p);
+        }
+    }
+    return (isAbs ? "/" : "") + norm.join("/");
+}
+
+function parentDirOf(path: string): string {
+    const slash = path.lastIndexOf("/");
+    return slash >= 0 ? path.slice(0, slash) : "";
+}
+
 /** Parser state shared across the tree (mirrors Mitsuba::XMLContext). */
 interface ParseContext {
     instances: Map<string, XMLObject>;
@@ -337,10 +366,12 @@ interface ParseContext {
     transform: float4x4;
     /** <default name="..." value="..."/> parameter table for $name / ${name} substitution. */
     defaults: Map<string, string>;
-    /** Active <include> filenames on the recursion stack (cycle detection). */
+    /** Active canonical <include> paths on the recursion stack (cycle detection, B6). */
     includeStack: Set<string>;
-    /** Loader for <include filename="..."/> (defaults to fetch(resolveAssetUrl(...))). */
-    readInclude: (filename: string) => Promise<string>;
+    /** Current include nesting depth (capped at kMaxIncludeDepth, B6). */
+    includeDepth: number;
+    /** Loader for <include filename="..."/> receiving the canonical path resolved relative to the includer. */
+    readInclude: (canonicalPath: string) => Promise<string>;
 }
 
 /**
@@ -360,6 +391,7 @@ interface XmlElemLike {
 }
 
 function unescapeXml(s: string): string {
+    if (/&#/.test(s)) throw new RuntimeError("Mitsuba: numeric XML character references (&#...;) are not supported in fallback parser");
     return s
         .replace(/&lt;/g, "<")
         .replace(/&gt;/g, ">")
@@ -404,6 +436,9 @@ function parseXmlNodeFallback(source: string): Element {
             if (end < 0) throw new RuntimeError("Mitsuba: unterminated XML comment");
             i = end + 3;
             continue;
+        }
+        if (source.startsWith("<![CDATA[", lt)) {
+            throw new RuntimeError("Mitsuba: XML CDATA sections are not supported in fallback parser");
         }
         if (source.startsWith("<?", lt)) {
             const end = source.indexOf("?>", lt + 2);
@@ -507,6 +542,7 @@ async function parseXML(
     parentTag: Tag | null,
     props: Properties,
     counter: { arg: number },
+    currentDir: string,
     depth = 0,
 ): Promise<[string, string]> {
     const tag = kTags[node.nodeName];
@@ -568,7 +604,7 @@ async function parseXML(
 
             const nested = new Properties();
             for (const child of Array.from(node.children)) {
-                const [nestedName, nestedID] = await parseXML(ctx, child, tag, nested, counter, depth + 1);
+                const [nestedName, nestedID] = await parseXML(ctx, child, tag, nested, counter, currentDir, depth + 1);
                 if (nestedID !== "") nested.addRef(nestedName, nestedID);
             }
             ctx.instances.set(id, { id, cls: node.nodeName as Class, type, props: nested });
@@ -587,27 +623,37 @@ async function parseXML(
             return ["", ""];
         }
         case "include": {
-            // Mitsuba 3 spec: <include filename="sub.xml"/> splices the included <scene>'s children into the parent.
+            // Mitsuba 3 spec: <include filename="sub.xml"/> resolves relative to the including file's directory,
+            // with canonical-path cycle detection and bounded nesting depth (B6).
             checkAttributes(node, ["filename"]);
             const filename = node.getAttribute("filename")!;
             if (!filename) throw new RuntimeError("Mitsuba: <include> requires a non-empty filename");
-            if (ctx.includeStack.has(filename)) throw new RuntimeError(`Mitsuba: circular <include> detected for '${filename}'`);
-            ctx.includeStack.add(filename);
+            if (ctx.includeDepth >= kMaxIncludeDepth) {
+                throw new RuntimeError(`Mitsuba: maximum <include> depth (${kMaxIncludeDepth}) exceeded at '${filename}'`);
+            }
+            const canonical = resolveCanonicalIncludePath(currentDir, filename);
+            if (ctx.includeStack.has(canonical)) {
+                throw new RuntimeError(`Mitsuba: circular <include> detected for '${canonical}'`);
+            }
+            const subDir = parentDirOf(canonical);
+            ctx.includeStack.add(canonical);
+            ctx.includeDepth++;
             try {
-                const subXml = await ctx.readInclude(filename);
+                const subXml = await ctx.readInclude(canonical);
                 const subRoot = parseXmlRoot(subXml);
                 const subVer = subRoot.getAttribute("version");
                 if (subVer !== null && isLegacyVersion(subVer)) upgradeTree(subRoot);
                 if (subRoot.nodeName === "scene") {
                     for (const subChild of Array.from(subRoot.children)) {
-                        const [subName, subID] = await parseXML(ctx, subChild, parentTag, props, counter, depth + 1);
+                        const [subName, subID] = await parseXML(ctx, subChild, parentTag, props, counter, subDir, depth + 1);
                         if (subID !== "") props.addRef(subName, subID);
                     }
                 } else {
-                    return await parseXML(ctx, subRoot, parentTag, props, counter, depth + 1);
+                    return await parseXML(ctx, subRoot, parentTag, props, counter, subDir, depth + 1);
                 }
             } finally {
-                ctx.includeStack.delete(filename);
+                ctx.includeDepth--;
+                ctx.includeStack.delete(canonical);
             }
             return ["", ""];
         }
@@ -719,7 +765,7 @@ async function parseXML(
             throw new RuntimeError(`Mitsuba: unknown tag '${node.nodeName}'`);
     }
 
-    for (const child of Array.from(node.children)) await parseXML(ctx, child, tag, props, counter, depth + 1);
+    for (const child of Array.from(node.children)) await parseXML(ctx, child, tag, props, counter, currentDir, depth + 1);
 
     if (tag === "transform") props.set("transform", name, ctx.transform);
     return ["", ""];
@@ -765,6 +811,8 @@ interface BSDFInfo {
     /** What the material's base color was set to, for the area-emitter handover. */
     baseColor: float4;
     isDiffuse: boolean;
+    /** True when any texture slot (BaseColor, Normal, etc.) was bound on `material` (B2). */
+    hasTexture?: boolean;
 }
 
 export interface MitsubaLoadOptions {
@@ -821,9 +869,10 @@ class MitsubaScene {
             transform: float4x4.identity(),
             defaults,
             includeStack: new Set<string>(),
+            includeDepth: 0,
             readInclude,
         };
-        const [, sceneID] = await parseXML(ctx, root, null, new Properties(), { arg: 0 });
+        const [, sceneID] = await parseXML(ctx, root, null, new Properties(), { arg: 0 }, this.baseUrl);
         const scene = this.instances.get(sceneID);
         if (!scene || scene.cls !== "scene") throw new RuntimeError("Mitsuba: the root element must be a <scene>");
 
@@ -932,8 +981,9 @@ class MitsubaScene {
             case "diffuse": {
                 const material = new MaterialBridge(MaterialType.PBRTDiffuse, inst.id);
                 const reflectance = await this.lookupTexture(props, "reflectance", new float4(0.5, 0.5, 0.5, 0.5));
-                if (!this.bindTexture(material, "BaseColor", reflectance)) material.baseColor = reflectance.value;
-                return { material, baseColor: reflectance.value, isDiffuse: true };
+                const bound = this.bindTexture(material, "BaseColor", reflectance);
+                if (!bound) material.baseColor = reflectance.value;
+                return { material, baseColor: reflectance.value, isDiffuse: true, hasTexture: bound };
             }
             case "dielectric":
             case "roughdielectric": {
@@ -988,7 +1038,8 @@ class MitsubaScene {
             case "roughplastic": {
                 const material = new MaterialBridge(MaterialType.Standard, inst.id);
                 const diffuse = await this.lookupTexture(props, "diffuse_reflectance", new float4(0.5, 0.5, 0.5, 0.5));
-                if (!this.bindTexture(material, "BaseColor", diffuse)) material.baseColor = diffuse.value;
+                const bound = this.bindTexture(material, "BaseColor", diffuse);
+                if (!bound) material.baseColor = diffuse.value;
                 const intIOR = this.lookupIOR(props, "int_ior", "polypropylene");
                 const extIOR = this.lookupIOR(props, "ext_ior", "air");
                 if (props.has("boolean", "nonlinear")) this.unsupportedParameter("nonlinear");
@@ -996,7 +1047,7 @@ class MitsubaScene {
                 material.roughness = 0;
                 material.indexOfRefraction = intIOR / extIOR;
                 if (inst.type === "roughplastic") await this.setMicrofacetProperties(material, props);
-                return { material, baseColor: diffuse.value, isDiffuse: false };
+                return { material, baseColor: diffuse.value, isDiffuse: false, hasTexture: bound };
             }
             case "twosided": {
                 let inner: BSDFInfo | null = null;
@@ -1012,10 +1063,32 @@ class MitsubaScene {
                 return inner ?? none;
             }
             case "principled": {
-                // Mitsuba 3 Principled BSDF (base_color, metallic, roughness, spec_trans, eta/specular).
+                // Mitsuba 3 Principled BSDF: strictly validate mapped parameters and reject unmapped/textured ones (B1/R3/R7).
+                const mappedScalars = new Set(["base_color", "metallic", "roughness", "spec_trans", "eta", "specular"]);
+                const unmappedDefaults: Record<string, number> = {
+                    anisotropic: 0,
+                    sheen: 0,
+                    sheen_tint: 0.5,
+                    clearcoat: 0,
+                    clearcoat_gloss: 0.5,
+                    spec_tint: 0,
+                    flatness: 0,
+                };
+                for (const [k, entry] of props.valueEntries()) {
+                    if (mappedScalars.has(k)) continue;
+                    const def = unmappedDefaults[k];
+                    if (def !== undefined && entry.type === "float" && entry.value === def) continue;
+                    throw new RuntimeError(`Mitsuba: principled parameter '${k}' is not supported`);
+                }
+                for (const [refName] of props.namedReferences()) {
+                    if (refName !== "base_color") {
+                        throw new RuntimeError(`Mitsuba: textured principled parameter '${refName}' is not supported (only base_color may be textured)`);
+                    }
+                }
                 const material = new MaterialBridge(MaterialType.Standard, inst.id);
                 const base = await this.lookupTexture(props, "base_color", new float4(0.5, 0.5, 0.5, 1));
-                if (!this.bindTexture(material, "BaseColor", base)) material.baseColor = base.value;
+                const bound = this.bindTexture(material, "BaseColor", base);
+                if (!bound) material.baseColor = base.value;
                 const metallic = props.getFloat("metallic", 0);
                 const roughness = props.getFloat("roughness", 0.5);
                 const specTrans = props.getFloat("spec_trans", 0);
@@ -1035,13 +1108,17 @@ class MitsubaScene {
                     if (!Number.isFinite(eta) || eta < 1) throw new RuntimeError(`Mitsuba: principled eta must be >= 1 (got ${eta})`);
                     material.indexOfRefraction = eta;
                 } else if (props.has("float", "specular")) {
+                    // Reject out-of-range specular instead of silently clamping (B1/R7).
+                    const spec = props.getFloat("specular");
+                    if (!Number.isFinite(spec) || spec < 0 || spec > 1) {
+                        throw new RuntimeError(`Mitsuba: principled specular must be in [0, 1] (got ${spec})`);
+                    }
                     // Mitsuba 3 principled: F0 = 0.08 * specular -> eta = (1 + sqrt(F0)) / (1 - sqrt(F0))
-                    const spec = Math.min(Math.max(props.getFloat("specular"), 0), 1);
                     const s = Math.sqrt(0.08 * spec);
                     material.indexOfRefraction = (1 + s) / Math.max(1 - s, 1e-4);
                 }
                 if (specTrans > 0) material.specularTransmission = specTrans;
-                return { material, baseColor: base.value, isDiffuse: metallic === 0 && specTrans === 0 };
+                return { material, baseColor: base.value, isDiffuse: metallic === 0 && specTrans === 0, hasTexture: bound };
             }
             case "blendbsdf": {
                 const weight = props.getFloat("weight", 0.5);
@@ -1057,8 +1134,17 @@ class MitsubaScene {
                 if (children.length !== 2) throw new RuntimeError(`Mitsuba: blendbsdf requires exactly 2 nested BSDFs (got ${children.length})`);
                 if (weight === 0) return children[0]!;
                 if (weight === 1) return children[1]!;
+                if (children[0]!.hasTexture || children[1]!.hasTexture) {
+                    throw new RuntimeError("Mitsuba: blendbsdf with textured child BSDFs is not supported");
+                }
                 const b0 = children[0]!.material;
                 const b1 = children[1]!.material;
+                const ior0 = b0?.indexOfRefraction ?? 1.5;
+                const ior1 = b1?.indexOfRefraction ?? 1.5;
+                if (((b0?.specularTransmission ?? 0) > 0 || (b1?.specularTransmission ?? 0) > 0) && Math.abs(ior0 - ior1) > 1e-4) {
+                    throw new RuntimeError(`Mitsuba: blendbsdf cannot blend transmissive children with different IOR (${ior0} vs ${ior1})`);
+                }
+                this.warnOnce("blendbsdf with intermediate weight approximates (1-w)*f0 + w*f1 via scalar PBR parameter lerp.");
                 const material = new MaterialBridge(MaterialType.Standard, inst.id);
                 const lerp = (a: number, b: number) => a * (1 - weight) + b * weight;
                 const c0 = children[0]!.baseColor;
@@ -1071,22 +1157,25 @@ class MitsubaScene {
                     typeof b1?.roughness === "number" ? b1.roughness : 0.5,
                 );
                 material.specularTransmission = lerp(b0?.specularTransmission ?? 0, b1?.specularTransmission ?? 0);
-                return { material, baseColor: blended, isDiffuse: children[0]!.isDiffuse && children[1]!.isDiffuse };
+                material.indexOfRefraction = lerp(ior0, ior1);
+                material.doubleSided = Boolean(b0?.doubleSided || b1?.doubleSided);
+                return { material, baseColor: blended, isDiffuse: children[0]!.isDiffuse && children[1]!.isDiffuse, hasTexture: false };
             }
-            case "normalmap":
-            case "bumpmap": {
+            case "bumpmap":
+                // B3: Mitsuba bumpmap is a scalar height map, not a tangent-space normal map — never bind to Normal slot.
+                throw new RuntimeError("Mitsuba: 'bumpmap' height-to-normal conversion is not supported; use 'normalmap'");
+            case "normalmap": {
                 let inner: BSDFInfo | null = null;
                 for (const [, id] of props.namedReferences()) {
                     const child = this.instances.get(id);
                     if (!child || child.cls !== "bsdf") continue;
-                    if (inner) throw new RuntimeError(`Mitsuba: '${inst.type}' BSDF can only have one nested BSDF`);
+                    if (inner) throw new RuntimeError("Mitsuba: 'normalmap' BSDF can only have one nested BSDF");
                     inner = await this.buildBSDF(child);
                 }
-                const texPropName = inst.type === "normalmap" ? "normalmap" : "map";
-                const mapTex = await this.lookupTexture(props, texPropName, new float4(0.5, 0.5, 1, 1));
-                if (inst.type === "bumpmap") this.warnOnce("bumpmap texture bound to Normal slot.");
-                if (inner?.material) this.bindTexture(inner.material, "Normal", mapTex);
-                return inner ?? none;
+                if (!inner?.material) throw new RuntimeError("Mitsuba: 'normalmap' BSDF requires a nested BSDF");
+                const mapTex = await this.lookupTexture(props, "normalmap", new float4(0.5, 0.5, 1, 1));
+                const bound = this.bindTexture(inner.material, "Normal", mapTex);
+                return { ...inner, hasTexture: Boolean(inner.hasTexture || bound) };
             }
             case "mask": {
                 let inner: BSDFInfo | null = null;
@@ -1096,23 +1185,34 @@ class MitsubaScene {
                     if (inner) throw new RuntimeError("Mitsuba: 'mask' BSDF can only have one nested BSDF");
                     inner = await this.buildBSDF(child);
                 }
+                if (!inner?.material) throw new RuntimeError("Mitsuba: 'mask' BSDF requires a nested BSDF");
+                if (props.hasRef("opacity")) {
+                    throw new RuntimeError("Mitsuba: 'mask' BSDF with textured opacity is not supported");
+                }
                 const opacity = props.getFloat("opacity", 0.5);
                 if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) {
                     throw new RuntimeError(`Mitsuba: mask opacity must be in [0, 1] (got ${opacity})`);
                 }
-                if (inner?.material && inner.material.baseColor) {
-                    inner.material.baseColor = new float4(inner.material.baseColor.x, inner.material.baseColor.y, inner.material.baseColor.z, opacity);
+                // B4: never silently binarize stochastic fractional opacity (0 < o < 1) via 0.5 alpha test.
+                if (opacity > 0 && opacity < 1) {
+                    throw new RuntimeError(`Mitsuba: mask BSDF constant fractional opacity (${opacity}) is not supported (only 0 or 1)`);
                 }
-                return inner ?? none;
+                if (opacity === 0) {
+                    const bc = inner.material.baseColor ?? new float4(0, 0, 0, 0);
+                    inner.material.baseColor = new float4(bc.x, bc.y, bc.z, 0);
+                    inner.material.alphaMode = AlphaMode.Mask;
+                    inner.material.alphaThreshold = 0.5;
+                }
+                return inner;
             }
             case "null": {
+                // B5: Mitsuba null BSDF is completely invisible to primary, bounce, and shadow/visibility rays -> fully masked (alpha 0).
                 const material = new MaterialBridge(MaterialType.Standard, inst.id);
-                material.specularTransmission = 1;
-                material.indexOfRefraction = 1;
-                material.roughness = 0;
-                material.thinSurface = true;
+                material.baseColor = new float4(0, 0, 0, 0);
+                material.alphaMode = AlphaMode.Mask;
+                material.alphaThreshold = 0.5;
                 material.doubleSided = true;
-                return { material, baseColor: new float4(1, 1, 1, 1), isDiffuse: false };
+                return { material, baseColor: new float4(0, 0, 0, 0), isDiffuse: false, hasTexture: false };
             }
             default:
                 this.unsupportedType(inst.type);
@@ -1296,6 +1396,9 @@ class MitsubaScene {
             return;
         }
         if (inst.type === "directional") {
+            if (props.has("float3", "direction") && props.has("transform", "to_world")) {
+                throw new RuntimeError("Mitsuba: directional emitter cannot specify both 'direction' and 'to_world'");
+            }
             const irradiance = props.getColor3("irradiance", new float3(1, 1, 1));
             const dirLocal = props.has("float3", "direction") ? props.getFloat3("direction") : new float3(0, 0, 1);
             if (length3(dirLocal) <= 1e-8) throw new RuntimeError("Mitsuba: directional emitter direction must be non-zero");
