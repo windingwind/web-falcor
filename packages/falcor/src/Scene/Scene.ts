@@ -475,6 +475,9 @@ export interface SceneMaterialDesc {
     merlMix?: MERLMixData;
 }
 
+/** The textureID of a Texture-mode handle, else undefined (uniform and invalid handles have none). */
+const textureIDOf = (handle: number | undefined): number | undefined =>
+    handle !== undefined && ((handle >>> 29) & 0x3) === TextureHandleMode.Texture ? handle & 0x1fffffff : undefined;
 /**
  * Mirrors StandardMaterial::updateDeltaSpecularFlag: a material is delta
  * specular when it has no rough lobe and nothing diffuse (or is fully
@@ -1202,8 +1205,8 @@ export class Scene {
     static async prepareEmissiveTextures(device: Device, materials: readonly SceneMaterialDesc[], textureManager: TextureManager): Promise<void> {
         const ids = new Set<number>();
         for (const m of materials) {
-            const h = m.basic?.texEmissive;
-            if (h !== undefined && ((h >>> 29) & 0x3) === TextureHandleMode.Texture) ids.add(h & 0x1fffffff);
+            const id = textureIDOf(m.basic?.texEmissive);
+            if (id !== undefined) ids.add(id);
         }
         await textureManager.prepareLinearPixels(device, ids);
     }
@@ -2221,9 +2224,8 @@ export class Scene {
                 const factor = m.basic.emissiveFactor ?? 1;
                 // Textured emissives integrate per triangle (EmissiveIntegrator
                 // semantics); texture handle low bits = textureID (mode bits high).
-                const texEmissive = m.basic.texEmissive;
-                const emissiveTexture =
-                    texEmissive !== undefined ? (this.lcTextureManager.readLinearPixels(texEmissive & 0x1fffffff) ?? undefined) : undefined;
+                const texEmissive = textureIDOf(m.basic.texEmissive);
+                const emissiveTexture = texEmissive !== undefined ? (this.lcTextureManager.readLinearPixels(texEmissive) ?? undefined) : undefined;
                 const emissiveSlot = m.extension?.textureSlots?.[TextureSlot.Emissive];
                 return {
                     emissive: m.header?.emissive ?? false,
