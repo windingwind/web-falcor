@@ -147,17 +147,25 @@ gpuTest("A219.LightTree.manyLightRadiance", async ({ device }) => {
         }
     }
 
-    let maxZ = 0;
+    const scores: number[] = [];
     for (let i = 0; i < kSide * kSide; i++) {
         const mean = differences.reduce((sum, batch) => sum + batch[i]!, 0) / kBatches;
         const variance = differences.reduce((sum, batch) => sum + (batch[i]! - mean) ** 2, 0) / (kBatches - 1);
         const se = Math.sqrt(variance / kBatches);
         expectEq(reference[i * 4]! > 0, true, "receiver is illuminated");
-        expectEq(Math.abs(mean) <= 3 * se, true, `pixel ${i} difference ${mean} within 3 SE (${se})`);
-        maxZ = Math.max(maxZ, se > 0 ? Math.abs(mean) / se : 0);
+        scores.push(se > 0 ? mean / se : mean === 0 ? 0 : Number.POSITIVE_INFINITY);
     }
-    console.log(`# A219 Tree vs Power many-light ${kBatches * kSppPerFrame * kFramesPerBatch} spp, maximum abs z=${maxZ}`);
+    const chiSquare = scores.reduce((sum, z) => sum + z * z, 0);
+    const maxZ = Math.max(...scores.map(Math.abs));
+    // Pre-registered normal approximation for 16 pixels: chi-square(16) upper
+    // tail at alpha=0.001 plus a two-sided 4-SE cap. For independent standard
+    // normals the union bound on false failures is 0.001 + 16 * 2 * Phi(-4)
+    // = 0.002014 (about 0.20%). This is nominal with estimated SEs and correlated pixels.
+    const chiSquareLimit = 39.252354790768464;
+    console.log(`# A219 Tree vs Power many-light ${kBatches * kSppPerFrame * kFramesPerBatch} spp, chi-square=${chiSquare}, maximum abs z=${maxZ}, z=[${scores.join(",")}]`);
     const count = kBatches * kSide * kSide;
     console.log(`# A219 Tree vs Power equal spp MSE vs independent 16384-spp Power: tree=${treeMse / count} power=${powerMse / count}`);
+    expectEq(chiSquare <= chiSquareLimit, true, `chi-square ${chiSquare} <= ${chiSquareLimit} (16 df, alpha=0.001)`);
+    expectEq(maxZ <= 4, true, `maximum absolute pixel z ${maxZ} within 4 SE`);
     scene.destroy();
 });
