@@ -81,14 +81,15 @@ export class LightCookiePattern extends RenderPass {
 
     /**
      * Reads every property into a new parameter set (finite numbers: the shader clamps out-of-range values as before;
-     * size is rounded and must land in [1, 4096]; vectors with their exact length), then applies it, so an invalid
+     * size is an integer in [1, 4096]; vectors with their exact length), then applies it, so an invalid
      * update leaves the pass unchanged. `mode` is a mode name or its index.
      */
     override setProperties(props: Properties): void {
         const reader = new PropertyReader("LightCookiePattern", props);
         const next: LightCookiePatternParams = JSON.parse(JSON.stringify(this.p));
         next.mode = reader.structured("mode", this.p.mode, (v) => parseNameOrIndex(v, kLightCookieModes) as string);
-        next.size = Math.round(reader.number("size", this.p.size, 0.5, 4096.5));
+        // size is the reflected dst extent: an integer in [1, 4096] (texture dimension limit), accepted exactly or rejected.
+        next.size = reader.integer("size", this.p.size, 1, 4096);
         for (const key of ["seed", "strength", "time", "coverage", "softness", "scale", "octaves", "frame", "mullion", "spotSize", "sway", "swaySpeed"] as const) {
             next[key] = reader.number(key, this.p[key], -kFreeNumberLimit, kFreeNumberLimit);
         }
@@ -97,7 +98,9 @@ export class LightCookiePattern extends RenderPass {
         next.rect = reader.numberList("rect", this.p.rect, -kFreeNumberLimit, kFreeNumberLimit, 4, 4);
         next.panes = reader.numberList("panes", this.p.panes, -kFreeNumberLimit, kFreeNumberLimit, 2, 2);
         reader.rejectUnknown();
+        const sizeChanged = next.size !== this.p.size;
         this.p = next;
+        if (sizeChanged) this.requestRecompile(); // dst is reflected with size x size
     }
 
     override getProperties(): Properties {

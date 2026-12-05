@@ -70,7 +70,7 @@ describe("b5 value validation", () => {
         expect(() => make("LightCookiePattern", { rect: [0, 0, 1] })).toThrow(/rect/);
         expect(() => make("LightCookiePattern", { shadowColor: "red" })).toThrow(/shadowColor/);
         expect(() => make("LightCookiePattern", { mode: "fog" })).toThrow(/mode/);
-        expect(json(make("LightCookiePattern", { mode: 2, size: 64.4 }))).toMatchObject({ mode: 2, size: 64 });
+        expect(json(make("LightCookiePattern", { mode: 2, size: 64 }))).toMatchObject({ mode: 2, size: 64 });
     });
 
     it("Clouds2D and ProceduralNightSky validate colours, vectors and names", () => {
