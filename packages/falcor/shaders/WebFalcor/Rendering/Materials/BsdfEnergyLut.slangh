@@ -141,17 +141,17 @@ PrincipledEnergy evalPrincipledEnergy<L : IBsdfLut>(const L lut, const float met
 }
 
 /**
- * Albedo estimate of the clearcoat (KHR_materials_clearcoat: ior 1.5). Cycles' coat closure uses the plain dielectric
- * Fresnel without energy preservation (bsdf_microfacet_setup_fresnel_dielectric), so its albedo estimate is the smooth
- * surface reflectance F(n_c . v, 1.5) (bsdf_microfacet_estimate_albedo uses the tables only for generalized Schlick).
+ * Clearcoat Fresnel (KHR_materials_clearcoat: ior 1.5): the real dielectric Fresnel F(cosTheta, 1.5), as Cycles'
+ * Principled coat (bsdf_microfacet_setup_fresnel_dielectric, no energy preservation). Used at cos(theta_h) for the coat
+ * lobe and at n_c . v as the coat's albedo estimate, the layering weight 1 - c F(n_c . v, 1.5)
+ * (bsdf_microfacet_estimate_albedo uses the tables only for generalized Schlick; otherwise the smooth reflectance).
  */
-float principledCoatAlbedo(const float cosTheta)
+float principledCoatFresnel(const float cosTheta)
 {
     const float c = saturate(cosTheta);
-    const float eta = 1.5f;
-    const float g2 = eta * eta - 1.f + c * c;
     if (!(c > 0.f)) return 1.f;
-    const float g = sqrt(g2);
+    const float eta = 1.5f;
+    const float g = sqrt(eta * eta - 1.f + c * c);
     const float A = (g - c) / (g + c);
     const float B = (c * (g + c) - 1.f) / (c * (g - c) + 1.f);
     return 0.5f * A * A * (1.f + B * B);

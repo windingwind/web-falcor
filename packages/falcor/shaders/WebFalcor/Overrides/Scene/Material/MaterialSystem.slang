@@ -117,6 +117,12 @@ struct MaterialSystem : IBsdfLut
         return evalPrincipledEnergy(this, metallic, baseColor, dielectricF0, roughness, cosTheta);
     }
 
+    /// Clearcoat Fresnel F(cosTheta, 1.5) (no table; a member so raster passes reach it as the path tracer's coat does).
+    float bsdfCoatFresnel(const float cosTheta)
+    {
+        return principledCoatFresnel(cosTheta);
+    }
+
     PrincipledSheen bsdfSheen(const float3 N, const float3 V, const float sheenRoughness)
     {
         return evalPrincipledSheen(this, N, V, sheenRoughness);

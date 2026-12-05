@@ -435,7 +435,7 @@ float evalCoatGGX(const float3 N, const float3 V, const float3 L, const float ro
     const float dd = NoH * NoH * (a2 - 1.f) + 1.f;
     const float D = a2 / (M_PI * dd * dd);
     const float vis = 0.5f / (NoL * sqrt(NoV * NoV * (1.f - a2) + a2) + NoV * sqrt(NoL * NoL * (1.f - a2) + a2));
-    const float F = 0.04f + 0.96f * pow(1.f - VoH, 5.f);
+    const float F = gScene.materials.bsdfCoatFresnel(VoH);
     return F * D * vis * NoL;
 }
 
@@ -614,7 +614,7 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
         if (hasCoat)
         {
             const float coatNoV = saturate(dot(coatN, sd.V));
-            const float coatFresnel = gScene.materials.bsdfCoatAlbedo(coatRoughness, coatNoV);
+            const float coatFresnel = gScene.materials.bsdfCoatFresnel(coatNoV);
             float3 coatEnv = float3(0.f);
 #if SKY_LIGHTING_MODE != 0
             const float3 coatR = reflect(-sd.V, coatN);

@@ -226,7 +226,7 @@ struct StandardMaterial : MaterialBase, IMaterial
         if (coatWeight > 0.f)
         {
             const float coatNoV = dot(coatFrame.N, sd.V);
-            e.coatAlbedo = principledCoatAlbedo(coatNoV);
+            e.coatAlbedo = principledCoatFresnel(coatNoV);
         }
         if (any(sheenColor > 0.f))
         {

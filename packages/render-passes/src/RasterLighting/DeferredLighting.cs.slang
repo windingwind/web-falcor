@@ -448,7 +448,7 @@ void evalLambertGGXAnisotropic(const BSDFProperties p, const float3 N, const flo
     spec = F * (D * vis * NoL);
 }
 
-/// WebFalcor: the KHR_materials_clearcoat GGX reflection (F0 0.04, ior 1.5), times cos(theta_l).
+/// WebFalcor: the KHR_materials_clearcoat GGX reflection (dielectric Fresnel, ior 1.5, as the path tracer's coat), times cos(theta_l).
 float evalCoatGGX(const float3 N, const float3 V, const float3 L, const float roughness)
 {
     const float NoL = dot(N, L);
@@ -462,7 +462,7 @@ float evalCoatGGX(const float3 N, const float3 V, const float3 L, const float ro
     const float dd = NoH * NoH * (a2 - 1.f) + 1.f;
     const float D = a2 / (M_PI * dd * dd);
     const float vis = 0.5f / (NoL * sqrt(NoV * NoV * (1.f - a2) + a2) + NoV * sqrt(NoL * NoL * (1.f - a2) + a2));
-    const float F = 0.04f + 0.96f * pow(1.f - VoH, 5.f);
+    const float F = gScene.materials.bsdfCoatFresnel(VoH);
     return F * D * vis * NoL;
 }
 
@@ -1140,12 +1140,12 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #if BRDF_MODEL != 0
         // The dielectric specular layer over the diffuse (direct and env): Cycles' closure_layering_weight.
         diffuse *= energy.diffuseWeight;
-        // WebFalcor: the clearcoat layer over everything above, attenuating it by 1 - c E_coat (Cycles: the coat lobe's
-        // directional albedo, closure_layering_weight), and its env reflection weighted by the same albedo.
+        // WebFalcor: the clearcoat layer over everything above, attenuating it by 1 - c F(n_c . v, 1.5) (Cycles: the coat
+        // closure's albedo estimate, closure_layering_weight), and its env reflection weighted by the same albedo.
         if (hasCoat)
         {
             const float coatNoV = saturate(dot(coatN, sd.V));
-            const float coatFresnel = gScene.materials.bsdfCoatAlbedo(coatRoughness, coatNoV);
+            const float coatFresnel = gScene.materials.bsdfCoatFresnel(coatNoV);
             float3 coatEnv = float3(0.f);
 #if USE_ENV_LIGHT
             const float3 coatR = reflect(-sd.V, coatN);
