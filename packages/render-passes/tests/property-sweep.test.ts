@@ -18,58 +18,8 @@ const srcRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../s
 /** Passes whose constructor cannot run on the stub device; they are verified by their source (see the second test). */
 const kNeedsDevice = new Set(["FLIPPass", "SDFEditor", "SideBySidePass", "SimplePostFX", "SplitScreenPass"]);
 
-/** Passes known to still ignore unknown properties. A221 empties this list batch by batch. */
-const kLenientUntilSwept = new Set<string>([
-    "SDFEditor",
-    "SideBySidePass",
-    "SplitScreenPass",
-    "AccumulatePass",
-    "BSDFOptimizer",
-    "BSDFViewer",
-    "BlitPass",
-    "ColorMapPass",
-    "DepthComposite",
-    "Dissolve",
-    "DissolveControl",
-    "ErrorMeasurePass",
-    "FXAA",
-    "FilmHalation",
-    "FilmLightLeak",
-    "GBufferRT",
-    "GradientFog",
-    "GradientMap",
-    "HoldFrames",
-    "ImageLoader",
-    "ImpactFrames",
-    "InvalidPixelDetectionPass",
-    "LensFlare",
-    "LightCookiePattern",
-    "LightningLayer",
-    "LightningLight",
-    "MotionSpeedLines",
-    "MotionStats",
-    "OverlaySamplePass",
-    "ParticleLayer",
-    "PixelInspectorPass",
-    "ProceduralNightSky",
-    "RTXDIPass",
-    "RainLayer",
-    "RenderPassTemplate",
-    "RimLight",
-    "SSR",
-    "SVGFPass",
-    "SceneLighting",
-    "SelectiveBloom",
-    "SensorAOV",
-    "SensorNoise",
-    "StylizedFocus",
-    "TestRtProgram",
-    "TiltShift",
-    "VBufferRT",
-    "VfxLayer",
-    "VisibilityQuery",
-    "WorldRevealMask",
-]);
+/** Passes known to still ignore unknown properties. A221 swept every pass; the list is empty and stays so (new passes must reject unknown properties). */
+const kLenientUntilSwept = new Set<string>([]);
 
 function classify(type: string): "rejects" | "silent" | "needs-device" {
     if (kNeedsDevice.has(type)) return "needs-device";
