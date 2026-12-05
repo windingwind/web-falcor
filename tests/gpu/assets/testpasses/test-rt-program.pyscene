@@ -6,12 +6,17 @@ sphereMesh = TriangleMesh.createSphere()
 NX = 4
 NY = 4
 SPACING = 2.5
+USE_CONSTANT_ALPHA = False
 
 for x in range(NX):
     material = StandardMaterial('column{}'.format(x))
-    # Constant alpha below the 0.5 threshold: AlphaMode::Mask, so any-hit shaders run
-    # (the alpha test itself samples the uniform alpha 1 and keeps the hit).
-    material.baseColor = float4(0.5, 0.5, 0.5, 0.4 if x in (1, 2) else 1.0)
+    material.baseColor = float4(0.5, 0.5, 0.5, 1.0)
+    if x in (1, 2):
+        if USE_CONSTANT_ALPHA:
+            material.baseColor = float4(0.5, 0.5, 0.5, 0.4)
+        else:
+            # Distinct alpha texels below 0.5 prevent folding and cut in both engines.
+            material.loadTexture(MaterialTextureSlot.BaseColor, "test-rt-alpha-mask.png")
 
     sphereMeshID = sceneBuilder.addTriangleMesh(sphereMesh, material)
     for y in range(NY):
