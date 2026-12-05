@@ -14,7 +14,7 @@ def render_graph_SVGFFeature():
     g.addPass(SVGFPass, "SVGFPass")
     GBufferRT = createPass("GBufferRT")
     g.addPass(GBufferRT, "GBufferRT")
-    PathTracer = createPass("PathTracer")
+    PathTracer = createPass("PathTracer", {"sampleGenerator": 0})  # Tiny Uniform
     g.addPass(PathTracer, "PathTracer")
 
     g.addEdge("PathTracer.color", "SVGFPass.Color")

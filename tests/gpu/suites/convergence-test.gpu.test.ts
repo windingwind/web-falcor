@@ -8,7 +8,7 @@
  *   Falcor/build/linux-gcc/bin/Debug/Mogwai --script tests/oracle/render-native-convergence.py --headless
  */
 
-import { RenderGraph, createPass, initScripting, runSceneScript } from "@web-falcor/falcor";
+import { SAMPLE_GENERATOR_TINY_UNIFORM, RenderGraph, createPass, initScripting, runSceneScript } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
@@ -25,7 +25,7 @@ gpuTest("ConvergenceTest.matchesNativeOracle", async ({ device }) => {
     const graph = new RenderGraph(device, "ConvergenceGraph");
     graph.onResize(size, size);
     graph.addPass(createPass(device, "VBufferRT", { useAlphaTest: false }), "VBufferRT");
-    graph.addPass(createPass(device, "PathTracer", { samplesPerPixel: 1, emissiveSampler: "LightBVH", useRussianRoulette: false, sampleClampDirect: 0, sampleClampIndirect: 0 }), "PathTracer");
+    graph.addPass(createPass(device, "PathTracer", { sampleGenerator: SAMPLE_GENERATOR_TINY_UNIFORM, samplesPerPixel: 1, emissiveSampler: "LightBVH", useRussianRoulette: false, sampleClampDirect: 0, sampleClampIndirect: 0 }), "PathTracer");
     graph.addEdge("VBufferRT.vbuffer", "PathTracer.vbuffer");
     graph.markOutput("PathTracer.color");
     graph.setScene(scene);

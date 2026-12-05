@@ -9,7 +9,7 @@
  *   (needs build/.../plugins/USDImporter.so — re-enable from plugins-disabled/)
  */
 
-import { initScripting, runGraphScript, runSceneScript } from "@web-falcor/falcor";
+import { Properties, SAMPLE_GENERATOR_TINY_UNIFORM, initScripting, runGraphScript, runSceneScript } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq, saveArtifact } from "../harness/registry.js";
@@ -135,6 +135,8 @@ gpuTest("FeatureCurves.pathTracerMatchesNative", async ({ device }) => {
     await initScripting("/node_modules/pyodide");
     const graphSource = await (await fetch("/Falcor/tests/image_tests/renderpasses/graphs/PathTracer.py")).text();
     const [graph] = await runGraphScript(device, graphSource);
+    // The native capture uses Falcor's Tiny Uniform sequence.
+    graph!.getPass("PathTracer")!.setProperties(new Properties({ sampleGenerator: SAMPLE_GENERATOR_TINY_UNIFORM }));
 
     let sceneSource = await (await fetch("/Falcor/media/test_scenes/curves/two_curves.pyscene")).text();
     sceneSource = sceneSource.replace(/sceneBuilder\.addCustomPrimitive.*/g, "pass");

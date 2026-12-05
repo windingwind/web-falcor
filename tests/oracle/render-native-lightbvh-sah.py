@@ -9,6 +9,7 @@ g = RenderGraph("OracleLightBVHSAH")
 vb = createPass("VBufferRT", {'useAlphaTest': False, 'samplePattern': 'Center'})
 g.addPass(vb, "VBufferRT")
 pt = createPass("PathTracer", {
+    'sampleGenerator': 0,  # Tiny Uniform
     'samplesPerPixel': 1,
     'maxSurfaceBounces': 3, 'maxDiffuseBounces': 3, 'maxSpecularBounces': 3, 'maxTransmissionBounces': 10,
     'useRussianRoulette': False,

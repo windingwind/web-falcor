@@ -7,7 +7,7 @@
  * (not storage formats in WebGPU), so native's quantization is applied before comparing.
  */
 
-import { RenderGraph, createPass, initScripting, runSceneScript } from "@web-falcor/falcor";
+import { SAMPLE_GENERATOR_TINY_UNIFORM, RenderGraph, createPass, initScripting, runSceneScript } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
@@ -38,7 +38,7 @@ gpuTest("PathTracerNRD.outputsMatchNative", async ({ device }) => {
     scene.camera.setAspectRatio(w / h);
     const graph = new RenderGraph(device, "PathTracerNRDOutputs");
     graph.addPass(createPass(device, "GBufferRT", { samplePattern: "Center", useAlphaTest: true }), "GBufferRT");
-    graph.addPass(createPass(device, "PathTracer", { samplesPerPixel: 1, maxSurfaceBounces: 10, useRussianRoulette: true }), "PathTracer");
+    graph.addPass(createPass(device, "PathTracer", { sampleGenerator: SAMPLE_GENERATOR_TINY_UNIFORM, samplesPerPixel: 1, maxSurfaceBounces: 10, useRussianRoulette: true }), "PathTracer");
     graph.addEdge("GBufferRT.vbuffer", "PathTracer.vbuffer");
     graph.addEdge("GBufferRT.viewW", "PathTracer.viewW");
     for (const name of radiance) {

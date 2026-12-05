@@ -7,7 +7,7 @@
  *   Falcor/build/linux-gcc/bin/Debug/Mogwai --script tests/oracle/render-native-fullpt-lightbvh.py --headless
  */
 
-import { GltfImporter, LightType, RenderGraph, createPass, float3, initScripting } from "@web-falcor/falcor";
+import { SAMPLE_GENERATOR_TINY_UNIFORM, GltfImporter, LightType, RenderGraph, createPass, float3, initScripting } from "@web-falcor/falcor";
 import { runMogwaiScript, runMogwaiSource } from "../../../packages/mogwai/src/ScriptRunner.js";
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
@@ -26,7 +26,7 @@ gpuTest("FullPathTracerLightBVH.matchesNativeOracle", async ({ device }) => {
     const graph = new RenderGraph(device, "FullPTLightBVHGraph");
     graph.onResize(size, size);
     graph.addPass(createPass(device, "VBufferRT", { useAlphaTest: false }), "VBufferRT");
-    graph.addPass(createPass(device, "PathTracer", { samplesPerPixel: 1, emissiveSampler: "LightBVH" }), "PathTracer");
+    graph.addPass(createPass(device, "PathTracer", { sampleGenerator: SAMPLE_GENERATOR_TINY_UNIFORM, samplesPerPixel: 1, emissiveSampler: "LightBVH" }), "PathTracer");
     graph.addEdge("VBufferRT.vbuffer", "PathTracer.vbuffer");
     graph.markOutput("PathTracer.color");
     graph.setScene(scene);
@@ -84,6 +84,7 @@ gpuTest("FullPathTracerLightBVH.optionsMatchNativeOracle", async ({ device }) =>
     graph.addPass(createPass(device, "VBufferRT", { useAlphaTest: false }), "VBufferRT");
     graph.addPass(
         createPass(device, "PathTracer", {
+            sampleGenerator: SAMPLE_GENERATOR_TINY_UNIFORM,
             samplesPerPixel: 1,
             emissiveSampler: "LightBVH",
             lightBVHOptions: {

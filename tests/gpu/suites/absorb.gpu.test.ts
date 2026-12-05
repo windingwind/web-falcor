@@ -6,7 +6,7 @@
  * Regenerate: Mogwai --script tests/oracle/render-native-absorb.py --headless
  */
 
-import { RenderGraph, createPass, runSceneScript, initScripting } from "@web-falcor/falcor";
+import { SAMPLE_GENERATOR_TINY_UNIFORM, RenderGraph, createPass, runSceneScript, initScripting } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
@@ -20,7 +20,7 @@ gpuTest("Absorb.matchesNativeOracle", async ({ device }) => {
 
     const graph = new RenderGraph(device, "Absorb");
     graph.addPass(createPass(device, "VBufferRT", { samplePattern: "Center" }), "VBufferRT");
-    graph.addPass(createPass(device, "PathTracer", { samplesPerPixel: 1 }), "PathTracer");
+    graph.addPass(createPass(device, "PathTracer", { sampleGenerator: SAMPLE_GENERATOR_TINY_UNIFORM, samplesPerPixel: 1 }), "PathTracer");
     graph.addEdge("VBufferRT.vbuffer", "PathTracer.vbuffer");
     graph.markOutput("PathTracer.color");
     graph.onResize(size, size);

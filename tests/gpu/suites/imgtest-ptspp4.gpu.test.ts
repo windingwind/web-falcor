@@ -7,7 +7,7 @@
  *   Falcor/build/linux-gcc/bin/Debug/Mogwai --script tests/oracle/render-native-imgtest-ptspp4.py --headless
  */
 
-import { initScripting, Properties, runGraphScript, runSceneScript } from "@web-falcor/falcor";
+import { Properties, SAMPLE_GENERATOR_TINY_UNIFORM, initScripting, runGraphScript, runSceneScript } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
@@ -23,7 +23,7 @@ gpuTest("ImageTestPTSpp4.matchesNativeOracle", async ({ device }) => {
     source = source.replace("{'samplesPerPixel': 1}", "{'samplesPerPixel': 4}");
     const [graph] = await runGraphScript(device, source);
     // Native oracle defaults (A290): Russian roulette off, sample clamps off; A206 changed the web defaults.
-    graph!.getPass("PathTracer")!.setProperties(new Properties({ useRussianRoulette: false, sampleClampDirect: 0, sampleClampIndirect: 0 }));
+    graph!.getPass("PathTracer")!.setProperties(new Properties({ sampleGenerator: SAMPLE_GENERATOR_TINY_UNIFORM, useRussianRoulette: false, sampleClampDirect: 0, sampleClampIndirect: 0 }));
 
     const sceneSource = await (await fetch("/Falcor/media/test_scenes/cornell_box.pyscene")).text();
     const scene = await runSceneScript(device, sceneSource, "/Falcor/media/test_scenes");
