@@ -60,7 +60,7 @@ gpuTest("MaterialAlpha.textureAlphaDrivesAlphaTest", async ({ device }) => {
     expectEq(await hitsFor(0.2, 1.0, { alphaMode: AlphaMode.Opaque }), all, "explicit Opaque header wins");
 });
 
-gpuTest("MaterialAlpha.textureAlphaRange", async () => {
+gpuTest("MaterialAlpha.textureAlphaRange", async ({ device }) => {
     // Half of the texels transparent: range [0, 1] -> Mask; a fully opaque texture -> Opaque.
     const make = async (alphaLeft: number) => {
         const canvas = new OffscreenCanvas(4, 2);
@@ -74,6 +74,8 @@ gpuTest("MaterialAlpha.textureAlphaRange", async () => {
     const tm = new TextureManager();
     const half = tm.addTexture({ bitmap: await make(0), srgb: true });
     const full = tm.addTexture({ bitmap: await make(1), srgb: true });
+    expectEq(tm.getAlphaRange(half), null, "unanalysed: native assumes the full range");
+    await tm.prepareAnalyses(device);
     const halfRange = tm.getAlphaRange(half)!;
     const fullRange = tm.getAlphaRange(full)!;
     expectClose(halfRange[0], 0, 1e-6, "min alpha (transparent texels)");

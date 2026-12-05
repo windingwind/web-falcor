@@ -54,6 +54,8 @@ export interface TextureAnalysis {
     maxAlpha: number;
     hasAlpha: boolean;
     isConstant(mask: number): boolean;
+    /** How the texture was analysed: BC data as uploaded, or a decoded image uploaded as RGBA8 (both on the GPU). */
+    path: "gpu-bc" | "gpu-rgba8";
 }
 
 /** Texture arrays bound to the material system (the shader declares this many). */
@@ -153,127 +155,143 @@ export class TextureManager {
     /**
      * TextureAnalyzer's result for a texture: per-channel constancy over the image, the constant
      * value (the first texel, sRGB-decoded like a GPU load) and whether the format has alpha.
-     * Cached per texture.
+     * The texture must have been analysed by prepareAnalyses; there is no CPU analysis path, so the result never
+     * depends on the browser's decoder or canvas state. Null for an unknown textureID.
      */
     analyze(textureID: number): TextureAnalysis | null {
-        const cached = this.analyses.get(textureID);
-        if (cached) return cached;
-        const source = this.sources[textureID];
-        if (!source) return null;
-        const { bitmap } = source;
-        // A 2D canvas stores premultiplied alpha: transparent texels read back black (prepareAnalyses reads exactly).
-        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-        const c2d = canvas.getContext("2d", { willReadFrequently: true })!;
-        c2d.drawImage(bitmap, 0, 0);
-        return this.storeAnalysis(textureID, c2d.getImageData(0, 0, bitmap.width, bitmap.height).data);
+        if (!this.sources[textureID]) return null;
+        const analysis = this.analyses.get(textureID);
+        if (!analysis) throw new RuntimeError(`TextureManager: texture ${textureID} has not been analysed; await prepareAnalyses(device) first`);
+        return analysis;
     }
 
     /**
-     * Analyzes the given textures (all by default) as native's TextureAnalyzer sees them: BC data on the GPU
-     * (hardware-decoded texels), images from their exact straight-alpha texels (VideoFrame readback).
+     * Analyzes the given textures (all by default) as native's TextureAnalyzer sees them: on the GPU, from the texels
+     * the material arrays hold. BC data is analysed as uploaded (hardware-decoded); every other image is uploaded as
+     * RGBA8 (sRGB or linear like its material slot, straight alpha, as build() uploads it). One path: an unsupported
+     * source, a failed upload or analysis, or a lost device throws, and nothing falls back to another reader.
      */
-    async prepareAnalyses(textureIDs: Iterable<number> = this.sources.keys(), device?: Device): Promise<void> {
-        const onGpu: number[] = [];
+    async prepareAnalyses(device: Device, textureIDs: Iterable<number> = this.sources.keys()): Promise<void> {
+        const pending: number[] = [];
+        const limit = device.gpuDevice.limits.maxTextureDimension2D;
         for (const id of textureIDs) {
-            const source = this.sources[id];
-            if (!source || this.analyses.has(id)) continue;
-            if (device && source.compressed) {
-                onGpu.push(id);
-                continue;
-            }
-            if (typeof VideoFrame === "undefined") continue;
-            try {
-                const frame = new VideoFrame(source.bitmap, { timestamp: 0, alpha: "keep" });
-                const bytes = new Uint8Array(frame.allocationSize());
-                await frame.copyTo(bytes);
-                const format = frame.format;
-                frame.close();
-                if (format === "BGRA" || format === "BGRX") for (let i = 0; i < bytes.length; i += 4) [bytes[i], bytes[i + 2]] = [bytes[i + 2]!, bytes[i]!];
-                if (format === "RGBX" || format === "BGRX") for (let i = 3; i < bytes.length; i += 4) bytes[i] = 255;
-                if (format === "RGBA" || format === "BGRA" || format === "RGBX" || format === "BGRX") this.storeAnalysis(id, bytes);
-            } catch {
-                // Falls back to the canvas analysis on demand.
-            }
+            if (!this.sources[id]) throw new RuntimeError(`TextureManager: prepareAnalyses: no texture ${id}`);
+            if (this.analyses.has(id)) continue;
+            const { width, height } = this.analysisExtent(id);
+            if (width < 1 || height < 1) throw new RuntimeError(`TextureManager: texture ${id} has no texels (${width}x${height}; a closed or empty image)`);
+            if (width > limit || height > limit) throw new RuntimeError(`TextureManager: texture ${id} (${width}x${height}) exceeds the device's 2D texture limit ${limit}`);
+            pending.push(id);
         }
-        if (onGpu.length > 0) await this.analyzeOnGpu(device!, onGpu);
+        if (pending.length === 0) return;
+        if ((await Promise.race([device.gpuDevice.lost, Promise.resolve(null)])) !== null) throw new RuntimeError(`TextureManager: GPU device lost before analysing ${pending.length} texture(s)`);
+        await this.analyzeOnGpu(device, pending);
     }
 
-    /** Runs TextureAnalyzer over mip 0 of BC textures, in batches to bound memory. */
+    /** Texels of mip 0 as uploaded for analysis (BC: padded to whole blocks, analysed at the real extent). */
+    private analysisExtent(id: number): { width: number; height: number; bytes: number } {
+        const src = this.sources[id]!;
+        const w = src.compressed ? Math.ceil(src.compressed.width / 4) * 4 : src.bitmap.width;
+        const h = src.compressed ? Math.ceil(src.compressed.height / 4) * 4 : src.bitmap.height;
+        return { width: w, height: h, bytes: w * h * 4 };
+    }
+
+    /** Runs TextureAnalyzer over mip 0, in batches bounded by count and by uploaded bytes. */
     private async analyzeOnGpu(device: Device, ids: number[]): Promise<void> {
-        const analyzer = new TextureAnalyzer(device);
         const kBatch = 64;
+        const kBatchBytes = 256 * 1024 * 1024;
+        const analyzer = new TextureAnalyzer(device);
         const result = new Buffer(device, { size: kBatch * 64, bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess, memoryType: MemoryType.DeviceLocal });
-        for (let i = 0; i < ids.length; i += kBatch) {
-            const batch = ids.slice(i, i + kBatch);
-            // WebGPU BC textures span whole blocks: upload padded, analyze the real extent.
-            const pad = (n: number) => Math.ceil(n / 4) * 4;
-            const textures = batch.map((id) => {
-                const c = this.sources[id]!.compressed!;
-                const t = new Texture(device, { type: ResourceType.Texture2D, width: pad(c.width), height: pad(c.height), format: c.format, bindFlags: ResourceBindFlags.ShaderResource });
-                t.setSubresourceBlob(0, 0, c.levels[0]!);
-                return t;
+        try {
+            for (let i = 0; i < ids.length; ) {
+                const batch: number[] = [];
+                for (let bytes = 0; i < ids.length && batch.length < kBatch; i++) {
+                    const size = this.analysisExtent(ids[i]!).bytes;
+                    if (batch.length > 0 && bytes + size > kBatchBytes) break;
+                    batch.push(ids[i]!);
+                    bytes += size;
+                }
+                await this.analyzeBatch(device, analyzer, result, batch);
+            }
+        } finally {
+            result.destroy();
+        }
+    }
+
+    private async analyzeBatch(device: Device, analyzer: TextureAnalyzer, result: Buffer, batch: number[]): Promise<void> {
+        const gpu = device.gpuDevice;
+        const label = `textures ${batch[0]}..${batch.at(-1)} (${batch.length})`;
+        gpu.pushErrorScope("out-of-memory");
+        gpu.pushErrorScope("validation");
+        const textures: Texture[] = [];
+        let bytes: Uint8Array | undefined;
+        let failure: unknown;
+        try {
+            batch.forEach((id) => {
+                const src = this.sources[id]!;
+                const { width, height } = this.analysisExtent(id);
+                if (src.compressed) {
+                    // WebGPU BC textures span whole blocks: upload padded, analyze the real extent.
+                    const c = src.compressed;
+                    const t = new Texture(device, { type: ResourceType.Texture2D, width, height, format: c.format, bindFlags: ResourceBindFlags.ShaderResource });
+                    t.setSubresourceBlob(0, 0, c.levels[0]!);
+                    textures.push(t);
+                    return;
+                }
+                const t = new Texture(device, {
+                    type: ResourceType.Texture2D,
+                    width,
+                    height,
+                    format: src.srgb ? ResourceFormat.RGBA8UnormSrgb : ResourceFormat.RGBA8Unorm,
+                    // Image uploads (copyExternalImageToTexture) need RenderAttachment.
+                    bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.RenderTarget,
+                });
+                device.renderContext.submitBeforeQueueWrite();
+                gpu.queue.copyExternalImageToTexture({ source: src.bitmap }, { texture: t.gpuTexture }, { width, height, depthOrArrayLayers: 1 });
+                textures.push(t);
             });
             analyzer.clear(device.renderContext, result, 0, batch.length);
             batch.forEach((id, k) => {
-                const c = this.sources[id]!.compressed!;
-                analyzer.analyze(device.renderContext, textures[k]!, 0, 0, result, k * 64, false, [c.width, c.height]);
+                const { width, height } = this.sources[id]!.compressed ?? this.sources[id]!.bitmap;
+                analyzer.analyze(device.renderContext, textures[k]!, 0, 0, result, k * 64, false, [width, height]);
             });
-            const bytes = new Uint8Array((await device.renderContext.readBuffer(result)).buffer);
-            batch.forEach((id, k) => this.storeGpuAnalysis(id, TextureAnalyzerResult.fromBytes(bytes, k * 64)));
-            textures.forEach((t) => t.destroy());
+            bytes = new Uint8Array((await device.renderContext.readBuffer(result)).buffer);
+        } catch (error) {
+            failure = error;
         }
-        result.destroy();
+        const validation = await gpu.popErrorScope();
+        const memory = await gpu.popErrorScope();
+        textures.forEach((t) => t.destroy());
+        const gpuError = validation ?? memory;
+        if (failure !== undefined || gpuError !== null || !bytes) {
+            const why = failure !== undefined ? (failure instanceof Error ? failure.message : String(failure)) : gpuError ? `GPU ${gpuError.constructor.name}: ${gpuError.message}` : "no readback";
+            throw new RuntimeError(`TextureManager: GPU analysis of ${label} failed: ${why}`);
+        }
+        batch.forEach((id, k) => this.storeGpuAnalysis(id, TextureAnalyzerResult.fromBytes(bytes, k * 64)));
     }
 
     private storeGpuAnalysis(textureID: number, r: TextureAnalyzerResult): void {
-        const format = this.sources[textureID]!.compressed!.format;
-        // BC1/BC4/BC5 carry no alpha (doesFormatHaveAlpha).
-        const noAlpha = [ResourceFormat.BC1Unorm, ResourceFormat.BC1UnormSrgb, ResourceFormat.BC4Unorm, ResourceFormat.BC4Snorm, ResourceFormat.BC5Unorm, ResourceFormat.BC5Snorm].includes(format);
+        const compressed = this.sources[textureID]!.compressed;
+        // BC1/BC4/BC5 carry no alpha (doesFormatHaveAlpha); decoded images are analysed as RGBA8.
+        const noAlpha = compressed !== undefined && [ResourceFormat.BC1Unorm, ResourceFormat.BC1UnormSrgb, ResourceFormat.BC4Unorm, ResourceFormat.BC4Snorm, ResourceFormat.BC5Unorm, ResourceFormat.BC5Snorm].includes(compressed.format);
+        const path = compressed ? "gpu-bc" : "gpu-rgba8";
+        Logger.debug(`TextureManager: texture ${textureID} analysed on the GPU (${path})`);
         this.analyses.set(textureID, {
             value: [r.value[0], r.value[1], r.value[2], noAlpha ? 1 : r.value[3]],
             minAlpha: noAlpha ? 1 : r.minValue[3],
             maxAlpha: noAlpha ? 1 : r.maxValue[3],
             hasAlpha: !noAlpha,
             isConstant: (mask: number) => r.isConstant(mask),
+            path,
         });
-    }
-
-    private storeAnalysis(textureID: number, bytes: Uint8Array | Uint8ClampedArray): TextureAnalysis {
-        const { srgb, compressed } = this.sources[textureID]!;
-        const min = [255, 255, 255, 255];
-        const max = [0, 0, 0, 0];
-        for (let i = 0; i < bytes.length; i += 4) {
-            for (let c = 0; c < 4; c++) {
-                const v = bytes[i + c]!;
-                if (v < min[c]!) min[c] = v;
-                if (v > max[c]!) max[c] = v;
-            }
-        }
-        // BC1/BC4/BC5 carry no alpha (doesFormatHaveAlpha); decoded images read back as RGBA.
-        const noAlpha = compressed !== undefined && [ResourceFormat.BC1Unorm, ResourceFormat.BC1UnormSrgb, ResourceFormat.BC4Unorm, ResourceFormat.BC4Snorm, ResourceFormat.BC5Unorm, ResourceFormat.BC5Snorm].includes(compressed.format);
-        const toLinear = (b: number) => {
-            const c = b / 255;
-            return srgb ? (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)) : c;
-        };
-        let nonConstant = 0;
-        for (let c = 0; c < 4; c++) if (min[c] !== max[c] && !(c === 3 && noAlpha)) nonConstant |= 1 << c;
-        const analysis: TextureAnalysis = {
-            value: [toLinear(bytes[0] ?? 0), toLinear(bytes[1] ?? 0), toLinear(bytes[2] ?? 0), noAlpha ? 1 : (bytes[3] ?? 255) / 255],
-            minAlpha: noAlpha ? 1 : min[3]! / 255,
-            maxAlpha: noAlpha ? 1 : max[3]! / 255,
-            hasAlpha: !noAlpha,
-            isConstant: (mask: number) => (nonConstant & mask) === 0,
-        };
-        this.analyses.set(textureID, analysis);
-        return analysis;
     }
 
     /**
      * Min/max of the alpha channel (mirrors the TextureAnalyzer result used by
-     * BasicMaterial::optimizeTexture to decide the alpha mode). Cached per texture.
+     * BasicMaterial::optimizeTexture to decide the alpha mode). Null until the texture has been analysed
+     * (prepareAnalyses), which native treats as the full [0,1] range.
      */
     getAlphaRange(textureID: number): [number, number] | null {
-        const a = this.analyze(textureID);
+        const a = this.analyses.get(textureID);
         return a ? [a.minAlpha, a.maxAlpha] : null;
     }
 

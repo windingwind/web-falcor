@@ -2269,11 +2269,11 @@ export class SceneBuilderBridge {
             cameraNodeID = builderNodeIDs.get(this._cameras[scriptedCamera]!.nodeID!);
         }
         timeReport.measure("Post processing geometry");
+        // TextureAnalyzer over every texture, on the GPU: the material optimization and the alpha mode of materials
+        // changed later (Scene.deriveAlphaMode) both read it.
+        await textureManager.prepareAnalyses(device);
         // MaterialSystem::optimizeMaterials: constant textures become uniform material values.
-        if (!this.hasFlag(SceneBuilderFlags.DontOptimizeMaterials)) {
-            await textureManager.prepareAnalyses(undefined, device);
-            optimizeMaterialTextures(materials, textureManager);
-        }
+        if (!this.hasFlag(SceneBuilderFlags.DontOptimizeMaterials)) optimizeMaterialTextures(materials, textureManager);
         // MaterialSystem::removeDuplicateMaterials, after the optimization so more materials match.
         if (!this.hasFlag(SceneBuilderFlags.DontMergeMaterials)) {
             const idMap = removeDuplicateMaterials(materials);
