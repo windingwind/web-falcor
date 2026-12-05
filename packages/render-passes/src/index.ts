@@ -9,6 +9,8 @@ export * from "./AccumulatePass/AccumulatePass.js";
 export * from "./ToneMapper/ToneMapper.js";
 export * from "./AutoExposure/AutoExposureHistogramPass.js";
 export * from "./AutoExposure/AutoExposureMeanPass.js";
+export * from "./ColorSpace/ColorSpaces.js";
+export * from "./ColorSpace/ColorSpaceConvertPass.js";
 export * from "./BlitPass/BlitPass.js";
 export * from "./ImageLoader/ImageLoader.js";
 export * from "./GBuffer/GBufferRaster.js";

@@ -670,6 +670,10 @@
       "url": "/packages/render-passes/src/Caustics/CausticsOptics.slang"
     },
     {
+      "path": "RenderPasses/ColorSpace/ColorSpaceConvert.ps.slang",
+      "url": "/packages/render-passes/src/ColorSpace/ColorSpaceConvert.ps.slang"
+    },
+    {
       "path": "RenderPasses/ContactAO/ContactAO.cs.slang",
       "url": "/packages/render-passes/src/ContactAO/ContactAO.cs.slang"
     },
