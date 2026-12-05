@@ -256,6 +256,9 @@ export class CameraBridge {
 
 /** Material bridge mirroring the BasicMaterial python properties. Vector
  *  setters normalize python-side vectors into owned JS copies. */
+/** A material texture that was asked for and cannot be loaded (MaterialBridge.resolveTextures). */
+export class TextureLoadError extends RuntimeError {}
+
 export class MaterialBridge {
     private _baseColor = new float4(1, 1, 1, 1);
     /** specularParams (occlusion/roughness/metallic; BasicMaterialData default is all-zero). */
@@ -380,12 +383,17 @@ export class MaterialBridge {
                 const srgb = slotSrgb && t.useSrgb && !assumeLinearSpaceTextures;
                 const decode = (bytes: Uint8Array, blob: Blob, u: string) => (u.toLowerCase().endsWith(".tga") ? decodeTgaToBitmap(bytes) : u.toLowerCase().endsWith(".dds") ? decodeDdsToBitmap(bytes, u, device) : createImageBitmap(blob, { colorSpaceConversion: "none", premultiplyAlpha: "none" }));
                 const id = await tm.loadTexture(t.path, true, srgb, resolver, baseUrl, decode);
-                if (id !== undefined) this.assignTextureHandle(t.slot, packTextureHandle(TextureHandleMode.Texture, id));
+                if (id === undefined) throw new TextureLoadError(`MaterialTextureLoader: can't load texture '${t.path}' for material '${this.name}' (slot '${t.slot}'): no mip0 file found`);
+                this.assignTextureHandle(t.slot, packTextureHandle(TextureHandleMode.Texture, id));
                 continue;
             }
+            // A texture that was asked for and cannot be loaded is an error, not a material that quietly renders without it.
+            const fail = (reason: string): never => {
+                throw new TextureLoadError(`MaterialTextureLoader: can't load texture '${t.path}' for material '${this.name}' (slot '${t.slot}'): ${reason}`);
+            };
             try {
                 const res = await fetch(url);
-                if (!res.ok) continue;
+                if (!res.ok) return fail(`${url} answered HTTP ${res.status}`);
                 const srgb = slotSrgb && t.useSrgb && !assumeLinearSpaceTextures;
                 const blob = await res.blob();
                 const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -405,7 +413,8 @@ export class MaterialBridge {
                 const compressed = ext === ".dds" ? (await import("./Importer/DDSLoader.js")).ddsCompressedPayload(ddsBuffer, srgb) : undefined;
                 this.assignTextureHandle(t.slot, packTextureHandle(TextureHandleMode.Texture, tm.addTexture({ bitmap, srgb, bytes, compressed, dds: ext === ".dds" })));
             } catch (e) {
-                Logger.warning(`MaterialTextureLoader: failed to load texture '${t.path}' for material '${this.name}': ${(e as Error).message}`);
+                if (e instanceof TextureLoadError) throw e;
+                fail(e instanceof Error ? e.message : String(e));
             }
         }
         for (const b of this._bitmaps) {
