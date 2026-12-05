@@ -198,15 +198,17 @@ async function centreThroughStack(device: Device, type: "MinimalPathTracer" | "P
 
 for (const type of ["PathTracer", "MinimalPathTracer"] as const) {
     const total = type === "PathTracer" ? "maxSurfaceBounces" : "maxBounces";
+    const primary = type === "MinimalPathTracer" ? 1 : 0;
     const stable = type === "PathTracer" ? { samplesPerPixel: 1, fixedSeed: 1, useRussianRoulette: false } : {};
 
     gpuTest(`A217.${type}.glassBounceCapsMatchCycles`, async ({ device }) => {
         // Blender 4.4.3 Cycles CPU rendered the same four planes at 256 SPP. Its exposed
         // total and transmission settings add one in the kernel. Compare equal event limits.
+        // MinimalPathTracer excludes the primary scatter from both properties.
         const cases = [[3, 11, 0], [4, 11, 0.99609375], [11, 3, 0], [11, 4, 0.99609375]] as const;
         for (const [maxTotal, maxTransmission, cycles] of cases) {
             const actual = await centreThroughStack(device, type, {
-                ...stable, [total]: maxTotal, maxTransmissionBounces: maxTransmission,
+                ...stable, [total]: maxTotal - primary, maxTransmissionBounces: maxTransmission - primary,
             });
             console.log(`# A217_GLASS_BUDGET ${type} total=${maxTotal} transmission=${maxTransmission} actual=${actual} cycles=${cycles}`);
             expectEq(Math.abs(actual - cycles) < 0.02, true, "rendered Cycles bounce limit");
@@ -215,7 +217,7 @@ for (const type of ["PathTracer", "MinimalPathTracer"] as const) {
 
     gpuTest(`A217.${type}.transparentEventsUseSeparateBudget`, async ({ device }) => {
         const render = (maxTotal: number, maxTransparentBounces: number) => centreThroughStack(device, type, {
-            ...stable, [total]: maxTotal, maxTransmissionBounces: 4, maxTransparentBounces,
+            ...stable, [total]: maxTotal - primary, maxTransmissionBounces: 4 - primary, maxTransparentBounces,
         }, true);
         const open = await render(4, 1);
         const surfaceLimited = await render(3, 1);

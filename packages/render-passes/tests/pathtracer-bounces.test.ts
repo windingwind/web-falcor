@@ -275,6 +275,7 @@ describe("A186 Step 1: MinimalPathTracer bounce semantics & properties", () => {
         const mpt = createPass(kStubDevice, "MinimalPathTracer", new Properties());
         const def = mpt.getProperties().toJSON();
         expect(Object.keys(def)).toEqual(["maxBounces", "computeDirect", "useImportanceSampling"]);
+        expect(def["maxBounces"]).toBe(3);
 
         mpt.setProperties(new Properties({ maxBounces: 2, maxTransmissionBounces: 12 }));
         const updated = mpt.getProperties().toJSON();

@@ -79,6 +79,20 @@ gpuTest("A217.PathTracer.terminalMISMatchesSingleEstimators", async ({ device })
     }
 });
 
+gpuTest("A217.MinimalPathTracer.keepsTerminalEmissionAtZeroBounces", async ({ device }) => {
+    const emitter: SceneMaterialDesc = {
+        header: { materialType: MaterialType.Standard, emissive: true },
+        basic: { emissive: new float3(1, 1, 1), emissiveFactor: 1 },
+    };
+    const scene = new Scene(device, [panel(0, 1, 0), panel(1.5, -1, 1)], [diffuse, emitter], []);
+    const { trace, graph } = graphFor(device, scene, "MinimalPathTracer", new Properties({ maxBounces: 0 }));
+    const direct = await average(device, graph, 16);
+    trace.setProperties(new Properties({ computeDirect: false }));
+    const indirect = await average(device, graph, 4);
+    expectEq(direct > 0.1, true, "the free primary scatter collects emission at the terminal hit");
+    expectClose(indirect, 0, 1e-6, "computeDirect=false suppresses emission reached by the primary scatter");
+});
+
 gpuTest("A217.MinimalPathTracer.keepsFirstAnalyticIndirectBounce", async ({ device }) => {
     const scene = new Scene(device, [panel(0, 1, 0), panel(1.5, -1, 0)], [diffuse], [{
         type: LightType.Point, posW: new float3(0, 0, 1), intensity: new float3(3, 3, 3),

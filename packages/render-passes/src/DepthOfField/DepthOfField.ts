@@ -6,6 +6,7 @@
  * counterpart uses the same camera model, so it can be checked against GBufferRT with apertureRadius > 0.
  *
  * Inputs : color (linear colour), posW (GBuffer posW, w = 0: no geometry); depth z = (posW - camera position) . camera forward.
+ *          GBufferRaster.linearZ stores native clip-space Z (fragment posH.z / posH.w). DoF needs view depth.
  * Outputs: dst (RGBA32Float).
  * Circle of confusion, in pixels, for Falcor's thin-lens camera (lens radius A, focal plane at distance zf):
  *     coc(z) = A * |z - zf| / (z * zf) * H / (2 tan(fovY / 2)),   clamped to maxCoC.

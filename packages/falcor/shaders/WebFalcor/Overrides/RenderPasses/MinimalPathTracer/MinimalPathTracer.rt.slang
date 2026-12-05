@@ -52,7 +52,9 @@
  *
  * The host sets the following defines:
  *
- * MAX_BOUNCES             Total scatter and transparent bounce cap.
+ * MAX_BOUNCES             Secondary BSDF scatter cap, including transmission. The primary scatter is free.
+ * MAX_TRANSMISSION_BOUNCES  Secondary transmission scatter cap.
+ * MAX_TRANSPARENT_BOUNCES   Independent null-event cap.
  * COMPUTE_DIRECT          Nonzero if direct illumination should be included.
  * USE_IMPORTANCE_SAMPLING Nonzero if importance sampling should be used for sampling materials.
  * USE_ANALYTIC_LIGHTS     Nonzero if Falcor's analytic lights should be used.
@@ -119,7 +121,7 @@ struct ScatterRayData
     float3 radiance;  ///< Accumulated outgoing radiance from path.
     bool terminated;  ///< Set to true when path is terminated.
     float3 thp;       ///< Current path throughput. This is updated at each path vertex.
-    uint scatterBounces;      ///< BSDF events, including the primary outgoing event.
+    uint scatterBounces;      ///< Secondary BSDF scatter events.
     uint transmissionBounces; ///< Transmission subset of the BSDF events.
     uint transparentBounces;  ///< Null events with an independent cap.
     float3 origin;            ///< Next path segment origin.
@@ -142,7 +144,6 @@ struct ScatterRayData
         this.direction = float3(0, 0, 0);
         this.sg = sg;
     }
-
 };
 
 /**
@@ -255,7 +256,7 @@ void traceScatterRay(inout ScatterRayData rayData)
         rayData.terminated = true;
 
         // Add contribution from distant light (env map) in this direction.
-        if (kUseEnvLight && (kComputeDirect || rayData.scatterBounces > 1u))
+        if (kUseEnvLight && (kComputeDirect || rayData.scatterBounces > 0u))
         {
             float3 Le = gScene.envMap.eval(rayData.direction);
             rayData.radiance += rayData.thp * Le;
@@ -307,21 +308,18 @@ float3 evalDirectAnalytic(const ShadingData sd, const IMaterialInstance mi, inou
     return mi.eval(sd, ls.dir, sg) * ls.Li * (transmittance * invPdf);
 }
 
-/** Sample a scatter event within the total and transmission caps. */
-bool generateScatterRay(const ShadingData sd, const IMaterialInstance mi, bool isCurveHit, float3 rayOrigin, inout ScatterRayData rayData)
+/** Sample a scatter event. Transmission spends its own counter only at secondary hits. */
+bool generateScatterRay(const ShadingData sd, const IMaterialInstance mi, bool isCurveHit, float3 rayOrigin, bool isPrimary, inout ScatterRayData rayData)
 {
-    if (rayData.scatterBounces >= kMaxBounces) return false;
-
     BSDFSample bsdfSample;
     if (mi.sample(sd, rayData.sg, bsdfSample, kUseImportanceSampling))
     {
         const bool isTransmission = bsdfSample.isLobe(LobeType::Transmission);
-        if (isTransmission)
+        if (isTransmission && !isPrimary)
         {
             if (rayData.transmissionBounces >= kMaxTransmissionBounces) return false;
             ++rayData.transmissionBounces;
         }
-        ++rayData.scatterBounces;
         rayData.origin = rayOrigin;
         if (!isCurveHit && isTransmission)
         {
@@ -355,9 +353,16 @@ void handleHit(const HitInfo hit, inout ScatterRayData rayData)
     let mi = gScene.materials.getMaterialInstance(sd, lod);
 
     // Add emitted light.
-    if (kUseEmissiveLights && (kComputeDirect || rayData.scatterBounces > 1u))
+    if (kUseEmissiveLights && (kComputeDirect || rayData.scatterBounces > 0u))
     {
         rayData.radiance += rayData.thp * mi.getProperties(sd).emission;
+    }
+
+    // Native Falcor collects emission at the terminal hit before ending the path.
+    if (rayData.scatterBounces >= kMaxBounces)
+    {
+        rayData.terminated = true;
+        return;
     }
 
     // Compute ray origin for new rays spawned from the hit.
@@ -382,11 +387,12 @@ void handleHit(const HitInfo hit, inout ScatterRayData rayData)
 
     // Generate scatter ray for the next path segment (checked against its lobe's budget before it is traced).
     // The raygen shader will continue the path based on the returned payload.
-    if (!generateScatterRay(sd, mi, isCurveHit, rayOrigin, rayData))
+    if (!generateScatterRay(sd, mi, isCurveHit, rayOrigin, false, rayData))
     {
         rayData.terminated = true;
         return;
     }
+    ++rayData.scatterBounces;
 }
 
 /**
@@ -468,7 +474,7 @@ float3 tracePath(const uint2 pixel, const uint2 frameDim)
         rayData.transparentBounces = transparentBounces;
 
         // Generate scatter ray.
-        if (!generateScatterRay(sd, mi, isCurveHit, rayOrigin, rayData))
+        if (!generateScatterRay(sd, mi, isCurveHit, rayOrigin, true, rayData))
             rayData.terminated = true;
 
         while (!rayData.terminated) traceScatterRay(rayData);
