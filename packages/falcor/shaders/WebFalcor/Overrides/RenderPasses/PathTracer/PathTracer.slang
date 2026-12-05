@@ -46,6 +46,7 @@ import RenderPasses.Shared.Denoising.NRDHelpers;
 import Utils.Color.ColorHelpers;
 import Utils.Geometry.GeometryHelpers;
 import Utils.Debug.PixelDebug;
+import WebFalcor.PathSampleGenerator;
 import LoadShadingData;
 import ColorType;
 import NRDHelpers;
@@ -324,7 +325,7 @@ struct PathTracer
 
         // Create sample generator.
         const uint maxSpp = kSamplesPerPixel > 0 ? kSamplesPerPixel : kMaxSamplesPerPixel;
-        path.sg = SampleGenerator(pixel, params.seed * maxSpp + path.getSampleIdx());
+        path.sg = makePathSampleGenerator(pixel, params.seed, path.getSampleIdx(), maxSpp, kSamplesPerPixel == 0);
 
         // Load the primary hit info from the V-buffer.
         const HitInfo hit = unpackHitInfo(vbuffer[pixel]);

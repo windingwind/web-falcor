@@ -14,7 +14,7 @@
  *   Falcor/build/linux-gcc/bin/Debug/Mogwai --script tests/oracle/render-native-imgtest-pathtracer-arcade.py --headless
  */
 
-import { initScripting, runGraphScript, runSceneScript } from "@web-falcor/falcor";
+import { Properties, SAMPLE_GENERATOR_TINY_UNIFORM, initScripting, runGraphScript, runSceneScript } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
@@ -26,6 +26,8 @@ gpuTest("ImageTestPathTracerArcade.matchesNativeOracle", async ({ device }) => {
     await initScripting("/node_modules/pyodide");
     const source = await (await fetch("/Falcor/tests/image_tests/renderpasses/graphs/PathTracer.py")).text();
     const [graph] = await runGraphScript(device, source);
+    // Match the native capture's random sequence. Sobol has its own converged-reference oracle.
+    graph!.getPass("PathTracer")!.setProperties(new Properties({ sampleGenerator: SAMPLE_GENERATOR_TINY_UNIFORM }));
 
     const sceneSource = await (await fetch("/Falcor/media/Arcade/Arcade.pyscene")).text();
     const scene = await runSceneScript(device, sceneSource, "/Falcor/media/Arcade");

@@ -37,6 +37,15 @@ export struct SobolSampleGenerator : ISampleGenerator
         dimension = 0u;
     }
 
+    // Adaptive pixels may use any prefix length in each frame. Shuffle the
+    // pixel scramble between frames so a short prefix cannot stay in a
+    // fixed output stratum. Fixed-SPP paths retain the progressive index.
+    [mutating]
+    void scrambleFrame(uint frame)
+    {
+        pixelSeed = jenkinsHash(pixelSeed ^ jenkinsHash(frame));
+    }
+
     [mutating]
     uint next()
     {

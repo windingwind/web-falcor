@@ -1,4 +1,4 @@
-import { SAMPLE_GENERATOR_SOBOL, SampleGenerator } from "@web-falcor/falcor";
+import { SAMPLE_GENERATOR_SOBOL, SAMPLE_GENERATOR_TINY_UNIFORM, SAMPLE_GENERATOR_UNIFORM, SampleGenerator, type Device } from "@web-falcor/falcor";
 import { expectEq, gpuTest } from "../harness/registry.js";
 import { GPUUnitTestContext } from "../harness/unit-test-context.js";
 
@@ -70,5 +70,47 @@ gpuTest("A219.Sobol.crossBlockQuadrantsConvergePerPixel", async ({ device }) => 
         }
         console.log(`# A219 Sobol cross-block axes=${label} mean absolute error=${meanError}`);
         expectEq(meanError < 0.015, true, `axes ${label} mean quadrant error`);
+    }
+});
+
+async function frameSamples(device: Device, type: number) {
+    const frames = 1024;
+    const pixels = 16;
+    const ctx = new GPUUnitTestContext(device);
+    const generator = SampleGenerator.create(device, type);
+    ctx.createProgram("WebFalcor/SobolTest.cs.slang", "frameSamples", generator.getDefines());
+    ctx.allocateStructuredBuffer("gSamples", frames * pixels * 4);
+    ctx.runProgram(frames, pixels, 1);
+    return ctx.readBuffer("gSamples", Uint32Array);
+}
+
+gpuTest("A219.Sobol.adaptiveOneSampleVisitsEveryStratum", async ({ device }) => {
+    const data = await frameSamples(device, SAMPLE_GENERATOR_SOBOL);
+    for (let pixel = 0; pixel < 16; pixel++) {
+        const adaptiveBins = new Set<number>();
+        const fixedBins = new Uint32Array(8);
+        let quadrant = 0;
+        for (let frame = 0; frame < 1024; frame++) {
+            const offset = (pixel * 1024 + frame) * 4;
+            if (frame < 64) {
+                adaptiveBins.add(data[offset]! >>> 29);
+                fixedBins[data[offset + 2]! >>> 29]!++;
+            }
+            if ((data[offset]! >>> 31) === 0 && (data[offset + 1]! >>> 31) === 0) quadrant++;
+        }
+        expectEq(adaptiveBins.size, 8, `pixel ${pixel} adaptive 1-spp initial 64-frame strata`);
+        for (const count of fixedBins) expectEq(count, 8, `pixel ${pixel} fixed 1-spp progressive strata`);
+        // At 1024 independent frame scrambles the Bernoulli standard error
+        // is about 0.0135. This bound is under half the old 0.25 alias error.
+        expectEq(Math.abs(quadrant / 1024 - 0.25) < 0.075, true, `pixel ${pixel} adaptive quadrant convergence`);
+    }
+});
+
+gpuTest("A219.Sobol.keepsLegacyFrameStreamsBitExact", async ({ device }) => {
+    for (const type of [SAMPLE_GENERATOR_TINY_UNIFORM, SAMPLE_GENERATOR_UNIFORM]) {
+        const data = await frameSamples(device, type);
+        for (let i = 3; i < data.length; i += 4) {
+            expectEq(data[i], 1, `legacy sampler ${type} fixed and adaptive first-two-word replay`);
+        }
     }
 });
