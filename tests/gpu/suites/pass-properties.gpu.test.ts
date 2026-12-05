@@ -35,6 +35,15 @@ function diff(path: string, web: unknown, nat: Json, out: string[]): void {
  * TAA (A336): five Web-Falcor-only keys (tonemapBlend, velocityDilation, disocclusionThreshold, reactiveStrength, catmullRomHistory) after
  * native's three, pinned at their defaults when the oracle case does not set them and dropped before the comparison.
  */
+function compareRTAlphaBlendPolicy(web: Record<string, unknown>, props: Record<string, unknown>, out: string[]): void {
+    // A259: A217 exposes the RT blend policy. Native includes BLEND by default.
+    const expected = props["alphaBlendPolicy"] ?? "Include";
+    if (web["alphaBlendPolicy"] !== expected) {
+        out.push(`alphaBlendPolicy: ${web["alphaBlendPolicy"]} vs ${expected}`);
+    }
+    delete web["alphaBlendPolicy"];
+}
+
 const kTAAExtensions: Record<string, number | boolean> = { tonemapBlend: true, velocityDilation: true, disocclusionThreshold: 0.05, reactiveStrength: 0.9, catmullRomHistory: true };
 const kPathTracerExtensions: Record<string, number | string> = { rrStartBounce: 3, rrMaxSurvival: 0.95, rouletteMode: "throughput", sampleClampDirect: 0, sampleClampIndirect: 10 };
 const kWebDeviations: Record<string, (web: Record<string, unknown>, props: Record<string, unknown>, out: string[]) => void> = {
@@ -49,7 +58,9 @@ const kWebDeviations: Record<string, (web: Record<string, unknown>, props: Recor
             delete web[k];
         }
     },
-    PathTracer: (web, props) => {
+    GBufferRT: compareRTAlphaBlendPolicy,
+    VBufferRT: compareRTAlphaBlendPolicy,
+    PathTracer: (web, props, out) => {
         for (const [k, v] of Object.entries(kPathTracerExtensions)) {
             if (!(k in web)) throw new Error(`PathTracer extension key '${k}' is missing`);
             if (!(k in props) && web[k] !== v) throw new Error(`PathTracer extension '${k}' default is ${JSON.stringify(web[k])}, declared ${v}`);
@@ -58,6 +69,32 @@ const kWebDeviations: Record<string, (web: Record<string, unknown>, props: Recor
         if (!("useRussianRoulette" in props)) {
             if (web["useRussianRoulette"] !== true) throw new Error("PathTracer useRussianRoulette default is no longer the declared true");
             web["useRussianRoulette"] = false;
+        }
+
+        // A217 transparent shadows and the Train 4+5 ruling C keep an independent null-event cap.
+        const transparent = props["maxTransparentBounces"] ?? 8;
+        if (web["maxTransparentBounces"] !== transparent) {
+            out.push(`PathTracer.maxTransparentBounces: ${web["maxTransparentBounces"]} vs ${transparent}`);
+        }
+        delete web["maxTransparentBounces"];
+
+        // A217's 12-bounce default follows A254's largest-per-type-cap rule when no total is authored.
+        if (!("maxSurfaceBounces" in props)) {
+            const diffuse = Number(props["maxDiffuseBounces"] ?? 3);
+            const specular = Number(props["maxSpecularBounces"] ?? 3);
+            const authoredTransmission = props["maxTransmissionBounces"];
+            const portTransmission = Number(authoredTransmission ?? 12);
+            const portTotal = Math.max(diffuse, specular, portTransmission);
+            if (web["maxSurfaceBounces"] !== portTotal) {
+                out.push(`PathTracer.maxSurfaceBounces: ${web["maxSurfaceBounces"]} vs ${portTotal}`);
+            }
+            if (authoredTransmission === undefined) {
+                if (web["maxTransmissionBounces"] !== portTransmission) {
+                    out.push(`PathTracer.maxTransmissionBounces: ${web["maxTransmissionBounces"]} vs ${portTransmission}`);
+                }
+                web["maxTransmissionBounces"] = 10;
+            }
+            web["maxSurfaceBounces"] = Math.max(diffuse, specular, Number(authoredTransmission ?? 10));
         }
     },
 };
