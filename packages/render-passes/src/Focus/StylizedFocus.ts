@@ -43,6 +43,7 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, dummyTexture, enumIndex } from "../Stylize/StyleCommon.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/Focus/StylizedFocus.cs.slang";
 const kEntries = ["blurH", "blurV", "composite"] as const;
@@ -65,8 +66,26 @@ const kDefaults = {
 };
 export type StylizedFocusParams = typeof kDefaults;
 
+/** Bound for free non-negative controls (finite, far beyond any authored value). */
+const kLimit = 1e6;
+
+/** mode: a mode name (or its index, as before). */
+function parseMode(value: unknown): string {
+    if (typeof value !== "string" && typeof value !== "number") throw new Error(`expected one of ${kStylizedFocusModes.join(", ")}, got ${JSON.stringify(value)}`);
+    enumIndex("StylizedFocus", "mode", value, kStylizedFocusModes);
+    return value as string;
+}
+
+/** ids: at most kStylizedFocusMaxIds non-negative integers. */
+function parseIds(value: unknown): number[] {
+    if (!Array.isArray(value)) throw new Error("expected a list of non-negative integer ids");
+    if (value.length > kStylizedFocusMaxIds) throw new Error(`at most ${kStylizedFocusMaxIds} ids (use mode "mask" for larger selections)`);
+    if (value.some((v) => typeof v !== "number" || !Number.isInteger(v) || v < 0)) throw new Error("ids must be non-negative integers");
+    return [...value] as number[];
+}
+
 export class StylizedFocus extends RenderPass {
-    private p: StylizedFocusParams = JSON.parse(JSON.stringify(kDefaults));
+    private p: StylizedFocusParams = JSON.parse(JSON.stringify(kDefaults)) as StylizedFocusParams;
     private passes = new Map<Entry, ComputePass>();
     private tex: [Texture, Texture, Texture] | null = null;
 
@@ -76,12 +95,23 @@ export class StylizedFocus extends RenderPass {
     }
 
     override setProperties(props: Properties): void {
-        for (const k of Object.keys(kDefaults) as (keyof StylizedFocusParams)[]) if (props.has(k)) (this.p as Record<string, unknown>)[k] = props.get(k, kDefaults[k] as never);
-        enumIndex("StylizedFocus", "mode", this.p.mode, kStylizedFocusModes);
-        const ids = (this.p.ids ?? []).map(Number);
-        if (ids.length > kStylizedFocusMaxIds) throw new Error(`StylizedFocus: at most ${kStylizedFocusMaxIds} ids (use mode "mask" for larger selections)`);
-        if (ids.some((v) => !Number.isInteger(v) || v < 0)) throw new Error("StylizedFocus: ids must be non-negative integers");
-        this.p.ids = ids;
+        const reader = new PropertyReader("StylizedFocus", props);
+        const cur = this.p;
+        const next: StylizedFocusParams = {
+            mode: reader.structured("mode", cur.mode, parseMode),
+            strength: reader.number("strength", cur.strength, 0, kLimit),
+            focusDistance: reader.number("focusDistance", cur.focusDistance, 0, kLimit),
+            focusPoint: reader.vector3("focusPoint", cur.focusPoint as [number, number, number], -kLimit, kLimit),
+            screenCenter: reader.vector2("screenCenter", cur.screenCenter as [number, number], -kLimit, kLimit),
+            focusRange: reader.number("focusRange", cur.focusRange, 0, kLimit),
+            falloff: reader.number("falloff", cur.falloff, 0, kLimit),
+            backgroundFocus: reader.number("backgroundFocus", cur.backgroundFocus, 0, 1),
+            ids: reader.structured("ids", cur.ids, parseIds),
+            blurRadius: reader.number("blurRadius", cur.blurRadius, 0, 1),
+            desaturate: reader.number("desaturate", cur.desaturate, 0, kLimit),
+        };
+        reader.rejectUnknown();
+        this.p = next;
     }
 
     override getProperties(): Properties {

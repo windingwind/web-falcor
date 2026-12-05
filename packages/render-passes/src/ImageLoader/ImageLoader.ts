@@ -18,7 +18,6 @@ import {
     RuntimeError,
     IOSize,
     calculateIOSize,
-    parseIOSize,
     kMaxPossible,
     type CompileData,
     type Device,
@@ -27,9 +26,32 @@ import {
     kProjectMediaUrl,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader, enumNames } from "../Utils/PropertyReader.js";
 
 /** @deprecated Use AssetResolver search paths (kProjectMediaUrl is the default one). */
 export const kMediaBaseUrl = `${kProjectMediaUrl}/`;
+
+const kMaxMipLevel = 32;
+const kMaxArrayIndex = 65535;
+
+function parseFilename(value: unknown): string {
+    if (typeof value !== "string") throw new Error(`expected a string, got ${JSON.stringify(value)}`);
+    return value;
+}
+
+/** outputSize: an IOSize member name (or its numeric value). */
+function parseOutputSize(value: unknown): IOSize {
+    const resolved = typeof value === "string" ? (Object.hasOwn(IOSize, value) ? IOSize[value as keyof typeof IOSize] : undefined) : value;
+    if (typeof resolved !== "number" || IOSize[resolved] === undefined) throw new Error(`expected one of ${enumNames(IOSize).join(", ")}, got ${JSON.stringify(value)}`);
+    return resolved;
+}
+
+/** outputFormat: a ResourceFormat member name (or its numeric value). */
+function parseOutputFormat(value: unknown): ResourceFormat {
+    const resolved = typeof value === "string" ? (Object.hasOwn(ResourceFormat, value) ? ResourceFormat[value as keyof typeof ResourceFormat] : undefined) : value;
+    if (typeof resolved !== "number" || ResourceFormat[resolved] === undefined) throw new Error(`expected a ResourceFormat name such as RGBA32Float, got ${JSON.stringify(value)}`);
+    return resolved;
+}
 
 export class ImageLoader extends RenderPass {
     private filename = "";
@@ -49,15 +71,28 @@ export class ImageLoader extends RenderPass {
         this.setProperties(props);
     }
 
+    /**
+     * Validates the whole update first; unknown names and invalid values throw and leave the pass unchanged. A property
+     * that is absent resets to its default (as before; outputFormat alone keeps its value), so an update describes the
+     * complete state.
+     */
     override setProperties(props: Properties): void {
-        this.filename = props.get("filename", "");
-        this.srgb = props.get("srgb", true);
-        this.generateMips = props.get("mips", false);
-        this.mipLevel = props.get("mipLevel", 0);
-        this.arraySlice = props.get("arrayIndex", 0);
-        this.outputSize = parseIOSize(props.getOpt("outputSize"));
-        const fmt = props.getOpt<string | number>("outputFormat");
-        if (fmt !== undefined) this.outputFormat = (typeof fmt === "string" ? ResourceFormat[fmt as keyof typeof ResourceFormat] : fmt) ?? ResourceFormat.Unknown;
+        const reader = new PropertyReader("ImageLoader", props);
+        const filename = reader.structured("filename", "", parseFilename);
+        const srgb = reader.boolean("srgb", true);
+        const mips = reader.boolean("mips", false);
+        const mipLevel = reader.integer("mipLevel", 0, 0, kMaxMipLevel);
+        const arrayIndex = reader.integer("arrayIndex", 0, 0, kMaxArrayIndex);
+        const outputSize = reader.structured("outputSize", IOSize.Default, parseOutputSize);
+        const outputFormat = reader.structured("outputFormat", this.outputFormat, parseOutputFormat);
+        reader.rejectUnknown();
+        this.filename = filename;
+        this.srgb = srgb;
+        this.generateMips = mips;
+        this.mipLevel = mipLevel;
+        this.arraySlice = arrayIndex;
+        this.outputSize = outputSize;
+        this.outputFormat = outputFormat;
     }
 
     override getProperties(): Properties {

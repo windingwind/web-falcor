@@ -30,12 +30,25 @@ import {
     type UIWidgets,
     AssetResolver,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/ErrorMeasurePass/ErrorMeasurer.cs.slang";
 
 /** printf("%e") / std::scientific: six digits, a two-digit signed exponent. */
 function scientific(v: number): string {
     return v.toExponential(6).replace(/e([+-])(\d)$/, (_m, sign: string, d: string) => `e${sign}0${d}`);
+}
+
+const kOutputs = ["Source", "Reference", "Difference"];
+
+function parseString(value: unknown): string {
+    if (typeof value !== "string") throw new Error(`expected a string, got ${JSON.stringify(value)}`);
+    return value;
+}
+
+function parseSelectedOutput(value: unknown): string {
+    if (typeof value !== "string" || !kOutputs.includes(value)) throw new Error(`expected one of ${kOutputs.join(", ")}, got ${JSON.stringify(value)}`);
+    return value;
 }
 
 export class ErrorMeasurePass extends RenderPass {
@@ -66,16 +79,37 @@ export class ErrorMeasurePass extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        this.referenceImagePath = props.get("ReferenceImagePath", "");
-        this.ignoreBackground = props.get("IgnoreBackground", true);
-        this.computeSquaredDifference = props.get("ComputeSquaredDifference", true);
-        this.computeAverage = props.get("ComputeAverage", false);
-        this.selectedOutput = props.get("SelectedOutputId", "Source");
-        this.reportRunningError = props.get("ReportRunningError", true);
-        this.useLoadedReference = props.get("UseLoadedReference", false);
-        this.runningErrorSigma = props.get("RunningErrorSigma", 0.995);
-        this.measurementsFilePath = props.get("MeasurementsFilePath", "");
-        this.loadMeasurementsFile();
+        this.setProperties(props);
+    }
+
+    /**
+     * Validates the whole update first; unknown names and invalid values throw and leave the pass unchanged. Absent
+     * properties keep their value. Changing the reference path does not load it (initAsync does); a new
+     * MeasurementsFilePath restarts the measurements CSV.
+     */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("ErrorMeasurePass", props);
+        const referenceImagePath = reader.structured("ReferenceImagePath", this.referenceImagePath, parseString);
+        const ignoreBackground = reader.boolean("IgnoreBackground", this.ignoreBackground);
+        const computeSquaredDifference = reader.boolean("ComputeSquaredDifference", this.computeSquaredDifference);
+        const computeAverage = reader.boolean("ComputeAverage", this.computeAverage);
+        const selectedOutput = reader.structured("SelectedOutputId", this.selectedOutput, parseSelectedOutput);
+        const reportRunningError = reader.boolean("ReportRunningError", this.reportRunningError);
+        const useLoadedReference = reader.boolean("UseLoadedReference", this.useLoadedReference);
+        const runningErrorSigma = reader.number("RunningErrorSigma", this.runningErrorSigma, 0, 1);
+        const measurementsFilePath = reader.structured("MeasurementsFilePath", this.measurementsFilePath, parseString);
+        reader.rejectUnknown();
+        const measurementsChanged = measurementsFilePath !== this.measurementsFilePath;
+        this.referenceImagePath = referenceImagePath;
+        this.ignoreBackground = ignoreBackground;
+        this.computeSquaredDifference = computeSquaredDifference;
+        this.computeAverage = computeAverage;
+        this.selectedOutput = selectedOutput;
+        this.reportRunningError = reportRunningError;
+        this.useLoadedReference = useLoadedReference;
+        this.runningErrorSigma = runningErrorSigma;
+        this.measurementsFilePath = measurementsFilePath;
+        if (measurementsChanged) this.loadMeasurementsFile();
     }
 
     /** Mirrors loadMeasurementsFile: starts the CSV (kept in `measurementsCsv`; no file IO on the web, docs §9). */

@@ -25,6 +25,8 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 
+import { PropertyReader } from "../Utils/PropertyReader.js";
+
 const kShaderFile = "RenderPasses/FXAA/FXAA.cs.slang";
 
 export class FXAA extends RenderPass {
@@ -33,7 +35,22 @@ export class FXAA extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(this.p) as (keyof typeof this.p)[]) (this.p as Record<string, unknown>)[k] = props.get(k, this.p[k]);
+        this.setProperties(props);
+    }
+
+    /** Validates the whole update first; unknown names and invalid values throw and leave the pass unchanged. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("FXAA", props);
+        const cur = this.p;
+        const next = {
+            edgeThresholdMin: reader.number("edgeThresholdMin", cur.edgeThresholdMin, 0, 1),
+            edgeThresholdMax: reader.number("edgeThresholdMax", cur.edgeThresholdMax, 0, 1),
+            subpixelQuality: reader.number("subpixelQuality", cur.subpixelQuality, 0, 1),
+            iterations: reader.integer("iterations", cur.iterations, 1, 12),
+            enabled: reader.boolean("enabled", cur.enabled),
+        };
+        reader.rejectUnknown();
+        this.p = next;
     }
 
     override getProperties(): Properties {

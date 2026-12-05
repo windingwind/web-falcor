@@ -39,6 +39,7 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, dummyTexture, parseColour } from "../Stylize/StyleCommon.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/Focus/SelectiveBloom.cs.slang";
 const kEntries = ["prefilter", "blurH", "blurV", "composite"] as const;
@@ -56,8 +57,30 @@ const kDefaults = {
 };
 export type SelectiveBloomParams = typeof kDefaults;
 
+/** Bound for free non-negative controls (finite, far beyond any authored value). */
+const kLimit = 1e6;
+
+/** ids: at most kSelectiveBloomMaxIds non-negative integers. */
+function parseIds(value: unknown): number[] {
+    if (!Array.isArray(value)) throw new Error("expected a list of non-negative integer ids");
+    if (value.length > kSelectiveBloomMaxIds) throw new Error(`at most ${kSelectiveBloomMaxIds} ids (use the mask input for larger selections)`);
+    if (value.some((v) => typeof v !== "number" || !Number.isInteger(v) || v < 0)) throw new Error("ids must be non-negative integers");
+    return [...value] as number[];
+}
+
+/** tint: a linear [r, g, b] triple or a "#RRGGBB" string. */
+function parseTint(value: unknown): number[] | string {
+    if (typeof value === "string") {
+        parseColour(value);
+        return value;
+    }
+    if (!Array.isArray(value) || value.length !== 3 || value.some((v) => typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > kLimit))
+        throw new Error(`expected [r, g, b] (finite numbers in [0, ${kLimit}]) or "#RRGGBB", got ${JSON.stringify(value)}`);
+    return [...value] as number[];
+}
+
 export class SelectiveBloom extends RenderPass {
-    private p: SelectiveBloomParams = JSON.parse(JSON.stringify(kDefaults));
+    private p: SelectiveBloomParams = JSON.parse(JSON.stringify(kDefaults)) as SelectiveBloomParams;
     private passes = new Map<Entry, ComputePass>();
     private half: [Texture, Texture] | null = null;
 
@@ -67,11 +90,19 @@ export class SelectiveBloom extends RenderPass {
     }
 
     override setProperties(props: Properties): void {
-        for (const k of Object.keys(kDefaults) as (keyof SelectiveBloomParams)[]) if (props.has(k)) (this.p as Record<string, unknown>)[k] = props.get(k, kDefaults[k] as never);
-        const ids = (this.p.ids ?? []).map(Number);
-        if (ids.length > kSelectiveBloomMaxIds) throw new Error(`SelectiveBloom: at most ${kSelectiveBloomMaxIds} ids (use the mask input for larger selections)`);
-        if (ids.some((v) => !Number.isInteger(v) || v < 0)) throw new Error("SelectiveBloom: ids must be non-negative integers");
-        this.p.ids = ids;
+        const reader = new PropertyReader("SelectiveBloom", props);
+        const cur = this.p;
+        const next: SelectiveBloomParams = {
+            ids: reader.structured("ids", cur.ids, parseIds),
+            invert: reader.boolean("invert", cur.invert),
+            intensity: reader.number("intensity", cur.intensity, 0, kLimit),
+            threshold: reader.number("threshold", cur.threshold, 0, kLimit),
+            knee: reader.number("knee", cur.knee, 0, kLimit),
+            radius: reader.number("radius", cur.radius, 0, 1),
+            tint: reader.structured("tint", cur.tint, parseTint),
+        };
+        reader.rejectUnknown();
+        this.p = next;
     }
 
     override getProperties(): Properties {

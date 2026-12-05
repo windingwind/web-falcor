@@ -37,9 +37,17 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, cameraData, dummyTexture, enumIndex } from "../Stylize/StyleCommon.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/Layers/DepthComposite.cs.slang";
 const kAlphaModes = ["premultiplied", "straight", "additive"] as const;
+
+/** alphaMode: a mode name (or its index, as before). */
+function parseAlphaMode(value: unknown): string {
+    if (typeof value !== "string" && typeof value !== "number") throw new Error(`expected one of ${kAlphaModes.join(", ")}, got ${JSON.stringify(value)}`);
+    enumIndex("DepthComposite", "alphaMode", value, kAlphaModes);
+    return value as string;
+}
 
 export class DepthComposite extends RenderPass {
     private p = { alphaMode: "premultiplied" as string, opacity: 1, softness: 0 };
@@ -47,8 +55,20 @@ export class DepthComposite extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(this.p) as (keyof typeof this.p)[]) (this.p as Record<string, unknown>)[k] = props.get(k, this.p[k]);
-        enumIndex("DepthComposite", "alphaMode", this.p.alphaMode, kAlphaModes);
+        this.setProperties(props);
+    }
+
+    /** Validates the whole update first; unknown names and invalid values throw and leave the pass unchanged. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("DepthComposite", props);
+        const cur = this.p;
+        const next = {
+            alphaMode: reader.structured("alphaMode", cur.alphaMode, parseAlphaMode),
+            opacity: reader.number("opacity", cur.opacity, 0, 1),
+            softness: reader.number("softness", cur.softness, 0, 1e6),
+        };
+        reader.rejectUnknown();
+        this.p = next;
     }
 
     override getProperties(): Properties {

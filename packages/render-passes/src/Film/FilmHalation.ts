@@ -18,6 +18,7 @@ import {
     type Texture,
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, dummyTexture } from "../Stylize/StyleCommon.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/Film/FilmHalation.cs.slang";
 // Three full-resolution RGBA32Float scratch textures; explicit graph lifetime.
@@ -48,19 +49,18 @@ export class FilmHalation extends RenderPass {
 
     /** Strength is a fraction of extracted energy, so it cannot exceed one. */
     override setProperties(properties: Properties): void {
-        const strength = readRange(properties, "strength", this.mStrength, 0, 1);
-        const threshold = readRange(properties, "threshold", this.mThreshold, 0, 65536);
-        const knee = readRange(properties, "knee", this.mKnee, 0, 65536);
-        const radius = readRange(properties, "radiusPixels", this.mRadiusPixels, 0.5, kMaximumRadiusPixels);
-        const tint = properties.get("tint", this.mTint);
-        if (!Array.isArray(tint) || tint.length !== 3 || !tint.every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) {
-            throw new Error("FilmHalation tint must contain three energy fractions in [0,1]");
-        }
+        const reader = new PropertyReader("FilmHalation", properties);
+        const strength = reader.number("strength", this.mStrength, 0, 1);
+        const threshold = reader.number("threshold", this.mThreshold, 0, 65536);
+        const knee = reader.number("knee", this.mKnee, 0, 65536);
+        const radius = reader.number("radiusPixels", this.mRadiusPixels, 0.5, kMaximumRadiusPixels);
+        const tint = reader.vector3("tint", this.mTint, 0, 1);
+        reader.rejectUnknown();
         this.mStrength = strength;
         this.mThreshold = threshold;
         this.mKnee = knee;
         this.mRadiusPixels = radius;
-        this.mTint = [tint[0]!, tint[1]!, tint[2]!];
+        this.mTint = tint;
     }
 
     /** Values can be round-tripped and updated without replacing the pass. */
@@ -146,14 +146,6 @@ export class FilmHalation extends RenderPass {
         root["gOutput"] = output;
         kernel.execute(context, output.width, output.height);
     }
-}
-
-/** Reject malformed live controls before changing the current recipe. */
-function readRange(properties: Properties, name: string, fallback: number, minimum: number, maximum: number): number {
-    const value = properties.get(name, fallback);
-    if (!Number.isFinite(value) || value < minimum || value > maximum)
-        throw new Error(`FilmHalation ${name} must be in [${minimum},${maximum}]`);
-    return value;
 }
 
 registerRenderPass("FilmHalation", (device, properties) => new FilmHalation(device, properties), {

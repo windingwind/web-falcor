@@ -15,6 +15,8 @@ import {
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput } from "../Stylize/StyleCommon.js";
 
+import { PropertyReader } from "../Utils/PropertyReader.js";
+
 const kShaderFile = "RenderPasses/Film/FilmLightLeak.cs.slang";
 // Float32 retains millisecond-scale time resolution throughout this authoring range.
 const kMaximumTimeSeconds = 4096;
@@ -47,23 +49,16 @@ export class FilmLightLeak extends RenderPass {
 
     /** Updates are atomic and can be applied to a reused graph at arbitrary times. */
     override setProperties(properties: Properties): void {
-        const time = readRange(properties, "time", this.mTime, 0, kMaximumTimeSeconds);
-        const start = readRange(properties, "startTime", this.mStartTime, 0, kMaximumTimeSeconds);
-        const duration = readRange(properties, "duration", this.mDuration, 0.01, kMaximumTimeSeconds);
-        const intensity = readRange(properties, "intensity", this.mIntensity, 0, 8);
-        const radius = readRange(properties, "radius", this.mRadius, 0.01, 2);
-        const seed = readRange(properties, "seed", this.mSeed, 0, kUint32Maximum);
-        const edge = LightLeakEdge[properties.get("edge", LightLeakEdge[this.mEdge]!) as keyof typeof LightLeakEdge];
-        const color = properties.get("color", this.mColor);
-        if (
-            !Number.isInteger(seed) ||
-            typeof edge !== "number" ||
-            !Array.isArray(color) ||
-            color.length !== 3 ||
-            !color.every((value) => Number.isFinite(value) && value >= 0 && value <= 16)
-        ) {
-            throw new Error("FilmLightLeak needs a uint32 seed, named edge and nonnegative RGB triple <=16");
-        }
+        const reader = new PropertyReader("FilmLightLeak", properties);
+        const time = reader.number("time", this.mTime, 0, kMaximumTimeSeconds);
+        const start = reader.number("startTime", this.mStartTime, 0, kMaximumTimeSeconds);
+        const duration = reader.number("duration", this.mDuration, 0.01, kMaximumTimeSeconds);
+        const intensity = reader.number("intensity", this.mIntensity, 0, 8);
+        const radius = reader.number("radius", this.mRadius, 0.01, 2);
+        const seed = reader.integer("seed", this.mSeed, 0, kUint32Maximum);
+        const edge = reader.enumeration("edge", this.mEdge, LightLeakEdge);
+        const color = reader.vector3("color", this.mColor, 0, 16);
+        reader.rejectUnknown();
         this.mTime = time;
         this.mStartTime = start;
         this.mDuration = duration;
@@ -71,7 +66,7 @@ export class FilmLightLeak extends RenderPass {
         this.mRadius = radius;
         this.mSeed = seed;
         this.mEdge = edge;
-        this.mColor = [color[0]!, color[1]!, color[2]!];
+        this.mColor = color;
     }
 
     /** Returns owned parameter values suitable for deterministic capture. */
@@ -119,14 +114,6 @@ export class FilmLightLeak extends RenderPass {
         root["gDestination"] = destination;
         this.mPass.execute(context, destination.width, destination.height);
     }
-}
-
-/** Range errors leave the existing live recipe unchanged. */
-function readRange(properties: Properties, name: string, fallback: number, minimum: number, maximum: number): number {
-    const value = properties.get(name, fallback);
-    if (!Number.isFinite(value) || value < minimum || value > maximum)
-        throw new Error(`FilmLightLeak ${name} must be in [${minimum},${maximum}]`);
-    return value;
 }
 
 registerRenderPass("FilmLightLeak", (device, properties) => new FilmLightLeak(device, properties), {

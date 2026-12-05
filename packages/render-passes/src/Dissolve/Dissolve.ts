@@ -38,6 +38,7 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput } from "../Stylize/StyleCommon.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/Dissolve/Dissolve.cs.slang";
 const kNoiseModes = { dither: 1, object: 2 } as const;
@@ -58,11 +59,22 @@ const kControlDefaults = {
 };
 type ControlParams = typeof kControlDefaults;
 
-const num = (pass: string, key: string, v: unknown): number => {
-    const x = Number(v);
-    if (!Number.isFinite(x)) throw new Error(`${pass}: ${key} must be a finite number (got ${JSON.stringify(v)})`);
-    return x;
-};
+/** Bounds for free numeric controls (finite, far beyond any authored value). */
+const kLimit = 1e6;
+const kMaxInstanceId = 1 << 20;
+
+/** instances: a list of geometry instance ids (non-negative integers). */
+function parseInstances(value: unknown): number[] {
+    if (!Array.isArray(value) || value.some((x) => typeof x !== "number" || !Number.isInteger(x) || x < 0 || x > kMaxInstanceId))
+        throw new Error(`expected a list of geometry instance ids (integers in [0, ${kMaxInstanceId}])`);
+    return [...value] as number[];
+}
+
+/** noise: "dither" or "object". */
+function parseNoise(value: unknown): string {
+    if (typeof value !== "string" || !Object.hasOwn(kNoiseModes, value)) throw new Error(`expected one of ${Object.keys(kNoiseModes).join(", ")}, got ${JSON.stringify(value)}`);
+    return value;
+}
 
 /** CPU computation of the clip entries (exported for tests and tools): float4 per instance id 0..max(instances). */
 export function dissolveClipEntries(p: ControlParams): Float32Array {
@@ -87,15 +99,26 @@ export class DissolveControl extends RenderPass {
         this.setProperties(props);
     }
 
-    /** Updates the given properties (others keep their values), e.g. setProperties(new Properties({ time })) per frame. */
+    /**
+     * Updates the given properties (others keep their values), e.g. setProperties(new Properties({ time })) per frame.
+     * Unknown names and invalid values throw before anything changes.
+     */
     override setProperties(props: Properties): void {
-        const next = { ...this.p };
-        for (const k of Object.keys(kControlDefaults) as (keyof ControlParams)[]) (next as Record<string, unknown>)[k] = props.get(k, next[k] as never);
-        if (!Array.isArray(next.instances) || next.instances.some((x) => !Number.isInteger(Number(x)) || Number(x) < 0 || Number(x) > 1 << 20))
-            throw new Error("DissolveControl: instances must be a list of geometry instance ids");
-        if (!(next.noise in kNoiseModes)) throw new Error(`DissolveControl: noise must be one of ${Object.keys(kNoiseModes).join(", ")} (got ${next.noise})`);
-        for (const k of ["threshold", "time", "startTime", "duration", "stagger", "noiseScale", "edgeWidth"] as const) num("DissolveControl", k, next[k]);
-        next.instances = next.instances.map((x) => Number(x));
+        const reader = new PropertyReader("DissolveControl", props);
+        const cur = this.p;
+        const next: ControlParams = {
+            instances: reader.structured("instances", cur.instances, parseInstances),
+            threshold: reader.number("threshold", cur.threshold, 0, 1),
+            time: reader.number("time", cur.time, -kLimit, kLimit),
+            startTime: reader.number("startTime", cur.startTime, -kLimit, kLimit),
+            duration: reader.number("duration", cur.duration, 0, kLimit),
+            stagger: reader.number("stagger", cur.stagger, -kLimit, kLimit),
+            reverse: reader.boolean("reverse", cur.reverse),
+            noise: reader.structured("noise", cur.noise, parseNoise),
+            noiseScale: reader.number("noiseScale", cur.noiseScale, -kLimit, kLimit),
+            edgeWidth: reader.number("edgeWidth", cur.edgeWidth, 0, kLimit),
+        };
+        reader.rejectUnknown();
         this.p = next;
         const size = dissolveClipEntries(this.p).byteLength;
         if (size !== this.size) {
@@ -139,11 +162,6 @@ const kDefaults = {
 };
 type Params = typeof kDefaults;
 
-const vec3 = (key: string, v: unknown): [number, number, number] => {
-    if (!Array.isArray(v) || v.length !== 3 || v.some((x) => !Number.isFinite(Number(x)))) throw new Error(`Dissolve: ${key} must be [r, g, b] (got ${JSON.stringify(v)})`);
-    return [Number(v[0]), Number(v[1]), Number(v[2])];
-};
-
 export class Dissolve extends RenderPass {
     private p: Params = { ...kDefaults };
     private pass: ComputePass | null = null;
@@ -154,11 +172,16 @@ export class Dissolve extends RenderPass {
     }
 
     override setProperties(props: Properties): void {
-        const next = { ...this.p };
-        for (const k of Object.keys(kDefaults) as (keyof Params)[]) (next as Record<string, unknown>)[k] = props.get(k, next[k] as never);
-        vec3("edgeColour", next.edgeColour);
-        vec3("emberColour", next.emberColour);
-        for (const k of ["edgeIntensity", "edgeSharpness", "charAmount"] as const) num("Dissolve", k, next[k]);
+        const reader = new PropertyReader("Dissolve", props);
+        const cur = this.p;
+        const next: Params = {
+            edgeColour: reader.vector3("edgeColour", cur.edgeColour as [number, number, number], 0, kLimit),
+            emberColour: reader.vector3("emberColour", cur.emberColour as [number, number, number], 0, kLimit),
+            edgeIntensity: reader.number("edgeIntensity", cur.edgeIntensity, 0, kLimit),
+            edgeSharpness: reader.number("edgeSharpness", cur.edgeSharpness, 1e-3, kLimit),
+            charAmount: reader.number("charAmount", cur.charAmount, 0, 1),
+        };
+        reader.rejectUnknown();
         this.p = next;
     }
 
@@ -188,8 +211,8 @@ export class Dissolve extends RenderPass {
         const root = this.pass.getRootVar();
         const cb = root["CB"]!;
         cb["gFrameDim"] = [dst.width, dst.height];
-        cb["gEdgeColour"] = vec3("edgeColour", this.p.edgeColour);
-        cb["gEmberColour"] = vec3("emberColour", this.p.emberColour);
+        cb["gEdgeColour"] = this.p.edgeColour;
+        cb["gEmberColour"] = this.p.emberColour;
         cb["gEdgeIntensity"] = this.p.edgeIntensity;
         cb["gEdgeSharpness"] = Math.max(this.p.edgeSharpness, 1e-3);
         cb["gCharAmount"] = this.p.charAmount;
