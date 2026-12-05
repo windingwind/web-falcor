@@ -53,6 +53,38 @@ const kSppPerFrame = 16;
 const kBatches = 32;
 const kFramesPerBatch = 16;
 
+// Central probability of a t(31) score. With t = sqrt(31) * tan(theta),
+// the density integrates as cos(theta)^30. Reduce the even powers recursively.
+function studentToNormal(t: number): number {
+    if (!Number.isFinite(t) || t === 0) return t;
+    const theta = Math.atan(Math.abs(t) / Math.sqrt(kBatches - 1));
+    const sine = Math.sin(theta);
+    const cosine = Math.cos(theta);
+    let numerator = theta;
+    let denominator = Math.PI / 2;
+    for (let power = 2; power <= kBatches - 2; power += 2) {
+        numerator = (sine * cosine ** (power - 1) + (power - 1) * numerator) / power;
+        denominator *= (power - 1) / power;
+    }
+    const centralMass = numerator / denominator;
+    // Invert the normal central probability with the integrated Gaussian series.
+    let lower = 0;
+    let upper = 8;
+    for (let iteration = 0; iteration < 44; iteration++) {
+        const z = (lower + upper) / 2;
+        let term = z;
+        let sum = term;
+        for (let n = 3; n < 257; n += 2) {
+            term *= z * z / n;
+            sum += term;
+        }
+        const normalMass = Math.sqrt(2 / Math.PI) * Math.exp(-z * z / 2) * sum;
+        if (normalMass < centralMass) lower = z;
+        else upper = z;
+    }
+    return Math.sign(t) * (lower + upper) / 2;
+}
+
 function makeGraph(device: Device, scene: Scene, mode: "Tree" | "Power", direct: boolean) {
     const graph = new RenderGraph(device, `A219 light ${mode}`);
     const tracer = createPass(device, "PathTracer", {
@@ -155,17 +187,19 @@ gpuTest("A219.LightTree.manyLightRadiance", async ({ device }) => {
         expectEq(reference[i * 4]! > 0, true, "receiver is illuminated");
         scores.push(se > 0 ? mean / se : mean === 0 ? 0 : Number.POSITIVE_INFINITY);
     }
-    const chiSquare = scores.reduce((sum, z) => sum + z * z, 0);
-    const maxZ = Math.max(...scores.map(Math.abs));
-    // Pre-registered normal approximation for 16 pixels: chi-square(16) upper
-    // tail at alpha=0.001 plus a two-sided 4-SE cap. For independent standard
-    // normals the union bound on false failures is 0.001 + 16 * 2 * Phi(-4)
-    // = 0.002014 (about 0.20%). This is nominal with estimated SEs and correlated pixels.
+    const zScores = scores.map(studentToNormal);
+    const chiSquare = zScores.reduce((sum, z) => sum + z * z, 0);
+    const maxT = Math.max(...scores.map(Math.abs));
+    // Pre-registered chi-square(16) upper tail at alpha=0.001 after the
+    // t(31)-to-normal probability transform, plus a two-sided 4-SE cap on t.
+    // The t(31) cap has family rate about 0.58% under independent pixels.
+    // The combined false-failure rate is at most 0.001 + 16 * 0.0003653
+    // = 0.006845 (about 0.7%) under independent Gaussian batch means.
     const chiSquareLimit = 39.252354790768464;
-    console.log(`# A219 Tree vs Power many-light ${kBatches * kSppPerFrame * kFramesPerBatch} spp, chi-square=${chiSquare}, maximum abs z=${maxZ}, z=[${scores.join(",")}]`);
+    console.log(`# A219 Tree vs Power many-light ${kBatches * kSppPerFrame * kFramesPerBatch} spp, chi-square=${chiSquare}, maximum abs t=${maxT}, t=[${scores.join(",")}], z=[${zScores.join(",")}]`);
     const count = kBatches * kSide * kSide;
     console.log(`# A219 Tree vs Power equal spp MSE vs independent 16384-spp Power: tree=${treeMse / count} power=${powerMse / count}`);
     expectEq(chiSquare <= chiSquareLimit, true, `chi-square ${chiSquare} <= ${chiSquareLimit} (16 df, alpha=0.001)`);
-    expectEq(maxZ <= 4, true, `maximum absolute pixel z ${maxZ} within 4 SE`);
+    expectEq(maxT <= 4, true, `maximum absolute pixel t ${maxT} within 4 SE`);
     scene.destroy();
 });
