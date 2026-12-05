@@ -81,7 +81,11 @@ export class GaussianBlur extends RenderPass {
 
     override setProperties(props: Properties): void {
         const reader = new PropertyReader(kPassName, props);
-        const kernelWidth = reader.integer("kernelWidth", this.mKernelWidth, 1, kKernelWidthMax);
+        // The v1 agent card advertises an int, and `bind_parameters` may supply a float (e.g. 1.4, 98.6). The Python
+        // setter above rounds with Math.round, so a fraction is rounded the same way here; any input that rounds into
+        // [1, kKernelWidthMax] is accepted (kKernelWidthMax + 0.49 is the largest such input). Even widths stay valid, as on
+        // main's constructor. The stored value is the rounded integer, so getProperties round-trips.
+        const kernelWidth = Math.round(reader.number("kernelWidth", this.mKernelWidth, 0.5, kKernelWidthMax + 0.49));
         const sigma = reader.number("sigma", this.mSigma, kSigmaMin, kSigmaMax);
         reader.rejectUnknown();
         const changed = kernelWidth !== this.mKernelWidth || sigma !== this.mSigma;

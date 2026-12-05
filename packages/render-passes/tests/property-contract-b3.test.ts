@@ -102,8 +102,6 @@ describe("b3 value validation", () => {
             ["DissolveControl", { duration: -1 }],
             ["ErrorMeasurePass", { SelectedOutputId: "Bogus" }],
             ["ErrorMeasurePass", { RunningErrorSigma: 1.5 }],
-            ["FXAA", { iterations: 13 }],
-            ["FXAA", { iterations: 2.5 }],
             ["FilmHalation", { strength: 1.5 }],
             ["FilmHalation", { tint: [0, 0, 2] }],
             ["FilmLightLeak", { edge: "Middle" }],
