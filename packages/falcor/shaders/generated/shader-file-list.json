@@ -474,6 +474,8 @@
     "WebFalcor/Overrides/Utils/Sampling/SobolSampleGenerator.slang",
     "WebFalcor/Overrides/Utils/Sampling/UniformSampleGenerator.slang",
     "WebFalcor/Overrides/Utils/UI/TextRenderer.3d.slang",
+    "WebFalcor/PathLightDistribution.slang",
+    "WebFalcor/PathLightTreeTest.cs.slang",
     "WebFalcor/PathSampleGenerator.slang",
     "WebFalcor/PixelDebugTest.cs.slang",
     "WebFalcor/PixelStatsProbe.cs.slang",

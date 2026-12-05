@@ -21,6 +21,7 @@ import {
     ResourceBindFlags,
     ResourceFormat,
     registerRenderPass,
+    RenderPassRefreshFlags,
     type CompileData,
     type Device,
     type RenderContext,
@@ -191,6 +192,7 @@ export class AccumulatePass extends RenderPass {
         const input = renderData.getTexture("input")!;
         const output = renderData.getTexture("output")!;
         const [w, h] = [output.width, output.height];
+        if (this.autoReset && renderData.refreshFlags !== RenderPassRefreshFlags.None) this.reset();
 
         // AccumulatePass::execute autoReset: any scene change except camera jitter/history restarts accumulation.
         const scene = this.scene;

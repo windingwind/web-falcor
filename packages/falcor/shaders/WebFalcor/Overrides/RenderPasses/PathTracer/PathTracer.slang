@@ -55,9 +55,7 @@ __exported import Params;
 import Rendering.RTXDI.RTXDI;
 
 #if USE_PATH_LIGHT_DISTRIBUTION
-// Host layout: PathLightSampler.ts. Header = three source probabilities and the
-// active row count. Rows contain CDF upper bound, interval width, and scene light index.
-ByteAddressBuffer gPathLightDistribution;
+import WebFalcor.PathLightDistribution;
 #endif
 
 /** WebFalcor: sample-clamp and Russian-roulette controls. A member of PathTracer and PathGenerator, not a global
@@ -652,7 +650,7 @@ struct PathTracer
         \param[out] ls Struct describing valid samples.
         \return True if the sample is valid and has nonzero contribution, false otherwise.
     */
-    bool generateAnalyticLightSample(const PathVertex vertex, inout SampleGenerator sg, out LightSample ls)
+    bool generateAnalyticLightSample(const PathVertex vertex, bool upper, bool lower, inout SampleGenerator sg, out LightSample ls)
     {
         LightSample _emptyLs; ls = _emptyLs; // Default initialization to avoid divergence at returns.
 
@@ -661,20 +659,10 @@ struct PathTracer
 
         const float u = sampleNext1D(sg);
 #if USE_PATH_LIGHT_DISTRIBUTION
-        uint begin = 0;
-        uint end = gPathLightDistribution.Load(12);
-        if (end == 0) return false;
-        while (begin < end)
-        {
-            const uint mid = begin + (end - begin) / 2;
-            if (u < asfloat(gPathLightDistribution.Load(16 + 16 * mid))) end = mid;
-            else begin = mid + 1;
-        }
-        if (begin == gPathLightDistribution.Load(12)) return false;
-        const uint row = 16 + 16 * begin;
-        const uint lightIndex = gPathLightDistribution.Load(row + 8);
-        const float selectionPdf = asfloat(gPathLightDistribution.Load(row + 4));
-        if (lightIndex >= lightCount || selectionPdf <= 0.f) return false;
+        uint lightIndex;
+        float selectionPdf;
+        const PathLightReceiver receiver = PathLightReceiver(vertex.pos, vertex.getOrientedFaceNormal(), upper, lower);
+        if (!samplePathAnalyticLight(receiver, u, lightIndex, selectionPdf) || lightIndex >= lightCount) return false;
 #else
         const uint lightIndex = min(uint(u * lightCount), lightCount - 1);
 #endif
@@ -709,9 +697,10 @@ struct PathTracer
     void getLightTypeSelectionProbabilities(out float p[3])
     {
 #if USE_PATH_LIGHT_DISTRIBUTION
-        p[0] = kUseEnvLight ? asfloat(gPathLightDistribution.Load(0)) : 0.f;
-        p[1] = kUseEmissiveLights ? asfloat(gPathLightDistribution.Load(4)) : 0.f;
-        p[2] = kUseAnalyticLights ? asfloat(gPathLightDistribution.Load(8)) : 0.f;
+        const float3 category = pathLightCategoryProbabilities();
+        p[0] = kUseEnvLight ? category.x : 0.f;
+        p[1] = kUseEmissiveLights ? category.y : 0.f;
+        p[2] = kUseAnalyticLights ? category.z : 0.f;
 #else
         p[0] = kUseEnvLight ? 1.f : 0.f;
         p[1] = kUseEmissiveLights ? 1.f : 0.f;
@@ -790,7 +779,7 @@ struct PathTracer
         }
         if (kUseAnalyticLights && lightType == (uint)LightType::Analytic)
         {
-            valid = generateAnalyticLightSample(vertex, sg, ls);
+            valid = generateAnalyticLightSample(vertex, sampleUpperHemisphere, sampleLowerHemisphere, sg, ls);
         }
         if (!valid) return false;
 

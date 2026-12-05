@@ -6,6 +6,7 @@ import {
     RenderPassReflection,
     ResourceBindFlags,
     ResourceFormat,
+    RuntimeError,
     buildEnvImportanceMap,
     createEnvImportanceSetup,
     float3,
@@ -21,17 +22,51 @@ import {
     type Texture,
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
+import {
+    kPathLightDistributionVersion, kPathLightHeaderBytes, kPathLightNoIndex, kPathLightRowBytes,
+    kPathLightUnboundedIndex, pathLightBufferSize, pathLightTreeOffset, writePathLightTree,
+} from "./PathLightTree.js";
+
+export { pathLightBufferSize } from "./PathLightTree.js";
 
 const kName = "PathLightSampler";
-const kHeaderBytes = 16;
-const kEntryBytes = 16;
+const kPathLightABI = "PathLightSampler.distributionABI";
+
+interface DistributionABI {
+    version: number;
+    mode: PathLightSamplerMode;
+    capacity: number;
+    activeCount: number;
+    scene: Scene | null;
+}
+
+function distributions(data: RenderData): Map<Buffer, DistributionABI> {
+    let resources = data.executionDictionary.get(kPathLightABI) as Map<Buffer, DistributionABI> | undefined;
+    if (!resources) {
+        resources = new Map();
+        data.executionDictionary.set(kPathLightABI, resources);
+    }
+    return resources;
+}
+
+export function readPathLightDistribution(data: RenderData, buffer: Buffer, scene: Scene): PathLightSamplerMode {
+    const abi = distributions(data).get(buffer);
+    const capacity = scene.getLightCount();
+    if (!abi || abi.version !== kPathLightDistributionVersion ||
+        abi.mode < PathLightSamplerMode.Power || abi.mode > PathLightSamplerMode.Tree ||
+        abi.scene !== scene || abi.capacity !== capacity ||
+        abi.activeCount !== (scene.useAnalyticLights ? scene.activeLights.length : 0) ||
+        buffer.size !== pathLightBufferSize(capacity)) {
+        throw new RuntimeError("PathTracer: invalid lightDistribution ABI for the current Scene");
+    }
+    return abi.mode;
+}
 
 export enum PathLightSamplerMode {
     Power,
     Uniform,
+    Tree,
 }
-
-export const pathLightBufferSize = (maxLights: number): number => kHeaderBytes + kEntryBytes * maxLights;
 
 function luminance(r: number, g: number, b: number): number {
     return Math.max(0, r) * 0.2126 + Math.max(0, g) * 0.7152 + Math.max(0, b) * 0.0722;
@@ -64,15 +99,21 @@ function estimatedPower(light: AnalyticLight, sceneArea: number): number {
     }
 }
 
-/** Packs a scene-wide distribution and a conditional CDF in the active analytic-light indexing. */
+/** Packs category weights, a conditional CDF, and Tree data in active Scene indexing. */
 export function packPathLightDistribution(
     capacity: number,
     analyticPower: readonly number[],
     environmentPower: number,
     emissivePower: number,
     mode: PathLightSamplerMode,
+    lights?: readonly AnalyticLight[],
 ): ArrayBuffer {
-    if (analyticPower.length > capacity) throw new Error("PathLightSampler: analytic light count exceeds the reflected capacity");
+    if (mode !== PathLightSamplerMode.Power && mode !== PathLightSamplerMode.Uniform && mode !== PathLightSamplerMode.Tree) {
+        throw new RuntimeError("PathLightSampler: invalid light distribution mode");
+    }
+    if (analyticPower.length > capacity || (mode === PathLightSamplerMode.Tree && lights?.length !== analyticPower.length)) {
+        throw new RuntimeError("PathLightSampler: analytic lights do not match the reflected distribution layout");
+    }
     const positive = (power: number) => Number.isFinite(power) && power > 0 ? power : 0;
     const entries = analyticPower.map((power, index) => ({ index, power: positive(power) })).filter(({ power }) => power > 0);
     // Small intervals come first so a very bright emitter cannot round them away as the CDF approaches 1.
@@ -86,16 +127,38 @@ export function packPathLightDistribution(
     const data = new ArrayBuffer(pathLightBufferSize(capacity));
     const view = new DataView(data);
     groupWeights.forEach((power, type) => view.setFloat32(type * 4, weightSum > 0 ? power / weightSum : 0, true));
-    view.setUint32(12, entries.length, true);
+    view.setUint32(16, kPathLightDistributionVersion, true);
+    view.setUint32(20, mode, true);
+    view.setUint32(24, capacity, true);
+    view.setUint32(28, analyticPower.length, true);
+    view.setUint32(40, pathLightTreeOffset(capacity), true);
+
+    for (let index = 0; index < capacity; index++) {
+        view.setUint32(kPathLightHeaderBytes + index * kPathLightRowBytes + 12, kPathLightNoIndex, true);
+    }
+    const tree = mode === PathLightSamplerMode.Tree ? writePathLightTree(view, capacity, entries, lights!) : undefined;
+    const rows = tree?.unbounded ?? entries;
+    view.setUint32(12, rows.length, true);
+    if (tree) {
+        view.setUint32(32, tree.nodeCount, true);
+        view.setFloat32(36, tree.unboundedProbability, true);
+    }
+
+    const rowPower = tree ? rows.reduce((sum, { power }) => sum + power, 0) : totalPower;
     let cumulativePower = 0;
     let previousCdf = 0;
-    entries.forEach(({ power, index }, i) => {
+    rows.forEach(({ power, index }, i) => {
         cumulativePower += power;
-        const cdf = Math.fround(uniform ? (i + 1) / entries.length : cumulativePower / totalPower);
-        const offset = kHeaderBytes + i * kEntryBytes;
+        const regular = (i + 1) / rows.length;
+        const weighted = tree ? 0.875 * cumulativePower / rowPower + 0.125 * regular : cumulativePower / rowPower;
+        const cdf = Math.fround(uniform ? regular : weighted);
+        const offset = kPathLightHeaderBytes + i * kPathLightRowBytes;
         view.setFloat32(offset, cdf, true);
         view.setFloat32(offset + 4, cdf - previousCdf, true);
         view.setUint32(offset + 8, index, true);
+        if (cdf > previousCdf) {
+            view.setUint32(kPathLightHeaderBytes + index * kPathLightRowBytes + 12, tree ? kPathLightUnboundedIndex + i : i, true);
+        }
         previousCdf = cdf;
     });
     return data;
@@ -105,6 +168,8 @@ export function packPathLightDistribution(
 export class PathLightSampler extends RenderPass {
     private mode = PathLightSamplerMode.Power;
     private previousOutput?: Buffer;
+    private previousScene?: Scene | null;
+    private previousABI?: DistributionABI;
     private previousEnvironment?: Scene["envMap"];
     private previousKey = "";
     private environmentResolution = 512;
@@ -123,7 +188,10 @@ export class PathLightSampler extends RenderPass {
         const resolution = reader.integer("environmentResolution", this.environmentResolution, 2, 2048);
         if ((resolution & (resolution - 1)) !== 0) throw new Error("PathLightSampler: environmentResolution must be a power of two");
         reader.rejectUnknown();
-        this.mode = mode;
+        if (mode !== this.mode) {
+            this.mode = mode;
+            this.requestRecompile();
+        }
         if (resolution !== this.environmentResolution) {
             this.environmentResolution = resolution;
             this.requestRecompile();
@@ -135,9 +203,14 @@ export class PathLightSampler extends RenderPass {
     }
 
     override reflect(): RenderPassReflection {
+        const sizeBytes = pathLightBufferSize(this.scene?.getLightCount() ?? 0);
+        const limits = this.device.gpuDevice.limits;
+        if (sizeBytes > Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize)) {
+            throw new RuntimeError(`PathLightSampler: distribution requires ${sizeBytes} bytes and exceeds the device buffer limit`);
+        }
         const reflection = new RenderPassReflection();
-        reflection.addOutput("distribution", "Light category probabilities and conditional analytic light CDF")
-            .rawBuffer(pathLightBufferSize(this.scene?.getLightCount() ?? 0))
+        reflection.addOutput("distribution", "Versioned light category probabilities, analytic CDF and optional tree")
+            .rawBuffer(sizeBytes)
             .bindFlags(ResourceBindFlags.ShaderResource);
         const size = this.environmentResolution;
         reflection.addOutput("environmentImportance", "Equal-area luminance hierarchy for environment direction sampling")
@@ -163,16 +236,25 @@ export class PathLightSampler extends RenderPass {
         // A degenerate scene still needs a finite comparison measure for unbounded lights.
         const sceneArea = Math.PI * (radius > 0 ? radius * radius : 1);
         const key = `${this.mode}|${scene?.updateVersion}|${scene?.emissiveVersion}|${scene?.useAnalyticLights}|${scene?.useEmissiveLights}|${sceneArea}|${env?.intensity}|${env?.tint.join(",")}`;
-        if (output === this.previousOutput && env === this.previousEnvironment && key === this.previousKey) return;
+        if (output === this.previousOutput && scene === this.previousScene && env === this.previousEnvironment && key === this.previousKey) {
+            distributions(data).set(output, this.previousABI!);
+            return;
+        }
 
-        const powers = scene?.useAnalyticLights ? scene.activeLights.map((light) => estimatedPower(light, sceneArea)) : [];
+        const lights = scene?.useAnalyticLights ? scene.activeLights : [];
+        const powers = lights.map((light) => estimatedPower(light, sceneArea));
         const envPower = env ? env.intensity * sceneArea * luminance(
             env.integratedRadiance[0] * env.tint[0],
             env.integratedRadiance[1] * env.tint[1],
             env.integratedRadiance[2] * env.tint[2],
         ) : 0;
         const emissivePower = scene?.useEmissiveLights ? scene.getEmissiveFluxes().reduce((sum, power) => sum + power, 0) : 0;
-        output.setBlob(packPathLightDistribution(scene?.getLightCount() ?? 0, powers, envPower, emissivePower, this.mode));
+        const capacity = scene?.getLightCount() ?? 0;
+        output.setBlob(packPathLightDistribution(capacity, powers, envPower, emissivePower, this.mode, lights));
+        const abi = { version: kPathLightDistributionVersion, mode: this.mode, capacity, activeCount: lights.length, scene };
+        distributions(data).set(output, abi);
+        this.previousABI = abi;
+        this.previousScene = scene;
         this.previousOutput = output;
         this.previousEnvironment = env;
         this.previousKey = key;

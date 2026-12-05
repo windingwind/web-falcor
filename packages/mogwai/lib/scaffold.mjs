@@ -126,10 +126,13 @@ export default function ({ m, RenderGraph, createPass }) {
     const g = RenderGraph("${name}");
     g.addPass(createPass("VBufferRT", { samplePattern: "Stratified", sampleCount: 16 }), "VBufferRT");
     g.addPass(createPass("PathTracer", { samplesPerPixel: 1 }), "PathTracer");
+    g.addPass(createPass("PathLightSampler", { mode: "Tree" }), "PathLights");
     g.addPass(createPass("AccumulatePass", { enabled: true, precisionMode: "Single" }), "AccumulatePass");
     g.addPass(createPass("ToneMapper", { autoExposure: false, exposureCompensation: 0 }), "ToneMapper");
     g.addPass(createPass("${name}", { scale: 1 }), "${name}");
     g.addEdge("VBufferRT.vbuffer", "PathTracer.vbuffer");
+    g.addEdge("PathLights.distribution", "PathTracer.lightDistribution");
+    g.addEdge("PathLights.environmentImportance", "PathTracer.environmentImportance");
     g.addEdge("VBufferRT.viewW", "PathTracer.viewW");
     g.addEdge("VBufferRT.mvec", "PathTracer.mvec");
     g.addEdge("PathTracer.color", "AccumulatePass.input");

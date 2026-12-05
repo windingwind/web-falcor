@@ -41,6 +41,16 @@ export class RenderData {
         public readonly executionDictionary: Map<string, unknown> = new Map(),
     ) {}
 
+    /** Falcor refresh flags are shared for this graph execution and begin clear next frame. */
+    get refreshFlags(): RenderPassRefreshFlags {
+        return (this.executionDictionary.get(kRenderPassRefreshFlags) as RenderPassRefreshFlags | undefined)
+            ?? RenderPassRefreshFlags.None;
+    }
+
+    addRefreshFlags(flags: RenderPassRefreshFlags): void {
+        this.executionDictionary.set(kRenderPassRefreshFlags, this.refreshFlags | flags);
+    }
+
     /** Mirrors RenderData::getResource (textures and raw buffers). */
     getResource(name: string): Resource | undefined {
         return this.resources.get(name);
@@ -63,6 +73,14 @@ export class RenderData {
 export const kRenderPassPRNGDimension = "prngDimension";
 /** Dictionary key: the G-buffer's adjustShadingNormals, for passes that load its hits (kRenderPassGBufferAdjustShadingNormals). */
 export const kRenderPassGBufferAdjustShadingNormals = "_gbufferAdjustShadingNormals";
+/** Mirrors Falcor RenderPassStandardFlags.h. */
+export const kRenderPassRefreshFlags = "_refreshFlags";
+
+export enum RenderPassRefreshFlags {
+    None = 0x0,
+    LightingChanged = 0x1,
+    RenderOptionsChanged = 0x2,
+}
 
 export abstract class RenderPass {
     name = "";

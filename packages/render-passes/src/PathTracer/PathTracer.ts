@@ -62,10 +62,11 @@ import {
     Logger,
     MaterialType,
     calculateIOSize,
+    RenderPassRefreshFlags,
     kRenderPassGBufferAdjustShadingNormals
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
-import { pathLightBufferSize } from "./PathLightSampler.js";
+import { pathLightBufferSize, readPathLightDistribution, type PathLightSamplerMode } from "./PathLightSampler.js";
 import {
     GridVolumeTracing,
     gridVolumeDefines,
@@ -276,6 +277,7 @@ export class PathTracer extends RenderPass {
     private automaticEnvSource: EnvMap | null = null;
     private envImportanceSampler?: Sampler;
     private hasLightDistribution = false;
+    private lightDistributionMode?: PathLightSamplerMode;
 
     // StaticParams (defaults mirror PathTracer.h).
     private samplesPerPixel = 1;
@@ -836,6 +838,12 @@ export class PathTracer extends RenderPass {
         const envImportance = renderData.getTexture("environmentImportance");
         if (lightDistribution && this.scene.useEnvLight && !envImportance) {
             throw new Error("PathTracer: weighted environment sampling requires the environmentImportance edge");
+        }
+        const lightMode = lightDistribution ? readPathLightDistribution(renderData, lightDistribution, this.scene) : undefined;
+        if (this.lightDistributionMode !== lightMode) {
+            this.lightDistributionMode = lightMode;
+            this.reset();
+            renderData.addRefreshFlags(RenderPassRefreshFlags.RenderOptionsChanged);
         }
         if (this.hasLightDistribution !== Boolean(lightDistribution)) {
             this.hasLightDistribution = Boolean(lightDistribution);
