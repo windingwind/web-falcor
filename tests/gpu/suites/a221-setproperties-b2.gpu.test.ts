@@ -45,3 +45,31 @@ gpuTest("A221B2.imageLoaderSetPropertiesAfterFirstFrame", async ({ device }: { d
     const [bw, bh] = await bitmapSize(kImageB);
     expectEq([fixed.width, fixed.height], [bw, bh], "Fixed output = the reloaded image's size");
 });
+
+// B9: a failed reload must not silently keep rendering the previous image.
+gpuTest("A221B9.imageLoaderFailedReloadThrows", async ({ device }: { device: Device }) => {
+    const graph = new RenderGraph(device, "A221B9");
+    const pass = createPass(device, "ImageLoader", { filename: kImageA, srgb: false }) as unknown as ImageLoader;
+    graph.addPass(pass, "Img");
+    graph.markOutput("Img.dst");
+    await graph.init();
+    graph.onResize(64, 48);
+    graph.execute(device.renderContext); // first good frame
+
+    pass.setProperties(new Properties({ filename: "test_images/does_not_exist.png", srgb: false }));
+    let rejected: unknown = null;
+    try {
+        await (pass as unknown as { reloadPromise: Promise<void> }).reloadPromise;
+    } catch (e) {
+        rejected = e;
+    }
+    expectEq(rejected !== null, true, "reloadPromise rejects after a failed reload");
+    expectEq(String(rejected).includes("filename"), true, "the error names the triggering property");
+    let threw = false;
+    try {
+        graph.execute(device.renderContext);
+    } catch {
+        threw = true;
+    }
+    expectEq(threw, true, "execute throws while the reload error is set (no stale image)");
+});

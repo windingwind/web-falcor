@@ -68,10 +68,15 @@ export class ImageLoader extends RenderPass {
 
     /** False while the constructor applies the initial properties (the graph's initAsync loads the image then). */
     private ready = false;
-    /** Tail of the reload chain started by setProperties; await it to know the new image is loaded. */
+    /**
+     * Result of the reload chain started by setProperties; await it to know the new image is loaded. It REJECTS with the
+     * RuntimeError in `lastReloadError` when the latest reload failed (no silent fallback to the previous image).
+     */
     reloadPromise: Promise<void> = Promise.resolve();
-    /** Error of the last setProperties-triggered reload (also logged), null after a successful one. */
-    lastReloadError: unknown = null;
+    /** Never-rejecting tail of the chain, so a failed reload does not block the next one. */
+    private reloadChain: Promise<void> = Promise.resolve();
+    /** RuntimeError of the last setProperties-triggered reload (names pass, property and cause); null after a successful one. execute() throws while set. */
+    lastReloadError: RuntimeError | null = null;
 
     constructor(device: Device, props: Properties) {
         super(device);
@@ -85,7 +90,8 @@ export class ImageLoader extends RenderPass {
      * complete state. After construction the update has the effect of the UI: outputSize/outputFormat request a graph
      * recompile (both feed reflect()), and a changed filename/srgb/mips reloads the image asynchronously exactly like the
      * UI toggles do (initAsync; await `reloadPromise`), then requests a recompile since the Fixed output size follows
-     * the image size. A failed reload is recorded in `lastReloadError` and logged, the previous texture stays in use.
+     * the image size. A failed reload is recorded in `lastReloadError` (a RuntimeError), the previous texture is dropped and execute()
+     * throws that error (and `reloadPromise` rejects) until a later reload succeeds.
      */
     override setProperties(props: Properties): void {
         const reader = new PropertyReader("ImageLoader", props);
@@ -98,7 +104,7 @@ export class ImageLoader extends RenderPass {
         const outputFormat = reader.structured("outputFormat", this.outputFormat, parseOutputFormat);
         reader.rejectUnknown();
         const reflectChanged = outputSize !== this.outputSize || outputFormat !== this.outputFormat;
-        const reloadNeeded = filename !== this.filename || srgb !== this.srgb || mips !== this.generateMips;
+        const reloadCause = filename !== this.filename ? "filename" : srgb !== this.srgb ? "srgb" : mips !== this.generateMips ? "mips" : null;
         this.filename = filename;
         this.srgb = srgb;
         this.generateMips = mips;
@@ -108,22 +114,27 @@ export class ImageLoader extends RenderPass {
         this.outputFormat = outputFormat;
         if (!this.ready) return;
         if (reflectChanged) this.requestRecompile();
-        if (reloadNeeded) this.scheduleReload();
+        if (reloadCause) this.scheduleReload(reloadCause);
     }
 
-    private scheduleReload(): void {
-        this.reloadPromise = this.reloadPromise
-            .then(() => this.initAsync())
-            .then(
-                () => {
-                    this.lastReloadError = null;
-                    this.requestRecompile();
-                },
-                (e: unknown) => {
-                    this.lastReloadError = e;
-                    console.error("ImageLoader: reload after setProperties failed:", e);
-                },
-            );
+    private scheduleReload(cause: string): void {
+        const run = this.reloadChain.then(() => this.initAsync());
+        this.reloadChain = run.then(
+            () => {
+                this.lastReloadError = null;
+                this.requestRecompile();
+            },
+            (e: unknown) => {
+                this.texture = null; // never render the previous image after a failed reload
+                const msg = e instanceof Error ? e.message : String(e);
+                this.lastReloadError = new RuntimeError(`ImageLoader: reload after setProperties({${cause}}) failed: ${msg}`);
+            },
+        );
+        // Rejects with lastReloadError when this reload failed; the chain above is already handled.
+        this.reloadPromise = this.reloadChain.then(() => {
+            if (this.lastReloadError) throw this.lastReloadError;
+        });
+        this.reloadPromise.catch(() => {}); // awaiting callers still see the rejection; avoids an unhandled-rejection crash
     }
 
     override getProperties(): Properties {
@@ -217,6 +228,7 @@ export class ImageLoader extends RenderPass {
     }
 
     override execute(ctx: RenderContext, renderData: RenderData): void {
+        if (this.lastReloadError) throw this.lastReloadError;
         const dst = renderData.getTexture("dst")!;
         this.lastOutput = { width: dst.width, height: dst.height, format: dst.format };
         if (!this.texture) throw new RuntimeError("ImageLoader: initAsync() has not completed");

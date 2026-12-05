@@ -79,10 +79,15 @@ export class ErrorMeasurePass extends RenderPass {
 
     /** False while the constructor applies the initial properties (the graph's initAsync loads the reference then). */
     private ready = false;
-    /** Tail of the reference reload chain started by setProperties; await it to know the new reference is loaded. */
+    /**
+     * Result of the reference reload chain started by setProperties; await it to know the new reference is loaded. It
+     * REJECTS with the RuntimeError in `lastReloadError` when the latest reload failed (no silent stale reference).
+     */
     reloadPromise: Promise<void> = Promise.resolve();
-    /** Error of the last setProperties-triggered reference load (also logged), null after a successful one. */
-    lastReloadError: unknown = null;
+    /** Never-rejecting tail of the chain, so a failed reload does not block the next one. */
+    private reloadChain: Promise<void> = Promise.resolve();
+    /** RuntimeError of the last setProperties-triggered reference load (names pass, property and cause); null after a successful one. execute() throws while set. */
+    lastReloadError: RuntimeError | null = null;
 
     constructor(device: Device, props: Properties) {
         super(device);
@@ -93,7 +98,7 @@ export class ErrorMeasurePass extends RenderPass {
     /**
      * Validates the whole update first; unknown names and invalid values throw and leave the pass unchanged. Absent
      * properties keep their value. After construction a changed ReferenceImagePath loads the new reference
-     * asynchronously like initAsync does (await `reloadPromise`; a failure is logged and kept in `lastReloadError`).
+     * asynchronously like initAsync does (await `reloadPromise`; a failure drops the old reference, is kept in `lastReloadError`, makes execute() throw and `reloadPromise` reject until a later reload succeeds).
      * A new MeasurementsFilePath, or a changed ComputeSquaredDifference while a file path is set (the CSV header names
      * L1 or L2), restarts the measurements CSV.
      */
@@ -122,17 +127,22 @@ export class ErrorMeasurePass extends RenderPass {
         this.measurementsFilePath = measurementsFilePath;
         if (measurementsChanged) this.loadMeasurementsFile();
         if (this.ready && referenceChanged) {
-            this.reloadPromise = this.reloadPromise
-                .then(() => this.initAsync())
-                .then(
-                    () => {
-                        this.lastReloadError = null;
-                    },
-                    (e: unknown) => {
-                        this.lastReloadError = e;
-                        console.error("ErrorMeasurePass: reference reload after setProperties failed:", e);
-                    },
-                );
+            const run = this.reloadChain.then(() => this.initAsync());
+            this.reloadChain = run.then(
+                () => {
+                    this.lastReloadError = null;
+                },
+                (e: unknown) => {
+                    this.referenceTexture = null; // never measure against the previous reference after a failed reload
+                    this.useLoadedReference = false;
+                    const msg = e instanceof Error ? e.message : String(e);
+                    this.lastReloadError = new RuntimeError(`ErrorMeasurePass: reload after setProperties({ReferenceImagePath}) failed: ${msg}`);
+                },
+            );
+            this.reloadPromise = this.reloadChain.then(() => {
+                if (this.lastReloadError) throw this.lastReloadError;
+            });
+            this.reloadPromise.catch(() => {}); // awaiting callers still see the rejection; avoids an unhandled-rejection crash
         }
     }
 
@@ -199,6 +209,7 @@ export class ErrorMeasurePass extends RenderPass {
     }
 
     override execute(ctx: RenderContext, renderData: RenderData): void {
+        if (this.lastReloadError) throw this.lastReloadError;
         const source = renderData.getTexture("Source")!;
         const output = renderData.getTexture("Output")!;
         // Native getReference(): the loaded file when UseLoadedReference, else the connected input.

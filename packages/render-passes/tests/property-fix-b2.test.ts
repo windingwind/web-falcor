@@ -96,16 +96,16 @@ describe("ImageLoader setProperties effect", () => {
         expect(pass.texture.mipCount).toBe(3);
     });
 
-    it("a failed reload keeps the old texture and records the error", async () => {
+    it("a failed reload drops the old texture and records the error", async () => {
         stubIo();
-        vi.spyOn(console, "error").mockImplementation(() => {});
         const pass = make("ImageLoader", { filename: "a.hdr" });
         await pass.initAsync();
         const old = pass.texture;
         vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 404 })));
         pass.setProperties(new Properties({ filename: "missing.hdr" } as never));
-        await pass.reloadPromise;
-        expect(pass.texture).toBe(old);
+        await pass.reloadPromise.catch(() => {}); // B9: the promise now rejects (see property-fix-b9)
+        expect(old).not.toBeNull();
+        expect(pass.texture).toBeNull();
         expect(String(pass.lastReloadError)).toMatch(/failed to fetch/);
     });
 
@@ -132,12 +132,11 @@ describe("ErrorMeasurePass setProperties effect", () => {
 
     it("construction with a path does not load; failures are recorded", async () => {
         stubIo();
-        vi.spyOn(console, "error").mockImplementation(() => {});
         const pass = make("ErrorMeasurePass", { ReferenceImagePath: "ref.hdr" });
         expect(fetch).not.toHaveBeenCalled();
         vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 404 })));
         pass.setProperties(new Properties({ ReferenceImagePath: "nope.hdr" } as never));
-        await pass.reloadPromise;
+        await pass.reloadPromise.catch(() => {}); // B9: the promise now rejects (see property-fix-b9)
         expect(String(pass.lastReloadError)).toMatch(/failed to fetch/);
     });
 
