@@ -337,6 +337,13 @@ Earlier notes: `.vdb` parsed in-browser → NanoVDB, verified vs native. All Ope
    the packed nodes re-uploaded, instead of the per-depth GPU kernels. Native quirk kept
    on both sides: the builder invalidates cones of single-triangle / identical-normal
    leaves (`sinTotalTheta == 0`) while the refit yields the tight cone.
+18. **Authored PathTracer totals stay hard limits (A254).** Falcor raises a
+   total below the largest per-type cap. WebFalcor preserves the authored
+   `maxSurfaceBounces` and each per-type setting independently. Cycles likewise
+   checks the total and per-type budgets independently in
+   [`path_state_next`](https://github.com/blender/blender/blob/v4.4.3/intern/cycles/kernel/integrator/path_state.h#L115-L191).
+   When a graph omits the total, WebFalcor derives it from the largest per-type
+   cap, as Falcor does.
 20. **PathTracer counts bounce kinds per lobe, not in one total (A186, A290/A293).** Falcor
    counts diffuse, specular and transmission bounces inside `maxSurfaceBounces`. WebFalcor
    caps diffuse+specular by `maxSurfaceBounces` and transmission by its own

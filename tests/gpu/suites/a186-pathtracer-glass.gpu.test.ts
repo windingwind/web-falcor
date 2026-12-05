@@ -4,8 +4,8 @@
  * A 4-interface glass stack (two clear glass panes, IoR = 1.0 so Fresnel = 0 and 100% transmits)
  * sits in front of a uniform white sky (radiance = 1). Even when maxSurfaceBounces / maxBounces
  * is set to 2 (diffuse/specular cap), transmission uses its own maxTransmissionBounces budget
- * (default 10), so light passes through all 4 interfaces cleanly instead of terminating black.
- * Lowering maxTransmissionBounces to 1 via setProperties() terminates the path black (V2 non-dead).
+ * (10 in the bright arms), so light passes through all 4 interfaces cleanly instead of terminating black.
+ * Lowering maxTransmissionBounces to 2 via setProperties() terminates the path black (V2 non-dead).
  */
 
 import {
@@ -81,6 +81,7 @@ gpuTest("A186.PathTracer.transmissionBouncesDecoupledFromSurfaceBounces", async 
         createPass(device, "PathTracer", {
             samplesPerPixel: 1,
             maxSurfaceBounces: 2,
+            maxTransmissionBounces: 10,
             fixedSeed: 1,
             useRussianRoulette: false,
         }),
@@ -90,7 +91,7 @@ gpuTest("A186.PathTracer.transmissionBouncesDecoupledFromSurfaceBounces", async 
     graph.markOutput("PathTracer.color");
     graph.setScene(scene);
 
-    // 4 glass layers with maxSurfaceBounces=2, default maxTransmissionBounces=10 -> sees white sky (~1.0).
+    // 4 glass layers with maxSurfaceBounces=2 and maxTransmissionBounces=10 -> sees white sky (~1.0).
     graph.execute(device.renderContext);
     const bright = await readOutput(device, graph, "PathTracer.color");
     expectEq(bright[kCenter]! > 0.9, true, `4-layer glass with maxSurfaceBounces=2 transmits sky: got ${bright[kCenter]}`);

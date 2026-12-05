@@ -49,11 +49,6 @@ gpuTest("PassProperties.matchNativeDictionaries", async ({ device }) => {
         diff(key, web, dict, out);
         // useRealMonitorInfo: native under Xvfb reports no monitor, the browser its screen width.
         if (props["useRealMonitorInfo"]) out.splice(0, out.length, ...out.filter((l) => !l.includes(".monitorWidthPixels:")));
-        // A186: PathTracer decouples maxTransmissionBounces from maxSurfaceBounces, so omitting
-        // maxSurfaceBounces infers it from diffuse + specular (6) rather than native's 10.
-        if (name === "PathTracer" && !("maxSurfaceBounces" in props)) {
-            out.splice(0, out.length, ...out.filter((l) => !l.includes(".maxSurfaceBounces: 6 vs 10")));
-        }
         for (const line of out) console.error(`# ${line}`);
         e.check(out.length === 0, () => out.join("; "));
     }

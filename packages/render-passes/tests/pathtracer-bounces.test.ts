@@ -48,28 +48,46 @@ describe("A186 Step 1: PathTracer bounce semantics & properties", () => {
         expect(pt.getProperties().toJSON()).toMatchObject({ ...caps, samplesPerPixel: 2 });
     });
 
-    it("infers maxSurfaceBounces from diffuse + specular only and rejects invalid maxTransmissionBounces atomically", () => {
-        // Default: 3 diffuse + 3 specular -> 6 (native 10 also counted the transmission budget, which is separate here).
+    it("derives the native default total and rejects invalid cap edits atomically", () => {
         const pt = createPass(kStubDevice, "PathTracer", new Properties());
-        const defaultJson = pt.getProperties().toJSON();
-        expect(defaultJson["maxSurfaceBounces"]).toBe(6);
-        expect(defaultJson["maxTransmissionBounces"]).toBe(10);
+        const defaults = pt.getProperties().toJSON();
+        expect(defaults).toMatchObject({
+            maxSurfaceBounces: 10,
+            maxDiffuseBounces: 3,
+            maxSpecularBounces: 3,
+            maxTransmissionBounces: 10,
+        });
 
         expect(() => pt.setProperties(new Properties({ maxSurfaceBounces: 4, maxTransmissionBounces: -1 }))).toThrow(
             /maxTransmissionBounces/,
         );
-        expect(pt.getProperties().toJSON()["maxSurfaceBounces"]).toBe(6);
-        expect(pt.getProperties().toJSON()["maxTransmissionBounces"]).toBe(10);
+        expect(pt.getProperties().toJSON()).toEqual(defaults);
     });
 
-    it("never infers the surface limit from maxTransmissionBounces", () => {
-        const pt = createPass(kStubDevice, "PathTracer", new Properties({ maxDiffuseBounces: 2, maxSpecularBounces: 1, maxTransmissionBounces: 40 }));
-        const props = pt.getProperties().toJSON();
-        expect(props["maxSurfaceBounces"]).toBe(3);
-        expect(props["maxTransmissionBounces"]).toBe(40);
-        // An explicit surface limit below a per-type limit is raised to it (native validateOptions, minus transmission).
-        const low = createPass(kStubDevice, "PathTracer", new Properties({ maxSurfaceBounces: 1, maxDiffuseBounces: 4 }));
-        expect(low.getProperties().toJSON()["maxSurfaceBounces"]).toBe(4);
+    it.each([
+        [5, 1, 2, 5],
+        [2, 6, 1, 6],
+        [2, 1, 40, 40],
+        [0, 0, 0, 0],
+    ])("derives the total from caps %i/%i/%i", (diffuse, specular, transmission, total) => {
+        const caps = { maxDiffuseBounces: diffuse, maxSpecularBounces: specular, maxTransmissionBounces: transmission };
+        const pt = createPass(kStubDevice, "PathTracer", new Properties(caps));
+        expect(pt.getProperties().toJSON()).toMatchObject({ ...caps, maxSurfaceBounces: total });
+    });
+
+    it("keeps an explicit hard total independently of higher per-type caps", () => {
+        const caps = { maxSurfaceBounces: 1, maxDiffuseBounces: 4, maxSpecularBounces: 5, maxTransmissionBounces: 8 };
+        const pt = createPass(kStubDevice, "PathTracer", new Properties(caps));
+        expect(pt.getProperties().toJSON()).toMatchObject(caps);
+
+        pt.setProperties(new Properties({ maxDiffuseBounces: 6 }));
+        expect(pt.getProperties().toJSON()).toMatchObject({ ...caps, maxDiffuseBounces: 6 });
+
+        const edit = { maxSurfaceBounces: 0, maxSpecularBounces: 2 };
+        pt.setProperties(new Properties(edit));
+        expect(pt.getProperties().toJSON()).toMatchObject({
+            ...edit, maxDiffuseBounces: 0, maxTransmissionBounces: 0,
+        });
     });
 
     it("defaults to Tiny Uniform and round-trips every explicit generator through the PathTracer factory", () => {
