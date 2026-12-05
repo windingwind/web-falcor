@@ -46,6 +46,30 @@ export function rtxdiLightInfoBytes(totalLightCount: number, presampledTileCount
 const kPackedSurfaceDataSize = 32;
 const kPackedReservoirSize = 24;
 
+/**
+ * Layout of RTXDI::pool: surface data for two frames, then kMaxReservoirs reservoir arrays, all as uints. The pool is one
+ * storage binding, so it must fit the device's binding limit (about 282 MB at 1080p, 1.1 GB at 4K).
+ */
+export function rtxdiPoolLayout(
+    frameDim: readonly [number, number],
+    limits: { maxBufferSize: number; maxStorageBufferBindingSize: number },
+): { reservoirBlockRowPitch: number; reservoirArrayPitch: number; surfaceUints: number; reservoirUints: number; poolBytes: number } {
+    const widthBlocks = Math.ceil(frameDim[0] / kReservoirBlockSize);
+    const heightBlocks = Math.ceil(frameDim[1] / kReservoirBlockSize);
+    const reservoirBlockRowPitch = widthBlocks * kReservoirBlockSize * kReservoirBlockSize;
+    const reservoirArrayPitch = reservoirBlockRowPitch * heightBlocks;
+    const surfaceUints = 2 * frameDim[0] * frameDim[1] * (kPackedSurfaceDataSize / 4);
+    const reservoirUints = reservoirArrayPitch * kMaxReservoirs * (kPackedReservoirSize / 4);
+    const poolBytes = (surfaceUints + reservoirUints) * 4;
+    const maxBytes = Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize);
+    if (poolBytes > maxBytes) {
+        throw new RuntimeError(
+            `RTXDI: a ${frameDim[0]}x${frameDim[1]} frame needs ${poolBytes} bytes for the surface data and reservoir pool; this device binds at most ${maxBytes}. Lower the frame size.`,
+        );
+    }
+    return { reservoirBlockRowPitch, reservoirArrayPitch, surfaceUints, reservoirUints, poolBytes };
+}
+
 export type RTXDIMode = "NoResampling" | "SpatialResampling" | "TemporalResampling" | "SpatiotemporalResampling";
 
 /** Mirrors RTXDI::Options (defaults identical). */
@@ -359,10 +383,9 @@ export class RTXDI {
     /** Mirrors RTXDI::prepareResources + rtxdi::Context construction. */
     private prepareResources(ctx: RenderContext): void {
         // rtxdi::Context: reservoir pitches (checkerboard off).
-        const widthBlocks = Math.ceil(this.frameDim[0] / kReservoirBlockSize);
-        const heightBlocks = Math.ceil(this.frameDim[1] / kReservoirBlockSize);
-        this.reservoirBlockRowPitch = widthBlocks * kReservoirBlockSize * kReservoirBlockSize;
-        this.reservoirArrayPitch = this.reservoirBlockRowPitch * heightBlocks;
+        const pool = rtxdiPoolLayout(this.frameDim, this.device.gpuDevice.limits);
+        this.reservoirBlockRowPitch = pool.reservoirBlockRowPitch;
+        this.reservoirArrayPitch = pool.reservoirArrayPitch;
 
         const storage = ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess;
         const makeBuffer = (name: string, size: number, structSize: number) => {
@@ -374,10 +397,8 @@ export class RTXDI {
         this.lightTileBuffer = makeBuffer("RTXDI::lightTile", lightTileBytes, kPackedLightTileEntrySize);
         // One uint pool instead of separate surfaceData/reservoirs buffers: TracePass with RTXDI +
         // emissive + analytic lights bound 17 storage buffers (cap 16). Layout mirrors RTXDI.slang's views.
-        const surfaceUints = 2 * this.frameDim[0] * this.frameDim[1] * (kPackedSurfaceDataSize / 4);
-        const reservoirUints = this.reservoirArrayPitch * kMaxReservoirs * (kPackedReservoirSize / 4);
-        this.reservoirPoolOffset = surfaceUints;
-        this.poolBuffer = makeBuffer("RTXDI::pool", (surfaceUints + reservoirUints) * 4, 4);
+        this.reservoirPoolOffset = pool.surfaceUints;
+        this.poolBuffer = makeBuffer("RTXDI::pool", pool.poolBytes, 4);
         ctx.clearBuffer(this.poolBuffer);
 
         const offsets = fillNeighborOffsets(kNeighborOffsetCount);
