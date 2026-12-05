@@ -40,10 +40,19 @@ import {
     type Texture,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 import { HistoryTracker, PingPongTextures } from "../Utils/History.js";
 
 const kShaderFile = "RenderPasses/SSR/SSR.cs.slang";
 const kQualities = ["mirror", "stochastic"] as const;
+const kQualityIds = { mirror: 0, stochastic: 1 };
+
+/** Generous upper bounds (the UI sliders are narrower): intensity scales the reflection, the rest are sizes and counts. */
+const kIntensityMax = 16;
+const kMaxStepsMax = 1024;
+const kResolveRadiusMax = 16;
+/** The seed is multiplied by 7919 and wrapped to 32 bits in the shader constant. */
+const kSeedMax = 0xffffffff;
 
 const kDefaults = {
     intensity: 1,
@@ -71,9 +80,29 @@ export class SSR extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(kDefaults) as (keyof typeof kDefaults)[]) (this.p as Record<string, unknown>)[k] = props.get(k, kDefaults[k]);
-        if (!(kQualities as readonly string[]).includes(this.p.quality)) throw new Error(`SSR: quality must be one of ${kQualities.join("|")} (got ${this.p.quality})`);
+        this.setProperties(props);
         this.pp = new PingPongTextures(device, ResourceFormat.RGBA32Float, "SSR::history");
+    }
+
+    /** Reads and validates every property, then assigns; an invalid or unknown property leaves the pass unchanged. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("SSR", props);
+        const cur = this.p;
+        const next = {
+            intensity: reader.number("intensity", cur.intensity, 0, kIntensityMax),
+            quality: kQualities[reader.enumeration("quality", kQualities.indexOf(cur.quality as (typeof kQualities)[number]), kQualityIds)]!,
+            maxRoughness: reader.number("maxRoughness", cur.maxRoughness, 0, 1),
+            mirrorRoughness: reader.number("mirrorRoughness", cur.mirrorRoughness, 0, 1),
+            maxSteps: reader.integer("maxSteps", cur.maxSteps, 1, kMaxStepsMax),
+            thickness: reader.number("thickness", cur.thickness, 0, 1),
+            resolveRadius: reader.integer("resolveRadius", cur.resolveRadius, 0, kResolveRadiusMax),
+            temporal: reader.boolean("temporal", cur.temporal),
+            temporalAlpha: reader.number("temporalAlpha", cur.temporalAlpha, 0, 1),
+            borderFade: reader.number("borderFade", cur.borderFade, 0, 1),
+            seed: reader.integer("seed", cur.seed, 0, kSeedMax),
+        };
+        reader.rejectUnknown();
+        this.p = next;
     }
 
     override getProperties(): Properties {

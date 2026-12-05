@@ -26,13 +26,14 @@ import {
     IOSize,
     RayFlags,
     calculateIOSize,
-    parseIOSize,
     registerRenderPass,
     type CompileData,
     type Device,
     type RenderContext,
     type UIWidgets, kRenderPassGBufferAdjustShadingNormals
 } from "@web-falcor/falcor";
+import { readGBufferBase, type GBufferBaseState } from "./GBufferProperties.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/GBuffer/VBuffer/VBufferRT.cs.slang";
 
@@ -63,22 +64,48 @@ export class VBufferRT extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        // GBufferBase::parseProperties.
-        this.outputSize = parseIOSize(props.getOpt("outputSize"));
-        const fixed = props.getOpt<number[] | { x: number; y: number }>("fixedOutputSize");
-        if (fixed) this.fixedOutputSize = Array.isArray(fixed) ? [fixed[0]!, fixed[1]!] : [fixed.x, fixed.y];
-        this.useAlphaTest = props.get("useAlphaTest", true);
-        if (props.has("disableAlphaTest") && !props.has("useAlphaTest")) this.useAlphaTest = !props.get("disableAlphaTest", false);
-        this.adjustShadingNormals = props.get("adjustShadingNormals", true);
-        this.forceCullMode = props.get("forceCullMode", false);
-        const cull = props.getOpt<string | number>("cull");
-        if (cull !== undefined) this.cullMode = (typeof cull === "string" ? CullMode[cull as keyof typeof CullMode] : cull) ?? CullMode.Back;
-        this.useTraceRayInline = props.get("useTraceRayInline", false);
-        this.useDOF = props.get("useDOF", true);
         this.sampleGenerator = SampleGenerator.create(device, SAMPLE_GENERATOR_DEFAULT);
-        this.samplePattern = props.get<string>("samplePattern", "Center");
-        this.sampleCount = props.get("sampleCount", 16);
-        this.updateSamplePattern();
+        this.setProperties(props);
+    }
+
+    private baseState(): GBufferBaseState {
+        return {
+            outputSize: this.outputSize,
+            fixedOutputSize: this.fixedOutputSize,
+            samplePattern: this.samplePattern,
+            sampleCount: this.sampleCount,
+            useAlphaTest: this.useAlphaTest,
+            adjustShadingNormals: this.adjustShadingNormals,
+            forceCullMode: this.forceCullMode,
+            cullMode: this.cullMode,
+            useTraceRayInline: this.useTraceRayInline,
+            useDOF: this.useDOF,
+        };
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("VBufferRT", props);
+        const base = readGBufferBase(reader, props, this.baseState());
+        reader.rejectUnknown();
+
+        if (base.outputSize !== this.outputSize || base.fixedOutputSize[0] !== this.fixedOutputSize[0] || base.fixedOutputSize[1] !== this.fixedOutputSize[1]) {
+            this.requestRecompile(); // reflected I/O size changes
+        }
+        if (base.useAlphaTest !== this.useAlphaTest || base.forceCullMode !== this.forceCullMode || base.cullMode !== this.cullMode || base.useDOF !== this.useDOF) {
+            this.pass = null; // shader defines
+        }
+        const patternChanged = base.samplePattern !== this.samplePattern || base.sampleCount !== this.sampleCount;
+        this.outputSize = base.outputSize;
+        this.fixedOutputSize = base.fixedOutputSize;
+        this.samplePattern = base.samplePattern;
+        this.sampleCount = base.sampleCount;
+        this.useAlphaTest = base.useAlphaTest;
+        this.adjustShadingNormals = base.adjustShadingNormals;
+        this.forceCullMode = base.forceCullMode;
+        this.cullMode = base.cullMode;
+        this.useTraceRayInline = base.useTraceRayInline;
+        this.useDOF = base.useDOF;
+        if (patternChanged || !this.cameraJitterGenerator) this.updateSamplePattern();
     }
 
     /** Mirrors GBufferBase::updateSamplePattern (Center -> no generator). */

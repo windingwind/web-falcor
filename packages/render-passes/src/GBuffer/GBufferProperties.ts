@@ -1,0 +1,59 @@
+/**
+ * Validating reader for the properties GBufferRT and VBufferRT share (GBufferBase::parseProperties plus the ray
+ * tracing options). A pass reads everything into a `GBufferBaseState`, calls `reader.rejectUnknown()`, and only then
+ * assigns its members, so a rejected update leaves the previous state untouched.
+ */
+
+import { CullMode, IOSize, type Properties } from "@web-falcor/falcor";
+import type { PropertyReader } from "../Utils/PropertyReader.js";
+
+/** GBufferBase::SamplePattern spellings. */
+export const kSamplePatterns = ["Center", "DirectX", "Halton", "Stratified"];
+
+/** Upper bounds: generous limits of the (unsigned) native fields, not UI slider ranges. */
+const kFixedSizeMax = 16384;
+const kSampleCountMax = 65536;
+
+export interface GBufferBaseState {
+    outputSize: IOSize;
+    fixedOutputSize: [number, number];
+    samplePattern: string;
+    sampleCount: number;
+    useAlphaTest: boolean;
+    adjustShadingNormals: boolean;
+    forceCullMode: boolean;
+    cullMode: CullMode;
+    useTraceRayInline: boolean;
+    useDOF: boolean;
+}
+
+function parseFixedSize(value: unknown): [number, number] {
+    const pair = Array.isArray(value) ? value : value && typeof value === "object" ? [(value as { x?: unknown }).x, (value as { y?: unknown }).y] : null;
+    const valid = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= kFixedSizeMax;
+    if (!pair || pair.length !== 2 || !valid(pair[0]) || !valid(pair[1])) {
+        throw new Error(`expected [width, height] or {x, y}, two integers in [1, ${kFixedSizeMax}], got ${JSON.stringify(value)}`);
+    }
+    return [pair[0], pair[1]];
+}
+
+function parseSamplePattern(value: unknown): string {
+    if (typeof value !== "string" || !kSamplePatterns.includes(value)) throw new Error(`expected one of ${kSamplePatterns.join(", ")}, got ${JSON.stringify(value)}`);
+    return value;
+}
+
+/** Reads the shared properties; `disableAlphaTest` is the legacy inverse of `useAlphaTest` (ignored when `useAlphaTest` is given). */
+export function readGBufferBase(reader: PropertyReader, props: Properties, current: GBufferBaseState): GBufferBaseState {
+    const outputSize = reader.enumeration("outputSize", current.outputSize, IOSize);
+    const fixedOutputSize = reader.structured("fixedOutputSize", current.fixedOutputSize, parseFixedSize);
+    const samplePattern = reader.structured("samplePattern", current.samplePattern, parseSamplePattern);
+    const sampleCount = reader.integer("sampleCount", current.sampleCount, 1, kSampleCountMax);
+    let useAlphaTest = reader.boolean("useAlphaTest", current.useAlphaTest);
+    const disableAlphaTest = reader.boolean("disableAlphaTest", !current.useAlphaTest);
+    if (props.has("disableAlphaTest") && !props.has("useAlphaTest")) useAlphaTest = !disableAlphaTest;
+    const adjustShadingNormals = reader.boolean("adjustShadingNormals", current.adjustShadingNormals);
+    const forceCullMode = reader.boolean("forceCullMode", current.forceCullMode);
+    const cullMode = reader.enumeration("cull", current.cullMode, CullMode);
+    const useTraceRayInline = reader.boolean("useTraceRayInline", current.useTraceRayInline);
+    const useDOF = reader.boolean("useDOF", current.useDOF);
+    return { outputSize, fixedOutputSize, samplePattern, sampleCount, useAlphaTest, adjustShadingNormals, forceCullMode, cullMode, useTraceRayInline, useDOF };
+}

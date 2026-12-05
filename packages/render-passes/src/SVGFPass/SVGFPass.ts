@@ -22,6 +22,7 @@ import {
     type ShaderVar,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kPackLinearZAndNormalShader = "RenderPasses/SVGFPass/SVGFPackLinearZAndNormal.ps.slang";
 const kReprojectShader = "RenderPasses/SVGFPass/SVGFReproject.ps.slang";
@@ -32,6 +33,10 @@ const kFinalModulateShader = "RenderPasses/SVGFPass/SVGFFinalModulate.ps.slang";
 const kInternalPrevLinearZAndNormal = "Previous Linear Z and Packed Normal";
 const kInternalPrevLighting = "Previous Lighting";
 const kInternalPrevMoments = "Previous Moments";
+
+/** Generous upper bounds (the UI sliders stop at 10 iterations and 10000 for phiColor). */
+const kIterationsMax = 32;
+const kPhiMax = 1e6;
 
 /** One render target set mirroring native's Fbo usage (texture + Fbo pair). */
 interface TargetFbo {
@@ -66,14 +71,30 @@ export class SVGFPass extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        this.filterEnabled = props.get("Enabled", true);
-        this.filterIterations = props.get("Iterations", 4);
-        this.feedbackTap = props.get("FeedbackTap", 1);
-        this.varianceEpsilon = props.get("VarianceEpsilon", 1e-4);
-        this.phiColor = props.get("PhiColor", 10.0);
-        this.phiNormal = props.get("PhiNormal", 128.0);
-        this.alpha = props.get("Alpha", 0.05);
-        this.momentsAlpha = props.get("MomentsAlpha", 0.2);
+        this.setProperties(props);
+    }
+
+    /** Reads and validates every property, then assigns; like any UI change, an update clears the temporal buffers. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("SVGFPass", props);
+        const filterEnabled = reader.boolean("Enabled", this.filterEnabled);
+        const filterIterations = reader.integer("Iterations", this.filterIterations, 1, kIterationsMax);
+        const feedbackTap = reader.integer("FeedbackTap", this.feedbackTap, -1, kIterationsMax - 1);
+        const varianceEpsilon = reader.number("VarianceEpsilon", this.varianceEpsilon, 0, 1);
+        const phiColor = reader.number("PhiColor", this.phiColor, 0, kPhiMax);
+        const phiNormal = reader.number("PhiNormal", this.phiNormal, 0, kPhiMax);
+        const alpha = reader.number("Alpha", this.alpha, 0, 1);
+        const momentsAlpha = reader.number("MomentsAlpha", this.momentsAlpha, 0, 1);
+        reader.rejectUnknown();
+        this.filterEnabled = filterEnabled;
+        this.filterIterations = filterIterations;
+        this.feedbackTap = feedbackTap;
+        this.varianceEpsilon = varianceEpsilon;
+        this.phiColor = phiColor;
+        this.phiNormal = phiNormal;
+        this.alpha = alpha;
+        this.momentsAlpha = momentsAlpha;
+        this.buffersNeedClear = true;
     }
 
     /** Mirrors SVGFPass::renderUI (any change clears the temporal buffers). */

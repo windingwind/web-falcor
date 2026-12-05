@@ -24,9 +24,16 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 import { VisibilityService, kDefaultVisibilityParams, kVisibilityModes, type VisibilityMode } from "./VisibilityService.js";
 
 const kShaderFile = "RenderPasses/RasterLighting/VisibilityQuery.cs.slang";
+
+/** Generous upper bounds (the UI sliders: depth bias 0.1 world units, normal bias 8 texels, PCF radius 4). */
+const kLightIndexMax = 1023;
+const kDepthBiasMax = 10;
+const kNormalBiasMax = 64;
+const kPcfRadiusMax = 16;
 
 export class VisibilityQuery extends RenderPass {
     private pass: ComputePass | null = null;
@@ -36,8 +43,23 @@ export class VisibilityQuery extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        this.mode = VisibilityService.parseMode("VisibilityQuery", props.get<string>("mode", "ShadowMap"));
-        for (const k of Object.keys(this.p) as (keyof typeof this.p)[]) this.p[k] = Number(props.get(k, this.p[k]));
+        this.setProperties(props);
+    }
+
+    /** Reads and validates every property, then assigns; an invalid or unknown property leaves the pass unchanged. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("VisibilityQuery", props);
+        const modeName = reader.structured<string>("mode", this.mode, (v) => {
+            if (typeof v !== "string") throw new Error(`expected one of ${kVisibilityModes.join(", ")}, got ${JSON.stringify(v)}`);
+            return VisibilityService.parseMode("VisibilityQuery", v);
+        });
+        const lightIndex = reader.integer("lightIndex", this.p.lightIndex, -1, kLightIndexMax);
+        const depthBias = reader.number("depthBias", this.p.depthBias, 0, kDepthBiasMax);
+        const normalBias = reader.number("normalBias", this.p.normalBias, 0, kNormalBiasMax);
+        const pcfRadius = reader.integer("pcfRadius", this.p.pcfRadius, 0, kPcfRadiusMax);
+        reader.rejectUnknown();
+        this.mode = modeName as VisibilityMode;
+        this.p = { lightIndex, depthBias, normalBias, pcfRadius };
     }
 
     override getProperties(): Properties {

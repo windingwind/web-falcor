@@ -31,7 +31,6 @@ import {
     StratifiedSamplePattern,
     calculateIOSize,
     float2,
-    parseIOSize,
     CullMode,
     registerRenderPass,
     type CompileData,
@@ -41,6 +40,8 @@ import {
     type UIWidgets, kRenderPassGBufferAdjustShadingNormals
 } from "@web-falcor/falcor";
 import { cullRayFlags } from "./VBufferRT.js";
+import { kSamplePatterns, readGBufferBase, type GBufferBaseState } from "./GBufferProperties.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/GBuffer/GBuffer/GBufferRT.cs.slang";
 
@@ -71,10 +72,8 @@ const kChannels: [string, string, ResourceFormat][] = [
 ];
 
 /** Mirrors TexLODMode (TexLODTypes.slang). */
-const kLODModes: Record<string, number> = { Mip0: 0, RayCones: 1, RayDiffs: 2 };
+const kLODModes: Readonly<Record<string, number>> = { Mip0: 0, RayCones: 1, RayDiffs: 2 };
 
-/** GBufferBase::SamplePattern spellings. */
-const kSamplePatterns = ["Center", "DirectX", "Halton", "Stratified"];
 
 export class GBufferRT extends RenderPass {
     private passes = new Map<string, ComputePass>();
@@ -87,7 +86,7 @@ export class GBufferRT extends RenderPass {
     private useTraceRayInline = false;
     private useDOF = true;
     private computeDOF = false;
-    private lodMode = 0;
+    private lodMode = kLODModes.Mip0!;
     private outputSize = IOSize.Default;
     /** Native kFixedOutputSize default (used when outputSize == Fixed). */
     private fixedOutputSize: [number, number] = [512, 512];
@@ -98,23 +97,53 @@ export class GBufferRT extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        this.useAlphaTest = props.get("useAlphaTest", true);
-        this.adjustShadingNormals = props.get("adjustShadingNormals", true);
-        const lod = props.getOpt<string | number>("texLOD");
-        if (lod !== undefined) this.lodMode = (typeof lod === "string" ? kLODModes[lod] : lod) ?? 0;
-        this.outputSize = parseIOSize(props.getOpt("outputSize"));
-        const fixed = props.getOpt<number[] | { x: number; y: number }>("fixedOutputSize");
-        if (fixed) this.fixedOutputSize = Array.isArray(fixed) ? [fixed[0]!, fixed[1]!] : [fixed.x, fixed.y];
-        this.useTraceRayInline = props.get("useTraceRayInline", false);
-        if (props.has("disableAlphaTest") && !props.has("useAlphaTest")) this.useAlphaTest = !props.get("disableAlphaTest", false);
-        this.forceCullMode = props.get("forceCullMode", false);
-        const cull = props.getOpt<string | number>("cull");
-        if (cull !== undefined) this.cullMode = (typeof cull === "string" ? CullMode[cull as keyof typeof CullMode] : cull) ?? CullMode.Back;
-        this.useDOF = props.get("useDOF", true);
         this.sampleGenerator = SampleGenerator.create(device, SAMPLE_GENERATOR_DEFAULT);
-        this.samplePattern = props.get<string>("samplePattern", "Center");
-        this.sampleCount = props.get("sampleCount", 16);
-        this.updateSamplePattern();
+        this.setProperties(props);
+    }
+
+    private baseState(): GBufferBaseState {
+        return {
+            outputSize: this.outputSize,
+            fixedOutputSize: this.fixedOutputSize,
+            samplePattern: this.samplePattern,
+            sampleCount: this.sampleCount,
+            useAlphaTest: this.useAlphaTest,
+            adjustShadingNormals: this.adjustShadingNormals,
+            forceCullMode: this.forceCullMode,
+            cullMode: this.cullMode,
+            useTraceRayInline: this.useTraceRayInline,
+            useDOF: this.useDOF,
+        };
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("GBufferRT", props);
+        const base = readGBufferBase(reader, props, this.baseState());
+        const lodMode = reader.enumeration("texLOD", this.lodMode, kLODModes);
+        reader.rejectUnknown();
+
+        if (base.outputSize !== this.outputSize || base.fixedOutputSize[0] !== this.fixedOutputSize[0] || base.fixedOutputSize[1] !== this.fixedOutputSize[1]) {
+            this.requestRecompile(); // reflected I/O size changes
+        }
+        if (
+            base.useAlphaTest !== this.useAlphaTest || base.adjustShadingNormals !== this.adjustShadingNormals || base.forceCullMode !== this.forceCullMode ||
+            base.cullMode !== this.cullMode || base.useDOF !== this.useDOF || lodMode !== this.lodMode
+        ) {
+            this.passes.clear(); // shader defines
+        }
+        const patternChanged = base.samplePattern !== this.samplePattern || base.sampleCount !== this.sampleCount;
+        this.outputSize = base.outputSize;
+        this.fixedOutputSize = base.fixedOutputSize;
+        this.samplePattern = base.samplePattern;
+        this.sampleCount = base.sampleCount;
+        this.useAlphaTest = base.useAlphaTest;
+        this.adjustShadingNormals = base.adjustShadingNormals;
+        this.forceCullMode = base.forceCullMode;
+        this.cullMode = base.cullMode;
+        this.useTraceRayInline = base.useTraceRayInline;
+        this.useDOF = base.useDOF;
+        this.lodMode = lodMode;
+        if (patternChanged || !this.cameraJitterGenerator) this.updateSamplePattern();
     }
 
     /** Mirrors GBufferBase::updateSamplePattern (Center -> no generator). */
