@@ -95,7 +95,7 @@ float3 evalForwardTransmission<L : ITextureSampler>(
     const float NoV = saturate(dot(props.guideNormal, sd.V));
     const float maxF0 = max(dielectricF0.r, max(dielectricF0.g, dielectricF0.b));
     const float3 dielectricAlbedo = maxF0 > 0.f
-        ? lerp(dielectricF0, float3(1.f), principledDielectricS(props.roughness, NoV, maxF0))
+        ? lerp(dielectricF0, float3(1.f), gScene.materials.bsdfDielectricS(props.roughness, NoV, maxF0))
         : float3(0.f);
     const float3 direction = thin ? -sd.V : refract(-sd.V, normal, eta);
     const bool tir = all(direction == 0.f);
