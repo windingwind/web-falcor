@@ -26,6 +26,9 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { HistoryTracker, PingPongTextures } from "./History.js";
+import { PropertyReader } from "./PropertyReader.js";
+
+const kPassName = "TemporalBlend";
 
 const kShaderFile = "RenderPasses/Utils/TemporalBlend.cs.slang";
 
@@ -38,8 +41,16 @@ export class TemporalBlend extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        this.p.alpha = Number(props.get("alpha", this.p.alpha));
+        this.setProperties(props);
         this.pp = new PingPongTextures(device, ResourceFormat.RGBA32Float, "TemporalBlend::history");
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader(kPassName, props);
+        // execute() clamps alpha to [0, 1]; 1 freezes the history.
+        const alpha = reader.number("alpha", this.p.alpha, 0, 1);
+        reader.rejectUnknown();
+        this.p = { alpha };
     }
 
     override getProperties(): Properties {

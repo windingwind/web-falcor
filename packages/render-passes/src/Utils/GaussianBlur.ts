@@ -27,9 +27,16 @@ import {
     type Sampler,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "./PropertyReader.js";
 
 const kShaderFile = "RenderPasses/Utils/GaussianBlur/GaussianBlur.ps.slang";
 const f = Math.fround;
+const kPassName = "GaussianBlur";
+/** Kernel width in taps (the UI slider offers 1..15; the weights are a plain buffer, so wider kernels are valid). */
+const kKernelWidthMax = 255;
+/** Sigma in texels (the UI slider starts at 0.001: the weights divide by sigma^2). */
+const kSigmaMin = 0.001;
+const kSigmaMax = 1000;
 
 export class GaussianBlur extends RenderPass {
     private mKernelWidth = 5;
@@ -45,8 +52,7 @@ export class GaussianBlur extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        this.mKernelWidth = props.get("kernelWidth", 5);
-        this.mSigma = props.get("sigma", 2);
+        this.setProperties(props);
         this.sampler = device.createSampler({
             minFilter: TextureFilteringMode.Linear,
             magFilter: TextureFilteringMode.Linear,
@@ -71,6 +77,17 @@ export class GaussianBlur extends RenderPass {
     set sigma(sigma: number) {
         this.mSigma = sigma;
         if (this.horizontal) this.createPrograms();
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader(kPassName, props);
+        const kernelWidth = reader.integer("kernelWidth", this.mKernelWidth, 1, kKernelWidthMax);
+        const sigma = reader.number("sigma", this.mSigma, kSigmaMin, kSigmaMax);
+        reader.rejectUnknown();
+        const changed = kernelWidth !== this.mKernelWidth || sigma !== this.mSigma;
+        this.mKernelWidth = kernelWidth;
+        this.mSigma = sigma;
+        if (changed && this.horizontal) this.createPrograms();
     }
 
     override getProperties(): Properties {

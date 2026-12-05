@@ -24,7 +24,11 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
+const kPassName = "WhittedRayTracer";
+/** Bounce limit: the UI offers 0..10, the define is an 8-bit count in the shader. */
+const kMaxBouncesMax = 254;
 const kShaderFile = "RenderPasses/WhittedRayTracer/WhittedRayTracer.rt.slang";
 
 const kTexLODModes: Record<string, number> = { Mip0: 0, RayCones: 1, RayDiffs: 2 };
@@ -57,18 +61,27 @@ export class WhittedRayTracer extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        this.maxBounces = props.get("maxBounces", 3);
-        const parse = (name: string, table: Record<string, number>, fallback: number) => {
-            const v = props.getOpt<string | number>(name);
-            if (v === undefined) return fallback;
-            return (typeof v === "string" ? table[v] : v) ?? fallback;
-        };
-        this.texLODMode = parse("texLODMode", kTexLODModes, 0);
-        this.rayConeMode = parse("rayConeMode", kRayConeModes, 0);
-        this.rayConeFilterMode = parse("rayConeFilterMode", kFilterModes, 0);
-        this.rayDiffFilterMode = parse("rayDiffFilterMode", kFilterModes, 0);
-        this.useRoughnessToVariance = props.get("useRoughnessToVariance", false);
+        this.setProperties(props);
         this.sampleGenerator = SampleGenerator.create(device, SAMPLE_GENERATOR_DEFAULT);
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader(kPassName, props);
+        const maxBounces = reader.integer("maxBounces", this.maxBounces, 0, kMaxBouncesMax);
+        const texLODMode = reader.enumeration("texLODMode", this.texLODMode, kTexLODModes);
+        const rayConeMode = reader.enumeration("rayConeMode", this.rayConeMode, kRayConeModes);
+        const rayConeFilterMode = reader.enumeration("rayConeFilterMode", this.rayConeFilterMode, kFilterModes);
+        const rayDiffFilterMode = reader.enumeration("rayDiffFilterMode", this.rayDiffFilterMode, kFilterModes);
+        const useRoughnessToVariance = reader.boolean("useRoughnessToVariance", this.useRoughnessToVariance);
+        reader.rejectUnknown();
+        this.maxBounces = maxBounces;
+        this.texLODMode = texLODMode;
+        this.rayConeMode = rayConeMode;
+        this.rayConeFilterMode = rayConeFilterMode;
+        this.rayDiffFilterMode = rayDiffFilterMode;
+        this.useRoughnessToVariance = useRoughnessToVariance;
+        // Every option is a shader define: rebuild the kernel (as the UI does).
+        this.pass = null;
     }
 
     override getProperties(): Properties {

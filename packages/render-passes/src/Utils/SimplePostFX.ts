@@ -8,9 +8,9 @@
  */
 
 import { simplePostFXIsDefault } from "./SimplePostFXDefault.js";
+import { PropertyReader } from "./PropertyReader.js";
 import {
     IOSize,
-    parseIOSize,
     calculateIOSize,
     ComputePass,
     Properties,
@@ -31,6 +31,28 @@ import {
 
 const kShaderFile = "RenderPasses/SimplePostFX/SimplePostFX.cs.slang";
 const kNumLevels = 8;
+const kPassName = "SimplePostFX";
+const kFixedSizeMax = 16384;
+
+/** fixedOutputSize: [w, h] or {x, y}, positive integers. */
+function parseFixedSize(value: unknown): [number, number] {
+    const pair = Array.isArray(value) ? value : value && typeof value === "object" ? [(value as { x?: unknown }).x, (value as { y?: unknown }).y] : null;
+    const valid = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= kFixedSizeMax;
+    if (!pair || pair.length !== 2 || !valid(pair[0]) || !valid(pair[1])) throw new Error(`expected two integers in [1, ${kFixedSizeMax}], got ${JSON.stringify(value)}`);
+    return [pair[0], pair[1]];
+}
+
+/** A float3 as [x, y, z] or {x, y, z} (the scripting float3), each component finite and in [minimum, maximum]. */
+function parseVec3(minimum: number, maximum: number): (value: unknown) => [number, number, number] {
+    return (value) => {
+        const triple = Array.isArray(value) ? value : value && typeof value === "object" ? [(value as { x?: unknown }).x, (value as { y?: unknown }).y, (value as { z?: unknown }).z] : null;
+        const valid = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= minimum && v <= maximum;
+        if (!triple || triple.length !== 3 || !valid(triple[0]) || !valid(triple[1]) || !valid(triple[2])) {
+            throw new Error(`expected three finite numbers in [${minimum}, ${maximum}] as [x, y, z] or {x, y, z}, got ${JSON.stringify(value)}`);
+        }
+        return [triple[0], triple[1], triple[2]];
+    };
+}
 
 function toVec3(v: unknown, fallback: [number, number, number]): [number, number, number] {
     if (Array.isArray(v)) return [v[0] as number, v[1] as number, v[2] as number];
@@ -67,28 +89,54 @@ export class SimplePostFX extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        this.mEnabled = props.get("enabled", true);
-        this.mWipe = props.get("wipe", 0);
-        this.mBloomAmount = props.get("bloomAmount", 0);
-        this.mStarAmount = props.get("starAmount", 0);
-        this.mStarAngle = props.get("starAngle", 0.1);
-        this.mVignetteAmount = props.get("vignetteAmount", 0);
-        this.mChromaticAberrationAmount = props.get("chromaticAberrationAmount", 0);
-        this.mBarrelDistortAmount = props.get("barrelDistortAmount", 0);
-        this.mSaturationCurve = toVec3(props.getOpt("saturationCurve"), [1, 1, 1]);
-        this.mColorOffset = toVec3(props.getOpt("colorOffset"), [0.5, 0.5, 0.5]);
-        this.mColorScale = toVec3(props.getOpt("colorScale"), [0.5, 0.5, 0.5]);
-        this.mColorPower = toVec3(props.getOpt("colorPower"), [0.5, 0.5, 0.5]);
-        this.mColorOffsetScalar = props.get("colorOffsetScalar", 0);
-        this.mColorScaleScalar = props.get("colorScaleScalar", 0);
-        this.mColorPowerScalar = props.get("colorPowerScalar", 0);
-        this.outputSize = parseIOSize(props.getOpt("outputSize"));
-        const fixed = props.getOpt<number[]>("fixedOutputSize");
-        if (fixed) this.fixedOutputSize = [fixed[0]!, fixed[1]!];
+        this.setProperties(props);
 
         this.downsamplePass = ComputePass.create(device, { path: kShaderFile, csEntry: "downsample" });
         this.upsamplePass = ComputePass.create(device, { path: kShaderFile, csEntry: "upsample" });
         this.postFXPass = ComputePass.create(device, { path: kShaderFile, csEntry: "runPostFX" });
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader(kPassName, props);
+        const enabled = reader.boolean("enabled", this.mEnabled);
+        const outputSize = reader.enumeration("outputSize", this.outputSize, IOSize);
+        const fixedOutputSize = reader.structured("fixedOutputSize", this.fixedOutputSize, parseFixedSize);
+        // Ranges are the UI slider ranges (native SimplePostFX::renderUI).
+        const wipe = reader.number("wipe", this.mWipe, 0, 1);
+        const bloomAmount = reader.number("bloomAmount", this.mBloomAmount, 0, 1);
+        const starAmount = reader.number("starAmount", this.mStarAmount, 0, 1);
+        const starAngle = reader.number("starAngle", this.mStarAngle, 0, 1);
+        const vignetteAmount = reader.number("vignetteAmount", this.mVignetteAmount, 0, 1);
+        const chromaticAberrationAmount = reader.number("chromaticAberrationAmount", this.mChromaticAberrationAmount, 0, 1);
+        const barrelDistortAmount = reader.number("barrelDistortAmount", this.mBarrelDistortAmount, 0, 1);
+        const saturationCurve = reader.structured("saturationCurve", this.mSaturationCurve, parseVec3(0, 2));
+        const colorOffset = reader.structured("colorOffset", this.mColorOffset, parseVec3(0, 1));
+        const colorScale = reader.structured("colorScale", this.mColorScale, parseVec3(0, 1));
+        const colorPower = reader.structured("colorPower", this.mColorPower, parseVec3(0, 1));
+        const colorOffsetScalar = reader.number("colorOffsetScalar", this.mColorOffsetScalar, -1, 1);
+        const colorScaleScalar = reader.number("colorScaleScalar", this.mColorScaleScalar, -1, 1);
+        const colorPowerScalar = reader.number("colorPowerScalar", this.mColorPowerScalar, -1, 1);
+        reader.rejectUnknown();
+        // The output size shapes the reflected output, so a change recompiles the graph (as the UI controls do).
+        const sizeChanged = outputSize !== this.outputSize || fixedOutputSize[0] !== this.fixedOutputSize[0] || fixedOutputSize[1] !== this.fixedOutputSize[1];
+        this.mEnabled = enabled;
+        this.outputSize = outputSize;
+        this.fixedOutputSize = fixedOutputSize;
+        this.mWipe = wipe;
+        this.mBloomAmount = bloomAmount;
+        this.mStarAmount = starAmount;
+        this.mStarAngle = starAngle;
+        this.mVignetteAmount = vignetteAmount;
+        this.mChromaticAberrationAmount = chromaticAberrationAmount;
+        this.mBarrelDistortAmount = barrelDistortAmount;
+        this.mSaturationCurve = [...saturationCurve];
+        this.mColorOffset = [...colorOffset];
+        this.mColorScale = [...colorScale];
+        this.mColorPower = [...colorPower];
+        this.mColorOffsetScalar = colorOffsetScalar;
+        this.mColorScaleScalar = colorScaleScalar;
+        this.mColorPowerScalar = colorPowerScalar;
+        if (sizeChanged && this.downsamplePass) this.requestRecompile();
     }
 
     /** Mirrors SimplePostFX::renderUI. */

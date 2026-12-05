@@ -20,9 +20,8 @@ const kNeedsDevice = new Set(["FLIPPass", "SDFEditor", "SideBySidePass", "Simple
 
 /** Passes known to still ignore unknown properties. A221 empties this list batch by batch. */
 const kLenientUntilSwept = new Set<string>([
-    "FLIPPass",
+    "SDFEditor",
     "SideBySidePass",
-    "SimplePostFX",
     "SplitScreenPass",
     "AccumulatePass",
     "BSDFOptimizer",
@@ -37,8 +36,9 @@ const kLenientUntilSwept = new Set<string>([
     "FilmHalation",
     "FilmLightLeak",
     "GBufferRT",
-    "GaussianBlur",
-    "HiZBuild",
+    "GradientFog",
+    "GradientMap",
+    "HoldFrames",
     "ImageLoader",
     "ImpactFrames",
     "InvalidPixelDetectionPass",
@@ -46,7 +46,6 @@ const kLenientUntilSwept = new Set<string>([
     "LightCookiePattern",
     "LightningLayer",
     "LightningLight",
-    "ModulateIllumination",
     "MotionSpeedLines",
     "MotionStats",
     "OverlaySamplePass",
@@ -56,7 +55,7 @@ const kLenientUntilSwept = new Set<string>([
     "RTXDIPass",
     "RainLayer",
     "RenderPassTemplate",
-    "Ripples",
+    "RimLight",
     "SSR",
     "SVGFPass",
     "SceneLighting",
@@ -64,13 +63,12 @@ const kLenientUntilSwept = new Set<string>([
     "SensorAOV",
     "SensorNoise",
     "StylizedFocus",
-    "TemporalBlend",
+    "TestRtProgram",
+    "TiltShift",
     "VBufferRT",
     "VfxLayer",
     "VisibilityQuery",
-    "VolumetricClouds",
-    "WARDiffPathTracer",
-    "WhittedRayTracer",
+    "WorldRevealMask",
 ]);
 
 function classify(type: string): "rejects" | "silent" | "needs-device" {

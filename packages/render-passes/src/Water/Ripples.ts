@@ -47,11 +47,95 @@ import {
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, dummyTexture } from "../Stylize/StyleCommon.js";
 import { HistoryTracker, PingPongTextures } from "../Utils/History.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/Water/Ripples.cs.slang";
 const kEntries = ["clearContact", "contact", "step", "apply"] as const;
 type Entry = (typeof kEntries)[number];
 const kMax = 8;
+const kPassName = "Ripples";
+/** Upper bound for open-ended lengths, times and strengths (finite, far beyond any scene). */
+const kLimit = 1e6;
+const kSeedMax = 0xffffffff;
+/** Smallest radius / size / rate the kernels use (they clamp to it; a smaller value is rejected here instead). */
+const kTiny = 1e-4;
+const kMinSize = 1e-3;
+
+type Triple = [number, number, number];
+
+const isNumber = (value: unknown, minimum: number, maximum: number): value is number =>
+    typeof value === "number" && Number.isFinite(value) && value >= minimum && value <= maximum;
+
+const triple = (value: unknown, what: string): Triple => {
+    if (!Array.isArray(value) || value.length !== 3 || !value.every((component) => isNumber(component, -kLimit, kLimit))) {
+        throw new Error(`${what} must be three finite numbers in [-${kLimit}, ${kLimit}], got ${JSON.stringify(value)}`);
+    }
+    return [value[0] as number, value[1] as number, value[2] as number];
+};
+
+const optionalNumber = (record: Record<string, unknown>, key: string, what: string, minimum: number, maximum: number): number | undefined => {
+    const value = record[key];
+    if (value === undefined) return undefined;
+    if (!isNumber(value, minimum, maximum)) throw new Error(`${what}.${key} must be a finite number in [${minimum}, ${maximum}], got ${JSON.stringify(value)}`);
+    return value;
+};
+
+function parseRecord(value: unknown, what: string, allowed: readonly string[]): Record<string, unknown> {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`${what} must be an object, got ${JSON.stringify(value)}`);
+    const record = value as Record<string, unknown>;
+    for (const key of Object.keys(record)) if (!allowed.includes(key)) throw new Error(`${what} has unknown field '${key}' (known: ${allowed.join(", ")})`);
+    return record;
+}
+
+function parseList(value: unknown, what: string): unknown[] {
+    if (!Array.isArray(value) || value.length > kMax) throw new Error(`${what} must be a list of at most ${kMax} entries, got ${JSON.stringify(value)}`);
+    return value;
+}
+
+/** Emitters: oscillating sources (position required; the rest optional with the kernel defaults). */
+function parseEmitters(value: unknown): RippleEmitter[] {
+    return parseList(value, "emitters").map((entry, i) => {
+        const what = `emitters[${i}]`;
+        const record = parseRecord(entry, what, ["position", "radius", "strength", "period", "phase"]);
+        const emitter: RippleEmitter = { position: triple(record.position, `${what}.position`) };
+        const radius = optionalNumber(record, "radius", what, kTiny, kLimit);
+        const strength = optionalNumber(record, "strength", what, -kLimit, kLimit);
+        const period = optionalNumber(record, "period", what, kTiny, kLimit);
+        const phase = optionalNumber(record, "phase", what, -kLimit, kLimit);
+        if (radius !== undefined) emitter.radius = radius;
+        if (strength !== undefined) emitter.strength = strength;
+        if (period !== undefined) emitter.period = period;
+        if (phase !== undefined) emitter.phase = phase;
+        return emitter;
+    });
+}
+
+/** Movers: objects moving through the water from `from` to `to` between `start` and `end` seconds. */
+function parseMovers(value: unknown): RippleMover[] {
+    return parseList(value, "movers").map((entry, i) => {
+        const what = `movers[${i}]`;
+        const record = parseRecord(entry, what, ["from", "to", "start", "end", "radius", "strength"]);
+        const mover: RippleMover = { from: triple(record.from, `${what}.from`), to: triple(record.to, `${what}.to`) };
+        const start = optionalNumber(record, "start", what, -kLimit, kLimit);
+        const end = optionalNumber(record, "end", what, -kLimit, kLimit);
+        const radius = optionalNumber(record, "radius", what, kTiny, kLimit);
+        const strength = optionalNumber(record, "strength", what, -kLimit, kLimit);
+        if (start !== undefined) mover.start = start;
+        if (end !== undefined) mover.end = end;
+        if (radius !== undefined) mover.radius = radius;
+        if (strength !== undefined) mover.strength = strength;
+        return mover;
+    });
+}
+
+/** Raw geometry instance ids (StyleAovs.ids): non-negative integers, at most kMax of them. */
+function parseContactIds(value: unknown): number[] {
+    const list = parseList(value, "contactIds");
+    if (!list.every((id) => typeof id === "number" && Number.isInteger(id) && id >= 0 && id <= kSeedMax)) {
+        throw new Error(`contactIds must be non-negative integers, got ${JSON.stringify(value)}`);
+    }
+    return [...(list as number[])];
+}
 
 export interface RippleEmitter { position: number[]; radius?: number; strength?: number; period?: number; phase?: number }
 export interface RippleMover { from: number[]; to: number[]; start?: number; end?: number; radius?: number; strength?: number }
@@ -115,10 +199,41 @@ export class Ripples extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(kDefaults) as (keyof RipplesParams)[]) (this.p as Record<string, unknown>)[k] = props.get(k, kDefaults[k] as never);
-        this.p.resolution = Math.max(8, Math.min(Math.round(Number(this.p.resolution)), 2048));
-        this.p.substeps = Math.max(1, Math.min(Math.round(Number(this.p.substeps)), 16));
+        this.setProperties(props);
         this.pp = new PingPongTextures(device, ResourceFormat.RGBA32Float, "Ripples::field");
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader(kPassName, props);
+        const p = this.p;
+        // Ranges are what the kernels clamp to, so a value outside them was silently changed before.
+        const next: RipplesParams = {
+            centre: reader.vector3("centre", p.centre as Triple, -kLimit, kLimit),
+            size: reader.number("size", p.size, kMinSize, kLimit),
+            resolution: reader.integer("resolution", p.resolution, 8, 2048),
+            upAxis: reader.vector3("upAxis", p.upAxis as Triple, -kLimit, kLimit),
+            fps: reader.number("fps", p.fps, kMinSize, kLimit),
+            substeps: reader.integer("substeps", p.substeps, 1, 16),
+            damping: reader.number("damping", p.damping, 0, 1),
+            sponge: reader.number("sponge", p.sponge, 0, kLimit),
+            seed: reader.integer("seed", p.seed, 0, kSeedMax),
+            dropsPerStep: reader.number("dropsPerStep", p.dropsPerStep, 0, 64),
+            dropRadius: reader.number("dropRadius", p.dropRadius, kTiny, kLimit),
+            dropStrength: reader.number("dropStrength", p.dropStrength, -kLimit, kLimit),
+            emitters: reader.structured("emitters", p.emitters, parseEmitters),
+            movers: reader.structured("movers", p.movers, parseMovers),
+            contactIds: reader.structured("contactIds", p.contactIds, parseContactIds),
+            contactDistance: reader.number("contactDistance", p.contactDistance, 0, kLimit),
+            contactStrength: reader.number("contactStrength", p.contactStrength, -kLimit, kLimit),
+            contactPeriod: reader.number("contactPeriod", p.contactPeriod, kTiny, kLimit),
+            strength: reader.number("strength", p.strength, 0, kLimit),
+            planeTolerance: reader.number("planeTolerance", p.planeTolerance, 0, kLimit),
+            upMin: reader.number("upMin", p.upMin, -1, 1),
+            edgeFade: reader.number("edgeFade", p.edgeFade, 0, kLimit),
+            maskChannel: reader.integer("maskChannel", p.maskChannel, 0, 3),
+        };
+        reader.rejectUnknown();
+        this.p = next;
     }
 
     override getProperties(): Properties {

@@ -60,11 +60,35 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { HistoryTracker, PingPongTextures } from "../Utils/History.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 import { addColorOutput, addTexInput, dummyTexture, keyLightDir, parseColour } from "../Stylize/StyleCommon.js";
 import { lightningFlash } from "../Lightning/FlashEnvelope.js";
 
 const kShaderFile = "RenderPasses/VolumetricClouds/VolumetricClouds.cs.slang";
 const kResolutions = ["full", "half", "quarter"] as const;
+const kPassName = "VolumetricClouds";
+/** Upper bound for open-ended non-negative quantities (finite, far beyond any scene or planet). */
+const kLimit = 1e12;
+const kSeedMax = 0xffffffff;
+
+/** A float3 given as three finite numbers, or one number for all three components (stored as three numbers). */
+function parseTriple(value: unknown): number[] {
+    if (typeof value === "number" && Number.isFinite(value)) return [value, value, value];
+    if (Array.isArray(value) && value.length === 3 && value.every((component) => typeof component === "number" && Number.isFinite(component))) return [...(value as number[])];
+    throw new Error(`expected three finite numbers (or one number for all three), got ${JSON.stringify(value)}`);
+}
+
+/** A colour: "#RRGGBB" / "RRGGBB" (sRGB) or three finite numbers (linear); kept as given (parseColour reads it per frame). */
+function parseColourValue(value: unknown): number[] | string {
+    if (typeof value === "string" && /^#?[0-9a-fA-F]{6}$/.test(value)) return value;
+    if (Array.isArray(value) && value.length === 3 && value.every((component) => typeof component === "number" && Number.isFinite(component))) return [...(value as number[])];
+    throw new Error(`expected "#RRGGBB" or three finite numbers, got ${JSON.stringify(value)}`);
+}
+
+function parseResolution(value: unknown): string {
+    if (typeof value === "string" && (kResolutions as readonly string[]).includes(value)) return value;
+    throw new Error(`expected one of ${kResolutions.join(", ")}, got ${JSON.stringify(value)}`);
+}
 /** Layer depth where a pixel has no cloud (behind any surface). */
 export const kCloudNoDepth = 2.9e38;
 
@@ -444,8 +468,59 @@ export class VolumetricClouds extends RenderPass {
     }
 
     override setProperties(props: Properties): void {
-        for (const k of Object.keys(this.p) as (keyof VolumetricCloudsParams)[]) (this.p as unknown as Record<string, unknown>)[k] = props.get(k, this.p[k] as PropertyValue);
-        resolveVolumetricCloudsParams(this.p);
+        const reader = new PropertyReader(kPassName, props);
+        const p = this.p;
+        // Ranges are what resolveVolumetricCloudsParams clamps to (a value outside them used to be changed silently), or
+        // non-negative / finite where the kernels do not clamp.
+        const next: VolumetricCloudsParams = {
+            coverage: reader.number("coverage", p.coverage, 0, 1),
+            cloudType: reader.number("cloudType", p.cloudType, 0, 1),
+            density: reader.number("density", p.density, 0, kLimit),
+            weatherScale: reader.number("weatherScale", p.weatherScale, 0, kLimit),
+            weatherAmount: reader.number("weatherAmount", p.weatherAmount, 0, kLimit),
+            typeVariation: reader.number("typeVariation", p.typeVariation, 0, kLimit),
+            shapeScale: reader.number("shapeScale", p.shapeScale, 0, kLimit),
+            octaves: reader.integer("octaves", p.octaves, 1, 8),
+            detailScale: reader.number("detailScale", p.detailScale, 0, kLimit),
+            detailStrength: reader.number("detailStrength", p.detailStrength, 0, kLimit),
+            detailOctaves: reader.integer("detailOctaves", p.detailOctaves, 1, 4),
+            cloudBottom: reader.number("cloudBottom", p.cloudBottom, -kLimit, kLimit),
+            cloudTop: reader.number("cloudTop", p.cloudTop, -kLimit, kLimit),
+            groundHeight: reader.number("groundHeight", p.groundHeight, -kLimit, kLimit),
+            planetRadius: reader.number("planetRadius", p.planetRadius, 0, kLimit),
+            maxDistance: reader.number("maxDistance", p.maxDistance, 1e-3, kLimit),
+            upAxis: reader.structured("upAxis", p.upAxis, parseTriple),
+            wind: reader.structured("wind", p.wind, parseTriple),
+            time: reader.number("time", p.time, -kLimit, kLimit),
+            flashStrength: reader.number("flashStrength", p.flashStrength, 0, kLimit),
+            flashPeriod: reader.number("flashPeriod", p.flashPeriod, -kLimit, kLimit),
+            flashDuration: reader.number("flashDuration", p.flashDuration, -kLimit, kLimit),
+            flashOffset: reader.number("flashOffset", p.flashOffset, -kLimit, kLimit),
+            seed: reader.integer("seed", p.seed, 0, kSeedMax),
+            lightDir: reader.structured("lightDir", p.lightDir, parseTriple),
+            lightColor: reader.structured("lightColor", p.lightColor as number[] | string, parseColourValue) as number[],
+            lightIntensity: reader.number("lightIntensity", p.lightIntensity, 0, kLimit),
+            ambientTop: reader.structured("ambientTop", p.ambientTop as number[] | string, parseColourValue) as number[],
+            ambientBottom: reader.structured("ambientBottom", p.ambientBottom as number[] | string, parseColourValue) as number[],
+            albedo: reader.number("albedo", p.albedo, 0, kLimit),
+            phaseForward: reader.number("phaseForward", p.phaseForward, -0.99, 0.99),
+            phaseBackward: reader.number("phaseBackward", p.phaseBackward, -0.99, 0.99),
+            phaseMix: reader.number("phaseMix", p.phaseMix, 0, 1),
+            powder: reader.number("powder", p.powder, 0, 1),
+            steps: reader.integer("steps", p.steps, 1, 512),
+            lightSteps: reader.integer("lightSteps", p.lightSteps, 0, 32),
+            lightStep: reader.number("lightStep", p.lightStep, 1e-6, kLimit),
+            lightStepGrowth: reader.number("lightStepGrowth", p.lightStepGrowth, 1, kLimit),
+            minTransmittance: reader.number("minTransmittance", p.minTransmittance, 0, 1),
+            jitter: reader.number("jitter", p.jitter, 0, 1),
+            fadeDistance: reader.number("fadeDistance", p.fadeDistance, 0, kLimit),
+            opacity: reader.number("opacity", p.opacity, 0, 1),
+            resolution: reader.structured("resolution", p.resolution, parseResolution),
+            temporal: reader.boolean("temporal", p.temporal),
+            temporalBlend: reader.number("temporalBlend", p.temporalBlend, 0, 0.99),
+        };
+        reader.rejectUnknown();
+        this.p = next;
     }
 
     override renderUI(ui: UIWidgets): void {

@@ -27,7 +27,13 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "./PropertyReader.js";
 
+const kPassName = "HiZBuild";
+/** Input channel: a texel has at most four channels. */
+const kChannelMax = 3;
+/** Mip count limit (0 = full chain); a 2^31 texture has 32 levels. */
+const kMipCountMax = 32;
 const kShaderFile = "RenderPasses/Utils/HiZBuild.cs.slang";
 
 /** Mip count of a full chain for a w x h base level. */
@@ -42,9 +48,23 @@ export class HiZBuild extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        this.p.channel = Number(props.get("channel", this.p.channel));
-        this.p.mipCount = Number(props.get("mipCount", this.p.mipCount));
-        if (![0, 1, 2, 3].includes(this.p.channel)) throw new Error(`HiZBuild: channel must be 0..3 (got ${this.p.channel})`);
+        this.apply(props);
+    }
+
+    override setProperties(props: Properties): void {
+        // The mip count shapes the reflected output, so a change recompiles the graph.
+        if (this.apply(props)) this.requestRecompile();
+    }
+
+    /** Validates every property, then assigns; returns whether the mip count changed. */
+    private apply(props: Properties): boolean {
+        const reader = new PropertyReader(kPassName, props);
+        const channel = reader.integer("channel", this.p.channel, 0, kChannelMax);
+        const mipCount = reader.integer("mipCount", this.p.mipCount, 0, kMipCountMax);
+        reader.rejectUnknown();
+        const mipsChanged = mipCount !== this.p.mipCount;
+        this.p = { channel, mipCount };
+        return mipsChanged;
     }
 
     override getProperties(): Properties {

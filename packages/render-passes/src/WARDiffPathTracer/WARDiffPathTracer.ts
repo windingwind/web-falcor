@@ -32,6 +32,21 @@ import {
     type UIWidgets,
     assetUrl,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
+
+const kPassName = "WARDiffPathTracer";
+/** Ranges: the UI offers 1..16 samples and 0..254 bounces; the others bound the shader defines to sane floats. */
+const kSamplesPerPixelMax = 1024;
+const kMaxBouncesMax = 254;
+const kAuxSampleCountMax = 1024;
+const kLog10ConcentrationLimit = 100;
+const kBoundaryTermBetaMax = 1000;
+const kSeedMax = 0xffffffff;
+
+function parseString(value: unknown): string {
+    if (typeof value !== "string") throw new Error(`expected a string, got ${JSON.stringify(value)}`);
+    return value;
+}
 
 const kShaderFile = "RenderPasses/WARDiffPathTracer/WARDiffPathTracer.rt.slang";
 /**
@@ -96,9 +111,50 @@ export class WARDiffPathTracer extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        this.parseProperties(props);
+        this.setProperties(props);
         // Native creates a uniform generator regardless of the sampleGenerator property's default.
         this.sampleGenerator = SampleGenerator.create(device, SAMPLE_GENERATOR_UNIFORM);
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader(kPassName, props);
+        const samplesPerPixel = reader.integer("samplesPerPixel", this.samplesPerPixel, 1, kSamplesPerPixelMax);
+        const maxBounces = reader.integer("maxBounces", this.maxBounces, 0, kMaxBouncesMax);
+        const diffMode = reader.enumeration("diffMode", this.diffMode, DiffMode);
+        const diffVarName = reader.structured("diffVarName", this.diffVarName, parseString);
+        const sampleGeneratorType = reader.integer("sampleGenerator", this.sampleGeneratorType, SAMPLE_GENERATOR_TINY_UNIFORM, SAMPLE_GENERATOR_UNIFORM);
+        // A given fixedSeed also turns the fixed seed on (getProperties reports it only then).
+        const fixedSeed = reader.integer("fixedSeed", this.fixedSeed, 0, kSeedMax);
+        const useFixedSeed = this.useFixedSeed || props.has("fixedSeed");
+        const useBSDFSampling = reader.boolean("useBSDFSampling", this.useBSDFSampling);
+        const useNEE = reader.boolean("useNEE", this.useNEE);
+        const useMIS = reader.boolean("useMIS", this.useMIS);
+        const useWAR = reader.boolean("useWAR", this.useWAR);
+        const auxSampleCount = reader.integer("auxSampleCount", this.auxSampleCount, 0, kAuxSampleCountMax);
+        const log10vMFConcentration = reader.number("Log10vMFConcentration", this.log10vMFConcentration, -kLog10ConcentrationLimit, kLog10ConcentrationLimit);
+        const log10vMFConcentrationScreen = reader.number("Log10vMFConcentrationScreen", this.log10vMFConcentrationScreen, -kLog10ConcentrationLimit, kLog10ConcentrationLimit);
+        const boundaryTermBeta = reader.number("boundaryTermBeta", this.boundaryTermBeta, 0, kBoundaryTermBetaMax);
+        const useAntitheticSampling = reader.boolean("useAntitheticSampling", this.useAntitheticSampling);
+        reader.rejectUnknown();
+
+        this.samplesPerPixel = samplesPerPixel;
+        this.maxBounces = maxBounces;
+        this.diffMode = diffMode;
+        this.diffVarName = diffVarName;
+        this.sampleGeneratorType = sampleGeneratorType;
+        this.fixedSeed = fixedSeed;
+        this.useFixedSeed = useFixedSeed;
+        this.useBSDFSampling = useBSDFSampling;
+        this.useNEE = useNEE;
+        this.useMIS = useMIS;
+        this.useWAR = useWAR;
+        this.auxSampleCount = auxSampleCount;
+        this.log10vMFConcentration = log10vMFConcentration;
+        this.log10vMFConcentrationScreen = log10vMFConcentrationScreen;
+        this.boundaryTermBeta = boundaryTermBeta;
+        this.useAntitheticSampling = useAntitheticSampling;
+        // Every static parameter is a shader define: rebuild the kernel (as the UI does).
+        this.pass = null;
         if (this.diffVarName === "CBOX_BUNNY_MATERIAL") {
             // Albedo value with materialID = 0.
             this.setDiffDebugParams(DiffVariableType.Material, [0, 0], 0, [1, 1, 1, 0]);
@@ -106,30 +162,6 @@ export class WARDiffPathTracer extends RenderPass {
             // Vertical translation with meshID = 0.
             this.setDiffDebugParams(DiffVariableType.GeometryTranslation, [0, 0], 0, [0, 1, 0, 0]);
         }
-    }
-
-    private parseProperties(props: Properties): void {
-        for (const [key, value] of props.entries()) {
-            switch (key) {
-                case "samplesPerPixel": this.samplesPerPixel = Number(value); break;
-                case "maxBounces": this.maxBounces = Number(value); break;
-                case "diffMode": this.diffMode = typeof value === "string" ? DiffMode[value as keyof typeof DiffMode] : Number(value); break;
-                case "diffVarName": this.diffVarName = String(value); break;
-                case "sampleGenerator": this.sampleGeneratorType = Number(value); break;
-                case "fixedSeed": this.fixedSeed = Number(value); this.useFixedSeed = true; break;
-                case "useBSDFSampling": this.useBSDFSampling = Boolean(value); break;
-                case "useNEE": this.useNEE = Boolean(value); break;
-                case "useMIS": this.useMIS = Boolean(value); break;
-                case "useWAR": this.useWAR = Boolean(value); break;
-                case "auxSampleCount": this.auxSampleCount = Number(value); break;
-                case "Log10vMFConcentration": this.log10vMFConcentration = Number(value); break;
-                case "Log10vMFConcentrationScreen": this.log10vMFConcentrationScreen = Number(value); break;
-                case "boundaryTermBeta": this.boundaryTermBeta = Number(value); break;
-                case "useAntitheticSampling": this.useAntitheticSampling = Boolean(value); break;
-                default: Logger.warning(`Unknown property '${key}' in WARDiffPathTracer properties.`);
-            }
-        }
-        if (this.diffMode === undefined || Number.isNaN(this.diffMode)) throw new Error("WARDiffPathTracer: unknown diffMode");
     }
 
     override getProperties(): Properties {

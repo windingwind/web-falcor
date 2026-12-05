@@ -15,13 +15,24 @@ import {
     ResourceFormat,
     IOSize,
     calculateIOSize,
-    parseIOSize,
     registerRenderPass,
     type CompileData,
     type Device,
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "./PropertyReader.js";
+
+const kPassName = "ModulateIllumination";
+const kFixedSizeMax = 16384;
+
+/** fixedOutputSize: [w, h] or {x, y}, positive integers. */
+function parseFixedSize(value: unknown): [number, number] {
+    const pair = Array.isArray(value) ? value : value && typeof value === "object" ? [(value as { x?: unknown }).x, (value as { y?: unknown }).y] : null;
+    const valid = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= kFixedSizeMax;
+    if (!pair || pair.length !== 2 || !valid(pair[0]) || !valid(pair[1])) throw new Error(`expected two integers in [1, ${kFixedSizeMax}], got ${JSON.stringify(value)}`);
+    return [pair[0], pair[1]];
+}
 
 const kShaderFile = "RenderPasses/ModulateIllumination/ModulateIllumination.cs.slang";
 
@@ -50,10 +61,28 @@ export class ModulateIllumination extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const [, , flag] of kChannels) this.use.set(flag, props.get(flag, true));
-        this.outputSize = parseIOSize(props.getOpt("outputSize"));
-        const fixed = props.getOpt<number[] | { x: number; y: number }>("fixedOutputSize");
-        if (fixed) this.fixedOutputSize = Array.isArray(fixed) ? [fixed[0]!, fixed[1]!] : [fixed.x, fixed.y];
+        for (const [, , flag] of kChannels) this.use.set(flag, true);
+        this.apply(props);
+    }
+
+    override setProperties(props: Properties): void {
+        // The output size shapes the reflected output, so a change recompiles the graph (as the UI dropdown does).
+        if (this.apply(props)) this.requestRecompile();
+    }
+
+    /** Validates every property, then assigns; returns whether the output size changed. */
+    private apply(props: Properties): boolean {
+        const reader = new PropertyReader(kPassName, props);
+        const use = new Map<string, boolean>();
+        for (const [, , flag] of kChannels) use.set(flag, reader.boolean(flag, this.use.get(flag)!));
+        const outputSize = reader.enumeration("outputSize", this.outputSize, IOSize);
+        const fixedOutputSize = reader.structured("fixedOutputSize", this.fixedOutputSize, parseFixedSize);
+        reader.rejectUnknown();
+        const sizeChanged = outputSize !== this.outputSize || fixedOutputSize[0] !== this.fixedOutputSize[0] || fixedOutputSize[1] !== this.fixedOutputSize[1];
+        this.use = use;
+        this.outputSize = outputSize;
+        this.fixedOutputSize = fixedOutputSize;
+        return sizeChanged;
     }
 
     override getProperties(): Properties {

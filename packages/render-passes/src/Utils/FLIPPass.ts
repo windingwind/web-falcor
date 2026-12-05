@@ -31,6 +31,16 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "./PropertyReader.js";
+
+const kPassName = "FLIPPass";
+/** HDR-FLIP exposure range in stops; log2 of any finite float luminance ratio lies far inside it. */
+const kExposureStopsMax = 1024;
+/** Number of exposures: the UI offers 2..20, the auto-exposure solve (ceil of the stop range) can exceed that. */
+const kNumExposuresMax = 4096;
+const kMonitorWidthPixelsMax = 1_000_000;
+const kMonitorMetersMin = 1e-6;
+const kMonitorMetersMax = 1e6;
 
 const kShaderFile = "RenderPasses/FLIPPass/FLIPPass.cs.slang";
 const kLuminanceShaderFile = "RenderPasses/FLIPPass/ComputeLuminance.cs.slang";
@@ -77,7 +87,7 @@ export class FLIPPass extends RenderPass {
     private monitorDistanceMeters = 0.7;
     private computePooledFLIPValues = false;
 
-    private pass: ComputePass;
+    private pass!: ComputePass;
     private luminancePass: ComputePass | null = null;
     private luminanceBuffer: Buffer | null = null;
     private reduction: ParallelReduction | null = null;
@@ -93,29 +103,51 @@ export class FLIPPass extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        this.enabled = props.get("enabled", true);
-        this.isHDR = props.get("isHDR", false);
-        const tm = props.getOpt<string | number>("toneMapper");
-        if (tm !== undefined) this.toneMapper = (typeof tm === "string" ? FLIPToneMapperType[tm as keyof typeof FLIPToneMapperType] : tm) ?? FLIPToneMapperType.ACES;
-        this.useCustomExposureParameters = props.get("useCustomExposureParameters", false);
-        this.startExposure = props.get("startExposure", 0);
-        this.stopExposure = props.get("stopExposure", 0);
-        this.numExposures = props.get("numExposures", 2);
-        this.useMagma = props.get("useMagma", true);
-        this.clampInput = props.get("clampInput", false);
-        this.monitorWidthPixels = props.get("monitorWidthPixels", 3840);
-        this.monitorWidthMeters = props.get("monitorWidthMeters", 0.7);
-        this.monitorDistanceMeters = props.get("monitorDistanceMeters", 0.7);
-        this.computePooledFLIPValues = props.get("computePooledFLIPValues", false);
-        this.useRealMonitorInfo = props.get("useRealMonitorInfo", false);
-        // Native quirk: the constructor resets the monitor defaults after parsing, so the dictionary's monitor values are dropped.
-        this.monitorWidthPixels = 3840;
+        this.setProperties(props);
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader(kPassName, props);
+        const enabled = reader.boolean("enabled", this.enabled);
+        const isHDR = reader.boolean("isHDR", this.isHDR);
+        const toneMapper = reader.enumeration("toneMapper", this.toneMapper, FLIPToneMapperType);
+        const useCustomExposureParameters = reader.boolean("useCustomExposureParameters", this.useCustomExposureParameters);
+        const startExposure = reader.number("startExposure", this.startExposure, -kExposureStopsMax, kExposureStopsMax);
+        const stopExposure = reader.number("stopExposure", this.stopExposure, -kExposureStopsMax, kExposureStopsMax);
+        const numExposures = reader.integer("numExposures", this.numExposures, 2, kNumExposuresMax);
+        const useMagma = reader.boolean("useMagma", this.useMagma);
+        const clampInput = reader.boolean("clampInput", this.clampInput);
+        // Native quirk: the constructor resets the monitor defaults after parsing, so these three values are validated
+        // and accepted (getProperties reports them) but dropped.
+        reader.integer("monitorWidthPixels", this.monitorWidthPixels, 1, kMonitorWidthPixelsMax);
+        reader.number("monitorWidthMeters", this.monitorWidthMeters, kMonitorMetersMin, kMonitorMetersMax);
+        reader.number("monitorDistanceMeters", this.monitorDistanceMeters, kMonitorMetersMin, kMonitorMetersMax);
+        const computePooledFLIPValues = reader.boolean("computePooledFLIPValues", this.computePooledFLIPValues);
+        const useRealMonitorInfo = reader.boolean("useRealMonitorInfo", this.useRealMonitorInfo);
+        reader.rejectUnknown();
+
+        // Native reads the first monitor's resolution and physical size; the browser only knows the pixels.
+        let monitorWidthPixels = 3840;
+        if (useRealMonitorInfo && typeof screen !== "undefined" && screen.width > 0) monitorWidthPixels = Math.round(screen.width * (globalThis.devicePixelRatio ?? 1));
+
+        // The tone mapper is a shader define: build the kernel first so a failure leaves the pass unchanged.
+        const pass = this.pass && toneMapper === this.toneMapper ? this.pass : ComputePass.create(this.device, { path: kShaderFile, defines: { TONE_MAPPER: toneMapper } });
+
+        this.enabled = enabled;
+        this.isHDR = isHDR;
+        this.toneMapper = toneMapper;
+        this.useCustomExposureParameters = useCustomExposureParameters;
+        this.startExposure = startExposure;
+        this.stopExposure = stopExposure;
+        this.numExposures = numExposures;
+        this.useMagma = useMagma;
+        this.clampInput = clampInput;
+        this.computePooledFLIPValues = computePooledFLIPValues;
+        this.useRealMonitorInfo = useRealMonitorInfo;
+        this.monitorWidthPixels = monitorWidthPixels;
         this.monitorWidthMeters = 0.7;
         this.monitorDistanceMeters = 0.7;
-        // Native reads the first monitor's resolution and physical size; the browser only knows the pixels.
-        if (this.useRealMonitorInfo && typeof screen !== "undefined" && screen.width > 0) this.monitorWidthPixels = Math.round(screen.width * (globalThis.devicePixelRatio ?? 1));
-
-        this.pass = ComputePass.create(device, { path: kShaderFile, defines: { TONE_MAPPER: this.toneMapper } });
+        this.pass = pass;
     }
 
     /** Mirrors FLIPPass::renderUI (tone mapper is a shader define -> kernel rebuild). */
