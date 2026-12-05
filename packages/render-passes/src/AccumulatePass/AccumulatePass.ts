@@ -119,11 +119,14 @@ export class AccumulatePass extends RenderPass {
         const overflowMode = reader.enumeration("overflowMode", this.overflowMode, AccumulateOverflowMode);
         reader.rejectUnknown();
 
+        // Same side effects as the renderUI handlers (compared against the current state, so an unchanged value does nothing).
+        const recompile = outputSize !== this.outputSize || fixedOutputSize[0] !== this.fixedOutputSize[0] || fixedOutputSize[1] !== this.fixedOutputSize[1];
+        const formatChanged = props.getOpt("outputFormat") !== undefined && outputFormat !== this.outputFormat;
+        const precisionChanged = requestedPrecision !== this.requestedPrecision;
+        const resetNeeded = enabled !== this.mEnabled || maxFrameCount !== this.maxFrameCount || overflowMode !== this.overflowMode || precisionChanged;
+
         this.mEnabled = enabled;
-        if (props.getOpt("outputFormat") !== undefined) {
-            this.outputFormat = outputFormat;
-            this.pass = null;
-        }
+        if (props.getOpt("outputFormat") !== undefined) this.outputFormat = outputFormat;
         this.outputSize = outputSize;
         this.fixedOutputSize = fixedOutputSize;
         this.requestedPrecision = requestedPrecision;
@@ -135,6 +138,12 @@ export class AccumulatePass extends RenderPass {
         this.autoReset = autoReset;
         this.maxFrameCount = maxFrameCount;
         this.overflowMode = overflowMode;
+
+        // The compute entry point (precision) and storage format (outputFormat) are chosen at kernel creation: rebuild.
+        if (precisionChanged || formatChanged) this.pass = null;
+        // Reflected output size / format changed: the graph must recompile.
+        if (recompile || formatChanged) this.requestRecompile();
+        if (resetNeeded) this.reset();
     }
 
     /** Python `enabled` (AccumulatePass::isEnabled/setEnabled: a change resets accumulation). */
