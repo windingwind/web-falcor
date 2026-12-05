@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { Properties, createPass, rtxdiLightInfoBytes, type Device } from "@web-falcor/falcor";
+import { Properties, RenderGraph, createPass, rtxdiLightInfoBytes, type Device } from "@web-falcor/falcor";
 import "../src/index.js";
 
 const kStubDevice = {} as Device;
@@ -54,11 +54,26 @@ describe("A186 Step 1: PathTracer bounce semantics & properties", () => {
         expect(low.getProperties().toJSON()["maxSurfaceBounces"]).toBe(4);
     });
 
+    it("defaults to Sobol and round-trips every explicit generator through the PathTracer factory", () => {
+        const pathTracer = createPass(kStubDevice, "PathTracer", new Properties());
+        const graph = new RenderGraph(kStubDevice, "A219SamplerRecipe");
+        graph.addPass(pathTracer, "Trace");
+        expect(pathTracer.getProperties().toJSON()["sampleGenerator"]).toBe(2);
+        for (const sampleGenerator of [0, 1, 2]) {
+            pathTracer.setProperties(new Properties({ sampleGenerator }));
+            const exported = pathTracer.getProperties();
+            expect(exported.toJSON()["sampleGenerator"]).toBe(sampleGenerator);
+            expect(graph.exportScript()).toContain(`"sampleGenerator": ${sampleGenerator}`);
+            const replayed = createPass(kStubDevice, "PathTracer", exported);
+            expect(replayed.getProperties().toJSON()).toEqual(exported.toJSON());
+        }
+    });
+
     it("rejects unsupported sampleGenerator values and malformed options before changing anything", () => {
         const pt = createPass(kStubDevice, "PathTracer", new Properties());
         const before = pt.getProperties().toJSON();
         const bad: Record<string, unknown>[] = [
-            { maxDiffuseBounces: 1, sampleGenerator: 2 },
+            { maxDiffuseBounces: 1, sampleGenerator: 3 },
             { maxDiffuseBounces: 1, sampleGenerator: "TinyUniform" },
             { maxDiffuseBounces: 1, misHeuristic: "Bogus" },
             { maxDiffuseBounces: 1, colorFormat: 7 },

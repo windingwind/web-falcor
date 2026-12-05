@@ -1,5 +1,6 @@
 import {
     EnvMap, LightType, MaterialType, Properties, RenderGraph, Scene, createPass, float2, float3, float4, type Device,
+    SAMPLE_GENERATOR_TINY_UNIFORM,
 } from "@web-falcor/falcor";
 import { PathTracer } from "@web-falcor/render-passes";
 import { expectEq, gpuTest } from "../harness/registry.js";
@@ -57,8 +58,9 @@ function traceGraph(device: Device, scene: Scene, weighted: boolean, stats = fal
     return { graph, pt };
 }
 
-async function batches(device: Device, scene: Scene, weighted: boolean, reference?: Float32Array) {
+async function batches(device: Device, scene: Scene, weighted: boolean, reference?: Float32Array, sampleGenerator?: number) {
     const { graph, pt } = traceGraph(device, scene, weighted);
+    if (sampleGenerator !== undefined) pt.setProperties(new Properties({ sampleGenerator }));
     const sum = new Float64Array(count);
     const squares = new Float64Array(count);
     let error = 0;
@@ -248,5 +250,20 @@ if (new URLSearchParams(location.search).has("a206Lambert")) {
             expectEq(Math.abs(after.mean / referenceMean - 1) < 0.03, true, "power-weighted Lambert radiance matches the Cycles mean");
             expectEq(after.cyclesRmse! < before.cyclesRmse!, true, "power-weighted Lambert radiance converges faster against Cycles");
         }
+    });
+}
+
+if (new URLSearchParams(location.search).has("a219SobolDEV")) {
+    gpuTest("A219.Sobol.lambertAgainstCyclesDEV", async ({ device }) => {
+        const reference = await loadCyclesReference("lambert-dev");
+        if (!reference) throw new Error("A219 Sobol comparison requires the public a206Cycles reference");
+        const scene = directScene(device, true);
+        const tiny = await batches(device, scene, false, reference, SAMPLE_GENERATOR_TINY_UNIFORM);
+        const sobol = await batches(device, scene, false, reference);
+        scene.destroy();
+        const referenceMean = reference.reduce((sum, value, i) => sum + (i % 3 === 0 ? value : 0), 0) / count;
+        console.log(`# A219_SOBOL ${JSON.stringify({ tiny, sobol, referenceMean, varianceReduction: tiny.variance / sobol.variance })}`);
+        expectEq(Math.abs(sobol.mean / referenceMean - 1) < 0.03, true, "Sobol preserves the Cycles Lambertian mean");
+        expectEq(sobol.cyclesRmse! < tiny.cyclesRmse!, true, "Sobol improves convergence on the matched DEV fixture");
     });
 }

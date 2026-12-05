@@ -256,3 +256,9 @@ dependency only; see `scripts/gen-skinning-reference.mjs`).
   photographic EV100 calibration of Lagarde and de Rousiers, [Moving Frostbite to Physically
   Based Rendering](https://seblagarde.wordpress.com/wp-content/uploads/2015/07/course_notes_moving_frostbite_to_pbr_v32.pdf)
   (2014, §4.6). No source code from either engine was copied.
+
+## Joe–Kuo Sobol direction numbers
+
+- Data: [D(6) direction numbers](https://github.com/joe-kuo/sobol_data/blob/835a7d7b1ee3bc83e575e302a985c66ec4b65249/new-joe-kuo-6.21201)
+- License: [BSD-3-Clause](licenses/joe-kuo-sobol-BSD-3-Clause.txt)
+- The shader contains the first 64 axes expanded to 32-bit direction columns.

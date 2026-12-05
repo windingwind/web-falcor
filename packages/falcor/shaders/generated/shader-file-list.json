@@ -467,6 +467,10 @@
     "WebFalcor/Overrides/Utils/Math/MathConstants.slangh",
     "WebFalcor/Overrides/Utils/Math/PackedFormats.slang",
     "WebFalcor/Overrides/Utils/Sampling/Pseudorandom/SplitMix64.slang",
+    "WebFalcor/Overrides/Utils/Sampling/SampleGenerator.slang",
+    "WebFalcor/Overrides/Utils/Sampling/SampleGeneratorType.slangh",
+    "WebFalcor/Overrides/Utils/Sampling/SobolDirections.slangh",
+    "WebFalcor/Overrides/Utils/Sampling/SobolSampleGenerator.slang",
     "WebFalcor/Overrides/Utils/Sampling/UniformSampleGenerator.slang",
     "WebFalcor/Overrides/Utils/UI/TextRenderer.3d.slang",
     "WebFalcor/PixelDebugTest.cs.slang",
@@ -477,7 +481,8 @@
     "WebFalcor/SHTest.cs.slang",
     "WebFalcor/Scene/GpuBvhRefit.cs.slang",
     "WebFalcor/SeededNoise.slang",
-    "WebFalcor/SeededNoiseTest.cs.slang"
+    "WebFalcor/SeededNoiseTest.cs.slang",
+    "WebFalcor/SobolTest.cs.slang"
   ],
   "testFiles": [
     "Tests/Core/AftermathTests.cs.slang",

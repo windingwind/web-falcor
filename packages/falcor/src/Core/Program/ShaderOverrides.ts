@@ -104,6 +104,8 @@ export const kShaderOverrides: Readonly<Record<string, string>> = {
     "Tests/Core/ParamBlockDefinition.slang": "WebFalcor/Overrides/Tests/Core/ParamBlockDefinition.slang",
     // Atomic<uint> histogram; WaveMatch emulated (no WGSL builtin).
     "Utils/Debug/WarpProfiler.slang": "WebFalcor/Overrides/Utils/Debug/WarpProfiler.slang",
+    "Utils/Sampling/SampleGenerator.slang": "WebFalcor/Overrides/Utils/Sampling/SampleGenerator.slang",
+    "Utils/Sampling/SampleGeneratorType.slangh": "WebFalcor/Overrides/Utils/Sampling/SampleGeneratorType.slangh",
     "Utils/Sampling/UniformSampleGenerator.slang": "WebFalcor/Overrides/Utils/Sampling/UniformSampleGenerator.slang",
     // Typed buffers (Buffer<T>) don't exist in WGSL -> structured buffer.
     // SampleLevel offsets folded into the coordinate (WGSL needs const-expression offsets).

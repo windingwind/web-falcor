@@ -41,7 +41,7 @@ import {
     ResourceBindFlags,
     ResourceFormat,
     ResourceType,
-    SAMPLE_GENERATOR_TINY_UNIFORM,
+    SAMPLE_GENERATOR_SOBOL,
     SampleGenerator,
     Sampler,
     Texture,
@@ -295,7 +295,7 @@ export class PathTracer extends RenderPass {
     private useAlphaTest = true;
     private adjustShadingNormals = false;
     private gbufferAdjustShadingNormals = false;
-    private sampleGeneratorType = SAMPLE_GENERATOR_TINY_UNIFORM;
+    private sampleGeneratorType = SAMPLE_GENERATOR_SOBOL;
     private maxNestedMaterials = 2;
     private useLightsInDielectricVolumes = false;
     private disableCaustics = false;
@@ -371,7 +371,7 @@ export class PathTracer extends RenderPass {
             }),
             misHeuristic: readEnumIndex(reader, "misHeuristic", this.misHeuristic, kMISHeuristics),
             misPowerExponent: reader.number("misPowerExponent", this.misPowerExponent, 0, Number.MAX_VALUE),
-            sampleGeneratorType: reader.integer("sampleGenerator", this.sampleGeneratorType, 0, 1),
+            sampleGeneratorType: reader.integer("sampleGenerator", this.sampleGeneratorType, 0, SAMPLE_GENERATOR_SOBOL),
             adjustShadingNormals: reader.boolean("adjustShadingNormals", this.adjustShadingNormals),
             maxNestedMaterials: reader.integer("maxNestedMaterials", this.maxNestedMaterials, 1, 4),
             useLightsInDielectricVolumes: reader.boolean("useLightsInDielectricVolumes", this.useLightsInDielectricVolumes),
@@ -601,8 +601,8 @@ export class PathTracer extends RenderPass {
         ui.slider("Max diffuse bounces", this.maxDiffuseBounces, 0, kMaxBounces, 1, rebuild((v) => (this.maxDiffuseBounces = Math.round(v))));
         ui.slider("Max specular bounces", this.maxSpecularBounces, 0, kMaxBounces, 1, rebuild((v) => (this.maxSpecularBounces = Math.round(v))));
         ui.slider("Max transmission bounces", this.maxTransmissionBounces, 0, kMaxBounces, 1, rebuild((v) => (this.maxTransmissionBounces = Math.round(v))));
-        const generators = ["Tiny uniform (32-bit)", "Uniform (128-bit)"];
-        ui.dropdown("Sample generator", generators, generators[this.sampleGeneratorType] ?? generators[0]!, rebuild((v: string) => {
+        const generators = ["Tiny uniform (32-bit)", "Uniform (128-bit)", "Scrambled Sobol"];
+        ui.dropdown("Sample generator", generators, generators[this.sampleGeneratorType]!, rebuild((v: string) => {
             this.sampleGeneratorType = generators.indexOf(v);
             this.sampleGenerator = SampleGenerator.create(this.device, this.sampleGeneratorType);
         }));
