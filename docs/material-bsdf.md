@@ -51,11 +51,46 @@ The data are Blender v4.4.3's Cycles tables (Apache-2.0, see THIRD-PARTY-NOTICES
   the same material identically; there is no fallback path that a missing input could trigger.
 - **Compiler checks (R7):** unchanged. Bindings are reflected from `MaterialSystem`.
 
+## Unified StandardMaterial BSDF (phase 2)
+
+`StandardMaterialInstance` (shader override of upstream `StandardMaterialInstance` / `StandardBSDF`) is the Cycles
+Principled v2 energy model, layer by layer:
+
+| Layer | Lobe | Energy term (from the tables, at the view direction) |
+|---|---|---|
+| base specular | GGX (`SpecularMicrofacetBRDF` with F = 1, times `principledSpecularFresnel`: metal Schlick from base colour, dielectric with Cycles' real-Fresnel shape), anisotropic GGX with KHR anisotropy | scaled by 1 + Fms (1 - E) / E (multiscatter; metal Fss = lerp(base, 1, 2/42); the dielectric lobe is compensated as white, Fss = 1, i.e. 1 / E, which reproduces Cycles 4.4's default Principled white furnace to 0.002) |
+| diffuse | Lambert reflection / transmission | weighted by 1 - max_c E_dielectric (under the dielectric specular layer) |
+| specular transmission | upstream `SpecularMicrofacetBSDF` (unchanged; ThinDielectric is A217's) | none |
+| clearcoat | GGX, IoR 1.5, own normal | coat lobe x multiscatter (white compensation, as the base dielectric); layers below x (1 - c E_coat) |
+| sheen | Zeltner 2022 LTC | layers below x (1 - sheen albedo) |
+
+All table reads happen once in `StandardMaterial.setupMaterialInstance` (`evalEnergyTerms`, through `MaterialSystem`'s
+`IBsdfLut`); the instance carries a `StandardEnergyTerms` value and reads no table. `sample()` picks among sheen, coat,
+specular, diffuse, diffuse transmission and specular transmission by their layered albedos, and its weight equals
+`eval / evalPdf` for every non-delta lobe. Multiscatter is always on: there is no single-scatter switch. The
+differentiable path (`evalAD`) keeps upstream's analytic StandardBSDF because the table lookups are not differentiable.
+
+Node contract: no node, property, edge or permutation is added or changed. Every material evaluator (MinimalPathTracer,
+PathTracer, the BSDF integrator/viewer, DeferredLighting `brdf: "Material"`) now evaluates this BSDF through
+`gScene.materials`. Evidence: `BsdfFurnace.whiteOpaqueConservesEnergy` (white metals and dielectrics, roughness 0..1,
+within 2%) and `DeferredLighting.lambertGgxMatchesPathTracerBsdf` (the raster LambertGGX model equals the path
+tracer's BSDF for direct light). Native-Falcor oracle images diverge on purpose (the target is Cycles); they are
+re-baselined through `check_tolerance` with the old values kept.
+
+Raster consequence: `evalPrincipledEnergy` is shared, so DeferredLighting / ForwardAlphaBlend / StyleShade's LambertGGX
+direct dielectric specular now carries the same white (1 / E) compensation; metals are unchanged. Their direct
+dielectric Fresnel is still Schlick until phase 3 moves the raster passes onto the material BSDF
+(`DeferredLighting.lambertGgxMatchesPathTracerBsdf` is strict for metals, logged for dielectrics).
+
+The material instance must fit `FALCOR_MATERIAL_INSTANCE_SIZE` (256 B; it packs to 244 B):
+`packages/falcor/tests/material-instance-size.test.ts` fails with the byte count otherwise, because a larger instance
+makes the WGSL backend emit nothing for every material-dispatching program without a diagnostic.
+
 ## Migration status
 
 | Phase | Content | Status |
 |---|---|---|
 | 1 | Tables and lookups moved into the material system; the raster passes' five private copies removed | done |
-| 2 | Unified BSDF in `StandardMaterialInstance` (path tracers and every other material evaluator) | pending |
+| 2 | Unified BSDF in `StandardMaterialInstance` (path tracers and every other material evaluator) | in review |
 | 3 | The five raster passes call the material BSDF instead of their own Lambert + GGX | pending |
 | 4 | `brdf: "LambertGGX"` and the `BRDF_MODEL` permutation are removed | pending |

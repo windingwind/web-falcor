@@ -35,10 +35,8 @@ export function principledEnergy(metallic: number, base: number[], f0d: number[]
     const sD = hasD ? read3D(roughness, mu, Math.sqrt(Math.sqrt(f)), O.genSchlickIorS) : 0;
     const aM = base.map((b) => b + (1 - b) * sM), aD = hasD ? f0d.map((x) => x + (1 - x) * sD) : [0, 0, 0];
     const E = read2D(roughness, mu, O.ggxE, 32, 32), Eavg = read(roughness, O.ggxEavg, 32);
-    const sf0 = Math.sqrt(sat(f));
-    let sFss = 0;
-    if (sf0 > 0 && sf0 < 1) { const eta = (1 + sf0) / (1 - sf0); sFss = sat(((eta - 1) / (4.08567 + 1.00071 * eta) - f) / (1 - f)); }
-    const fss = [0, 1, 2].map((c) => m * (base[c]! + (1 - base[c]!) * (2 / 42)) + (1 - m) * (hasD ? f0d[c]! + (1 - f0d[c]!) * sFss : 0));
+    // Dielectric lobe compensated as white (Fss = 1), as the shader (Cycles 4.4 multiscatter furnace).
+    const fss = [0, 1, 2].map((c) => m * (base[c]! + (1 - base[c]!) * (2 / 42)) + (1 - m) * (hasD ? 1 : 0));
     const fms = fss.map((x) => (x * Eavg) / (1 - x * (1 - Eavg)));
     return {
         specularAlbedo: [0, 1, 2].map((c) => m * aM[c]! + (1 - m) * aD[c]!),

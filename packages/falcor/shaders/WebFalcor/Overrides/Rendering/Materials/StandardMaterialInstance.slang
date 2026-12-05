@@ -1,13 +1,20 @@
 /**
- * WebFalcor override of Rendering/Materials/StandardMaterialInstance.slang. Diff vs upstream (glTF importer A5):
- *  - specularScale: scale of the specular reflection lobes for KHR_materials_specular. As in Blender/Cycles the weight
- *    w rescales F0 (StandardMaterial) and keeps F90 = 1, so s = 1 for w > 0; w = 0 removes the dielectric lobe
- *    (s = metallic, exact for metallic 0 or 1).
- *  - a KHR_materials_clearcoat layer: a GGX coat with F0 0.04 and its own roughness and normal over the base, which it
- *    attenuates by 1 - c Fc(n_coat . v) (the Khronos Sample Renderer's layering).
- *  - a KHR_materials_sheen lobe (three.js: Charlie distribution, Neubelt visibility, base scaled by
- *    1 - 0.157 max(sheenColor)) between the coat and the base.
- * Without any of them (scale 1, no coat, no sheen) every method runs the upstream code unchanged.
+ * WebFalcor override of Rendering/Materials/StandardMaterialInstance.slang: the unified material BSDF (A211, P0-4, D129)
+ * shared by the path tracers and the raster passes, with Cycles Principled v2 energy behaviour (Cycles is the reference
+ * for behaviour only; no Cycles code is copied):
+ *  - top: KHR_materials_sheen as the Zeltner et al. 2022 LTC lobe ("Practical Multiple-Scattering Sheen Using Linearly
+ *    Transformed Cosines"), weight W = sheenColor * albedo_ltc(n.v), layered over everything below by 1 - max_c W, with
+ *    exact LTC importance sampling;
+ *  - middle: KHR_materials_clearcoat, a multiscatter GGX coat (F0 0.04) in its own frame, layered by 1 - c E_coat(n_c.v);
+ *  - base: the parallel mixture of the metallic and dielectric lobes (one multiscatter GGX specular lobe with
+ *    F0 = lerp(F0_d, baseColor, metallic), scaled by 1 + Fms (1 - E) / E), the Lambertian diffuse reflection and
+ *    transmission layered under the dielectric specular by 1 - max_c E_d(n.v), and upstream's specular transmission lobe
+ *    (SpecularMicrofacetBSDF: Fresnel-coupled reflection/refraction, delta lobes, eta, InteriorList) unchanged (A186).
+ * Every view-dependent table lookup (E, Eavg, the Schlick albedo interpolants, the sheen LTC) happens once in
+ * StandardMaterial.setupMaterialInstance (MaterialSystem's BSDF energy tables, BsdfEnergyLut.slangh) and arrives here as
+ * StandardEnergyTerms, so this BSDF reads no tables. Multiscatter is always on.
+ * Diff vs upstream otherwise (glTF importer A5): specularScale (KHR_materials_specular weight 0 removes the dielectric
+ * specular lobe), KHR_materials_anisotropy (anisotropic GGX with Blender's alpha mapping).
  */
 /***************************************************************************
  # Copyright (c) 2015-24, NVIDIA CORPORATION. All rights reserved.
@@ -46,54 +53,110 @@ import Utils.Math.MathHelpers;
 import Scene.Material.MaterialData;
 import Rendering.Materials.IsotropicGGX;
 import Rendering.Materials.AnisotropicGGX;
+import Rendering.Materials.BSDFs.LambertDiffuseBRDF;
+import Rendering.Materials.BSDFs.LambertDiffuseBTDF;
+import Rendering.Materials.BSDFs.SpecularMicrofacet;
 import Utils.Color.ColorHelpers;
 import Rendering.Materials.Fresnel;
 import Rendering.Volumes.PhaseFunction;
 import Scene.Material.VolumeProperties;
 
-/** Implementation of Falcor's standard surface BSDF.
+/// WebFalcor (A211): the energy terms of the standard BSDF at the view direction, from the BSDF energy tables.
+// A211: the base specular Fresnel. It lives in this module (not BsdfEnergyLut.slangh, which only MaterialSystem
+// includes) because this module cannot import MaterialSystem.
+/** Unpolarised Fresnel reflectance of a dielectric interface with relative IoR eta (> 1) at cos(theta) (Walter 2007). */
+float principledFresnelDielectric(const float cosTheta, const float eta)
+{
+    const float c = abs(cosTheta);
+    float g = eta * eta - 1.f + c * c;
+    if (g <= 0.f) return 1.f;
+    g = sqrt(g);
+    const float A = (g - c) / (g + c);
+    const float B = (c * (g + c) - 1.f) / (c * (g - c) + 1.f);
+    return 0.5f * A * A * (1.f + B * B);
+}
 
-    The BSDF has the following lobes:
-    - Delta reflection (ideal specular reflection).
-    - Specular reflection using a GGX microfacet model.
-    - Diffuse reflection using Disney's diffuse BRDF.
-    - Delta transmission (ideal specular transmission).
-    - Specular transmission using a GGX microfacet model.
-    - Diffuse transmission.
+/**
+ * Fresnel of the base specular lobe at cos(theta_h) = dot(wi, h): the metallic mix of the metal lobe (Schlick from
+ * baseColor to 1) and the dielectric lobe with Cycles' real-Fresnel shape (generalized Schlick, exponent -eta):
+ * F0 + (1 - F0) (F_real - F0_real) / (1 - F0_real), eta from the largest dielectric F0 channel. These are the lobes
+ * whose albedos evalPrincipledEnergy (BsdfEnergyLut.slangh) returns, so layering the diffuse under them conserves energy.
+ * specular = lerp(dielectricF0, baseColor, metallic) (StandardBSDFData.specular), so the metal share m * baseColor is
+ * specular - (1 - m) * dielectricF0: the instance need not store baseColor.
+ */
+float3 principledSpecularFresnel(const float metallic, const float3 specular, const float3 dielectricF0, const float cosThetaH)
+{
+    const float c = saturate(cosThetaH);
+    const float m = saturate(metallic);
+    const float w = pow(1.f - c, 5.f);
+    const float3 metalShare = max(specular - (1.f - m) * dielectricF0, float3(0.f)); // m * baseColor
+    const float3 metal = metalShare * (1.f - w) + m * w;                              // m * lerp(baseColor, 1, w)
+    const float f0d = max(dielectricF0.r, max(dielectricF0.g, dielectricF0.b));
+    float3 dielectric = float3(0.f);
+    if (f0d > 0.f && m < 1.f)
+    {
+        const float sf0 = sqrt(min(f0d, 0.999f));
+        const float eta = (1.f + sf0) / (1.f - sf0);
+        const float s = saturate((principledFresnelDielectric(c, eta) - f0d) / (1.f - f0d));
+        dielectric = lerp(dielectricF0, float3(1.f), s);
+    }
+    return metal + (1.f - m) * dielectric;
+}
 
-    The BSDF is a linear combination of the above lobes.
-*/
+struct StandardEnergyTerms
+{
+    float specularMetallic;      ///< Base specular lobes: metallic mix (principledSpecularFresnel).
+    float3 specularDielectricF0; ///< Dielectric lobe F0 (real-Fresnel shape).
+    float3 specularMultiscatter; ///< Base GGX lobe scale 1 + Fms (1 - E) / E (metal and dielectric Fss mixed by metallic).
+    float3 specularAlbedo;       ///< Directional albedo of the base specular lobe, m E_metal + (1 - m) E_dielectric.
+    float diffuseLayerWeight;    ///< 1 - max_c E_dielectric: the diffuse under the dielectric specular layer.
+    float coatAlbedo;            ///< Directional albedo of the clearcoat, E_coat(n_c . v).
+    float coatMultiscatter;      ///< Clearcoat GGX lobe scale 1 + Fms (1 - E) / E.
+    float sheenLtcA;             ///< Sheen LTC transform a (Zeltner 2022).
+    float sheenLtcB;             ///< Sheen LTC transform b.
+    float sheenAlbedo;           ///< Sheen LTC directional albedo; 0 = no valid sheen lobe.
+
+    __init()
+    {
+        specularMetallic = 0.f;
+        specularDielectricF0 = float3(0.f);
+        specularMultiscatter = float3(1.f);
+        specularAlbedo = float3(0.f);
+        diffuseLayerWeight = 1.f;
+        coatAlbedo = 0.f;
+        coatMultiscatter = 1.f;
+        sheenLtcA = 1.f;
+        sheenLtcB = 0.f;
+        sheenAlbedo = 0.f;
+    }
+};
+
+/// WebFalcor (A211): the BSDF split into the parts raster AOVs report; eval() is their sum by construction.
+struct BSDFComponents
+{
+    float3 diffuse;  ///< Diffuse reflection and transmission, and the sheen.
+    float3 specular; ///< Base specular reflection, specular transmission and the clearcoat.
+};
+
+/** Falcor's standard surface BSDF with the WebFalcor layers above (f * cos in every method).
+ */
 struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
 {
     ShadingFrame sf;            ///< Shading frame in world space.
     StandardBSDFData data;      ///< BSDF parameters.
     float3 emission;            ///< Radiance emitted in the incident direction (wi).
-    float specularScale;        ///< WebFalcor: scale of the specular reflection lobes (KHR_materials_specular weight).
+    float specularScale;        ///< WebFalcor: scale of the specular reflection lobe (KHR_materials_specular weight).
     float coatWeight;           ///< WebFalcor: clearcoat factor; 0 = no coat.
     float coatAlpha;            ///< WebFalcor: clearcoat GGX alpha (roughness^2, clamped to kMinGGXAlpha).
-    ShadingFrame coatFrame;     ///< WebFalcor: clearcoat shading frame in world space.
+    float3 coatN;               ///< WebFalcor: clearcoat shading normal in world space (the isotropic coat lobe needs no
+                                ///< tangent; storing N alone keeps the instance within FALCOR_MATERIAL_INSTANCE_SIZE).
     float3 sheenColor;          ///< WebFalcor: KHR_materials_sheen colour; 0 = no sheen.
     float sheenRoughness;       ///< WebFalcor: sheen roughness.
     float anisotropyStrength;   ///< WebFalcor: KHR_materials_anisotropy strength; 0 = isotropic.
     float2 anisotropyDirection; ///< WebFalcor: anisotropy direction in the base tangent plane.
+    StandardEnergyTerms energy; ///< WebFalcor (A211): energy terms at the view direction.
 
-    __init(const ShadingFrame sf, const StandardBSDFData data, const float3 emission)
-    {
-        this.sf = sf;
-        this.data = data;
-        this.emission = emission;
-        this.specularScale = 1.f;
-        this.coatWeight = 0.f;
-        this.coatAlpha = 1.f;
-        this.coatFrame = sf;
-        this.sheenColor = float3(0.f);
-        this.sheenRoughness = 0.f;
-        this.anisotropyStrength = 0.f;
-        this.anisotropyDirection = float2(1.f, 0.f);
-    }
-
-    /// WebFalcor: with the KHR_materials_specular weight, a KHR_materials_clearcoat layer, KHR_materials_sheen and KHR_materials_anisotropy.
-    __init(const ShadingFrame sf, const StandardBSDFData data, const float3 emission, const float specularScale, const float coatWeight, const float coatRoughness, const ShadingFrame coatFrame, const float3 sheenColor, const float sheenRoughness, const float anisotropyStrength, const float2 anisotropyDirection)
+    __init(const ShadingFrame sf, const StandardBSDFData data, const float3 emission, const float specularScale, const float coatWeight, const float coatRoughness, const ShadingFrame coatFrame, const float3 sheenColor, const float sheenRoughness, const float anisotropyStrength, const float2 anisotropyDirection, const StandardEnergyTerms energy)
     {
         this.sf = sf;
         this.data = data;
@@ -101,12 +164,16 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         this.specularScale = specularScale;
         this.coatWeight = coatWeight;
         this.coatAlpha = max(coatRoughness * coatRoughness, kMinGGXAlpha);
-        this.coatFrame = coatFrame;
+        this.coatN = coatFrame.N;
         this.sheenColor = sheenColor;
         this.sheenRoughness = sheenRoughness;
         this.anisotropyStrength = anisotropyStrength;
         this.anisotropyDirection = anisotropyDirection;
+        this.energy = energy;
     }
+
+    static const uint kSpecularReflectionLobes = (uint)LobeType::SpecularReflection | (uint)LobeType::DeltaReflection;
+    static const uint kSpecularTransmissionLobes = (uint)LobeType::SpecularReflection | (uint)LobeType::DeltaReflection | (uint)LobeType::SpecularTransmission | (uint)LobeType::DeltaTransmission;
 
     // ---- KHR_materials_anisotropy: the specular reflection lobe becomes an anisotropic GGX lobe ----
 
@@ -138,8 +205,85 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         return float3(t.x * v.x - t.y * v.y, t.y * v.x + t.x * v.y, v.z);
     }
 
-    /// Anisotropic GGX reflection f * cos in the base frame (Schlick F0 = specular, F90 = 1; the lobe weight follows
-    /// StandardBSDF's 1 - specularTransmission).
+    // ---- Base layer lobes (local base frame; single-lobe values, the layer weights are applied by the callers) ----
+
+    /// GGX width of the base lobes; 0 = delta (upstream StandardBSDF's convention).
+    float baseAlpha()
+    {
+        const float alpha = data.roughness * data.roughness;
+        return alpha < kMinGGXAlpha ? 0.f : alpha;
+    }
+
+    /// Transmission albedo as upstream: square root unless the surface is thin (crossed twice).
+    float3 transmissionAlbedo(const ShadingData sd)
+    {
+        return sd.mtl.isThinSurface() ? data.transmission : sqrt(data.transmission);
+    }
+
+    /// Fresnel of the base specular lobes at cos(theta_h) (Cycles Principled: metal Schlick, dielectric real-Fresnel shape).
+    float3 specularFresnel(const float cosThetaH)
+    {
+        return principledSpecularFresnel(energy.specularMetallic, data.specular, energy.specularDielectricF0, cosThetaH);
+    }
+
+    /// The GGX reflection lobe with F = 1; callers multiply by specularFresnel(dot(wi, h)).
+    SpecularMicrofacetBRDF specularReflectionLobe(const ShadingData sd)
+    {
+        SpecularMicrofacetBRDF lobe;
+        lobe.albedo = float3(1.f);
+        lobe.alpha = baseAlpha();
+        lobe.activeLobes = sd.mtl.getActiveLobes();
+        return lobe;
+    }
+
+    /// A186: upstream's specular transmission lobe, unchanged (rough interfaces with eta 1 become delta).
+    SpecularMicrofacetBSDF specularTransmissionLobe(const ShadingData sd)
+    {
+        SpecularMicrofacetBSDF lobe;
+        lobe.transmissionAlbedo = transmissionAlbedo(sd);
+        lobe.alpha = data.eta == 1.f ? 0.f : baseAlpha();
+        lobe.eta = data.eta;
+        lobe.activeLobes = sd.mtl.getActiveLobes();
+        return lobe;
+    }
+
+    /// Samples the specular transmission lobe. A thin smooth dielectric (A217) is a parallel-sided sheet: summing the
+    /// internal reflections gives R_sheet = 2 R / (1 + R) for each interface crossing (TIR limit one), both sides enter
+    /// the sheet from the surrounding medium, and the transmitted ray keeps its direction. Everything else is upstream's lobe.
+    bool sampleSpecularTransmission<S : ISampleGenerator>(const ShadingData sd, const float3 wi, out float3 wo, out float pdf,
+        out float3 weight, out uint lobeType, inout S sg)
+    {
+        SpecularMicrofacetBSDF lobe = specularTransmissionLobe(sd);
+        if (sd.mtl.isThinSurface() && data.roughness * data.roughness < kMinGGXAlpha)
+        {
+            wo = float3(0.f);
+            pdf = 0.f;
+            weight = float3(0.f);
+            lobeType = (uint)LobeType::DeltaReflection;
+            if (wi.z < kMinCosTheta) return false;
+
+            const bool canReflect = (lobe.activeLobes & (uint)LobeType::DeltaReflection) != 0;
+            const bool canTransmit = (lobe.activeLobes & (uint)LobeType::DeltaTransmission) != 0;
+            if (!canReflect && !canTransmit) return false;
+
+            const float eta = sd.frontFacing ? data.eta : 1.f / data.eta;
+            const float fresnel = evalFresnelDielectric(eta, saturate(wi.z));
+            const float reflection = 2.f * fresnel / (1.f + fresnel);
+            const float transmission = 1.f - reflection;
+            const bool reflectSample = canReflect && (!canTransmit || sampleNext1D(sg) < reflection);
+            const float eventWeight = reflectSample ? reflection : transmission;
+            if (eventWeight <= 0.f) return false;
+
+            wo = reflectSample ? float3(-wi.x, -wi.y, wi.z) : -wi;
+            lobeType = reflectSample ? (uint)LobeType::DeltaReflection : (uint)LobeType::DeltaTransmission;
+            weight = reflectSample ? float3(1.f) : lobe.transmissionAlbedo;
+            if (!(canReflect && canTransmit)) weight *= eventWeight;
+            return true;
+        }
+        return lobe.sample(wi, wo, pdf, weight, lobeType, sg, BSDFContext());
+    }
+
+    /// Anisotropic GGX reflection f * cos (Fresnel: specularFresnel).
     float3 evalAnisotropicLobe(const float3 wi, const float3 wo)
     {
         if (min(wi.z, wo.z) < kMinCosTheta) return float3(0.f);
@@ -147,8 +291,8 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         const AnisotropicGGX ndf = AnisotropicGGX(anisotropicAlpha());
         const float D = ndf.evalNDF(toAnisotropyFrame(h));
         const float G = ndf.G2(toAnisotropyFrame(wo), toAnisotropyFrame(wi));
-        const float3 F = evalFresnelSchlick(data.specular, float3(1.f), saturate(dot(wi, h)));
-        return (1.f - data.specularTransmission) * F * (D * G / (4.f * wi.z));
+        const float3 F = specularFresnel(dot(wi, h));
+        return F * (D * G / (4.f * wi.z));
     }
 
     float evalAnisotropicPdf(const float3 wi, const float3 wo)
@@ -159,158 +303,44 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         return ndf.evalPDF(toAnisotropyFrame(wi), toAnisotropyFrame(h)) / (4.f * dot(wi, h));
     }
 
-    /// Probability of sampling the anisotropic lobe rather than the other base lobes (by their albedo weights).
-    float anisotropicSelection()
+    /// Single-scatter specular reflection lobe (isotropic or anisotropic), f * cos.
+    float3 evalSpecularLobe<S : ISampleGenerator>(const ShadingData sd, const float3 wi, const float3 wo, inout S sg)
     {
-        const float specularWeight = luminance(data.specular) * (1.f - data.specularTransmission);
-        const float otherWeight = luminance(data.diffuse) * (1.f - data.specularTransmission) + data.specularTransmission;
-        return specularWeight + otherWeight > 0.f ? clamp(specularWeight / (specularWeight + otherWeight), 0.1f, 1.f) : 1.f;
-    }
-
-    /// The base material's header with its specular reflection lobes switched off (they become the anisotropic lobe).
-    MaterialHeader withoutSpecularReflection(const ShadingData sd)
-    {
-        MaterialHeader header = sd.mtl;
-        header.setActiveLobes(sd.mtl.getActiveLobes() & ~kSpecularReflectionLobes);
-        return header;
-    }
-
-    /// Pdf of the base sampling (full BSDF; with anisotropy the other lobes and the anisotropic lobe).
-    float basePdf(const ShadingData sd, const float3 wiLocal, const float3 woLocal)
-    {
-        if (!hasAnisotropy())
-        {
-            StandardBSDF bsdf = StandardBSDF(wiLocal, sd.mtl, data);
-            return bsdf.evalPdf(wiLocal, woLocal, BSDFContext());
-        }
-        const float selection = anisotropicSelection();
-        StandardBSDF others = StandardBSDF(wiLocal, withoutSpecularReflection(sd), data);
-        return (1.f - selection) * others.evalPdf(wiLocal, woLocal, BSDFContext()) + selection * evalAnisotropicPdf(wiLocal, woLocal);
-    }
-
-    /** Sample the existing smooth dielectric-transmission branch as a parallel-sided sheet. */
-    bool sampleStandardBase<S : ISampleGenerator>(const ShadingData sd, const StandardBSDF bsdf, const float3 wi,
-        out float3 wo, out float pdf, out float3 weight, out uint lobeType, inout S sg)
-    {
-        if (sd.mtl.isThinSurface() && data.roughness * data.roughness < kMinGGXAlpha && bsdf.pSpecularTransmission > 0.f)
-        {
-            // StandardBSDF samples the dielectric-transmission branch last. Peek at that same lobe draw
-            // so its other branches retain their sampling probabilities, weights, and random dimensions.
-            S dielectricGenerator = sg;
-            const float otherProbability = bsdf.pDiffuseReflection + bsdf.pDiffuseTransmission + bsdf.pSpecularReflection;
-            if (sampleNext1D(dielectricGenerator) >= otherProbability)
-            {
-                sg = dielectricGenerator;
-                wo = float3(0.f);
-                pdf = 0.f;
-                weight = float3(0.f);
-                lobeType = (uint)LobeType::DeltaReflection;
-                if (wi.z < kMinCosTheta) return false;
-
-                const uint activeLobes = bsdf.specularTransmission.activeLobes;
-                const bool canReflect = (activeLobes & (uint)LobeType::DeltaReflection) != 0;
-                const bool canTransmit = (activeLobes & (uint)LobeType::DeltaTransmission) != 0;
-                if (!canReflect && !canTransmit) return false;
-
-                // Both sides enter the sheet from the surrounding medium. Summing internal reflections
-                // gives R_sheet = 2 R_interface / (1 + R_interface), with the TIR limit equal to one.
-                const float eta = sd.frontFacing ? data.eta : 1.f / data.eta;
-                const float fresnel = evalFresnelDielectric(eta, saturate(wi.z));
-                const float reflection = 2.f * fresnel / (1.f + fresnel);
-                const float transmission = 1.f - reflection;
-                const bool reflectSample = canReflect && (!canTransmit || sampleNext1D(sg) < reflection);
-                const float eventWeight = reflectSample ? reflection : transmission;
-                if (eventWeight <= 0.f) return false;
-
-                wo = reflectSample ? float3(-wi.x, -wi.y, wi.z) : -wi;
-                lobeType = reflectSample ? (uint)LobeType::DeltaReflection : (uint)LobeType::DeltaTransmission;
-                weight = reflectSample ? float3(1.f) : bsdf.specularTransmission.transmissionAlbedo;
-                if (!(canReflect && canTransmit)) weight *= eventWeight;
-                weight *= bsdf.specTrans / bsdf.pSpecularTransmission;
-                return true;
-            }
-        }
-        return bsdf.sample(wi, wo, pdf, weight, lobeType, sg, BSDFContext());
-    }
-
-    /// Samples the base (specular lobes scaled by specularScale); without anisotropy exactly the upstream sampling.
-    bool sampleBase<S : ISampleGenerator>(const ShadingData sd, const float3 wiLocal, out float3 woLocal, out float pdf, out float3 weight, out uint lobeType, inout S sg)
-    {
-        woLocal = {};
-        if (!hasAnisotropy())
-        {
-            StandardBSDF bsdf = StandardBSDF(wiLocal, sd.mtl, data);
-            if (!sampleStandardBase(sd, bsdf, wiLocal, woLocal, pdf, weight, lobeType, sg)) return false;
-            if ((lobeType & kSpecularReflectionLobes) != 0) weight *= specularScale;
-            return true;
-        }
-        const float selection = anisotropicSelection();
-        if (sampleNext1D(sg) < selection)
-        {
-            const AnisotropicGGX ndf = AnisotropicGGX(anisotropicAlpha());
-            const float3 h = fromAnisotropyFrame(ndf.sample(toAnisotropyFrame(wiLocal), sg));
-            woLocal = reflect(-wiLocal, h);
-            if (woLocal.z < kMinCosTheta) return false;
-            lobeType = (uint)LobeType::SpecularReflection;
-        }
-        else
-        {
-            StandardBSDF others = StandardBSDF(wiLocal, withoutSpecularReflection(sd), data);
-            if (!sampleStandardBase(sd, others, wiLocal, woLocal, pdf, weight, lobeType, sg)) return false;
-            if ((lobeType & (uint)LobeType::Delta) != 0)
-            {
-                weight /= 1.f - selection;
-                pdf *= 1.f - selection;
-                return true;
-            }
-        }
-        pdf = basePdf(sd, wiLocal, woLocal);
-        if (!(pdf > 0.f)) return false;
-        weight = evalBase(sd, wiLocal, woLocal, sg) / pdf;
-        return true;
-    }
-
-    // ---- KHR_materials_sheen (three.js model: Charlie distribution, Neubelt visibility, constant albedo scaling) ----
-
-    bool hasSheen() { return any(sheenColor > 0.f); }
-
-    /// Base (and everything under the sheen) scales by 1 - 0.157 max(sheenColor), three.js's energy compensation.
-    float sheenScaling() { return 1.f - 0.157f * max(sheenColor.r, max(sheenColor.g, sheenColor.b)); }
-
-    /// Sheen lobe f * cos in the base frame.
-    float3 evalSheenLobe(const float3 wi, const float3 wo)
-    {
-        if (min(wi.z, wo.z) < kMinCosTheta) return float3(0.f);
+        if ((sd.mtl.getActiveLobes() & (uint)LobeType::SpecularReflection) == 0) return float3(0.f);
+        if (hasAnisotropy()) return evalAnisotropicLobe(wi, wo);
         const float3 h = normalize(wi + wo);
-        const float alpha = max(sheenRoughness * sheenRoughness, 1e-4f);
-        const float invAlpha = 1.f / alpha;
-        const float sin2h = max(1.f - h.z * h.z, 0.0078125f);
-        const float D = (2.f + invAlpha) * pow(sin2h, invAlpha * 0.5f) * (0.5f * M_1_PI);
-        const float V = saturate(1.f / (4.f * (wo.z + wi.z - wo.z * wi.z)));
-        return sheenColor * (D * V * wo.z);
+        return specularReflectionLobe(sd).eval(wi, wo, sg, BSDFContext()) * specularFresnel(dot(wi, h));
     }
 
-    /// Probability of sampling the sheen lobe (cosine-weighted) among what the coat leaves.
-    float sheenSelection() { return hasSheen() ? saturate(0.5f * max(sheenColor.r, max(sheenColor.g, sheenColor.b))) : 0.f; }
-
-    /// three.js IBLSheenBRDF: analytic fit of the sheen's directional albedo for env lighting (times 1/pi).
-    float sheenEnvironmentDG(const float NoV)
+    float evalSpecularLobePdf(const ShadingData sd, const float3 wi, const float3 wo)
     {
-        const float r = sheenRoughness, r2 = r * r;
-        const float a = r < 0.25f ? -339.2f * r2 + 161.4f * r - 25.9f : -8.48f * r2 + 14.3f * r - 9.95f;
-        const float b = r < 0.25f ? 44.0f * r2 - 23.7f * r + 3.26f : 1.97f * r2 - 3.27f * r + 0.72f;
-        const float DG = exp(a * NoV + b) + (r < 0.25f ? 0.f : 0.1f * (r - 0.25f));
-        return saturate(DG * M_1_PI);
+        if ((sd.mtl.getActiveLobes() & (uint)LobeType::SpecularReflection) == 0) return 0.f;
+        if (hasAnisotropy()) return evalAnisotropicPdf(wi, wo);
+        return specularReflectionLobe(sd).evalPdf(wi, wo, BSDFContext());
     }
-    static const uint kSpecularReflectionLobes = (uint)LobeType::SpecularReflection | (uint)LobeType::DeltaReflection;
 
-    /// Coat Fresnel at the view direction, F0 0.04 (ior 1.5).
-    float coatFresnel(const ShadingData sd)
+    // ---- Clearcoat (KHR_materials_clearcoat): multiscatter GGX, F0 0.04, its own frame ----
+
+    /// Orthonormal frame around coatN (Duff et al. 2017 branchless basis).
+    ShadingFrame coatFrame()
     {
-        return evalFresnelSchlick(0.04f, 1.f, saturate(dot(coatFrame.N, sd.V)));
+        const float3 n = coatN;
+        const float sgn = n.z >= 0.f ? 1.f : -1.f;
+        const float a = -1.f / (sgn + n.z);
+        const float b = n.x * n.y * a;
+        ShadingFrame f;
+        f.N = n;
+        f.T = float3(1.f + sgn * n.x * n.x * a, sgn * b, -sgn * n.x);
+        f.B = float3(b, sgn + n.y * n.y * a, -n.y);
+        return f;
     }
 
-    /// Coat GGX reflection f * cos in the coat frame.
+    bool hasCoat(const ShadingData sd) { return coatWeight > 0.f && (sd.mtl.getActiveLobes() & (uint)LobeType::SpecularReflection) != 0; }
+
+    /// Transmittance of the coat layer to everything below it: 1 - c E_coat.
+    float coatLayerWeight(const ShadingData sd) { return hasCoat(sd) ? saturate(1.f - coatWeight * energy.coatAlbedo) : 1.f; }
+
+    /// Single-scatter coat GGX reflection f * cos in the coat frame.
     float evalCoatLobe(const float3 wiC, const float3 woC)
     {
         if (min(wiC.z, woC.z) < kMinCosTheta) return 0.f;
@@ -328,47 +358,135 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         return evalPdfGGX_VNDF(coatAlpha, wiC, h) / (4.f * dot(wiC, h));
     }
 
-    /// Base BSDF with the specular reflection lobes scaled by specularScale (f * cos, local base frame).
-    float3 evalBase<S : ISampleGenerator>(const ShadingData sd, const float3 wiLocal, const float3 woLocal, inout S sg)
+    // ---- Sheen (KHR_materials_sheen): Zeltner 2022 LTC, top layer ----
+
+    bool hasSheen(const ShadingData sd)
     {
-        if (hasAnisotropy())
+        return any(sheenColor > 0.f) && energy.sheenAlbedo > 0.f && (sd.mtl.getActiveLobes() & (uint)LobeType::DiffuseReflection) != 0;
+    }
+
+    /// Sheen weight W = sheenColor * albedo_ltc (0 without a valid sheen lobe).
+    float3 sheenWeight(const ShadingData sd) { return hasSheen(sd) ? sheenColor * energy.sheenAlbedo : float3(0.f); }
+
+    /// Transmittance of the sheen layer to everything below it: 1 - max_c W.
+    float sheenLayerWeight(const ShadingData sd)
+    {
+        const float3 w = sheenWeight(sd);
+        return saturate(1.f - max(w.r, max(w.g, w.b)));
+    }
+
+    /// LTC frame in the base frame: T towards the view direction in the tangent plane, B = N x T.
+    void sheenFrame(const float3 wi, out float3 T, out float3 B)
+    {
+        const float l = length(wi.xy);
+        T = l > 1e-6f ? float3(wi.xy / l, 0.f) : float3(1.f, 0.f, 0.f);
+        B = float3(-T.y, T.x, 0.f);
+    }
+
+    /// The normalised LTC lobe D(wo) (it already includes the cosine): the sheen's f * cos is W * D and its pdf is D.
+    float evalSheenLobe(const float3 wi, const float3 wo)
+    {
+        if (wi.z < kMinCosTheta || wo.z <= 0.f) return 0.f;
+        float3 T, B;
+        sheenFrame(wi, T, B);
+        const float3 o = float3(dot(wo, T), dot(wo, B), wo.z);
+        const float a = energy.sheenLtcA, b = energy.sheenLtcB;
+        const float lenSqr = (a * o.x + b * o.z) * (a * o.x + b * o.z) + (a * o.y) * (a * o.y) + o.z * o.z;
+        const float q = a / lenSqr;
+        return M_1_PI * o.z * q * q;
+    }
+
+    /// Exact LTC sampling: a cosine-distributed direction mapped by M = [[1/a, 0, -b/a], [0, 1/a, 0], [0, 0, 1]].
+    float3 sampleSheenLobe(const float3 wi, const float2 u)
+    {
+        float pdfCosine;
+        const float3 c = sample_cosine_hemisphere_concentric(u, pdfCosine);
+        const float a = energy.sheenLtcA, b = energy.sheenLtcB;
+        const float3 o = normalize(float3((c.x - b * c.z) / a, c.y / a, c.z));
+        float3 T, B;
+        sheenFrame(wi, T, B);
+        return o.x * T + o.y * B + float3(0.f, 0.f, o.z);
+    }
+
+    // ---- Evaluation ----
+
+    /// Layer weights of the base lobes (everything the layers above leave to the base is applied by the caller).
+    float specularReflectionWeight() { return (1.f - data.specularTransmission) * specularScale; }
+    float diffuseReflectionWeight() { return (1.f - data.specularTransmission) * (1.f - data.diffuseTransmission) * energy.diffuseLayerWeight; }
+    float diffuseTransmissionWeight() { return (1.f - data.specularTransmission) * data.diffuseTransmission * energy.diffuseLayerWeight; }
+    float specularTransmissionWeight() { return data.specularTransmission; }
+
+    /// The full BSDF, split into diffuse and specular parts, for local directions (both in the base frame).
+    BSDFComponents evalLocal<S : ISampleGenerator>(const ShadingData sd, const float3 wi, const float3 wo, const float3 woWorld, inout S sg)
+    {
+        BSDFComponents c;
+        c.diffuse = float3(0.f);
+        c.specular = float3(0.f);
+        const uint active = sd.mtl.getActiveLobes();
+
+        // Base: metallic + dielectric specular (multiscatter), diffuse under the dielectric layer, specular transmission.
+        const float wSpecular = specularReflectionWeight();
+        if (wSpecular > 0.f) c.specular += wSpecular * energy.specularMultiscatter * evalSpecularLobe(sd, wi, wo, sg);
+        const float wDiffuse = diffuseReflectionWeight();
+        if (wDiffuse > 0.f && (active & (uint)LobeType::DiffuseReflection) != 0)
         {
-            StandardBSDF others = StandardBSDF(wiLocal, withoutSpecularReflection(sd), data);
-            return others.eval(wiLocal, woLocal, sg, BSDFContext()) + specularScale * evalAnisotropicLobe(wiLocal, woLocal);
+            LambertDiffuseBRDF lobe;
+            lobe.albedo = data.diffuse;
+            c.diffuse += wDiffuse * lobe.eval(wi, wo, sg, BSDFContext());
         }
-        StandardBSDF bsdf = StandardBSDF(wiLocal, sd.mtl, data);
-        float3 f = bsdf.eval(wiLocal, woLocal, sg, BSDFContext());
-        if (specularScale != 1.f)
+        const float wDiffuseTransmission = diffuseTransmissionWeight();
+        if (wDiffuseTransmission > 0.f && (active & (uint)LobeType::DiffuseTransmission) != 0)
         {
-            MaterialHeader specularOnly = sd.mtl;
-            specularOnly.setActiveLobes(sd.mtl.getActiveLobes() & kSpecularReflectionLobes);
-            StandardBSDF specular = StandardBSDF(wiLocal, specularOnly, data);
-            f -= (1.f - specularScale) * specular.eval(wiLocal, woLocal, sg, BSDFContext());
+            LambertDiffuseBTDF lobe;
+            lobe.albedo = transmissionAlbedo(sd);
+            c.diffuse += wDiffuseTransmission * lobe.eval(wi, wo, sg, BSDFContext());
         }
-        return f;
+        const float wSpecularTransmission = specularTransmissionWeight();
+        if (wSpecularTransmission > 0.f && (active & kSpecularTransmissionLobes) != 0)
+            c.specular += wSpecularTransmission * specularTransmissionLobe(sd).eval(wi, wo, sg, BSDFContext());
+
+        // Clearcoat over the base.
+        if (hasCoat(sd))
+        {
+            const float t = coatLayerWeight(sd);
+            c.diffuse *= t;
+            c.specular = c.specular * t + coatWeight * energy.coatMultiscatter * evalCoatLobe(coatFrame().toLocal(sd.V), coatFrame().toLocal(woWorld));
+        }
+        // Sheen over coat and base.
+        if (hasSheen(sd))
+        {
+            const float t = sheenLayerWeight(sd);
+            c.diffuse = c.diffuse * t + sheenWeight(sd) * evalSheenLobe(wi, wo);
+            c.specular *= t;
+        }
+        return c;
+    }
+
+    /// WebFalcor (A211): the BSDF split into diffuse and specular parts; eval() returns their sum.
+    BSDFComponents evalComponents<S : ISampleGenerator>(const ShadingData sd, const float3 wo, inout S sg)
+    {
+        const float3 wiLocal = sf.toLocal(sd.V);
+        const float3 woLocal = sf.toLocal(wo);
+        if (!isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, wo))
+        {
+            BSDFComponents zero;
+            zero.diffuse = float3(0.f);
+            zero.specular = float3(0.f);
+            return zero;
+        }
+        return evalLocal(sd, wiLocal, woLocal, wo, sg);
     }
 
     float3 eval<S : ISampleGenerator>(const ShadingData sd, const float3 wo, inout S sg)
     {
-        float3 wiLocal = sf.toLocal(sd.V);
-        float3 woLocal = sf.toLocal(wo);
-
-        if (!isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, wo)) return float3(0.f);
-
-        float3 f = evalBase(sd, wiLocal, woLocal, sg);
-        if (hasSheen()) f = f * sheenScaling() + evalSheenLobe(wiLocal, woLocal);
-        if (coatWeight > 0.f)
-        {
-            const float3 wiC = coatFrame.toLocal(sd.V);
-            const float3 woC = coatFrame.toLocal(wo);
-            f = f * (1.f - coatWeight * coatFresnel(sd)) + coatWeight * evalCoatLobe(wiC, woC);
-        }
-        return f;
+        const BSDFComponents c = evalComponents(sd, wo, sg);
+        return c.diffuse + c.specular;
     }
 
     [Differentiable]
     float3 evalAD<S : ISampleGenerator>(const DiffMaterialData diffData, const ShadingData sd, const float3 wo, inout S sg)
     {
+        // Differentiable path: upstream's analytic base BSDF (no table lookups, which are not differentiable).
         float3 wiLocal = diffData.sf.toLocal(sd.V);
         float3 woLocal = diffData.sf.toLocal(wo);
 
@@ -380,6 +498,42 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         return bsdfAD.eval(wiLocal, woLocal, sg, BSDFContext());
     }
 
+    // ---- Sampling: one-sample mixture over the lobes, weighted by their albedo estimates ----
+
+    /// Lobe selection probabilities: sheen, coat, base specular, base diffuse, base diffuse transmission, base specular
+    /// transmission (in that order). All zero = nothing to sample.
+    void selectionProbabilities(const ShadingData sd, const float3 wi, out float p[6])
+    {
+        const uint active = sd.mtl.getActiveLobes();
+        const float tSheen = sheenLayerWeight(sd);
+        const float tCoat = coatLayerWeight(sd);
+        const float base = tSheen * tCoat;
+        p[0] = luminance(sheenWeight(sd));
+        p[1] = hasCoat(sd) ? tSheen * coatWeight * energy.coatAlbedo : 0.f;
+        p[2] = (active & kSpecularReflectionLobes) != 0 ? base * specularReflectionWeight() * luminance(energy.specularAlbedo * energy.specularMultiscatter) : 0.f;
+        p[3] = (active & (uint)LobeType::DiffuseReflection) != 0 ? base * diffuseReflectionWeight() * luminance(data.diffuse) : 0.f;
+        p[4] = (active & (uint)LobeType::DiffuseTransmission) != 0 ? base * diffuseTransmissionWeight() * luminance(data.diffuse) : 0.f;
+        p[5] = (active & kSpecularTransmissionLobes) != 0 ? base * specularTransmissionWeight() : 0.f;
+        // A dark specular (black metal) still gets sampled where it is the only lobe.
+        if (p[2] == 0.f && (active & kSpecularReflectionLobes) != 0 && specularReflectionWeight() > 0.f && p[0] + p[1] + p[3] + p[4] + p[5] == 0.f) p[2] = 1.f;
+        const float sum = p[0] + p[1] + p[2] + p[3] + p[4] + p[5];
+        const float norm = sum > 0.f ? 1.f / sum : 0.f;
+        for (uint i = 0; i < 6; i++) p[i] *= norm;
+    }
+
+    /// Mixture pdf of the non-delta lobes for a local / world direction pair.
+    float evalMixturePdf(const ShadingData sd, const float3 wi, const float3 wo, const float3 woWorld, const float p[6])
+    {
+        float pdf = 0.f;
+        if (p[0] > 0.f) pdf += p[0] * evalSheenLobe(wi, wo);
+        if (p[1] > 0.f) pdf += p[1] * evalCoatPdf(coatFrame().toLocal(sd.V), coatFrame().toLocal(woWorld));
+        if (p[2] > 0.f) pdf += p[2] * evalSpecularLobePdf(sd, wi, wo);
+        if (p[3] > 0.f && wo.z > 0.f) pdf += p[3] * wo.z * M_1_PI;
+        if (p[4] > 0.f && wo.z < 0.f) pdf += p[4] * -wo.z * M_1_PI;
+        if (p[5] > 0.f) pdf += p[5] * specularTransmissionLobe(sd).evalPdf(wi, wo, BSDFContext());
+        return pdf;
+    }
+
     bool sample<S : ISampleGenerator>(const ShadingData sd, inout S sg, out BSDFSample result, bool useImportanceSampling = true)
     {
         float3 wiLocal = sf.toLocal(sd.V);
@@ -389,80 +543,105 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         {
             if (!sampleReference(sd, wiLocal, woLocal, result.pdf, result.weight, result.lobeType, sg))
                 return false;
+            result.wo = sf.fromLocal(woLocal);
+            return isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, result.wo);
+        }
+
+        float p[6];
+        selectionProbabilities(sd, wiLocal, p);
+        const float u = sampleNext1D(sg);
+        const float layers = sheenLayerWeight(sd) * coatLayerWeight(sd);
+
+        if (u < p[0])
+        {
+            // Sheen (LTC).
+            if (wiLocal.z < kMinCosTheta) return false;
+            woLocal = sampleSheenLobe(wiLocal, sampleNext2D(sg));
+            result.lobeType = (uint)LobeType::DiffuseReflection;
+        }
+        else if (u < p[0] + p[1])
+        {
+            // Clearcoat (VNDF in the coat frame).
+            const ShadingFrame cf = coatFrame();
+            const float3 wiC = cf.toLocal(sd.V);
+            if (wiC.z < kMinCosTheta) return false;
+            float pdfH;
+            const float3 h = sampleGGX_VNDF(coatAlpha, wiC, sampleNext2D(sg), pdfH);
+            const float3 woC = reflect(-wiC, h);
+            if (woC.z < kMinCosTheta) return false;
+            woLocal = sf.toLocal(cf.fromLocal(woC));
+            result.lobeType = (uint)LobeType::SpecularReflection;
+        }
+        else if (u < p[0] + p[1] + p[2])
+        {
+            // Base specular reflection (metal + dielectric).
+            if (hasAnisotropy())
+            {
+                if (wiLocal.z < kMinCosTheta) return false;
+                const AnisotropicGGX ndf = AnisotropicGGX(anisotropicAlpha());
+                const float3 h = fromAnisotropyFrame(ndf.sample(toAnisotropyFrame(wiLocal), sg));
+                woLocal = reflect(-wiLocal, h);
+                result.lobeType = (uint)LobeType::SpecularReflection;
+            }
+            else
+            {
+                float lobePdf;
+                float3 lobeWeight;
+                uint lobeType;
+                if (!specularReflectionLobe(sd).sample(wiLocal, woLocal, lobePdf, lobeWeight, lobeType, sg, BSDFContext())) return false;
+                result.lobeType = lobeType;
+                if ((lobeType & (uint)LobeType::Delta) != 0)
+                {
+                    result.wo = sf.fromLocal(woLocal);
+                    result.pdf = 0.f;
+                    result.weight = layers * specularReflectionWeight() * energy.specularMultiscatter * lobeWeight * specularFresnel(wiLocal.z) / p[2];
+                    return isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, result.wo);
+                }
+            }
+        }
+        else if (u < p[0] + p[1] + p[2] + p[3])
+        {
+            // Base diffuse reflection (cosine).
+            float pdfCosine;
+            woLocal = sample_cosine_hemisphere_concentric(sampleNext2D(sg), pdfCosine);
+            result.lobeType = (uint)LobeType::DiffuseReflection;
+        }
+        else if (u < p[0] + p[1] + p[2] + p[3] + p[4])
+        {
+            // Base diffuse transmission (cosine, lower hemisphere).
+            float pdfCosine;
+            woLocal = sample_cosine_hemisphere_concentric(sampleNext2D(sg), pdfCosine);
+            woLocal.z = -woLocal.z;
+            result.lobeType = (uint)LobeType::DiffuseTransmission;
+        }
+        else if (p[5] > 0.f)
+        {
+            // A186: upstream's specular transmission lobe (Fresnel-coupled reflection/refraction, delta lobes).
+            float lobePdf;
+            float3 lobeWeight;
+            uint lobeType;
+            if (!sampleSpecularTransmission(sd, wiLocal, woLocal, lobePdf, lobeWeight, lobeType, sg)) return false;
+            result.lobeType = lobeType;
+            if ((lobeType & (uint)LobeType::Delta) != 0)
+            {
+                result.wo = sf.fromLocal(woLocal);
+                result.pdf = 0.f;
+                result.weight = layers * specularTransmissionWeight() * lobeWeight / p[5];
+                return isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, result.wo);
+            }
         }
         else
         {
-            // WebFalcor: pick the coat with probability c Fc, then the sheen (cosine-weighted) among the rest, else the
-            // base (whose per-lobe weights scale with specularScale). Non-delta samples take the combined pdf and the
-            // weight f / pdf; delta base lobes keep their own pdf scaled by the base selection probability.
-            const float coatProbability = coatWeight > 0.f ? saturate(coatWeight * coatFresnel(sd)) : 0.f;
-            const float sheenProbability = (1.f - coatProbability) * sheenSelection();
-            const float u = (coatProbability > 0.f || sheenProbability > 0.f) ? sampleNext1D(sg) : 1.f;
-            if (u < coatProbability + sheenProbability)
-            {
-                if (u < coatProbability)
-                {
-                    const float3 wiC = coatFrame.toLocal(sd.V);
-                    if (wiC.z < kMinCosTheta) return false;
-                    float pdfH;
-                    const float3 h = sampleGGX_VNDF(coatAlpha, wiC, sampleNext2D(sg), pdfH);
-                    const float3 woC = reflect(-wiC, h);
-                    if (woC.z < kMinCosTheta) return false;
-                    result.wo = coatFrame.fromLocal(woC);
-                    result.lobeType = (uint)LobeType::SpecularReflection;
-                }
-                else
-                {
-                    float pdfCosine;
-                    const float3 woS = sample_cosine_hemisphere_concentric(sampleNext2D(sg), pdfCosine);
-                    if (woS.z < kMinCosTheta) return false;
-                    result.wo = sf.fromLocal(woS);
-                    result.lobeType = (uint)LobeType::DiffuseReflection;
-                }
-                woLocal = sf.toLocal(result.wo);
-                if (!isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, result.wo)) return false;
-                result.pdf = evalLayeredPdf(sd, wiLocal, woLocal, result.wo, coatProbability, sheenProbability);
-                if (!(result.pdf > 0.f)) return false;
-                result.weight = eval(sd, result.wo, sg) / result.pdf;
-                return true;
-            }
-            if (!sampleBase(sd, wiLocal, woLocal, result.pdf, result.weight, result.lobeType, sg))
-                return false;
-            if (coatProbability > 0.f || sheenProbability > 0.f)
-            {
-                const float baseProbability = 1.f - coatProbability - sheenProbability;
-                if ((result.lobeType & (uint)LobeType::Delta) != 0)
-                {
-                    // The layers above attenuate the base by (1 - c Fc) * sheenScaling.
-                    const float attenuation = (1.f - coatProbability) * (hasSheen() ? sheenScaling() : 1.f);
-                    result.weight *= attenuation / baseProbability;
-                    result.pdf *= baseProbability;
-                }
-                else
-                {
-                    const float3 wo = sf.fromLocal(woLocal);
-                    result.pdf = evalLayeredPdf(sd, wiLocal, woLocal, wo, coatProbability, sheenProbability);
-                    if (!(result.pdf > 0.f)) return false;
-                    result.weight = eval(sd, wo, sg) / result.pdf;
-                }
-            }
+            return false;
         }
+
         result.wo = sf.fromLocal(woLocal);
-
         if (!isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, result.wo)) return false;
-
+        result.pdf = evalMixturePdf(sd, wiLocal, woLocal, result.wo, p);
+        if (!(result.pdf > 0.f)) return false;
+        const BSDFComponents c = evalLocal(sd, wiLocal, woLocal, result.wo, sg);
+        result.weight = (c.diffuse + c.specular) / result.pdf;
         return true;
-    }
-
-    /// WebFalcor: pdf of the layered sampling (coat, sheen, base); the base pdf alone without layers.
-    float evalLayeredPdf(const ShadingData sd, const float3 wiLocal, const float3 woLocal, const float3 wo, const float coatProbability, const float sheenProbability)
-    {
-        float pdf = basePdf(sd, wiLocal, woLocal);
-        if (coatProbability <= 0.f && sheenProbability <= 0.f) return pdf;
-        pdf *= 1.f - coatProbability - sheenProbability;
-        if (coatProbability > 0.f) pdf += coatProbability * evalCoatPdf(coatFrame.toLocal(sd.V), coatFrame.toLocal(wo));
-        if (sheenProbability > 0.f && woLocal.z > 0.f) pdf += sheenProbability * woLocal.z * M_1_PI;
-        return pdf;
     }
 
     float evalPdf(const ShadingData sd, const float3 wo, bool useImportanceSampling = true)
@@ -472,16 +651,10 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
 
         if (!isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, wo)) return 0.f;
 
-        if (!useImportanceSampling)
-        {
-            return evalPdfReference(sd, wiLocal, woLocal);
-        }
-        else
-        {
-            const float coatProbability = coatWeight > 0.f ? saturate(coatWeight * coatFresnel(sd)) : 0.f;
-            const float sheenProbability = (1.f - coatProbability) * sheenSelection();
-            return evalLayeredPdf(sd, wiLocal, woLocal, wo, coatProbability, sheenProbability);
-        }
+        if (!useImportanceSampling) return evalPdfReference(sd, wiLocal, woLocal);
+        float p[6];
+        selectionProbabilities(sd, wiLocal, p);
+        return evalMixturePdf(sd, wiLocal, woLocal, wo, p);
     }
 
     BSDFProperties getProperties(const ShadingData sd)
@@ -496,41 +669,19 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         float alpha = data.roughness * data.roughness;
         p.roughness = alpha < kMinGGXAlpha ? 0.f : data.roughness;
 
-        // Compute approximation of the albedos.
-        // For now use the blend weights and colors, but this should be improved to better numerically approximate the integrals.
-        p.diffuseReflectionAlbedo = (1.f - data.diffuseTransmission) * (1.f - data.specularTransmission) * data.diffuse;
-        p.diffuseTransmissionAlbedo = data.diffuseTransmission * (1.f - data.specularTransmission) * data.transmission;
-        p.specularReflectionAlbedo = (1.f - data.specularTransmission) * data.specular;
-        p.specularTransmissionAlbedo = data.specularTransmission * data.specular;
+        // WebFalcor (A211): directional albedos of the layered BSDF at the view direction (the split-sum / denoiser
+        // weights): the layers above attenuate the base, the coat adds its own albedo, the sheen joins the diffuse.
+        const float tSheen = sheenLayerWeight(sd);
+        const float tCoat = coatLayerWeight(sd);
+        const float base = tSheen * tCoat;
+        p.diffuseReflectionAlbedo = base * diffuseReflectionWeight() * data.diffuse + sheenWeight(sd);
+        p.diffuseTransmissionAlbedo = base * diffuseTransmissionWeight() * data.transmission;
+        p.specularReflectionAlbedo = base * specularReflectionWeight() * energy.specularAlbedo;
+        if (hasCoat(sd)) p.specularReflectionAlbedo += tSheen * coatWeight * energy.coatAlbedo;
+        p.specularTransmissionAlbedo = base * specularTransmissionWeight() * data.specular;
 
-        // Pass on our specular reflectance field unmodified.
-        p.specularReflectance = data.specular;
-
-        // WebFalcor: the specular scale (0 only for a zero KHR_materials_specular weight) scales the reflection,
-        // the coat attenuates the base and adds its own Fresnel reflectance.
-        if (specularScale != 1.f)
-        {
-            p.specularReflectionAlbedo *= specularScale;
-            p.specularReflectance *= specularScale;
-        }
-        if (hasSheen())
-        {
-            // three.js: the sheen's env term is sheenColor * DG(NoV, roughness) times the irradiance, so it joins the
-            // diffuse albedo; everything else scales by the sheen energy compensation.
-            const float scaling = sheenScaling();
-            p.diffuseReflectionAlbedo = p.diffuseReflectionAlbedo * scaling + sheenColor * sheenEnvironmentDG(saturate(sf.toLocal(sd.V).z));
-            p.diffuseTransmissionAlbedo *= scaling;
-            p.specularReflectionAlbedo *= scaling;
-            p.specularTransmissionAlbedo *= scaling;
-        }
-        if (coatWeight > 0.f)
-        {
-            const float coat = coatWeight * coatFresnel(sd);
-            p.diffuseReflectionAlbedo *= 1.f - coat;
-            p.diffuseTransmissionAlbedo *= 1.f - coat;
-            p.specularTransmissionAlbedo *= 1.f - coat;
-            p.specularReflectionAlbedo = p.specularReflectionAlbedo * (1.f - coat) + coat;
-        }
+        // The specular reflectance field (F0) with the KHR_materials_specular scale.
+        p.specularReflectance = data.specular * specularScale;
 
         if (data.diffuseTransmission > 0.f || data.specularTransmission > 0.f) p.flags |= (uint)BSDFProperties::Flags::IsTransmissive;
 
@@ -541,7 +692,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
     {
         uint lobes = StandardBSDF::getLobeTypes(data);
         if (coatWeight > 0.f) lobes |= (uint)LobeType::SpecularReflection;
-        if (hasSheen()) lobes |= (uint)LobeType::DiffuseReflection;
+        if (any(sheenColor > 0.f)) lobes |= (uint)LobeType::DiffuseReflection;
         return lobes;
     }
 
@@ -574,8 +725,8 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
 
     // Additional functions
 
-    /** Reference implementation that uses cosine-weighted hemisphere sampling.
-        This is for testing purposes only.
+    /** Reference implementation that uses cosine-weighted hemisphere sampling (testing only); evaluates the full
+        layered BSDF.
         \param[in] sd Shading data.
         \param[in] wi Incident direction in local space.
         \param[out] wo Outgoing direction in local space.
@@ -608,9 +759,8 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
             if (min(wi.z, wo.z) < kMinCosTheta || pdf == 0.f) return false;
         }
 
-        StandardBSDF bsdf = StandardBSDF(wi, sd.mtl, data);
-
-        weight = bsdf.eval(wi, wo, sg, BSDFContext()) / pdf;
+        const BSDFComponents c = evalLocal(sd, wi, wo, sf.fromLocal(wo), sg);
+        weight = (c.diffuse + c.specular) / pdf;
         lobeType = (uint)(wo.z > 0.f ? LobeType::DiffuseReflection : LobeType::DiffuseTransmission);
 
         return true;

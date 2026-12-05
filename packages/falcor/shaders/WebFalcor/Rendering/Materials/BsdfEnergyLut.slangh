@@ -75,16 +75,6 @@ float principledSchlickS<L : IBsdfLut>(const L lut, const float roughness, const
     return principledRead3D(lut, roughness, cosTheta, 0.5f, kBsdfLutGenSchlickS, 16u, 16u, 16u);
 }
 
-/** Cycles' average single-scatter Fresnel interpolant of a real-Fresnel dielectric with this F0 (Kulla-Conty fit). */
-float principledDielectricFssS(const float f0)
-{
-    const float sf0 = sqrt(saturate(f0));
-    if (!(sf0 > 0.f) || sf0 >= 1.f) return 0.f;
-    const float eta = (1.f + sf0) / (1.f - sf0);
-    const float realFss = (eta - 1.f) / (4.08567f + 1.00071f * eta);
-    return saturate((realFss - f0) / (1.f - f0));
-}
-
 struct PrincipledEnergy
 {
     float3 specularAlbedo; ///< Directional albedo of the base specular (metal + dielectric lobes): the env specular weight.
@@ -112,11 +102,29 @@ PrincipledEnergy evalPrincipledEnergy<L : IBsdfLut>(const L lut, const float met
     const float E = principledRead2D(lut, roughness, mu, kBsdfLutGgxE, 32u, 32u);
     const float Eavg = principledRead(lut, roughness, kBsdfLutGgxEavg, 32u);
     const float3 fssMetal = lerp(baseColor, float3(1.f), 2.f / 42.f);
-    const float3 fssDielectric = hasDielectric ? lerp(dielectricF0, float3(1.f), principledDielectricFssS(f0d)) : float3(0.f);
+    // The dielectric lobe is compensated as a white lobe (Fss = 1, i.e. scaled by 1 / E) with its Fresnel on top: this
+    // reproduces Cycles 4.4's default (Multiscatter GGX) Principled white furnace to 0.002 at roughness 0.25..1, while the
+    // Kulla-Conty average-Fresnel Fss leaves the lobe nearly single-scatter (Cycles' single-scatter furnace, -3%).
+    const float3 fssDielectric = hasDielectric ? float3(1.f) : float3(0.f);
     const float3 Fss = m * fssMetal + (1.f - m) * fssDielectric;
     const float3 Fms = Fss * Eavg / (float3(1.f) - Fss * (1.f - Eavg));
     e.multiscatter = E > 0.f ? float3(1.f) + Fms * ((1.f - E) / E) : float3(1.f);
     return e;
+}
+
+/** Multiscatter scale 1 + Fms (1 - E) / E of a single GGX lobe whose average single-scatter Fresnel is fss. */
+float principledGgxMultiscatter<L : IBsdfLut>(const L lut, const float roughness, const float cosTheta, const float fss)
+{
+    const float E = principledRead2D(lut, roughness, saturate(cosTheta), kBsdfLutGgxE, 32u, 32u);
+    const float Eavg = principledRead(lut, roughness, kBsdfLutGgxEavg, 32u);
+    const float Fms = fss * Eavg / (1.f - fss * (1.f - Eavg));
+    return E > 0.f ? 1.f + Fms * ((1.f - E) / E) : 1.f;
+}
+
+/** Multiscatter scale of the clearcoat lobe: a dielectric lobe, compensated as white (Fss = 1) like the base dielectric. */
+float principledCoatMultiscatter<L : IBsdfLut>(const L lut, const float roughness, const float cosTheta)
+{
+    return principledGgxMultiscatter(lut, roughness, cosTheta, 1.f);
 }
 
 /** Directional albedo of the clearcoat (KHR_materials_clearcoat: ior 1.5, F0 0.04, F90 1, real-Fresnel shape). */

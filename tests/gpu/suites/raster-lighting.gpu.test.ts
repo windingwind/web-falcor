@@ -5,7 +5,7 @@
  *     maxBounces = 0 (one directional light => its direct term is deterministic) to fp32 precision.
  *  2. CascadedShadowMap visibility agrees with ray-traced visibility except along the penumbra.
  *  3. Constant sky: the SH9 diffuse irradiance gives albedo * L exactly on an unoccluded plane (Material model, whose
- *     env diffuse is the plain albedo; LambertGGX layers it under the specular, see 7).
+ *     env diffuse is the material's diffuse reflection albedo; LambertGGX layers it under the specular, see 7).
  *  4. Env specular occlusion: Auto is on in every shadow mode when the scene has an env map; the occluded ground
  *     pixels match a CPU mirror-ray / occluder-quad intersection.
  *  5. Without an env map, envSpecularOcclusion changes nothing (bitwise, every shadow mode).
@@ -65,7 +65,7 @@ function strip(cx: number, hx: number, hz: number): { vertices: StaticVertex[]; 
     return { vertices, indices };
 }
 
-function makeScene(device: Device, sky: number[] | null, groundRoughness = 0.5, withBlocker = true): Scene {
+function makeScene(device: Device, sky: number[] | null, groundRoughness = 0.5, withBlocker = true, ground = { baseColor: [0.8, 0.8, 0.8], metallic: 0 }): Scene {
     const scene = new Scene(
         device,
         [
@@ -73,7 +73,7 @@ function makeScene(device: Device, sky: number[] | null, groundRoughness = 0.5, 
             ...(withBlocker ? [{ ...quad(0.2, 0.6, 0.1, 0.4), materialID: 1 }] : []),
         ],
         [
-            { basic: { baseColor: new float4(0.8, 0.8, 0.8, 1), specular: new float4(0, groundRoughness, 0, 0) } },
+            { basic: { baseColor: new float4(ground.baseColor[0]!, ground.baseColor[1]!, ground.baseColor[2]!, 1), specular: new float4(0, groundRoughness, ground.metallic, 0) } },
             { basic: { baseColor: new float4(0.7, 0.3, 0.2, 1), specular: new float4(0, 0.3, 0, 0) } },
         ],
         [{ type: LightType.Directional, dirW: new float3(0.3, -1, 0.2), intensity: new float3(3, 3, 3) }],
@@ -95,7 +95,7 @@ function addSkyVisibility(graph: RenderGraph, device: Device, lightingProps: Rec
     graph.addEdge("Sky.skyIndirect", "Lighting.skyIndirect");
 }
 
-async function renderLighting(device: Device, scene: Scene, lightingProps: Record<string, unknown>, outputs: string[], withRef = false, withPosW = false, withSky = false) {
+async function renderLighting(device: Device, scene: Scene, lightingProps: Record<string, unknown>, outputs: string[], withRef = false, withPosW = false, withSky = false, gbufferOutputs: string[] = []) {
     const graph = new RenderGraph(device, "RasterLightingTest");
     graph.onResize(size, size);
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
@@ -116,6 +116,7 @@ async function renderLighting(device: Device, scene: Scene, lightingProps: Recor
     graph.markOutput("GBuffer.mask");
     if (withSky) graph.markOutput("Sky.skyIndirect");
     if (withPosW) graph.markOutput("GBuffer.posW");
+    for (const o of gbufferOutputs) graph.markOutput(`GBuffer.${o}`);
     graph.setScene(scene);
     await graph.init();
     const ctx = device.renderContext;
@@ -127,6 +128,7 @@ async function renderLighting(device: Device, scene: Scene, lightingProps: Recor
     if (withRef) out["ref"] = await read("Ref.color");
     if (withSky) out["sky"] = await read("Sky.skyIndirect");
     if (withPosW) out["posW"] = await read("GBuffer.posW");
+    for (const o of gbufferOutputs) out[o] = await read(`GBuffer.${o}`);
     return out;
 }
 
@@ -141,6 +143,37 @@ gpuTest("DeferredLighting.rayTracedMatchesMinimalPathTracerDirect", async ({ dev
     console.error(`# rt-vs-mpt: maxAbs=${maxDiff.toExponential(2)} lit=${lit} shadowed=${shadowed}`);
     expectEq(lit > 1000 && shadowed > 200, true, `scene has lit and shadowed pixels (${lit}/${shadowed})`);
     expectEq(maxDiff < 1e-4, true, `DeferredLighting(RT) vs MinimalPathTracer max abs ${maxDiff}`);
+});
+
+// A211 (P0-4 phase 2): the path tracer's StandardMaterial BSDF and the raster production model (LambertGGX) share the
+// energy model, so one directional light's direct term matches MinimalPathTracer pixel for pixel on metals. Dielectrics
+// are logged only: the path tracer's dielectric lobe has Cycles' real-Fresnel shape while LambertGGX's direct term still
+// uses Schlick; phase 3 moves the raster passes onto the material BSDF and makes every case strict.
+gpuTest("DeferredLighting.lambertGgxMatchesPathTracerBsdf", async ({ device }) => {
+    const cases = [
+        { label: "dielectric r0.5", roughness: 0.5, strict: false, ground: { baseColor: [0.8, 0.8, 0.8], metallic: 0 } },
+        { label: "dielectric r0.9", roughness: 0.9, strict: false, ground: { baseColor: [0.2, 0.5, 0.8], metallic: 0 } },
+        { label: "metal r0.3", roughness: 0.3, strict: true, ground: { baseColor: [0.9, 0.6, 0.3], metallic: 1 } },
+        { label: "metal r1.0", roughness: 1.0, strict: true, ground: { baseColor: [0.95, 0.95, 0.95], metallic: 1 } },
+    ];
+    for (const c of cases) {
+        const scene = makeScene(device, null, c.roughness, true, c.ground);
+        const r = await renderLighting(device, scene, { brdf: "LambertGGX", shadowMode: "RayTraced", envLighting: false }, ["color"], true, true);
+        let maxRel = 0, n = 0;
+        for (let i = 0; i < size * size; i++) {
+            // The occluder quad (material 1) is a dielectric: compare the ground only, where the case's material is.
+            if (r["mask"]![i] !== 1 || Math.abs(r["posW"]![i * 4 + 1]!) > 1e-3) continue;
+            n++;
+            for (let k = 0; k < 3; k++) {
+                const ref = r["ref"]![i * 4 + k]!;
+                maxRel = Math.max(maxRel, Math.abs(r["color"]![i * 4 + k]! - ref) / Math.max(ref, 1e-2));
+            }
+        }
+        console.error(`# lambertggx-vs-pt ${c.label}: px=${n} maxRel=${maxRel.toExponential(2)}`);
+        expectEq(n > 1000, true, `${c.label}: geometry pixels ${n}`);
+        if (c.strict) expectEq(maxRel < 1e-3, true, `${c.label}: LambertGGX direct vs path-tracer BSDF max rel ${maxRel}`);
+        scene.destroy();
+    }
 });
 
 gpuTest("CascadedShadowMap.visibilityMatchesRayTraced", async ({ device }) => {
@@ -162,14 +195,15 @@ gpuTest("CascadedShadowMap.visibilityMatchesRayTraced", async ({ device }) => {
 gpuTest("DeferredLighting.constantSkyIrradiance", async ({ device }) => {
     const sky = [0.4, 0.5, 0.6];
     const scene = makeScene(device, sky, 0.5, false);
-    const r = await renderLighting(device, scene, { brdf: "Material", analyticLights: false, envBackground: true }, ["diffuse", "color"]);
-    // Ground pixels: diffuse = albedo (0.8) * L for an unobstructed constant sky.
+    const r = await renderLighting(device, scene, { brdf: "Material", analyticLights: false, envBackground: true }, ["diffuse", "color"], false, false, false, ["diffuseOpacity"]);
+    // Ground pixels: diffuse = the material's diffuse reflection albedo * L for an unobstructed constant sky. The albedo
+    // is the BSDF's (A211: base colour under the dielectric specular layer, 0.8 (1 - E)), as GBuffer.diffuseOpacity reports.
     let n = 0, maxRel = 0;
     for (let i = 0; i < size * size; i++) {
         if (r["mask"]![i] !== 1) continue;
         const d = r["diffuse"]!;
         n++;
-        for (let c = 0; c < 3; c++) maxRel = Math.max(maxRel, Math.abs(d[i * 4 + c]! / (0.8 * sky[c]!) - 1));
+        for (let c = 0; c < 3; c++) maxRel = Math.max(maxRel, Math.abs(d[i * 4 + c]! / (r["diffuseOpacity"]![i * 4 + c]! * sky[c]!) - 1));
     }
     // Background pixel (top-left corner looks at the sky) = sky radiance.
     const bg = r["color"]!;

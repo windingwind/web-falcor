@@ -89,6 +89,10 @@ struct StandardMaterial : MaterialBase, IMaterial
         // Depending on the shading model this encodes the material parameters differently.
         float4 spec = ms.sampleTextureSlot(data, 1 /* TextureSlot.Specular */, data.texSpecular, s, sd.uv, sd.uv1, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
         if (data.usesMetalRoughFactors()) spec.gb *= data.specular.gb;
+        // WebFalcor (A211): the Principled lobes for the energy terms (MaterialSystem.getPrincipledLobes' values).
+        float lobeMetallic = 0.f;
+        float3 lobeBase = float3(0.f);
+        float3 lobeDielectricF0 = float3(0.f);
 
 #if MATERIAL_SYSTEM_HAS_SPEC_GLOSS_MATERIALS
         if (data.getShadingModel() == ShadingModel::MetalRough)
@@ -96,6 +100,8 @@ struct StandardMaterial : MaterialBase, IMaterial
         {
             // G - Roughness; B - Metallic
             d.diffuse = lerp(baseColor, float3(0), spec.b);
+            lobeMetallic = spec.b;
+            lobeBase = baseColor;
             // A186: glTF/Principled transmission applies only to the dielectric share (1 - metallic),
             // evaluated per texel so metallicRoughnessTexture masks out transmission on metal regions.
             d.specularTransmission *= (1.f - spec.b);
@@ -106,11 +112,13 @@ struct StandardMaterial : MaterialBase, IMaterial
             float3 specularColor;
             if (ms.getSpecularExtension(data, s, sd.uv, sd.uv1, lod, specularWeight, specularColor))
             {
-                d.specular = lerp(saturate(float3(F0) * specularWeight * specularColor), baseColor, spec.b);
+                lobeDielectricF0 = saturate(float3(F0) * specularWeight * specularColor);
+                d.specular = lerp(lobeDielectricF0, baseColor, spec.b);
                 specularScale = specularWeight > 0.f ? 1.f : spec.b;
             }
             else
             {
+                lobeDielectricF0 = float3(F0);
                 d.specular = lerp(float3(F0), baseColor, spec.b);
             }
             d.roughness = spec.g;
@@ -123,6 +131,7 @@ struct StandardMaterial : MaterialBase, IMaterial
             d.specular = spec.rgb;
             d.roughness = 1 - spec.a;
             d.metallic = getMetallic(d.diffuse, d.specular);
+            lobeDielectricF0 = saturate(spec.rgb);
         }
 #endif
         if (d.diffuseTransmission > 0.f || d.specularTransmission > 0.f)
@@ -192,16 +201,42 @@ struct StandardMaterial : MaterialBase, IMaterial
 #else
         const bool hasAnisotropy = false;
 #endif
-        if (specularScale != 1.f || hasCoat || hasSheen || hasAnisotropy)
+        if (!hasAnisotropy) { anisotropyStrength = 0.f; anisotropyDirection = float2(1.f, 0.f); }
+        if (!hasCoat) { coatWeight = 0.f; coatRoughness = 0.f; coatHasNormal = false; }
+        if (!hasSheen) { sheenColor = float3(0.f); sheenRoughness = 0.f; }
+        ShadingFrame coatFrame = coatHasNormal ? computeShadingFrameFromNormalMap(sd, NormalMapType::RGB, coatEncodedNormal) : sd.frame;
+        flipShadingNormal(sd, coatFrame);
+        const StandardEnergyTerms energy = evalEnergyTerms(ms, sd, sf, coatFrame, lobeMetallic, lobeBase, lobeDielectricF0, d.roughness, coatWeight, coatRoughness, sheenColor, sheenRoughness);
+        return StandardMaterialInstance(sf, d, emission, specularScale, coatWeight, coatRoughness, coatFrame, sheenColor, sheenRoughness, anisotropyStrength, anisotropyDirection, energy);
+    }
+
+    /** WebFalcor (A211): the unified BSDF's energy terms at the view direction, from MaterialSystem's BSDF energy
+        tables (BsdfEnergyLut.slangh; the same lookups DeferredLighting's LambertGGX model makes). */
+    StandardEnergyTerms evalEnergyTerms(const MaterialSystem ms, const ShadingData sd, const ShadingFrame sf, const ShadingFrame coatFrame, const float metallic, const float3 baseColor, const float3 dielectricF0, const float roughness, const float coatWeight, const float coatRoughness, const float3 sheenColor, const float sheenRoughness)
+    {
+        StandardEnergyTerms e = StandardEnergyTerms();
+        // Roughness as the BSDF uses it: alpha below kMinGGXAlpha is a delta lobe (BSDFProperties.roughness 0).
+        const float r = roughness * roughness < kMinGGXAlpha ? 0.f : roughness;
+        const PrincipledEnergy base = evalPrincipledEnergy(ms, metallic, baseColor, dielectricF0, r, dot(sf.N, sd.V));
+        e.specularMetallic = metallic;
+        e.specularDielectricF0 = dielectricF0;
+        e.specularMultiscatter = base.multiscatter;
+        e.specularAlbedo = base.specularAlbedo;
+        e.diffuseLayerWeight = base.diffuseWeight;
+        if (coatWeight > 0.f)
         {
-            if (!hasAnisotropy) { anisotropyStrength = 0.f; anisotropyDirection = float2(1.f, 0.f); }
-            if (!hasCoat) { coatWeight = 0.f; coatRoughness = 0.f; coatHasNormal = false; }
-            if (!hasSheen) { sheenColor = float3(0.f); sheenRoughness = 0.f; }
-            ShadingFrame coatFrame = coatHasNormal ? computeShadingFrameFromNormalMap(sd, NormalMapType::RGB, coatEncodedNormal) : sd.frame;
-            flipShadingNormal(sd, coatFrame);
-            return StandardMaterialInstance(sf, d, emission, specularScale, coatWeight, coatRoughness, coatFrame, sheenColor, sheenRoughness, anisotropyStrength, anisotropyDirection);
+            const float coatNoV = dot(coatFrame.N, sd.V);
+            e.coatAlbedo = principledCoatAlbedo(ms, coatRoughness, coatNoV);
+            e.coatMultiscatter = principledCoatMultiscatter(ms, coatRoughness, coatNoV);
         }
-        return StandardMaterialInstance(sf, d, emission);
+        if (any(sheenColor > 0.f))
+        {
+            const PrincipledSheen sheen = evalPrincipledSheen(ms, sf.N, sd.V, sheenRoughness);
+            e.sheenLtcA = sheen.a;
+            e.sheenLtcB = sheen.b;
+            e.sheenAlbedo = sheen.albedo;
+        }
+        return e;
     }
 
     [Differentiable]
@@ -235,6 +270,10 @@ struct StandardMaterial : MaterialBase, IMaterial
         // Depending on the shading model this encodes the material parameters differently.
         float4 _spec = no_diff ms.sampleTextureSlot(data, 1 /* TextureSlot.Specular */, data.texSpecular, s, sd.uv, sd.uv1, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
         if (data.usesMetalRoughFactors()) _spec.gb *= data.specular.gb;
+        // A211: the Principled lobes for the energy terms (as in setupMaterialInstance; not differentiated).
+        float lobeMetallic = 0.f;
+        float3 lobeBase = float3(0.f);
+        float3 lobeDielectricF0 = float3(0.f);
 
 #if MATERIAL_SYSTEM_HAS_SPEC_GLOSS_MATERIALS
         if (data.getShadingModel() == ShadingModel::MetalRough)
@@ -256,6 +295,9 @@ struct StandardMaterial : MaterialBase, IMaterial
             d.specular = lerp(dielectric, baseColor, metallic);
             d.roughness = roughness;
             d.metallic = metallic;
+            lobeMetallic = detach(metallic);
+            lobeBase = detach(baseColor);
+            lobeDielectricF0 = detach(dielectric);
         }
 #if MATERIAL_SYSTEM_HAS_SPEC_GLOSS_MATERIALS
         else // ShadingModel::SpecGloss
@@ -264,6 +306,7 @@ struct StandardMaterial : MaterialBase, IMaterial
             d.specular = _spec.rgb;
             d.roughness = 1 - _spec.a;
             d.metallic = getMetallic(d.diffuse, d.specular);
+            lobeDielectricF0 = saturate(_spec.rgb);
         }
 #endif
 
@@ -319,7 +362,10 @@ struct StandardMaterial : MaterialBase, IMaterial
             emission *= gradIO.getFloat(data.emissiveFactor, StandardMaterialParamLayout.emissiveFactor);
         }
 
-        StandardMaterialInstance mi = StandardMaterialInstance(sf, d, emission);
+        // A211: the same unified BSDF as the primal path, without the KHR coat/sheen/anisotropy extensions
+        // (the differentiable path never read them).
+        const StandardEnergyTerms energy = no_diff evalEnergyTerms(ms, sd, sf, sf, lobeMetallic, lobeBase, lobeDielectricF0, detach(d.roughness), 0.f, 0.f, float3(0.f), 0.f);
+        StandardMaterialInstance mi = StandardMaterialInstance(sf, d, emission, 1.f, 0.f, 0.f, sf, float3(0.f), 0.f, 0.f, float2(1.f, 0.f), energy);
         diffData.sf = sf;
 
         // The data layout below follows the `StandardBSDFData` struct, which is different from the layout of `StandardMaterial`.

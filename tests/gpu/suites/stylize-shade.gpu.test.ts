@@ -15,6 +15,9 @@ import { kSize, log, norm3, readAll, runGraph, type V3 } from "./stylize-helpers
 import { principledEnergy } from "./principled-energy-ref.js";
 
 const kLightDirW: V3 = [0.3, -1, 0.2];
+/** shadeScene's material base colours (floor, sphere). */
+const kFloorBase: V3 = [0.7, 0.7, 0.7];
+const kSphereBase: V3 = [0.2, 0.5, 0.8];
 const kLi = 3;
 const kSky: V3 = [0.3, 0.35, 0.45];
 const kMinCos = 1e-6;
@@ -52,8 +55,8 @@ function shadeScene(device: Device): Scene {
             materialID: 0,
         };
         const mats = [
-            { basic: { baseColor: new float4(0.7, 0.7, 0.7, 1), specular: new float4(0, 0.6, 0, 0) } },
-            { basic: { baseColor: new float4(0.2, 0.5, 0.8, 1), specular: new float4(0, 0.35, 0, 0) } },
+            { basic: { baseColor: new float4(...kFloorBase, 1), specular: new float4(0, 0.6, 0, 0) } },
+            { basic: { baseColor: new float4(...kSphereBase, 1), specular: new float4(0, 0.35, 0, 0) } },
         ];
         scene = new Scene(device, [floor, sphere(0.7, [0.2, 0.7, -0.2], 96, 48, 1)], mats, [{ type: LightType.Directional, dirW: new float3(...kLightDirW), intensity: new float3(kLi, kLi, kLi) }]);
         scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([...kSky, 1]) } as never));
@@ -227,7 +230,12 @@ gpuTest("StyleShade.matchesCpuReference", async ({ device }) => {
             const v3 = (b: Float32Array): V3 => [b[i * 4]!, b[i * 4 + 1]!, b[i * 4 + 2]!];
             let rec: Rec = { ...kDef, ...cs.rec };
             if (cs.sphere && mid![i * 4 + 3]! > 0 && Math.round(mid![i * 4 + 1]!) === 1) { rec = { ...rec, ...cs.sphere }; sphereN++; }
-            const r = cpuPixel(rec, norm3(v3(nrm!)), norm3(v3(view!)), norm3(v3(face!)), v3(dif!), v3(spr!), spr![i * 4 + 3]!);
+            // StyleShade shades with the plain diffuse albedo (as LambertGGX). GBuffer.diffuseOpacity is the BSDF's
+            // layered one, base (1 - E_dielectric) (A211), so the reference takes the plain albedo from the scene's two
+            // constant materials (grey floor, blue sphere; the layer weight keeps the hue).
+            const d = v3(dif!);
+            const plainAlbedo = (Math.abs(d[0] - d[2]) < 0.05 ? kFloorBase : kSphereBase) as V3;
+            const r = cpuPixel(rec, norm3(v3(nrm!)), norm3(v3(view!)), norm3(v3(face!)), plainAlbedo, v3(spr!), spr![i * 4 + 3]!);
             if (r.edge) { skipped++; continue; }
             n++;
             for (let c = 0; c < 3; c++) maxErr = Math.max(maxErr, Math.abs(col![i * 4 + c]! - r.rgb[c]!));
@@ -236,7 +244,9 @@ gpuTest("StyleShade.matchesCpuReference", async ({ device }) => {
         log(`StyleShade[${cs.name}]: px ${n}, skipped (threshold) ${skipped}${cs.sphere ? `, override px ${sphereN}` : ""}, max abs err ${maxErr.toExponential(2)}`);
         expectEq(n > 0.3 * kSize * kSize, true, `${cs.name}: enough pixels`);
         if (cs.sphere) expectEq(sphereN > 1000, true, "override applies to the sphere's pixels");
-        expectEq(maxErr < 1e-4, true, `${cs.name}: GPU = CPU (max abs err ${maxErr})`);
+        // 3e-4: the CPU reference rebuilds N.V from the G-buffer's stored vectors and evaluates the energy tables in
+        // float64; the dielectric multiscatter scale 1 / E (A211, Cycles' white compensation) amplifies that difference.
+        expectEq(maxErr < 3e-4, true, `${cs.name}: GPU = CPU (max abs err ${maxErr})`);
     }
     log(`StyleShade CPU parity: worst max abs err ${worstAll.toExponential(2)}`);
 });

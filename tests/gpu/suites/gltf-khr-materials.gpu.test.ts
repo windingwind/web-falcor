@@ -430,10 +430,10 @@ gpuTest("GltfKhrMaterials.sheenAddsGrazingTint", async ({ device }) => {
         const none = await shadePanel(device, { pbrMetallicRoughness: black, extensions: { KHR_materials_sheen: { sheenRoughnessFactor: 0.8 } } }, { brdf, ...view });
         const sheen = await shadePanel(device, { pbrMetallicRoughness: black, extensions: { KHR_materials_sheen: { sheenColorFactor: [1, 0, 0], sheenRoughnessFactor: 0.8 } } }, { brdf, ...view });
         expectEq(close(none, plain, 1e-6), true, `${brdf}: a black sheen changes nothing (${none} vs ${plain})`);
-        // LambertGGX (render-fix step 9): Cycles' layering 1 - albedo(NoV, r) of the Zeltner lobe; the Material model
-        // (StandardMaterialInstance, path tracer) keeps three.js's Charlie layer, 1 - 0.157 max(colour) = 0.843.
+        // Both models layer as Cycles does: 1 - albedo(NoV, r) of the Zeltner lobe (LambertGGX since render-fix step 9;
+        // the Material model, StandardMaterialInstance / path tracer, since A211 phase 2 replaced three.js's Charlie layer).
         const eyeDir = [0, 3, 0.9], cosV = eyeDir[2]! / Math.hypot(eyeDir[0]!, eyeDir[1]!, eyeDir[2]!);
-        const scale = brdf === "LambertGGX" ? 1 - sheenAlbedo(cosV, 0.8) : 0.843;
+        const scale = 1 - sheenAlbedo(cosV, 0.8);
         expectEq(sheen[0]! > plain[0]! + 0.02 && Math.abs(sheen[1]! - plain[1]! * scale) < 0.02, true, `${brdf}: red sheen ${sheen} over ${plain} (green scale ${scale})`);
     }
 });
