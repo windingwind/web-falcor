@@ -88,23 +88,23 @@ for (const type of ["PathTracer", "MinimalPathTracer"] as const) {
         expectEq(open > 0.98, true, "two zero-opacity primary layers pass the camera ray without spending a surface bounce");
         expectEq(limited < 1e-5, true, "the camera ray cannot skip a second layer when only one null event is allowed");
     });
-    gpuTest(`A217.${type}.alphaBudgetBoundaryMatchesCycles`, async ({ device }) => {
-        // Cycles 4.4.3 CPU, 1024 SPP. Normalize by the unobstructed center because the renderers use different point-light units.
-        const clear = await createGraph(device, await makeScene(device, 0.5, false, false, 0), 8)(0);
-        const cases = [
-            [0, [[0, 0.00444838], [1, 1]]],
-            [1, [[1, 0.00222419], [2, 0.5]]],
-            [2, [[2, 0.00111210], [3, 0.25]]],
-        ] as const;
-        expectEq(clear > 0.01, true, "unobstructed receiver is lit");
-        for (const [shadowLayers, caps] of cases) {
+    const cases = [
+        { shadowLayers: 0, cap: 0, cycles: 0.00444838 },
+        { shadowLayers: 0, cap: 1, cycles: 1 },
+        { shadowLayers: 1, cap: 1, cycles: 0.00222419 },
+        { shadowLayers: 1, cap: 2, cycles: 0.5 },
+        { shadowLayers: 2, cap: 2, cycles: 0.00111210 },
+        { shadowLayers: 2, cap: 3, cycles: 0.25 },
+    ] as const;
+    for (const { shadowLayers, cap, cycles } of cases) {
+        gpuTest(`A217.${type}.alphaBudgetBoundaryMatchesCycles.shadow${shadowLayers}.cap${cap}`, async ({ device }) => {
+            // Cycles 4.4.3 CPU, 1024 SPP. Normalize by the unobstructed center because the renderers use different point-light units.
+            const clear = await createGraph(device, await makeScene(device, 0.5, false, false, 0), 8)(0);
+            expectEq(clear > 0.01, true, "unobstructed receiver is lit");
             const render = createGraph(device, await makeScene(device, 0.5, false, true, shadowLayers), 8);
-            for (const [cap, cycles] of caps) {
-                const relative = await render(cap) / clear;
-                console.log(`# A217_ALPHA_BOUNDARY ${type} camera=1 shadow=${shadowLayers} cap=${cap} actual=${relative} cycles=${cycles}`);
-                expectEq(Math.abs(relative - cycles) < 0.006, true, "receiver and shadow paths match Cycles at the cap");
-            }
-        }
-    });
-
+            const relative = await render(cap) / clear;
+            console.log(`# A217_ALPHA_BOUNDARY ${type} camera=1 shadow=${shadowLayers} cap=${cap} actual=${relative} cycles=${cycles}`);
+            expectEq(Math.abs(relative - cycles) < 0.006, true, "receiver and shadow paths match Cycles at the cap");
+        });
+    }
 }
