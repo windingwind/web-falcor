@@ -93,7 +93,9 @@ gpuTest("RenderUI.controlsDriveOptionsAndKernelRebuild", async ({ device }) => {
     const pt = createPass(device, "PathTracer", {});
     const ptUI = new Recorder();
     pt.renderUI(ptUI);
-    ptUI.find("Max surface bounces")!.flip(); // -> 254 clamps nothing, then per-lobe limits follow the surface cap
+    const total = ptUI.find("Max total bounces");
+    expectEq(total?.kind, "slider", "PathTracer total bounce control");
+    total!.flip();
     expectEq(pt.getProperties().get("maxSurfaceBounces", 0), 254, "surface bounce slider writes the static param");
     ptUI.find("MIS heuristic")!.flip();
     expectEq(pt.getProperties().get("misHeuristic", ""), "PowerTwo", "MIS heuristic dropdown cycles Balance -> PowerTwo");
@@ -132,8 +134,10 @@ gpuTest("RenderUI.controlsDriveOptionsAndKernelRebuild", async ({ device }) => {
     expectEq(vbuf.getProperties().get("samplePattern", ""), "DirectX", "VBufferRT pattern dropdown");
     const mptUI = new Recorder();
     mpt.renderUI(mptUI);
-    mptUI.find("Max bounces")!.flip(); // 1 -> 16, define -> kernel rebuild
-    expectEq(mpt.getProperties().get("maxBounces", 0), 16, "MinimalPathTracer bounce slider");
+    const secondary = mptUI.find("Max secondary bounces");
+    expectEq(secondary?.kind, "slider", "MinimalPathTracer secondary bounce control");
+    secondary!.flip(); // 1 -> 254, define -> kernel rebuild
+    expectEq(mpt.getProperties().get("maxBounces", 0), 254, "MinimalPathTracer bounce slider");
     graph.execute(ctx);
     graph.execute(ctx);
     const after = new Float32Array((await ctx.readTextureSubresource(graph.getOutput("MinimalPathTracer.color")!)).buffer);
