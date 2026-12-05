@@ -68,6 +68,6 @@ it("checks the same bounce limit before direct lighting at surface and medium ve
     const surface = readFileSync(new URL("PathTracer.slang", shaderRoot), "utf8");
     const medium = readFileSync(new URL("TracePass.rt.slang", shaderRoot), "utf8");
 
-    expect(surface).toMatch(/void handleHit\([\s\S]*?if \(hasFinishedSurfaceBounces\(path\)\)[\s\S]*?if \(applyNEE \|\| applyRTXDI\)/);
+    expect(surface).toMatch(/void handleHit(?:<[^>]+>)?\([\s\S]*?if \(hasFinishedSurfaceBounces\(path\)\)[\s\S]*?if \(applyNEE \|\| applyRTXDI\)/);
     expect(medium).toMatch(/void handleVolumeScatter\([\s\S]*?if \(gPathTracer\.hasFinishedSurfaceBounces\(path\) \|\| all\(path\.thp == 0\.f\)\)[\s\S]*?if \(kUseNEE\)/);
 });
