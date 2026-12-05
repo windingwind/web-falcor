@@ -49,7 +49,6 @@ describe("b6 value validation", () => {
         ["PaletteQuant", { palette: "custom" }, /custom/],
         ["PaletteQuant", { colours: ["#000000", "red"] }, /colours/],
         ["PaletteQuant", { dither: 2 }, /dither/],
-        ["PaperOverlay", { relief: 7 }, /relief/],
         ["PaperOverlay", { tint: [1, 1] }, /tint/],
         ["PixelateV2", { block: 0 }, /block/],
         ["PixelateV2", { mode: "median" }, /mode/],

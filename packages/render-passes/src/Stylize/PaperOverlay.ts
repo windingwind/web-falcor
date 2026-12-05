@@ -29,8 +29,9 @@ export class PaperOverlay extends RenderPass {
     }
 
     /**
-     * strength, scale and seed keep any finite value because execute() clamps them (strength to [0, 1], scale to at
-     * least 0.1, seed to a non-negative integer); relief is range-checked as documented above.
+     * strength, scale, seed and relief keep any finite value because execute() clamps them (strength to [0, 1], scale to at
+     * least 0.1, seed to a non-negative integer, relief to [0, kMaxPaperRelief]); the clamp is the documented behaviour that
+     * the GPU test PaperOverlay.reliefScalesTheReliefTerm pins (relief above kMaxPaperRelief clamps), so it is not rejected here.
      */
     override setProperties(properties: Properties): void {
         const reader = new PropertyReader("PaperOverlay", properties);
@@ -40,7 +41,7 @@ export class PaperOverlay extends RenderPass {
         // so there is no 1e6 cap (a seed such as 4294967295 was valid on main).
         const seed = reader.number("seed", this.mParameters.seed, -Number.MAX_VALUE, Number.MAX_VALUE);
         const tint = reader.vector3("tint", this.mParameters.tint as [number, number, number], -kUnbounded, kUnbounded);
-        const relief = reader.number("relief", this.mParameters.relief, 0, kMaxPaperRelief);
+        const relief = reader.number("relief", this.mParameters.relief, -Number.MAX_VALUE, Number.MAX_VALUE);
         reader.rejectUnknown();
         this.mParameters = { strength, scale, seed, tint, relief };
     }
