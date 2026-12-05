@@ -37,7 +37,9 @@ import {
     type UIWidgets,
     assetUrl,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
+const kUint32Maximum = 0xffffffff;
 const kOptimizerPass = "RenderPasses/BSDFOptimizer/BSDFOptimizer.cs.slang";
 const kViewerPass = "RenderPasses/BSDFOptimizer/BSDFViewer.cs.slang";
 const kAutodiffSlang = "/tools/slang-wasm-2026.5.2/slang-wasm.js";
@@ -110,12 +112,26 @@ export class BSDFOptimizer extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const [key, value] of props.entries()) {
-            if (key === "initMaterialID") this.params.initMaterialID = Number(value);
-            else if (key === "refMaterialID") this.params.refMaterialID = Number(value);
-            else console.warn(`Unknown property '${key}' in BSDFOptimizer properties.`);
-        }
+        this.setProperties(props);
         this.sampleGenerator = SampleGenerator.create(device, SAMPLE_GENERATOR_UNIFORM);
+    }
+
+    /**
+     * Validates the whole update before assigning anything; absent properties keep their value. With a scene attached the
+     * serialized parameters of a changed material follow, like the material dropdowns of renderUI.
+     */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("BSDFOptimizer", props);
+        const initMaterialID = reader.integer("initMaterialID", this.params.initMaterialID, 0, kUint32Maximum);
+        const refMaterialID = reader.integer("refMaterialID", this.params.refMaterialID, 0, kUint32Maximum);
+        reader.rejectUnknown();
+        const scene = this.scene;
+        const initParams = scene && initMaterialID !== this.params.initMaterialID ? serializeMaterialParams(scene.getMaterial(initMaterialID)) : undefined;
+        const refParams = scene && refMaterialID !== this.params.refMaterialID ? serializeMaterialParams(scene.getMaterial(refMaterialID)) : undefined;
+        this.params.initMaterialID = initMaterialID;
+        this.params.refMaterialID = refMaterialID;
+        if (initParams) this.initParams = initParams;
+        if (refParams) this.refParams = refParams;
     }
 
     override getProperties(): Properties {

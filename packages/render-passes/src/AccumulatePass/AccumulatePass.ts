@@ -7,7 +7,6 @@
 
 import {
     IOSize,
-    parseIOSize,
     calculateIOSize,
     Buffer,
     ComputePass,
@@ -28,7 +27,9 @@ import {
     type Scene,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
+const kPassName = "AccumulatePass";
 const kShaderFile = "RenderPasses/AccumulatePass/Accumulate.cs.slang";
 
 export enum AccumulatePrecision {
@@ -53,6 +54,29 @@ const kStorageFormats: Partial<Record<ResourceFormat, string>> = {
     [ResourceFormat.RGBA8Unorm]: "rgba8",
     [ResourceFormat.RGBA8Snorm]: "rgba8_snorm",
 };
+
+const kUint32Maximum = 0xffffffff;
+const kMaxFixedOutputDimension = 16384;
+
+/** `outputFormat`: a ResourceFormat name or value that is Unknown (native default) or storage-capable here. */
+function parseOutputFormat(value: unknown): ResourceFormat {
+    const format = typeof value === "string" ? ResourceFormat[value as keyof typeof ResourceFormat] : value;
+    if (typeof format !== "number" || (format !== ResourceFormat.Unknown && !(format in kStorageFormats))) {
+        throw new RuntimeError(`AccumulatePass: unsupported outputFormat '${String(value)}'`);
+    }
+    return format;
+}
+
+/** `fixedOutputSize`: [width, height] or {x, y}, integers in [1, 16384]. */
+function parseFixedOutputSize(value: unknown): [number, number] {
+    const pair: unknown[] | undefined = Array.isArray(value) ? value : value !== null && typeof value === "object" ? [(value as { x?: unknown }).x, (value as { y?: unknown }).y] : undefined;
+    const valid =
+        pair !== undefined &&
+        pair.length === 2 &&
+        pair.every((v) => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= kMaxFixedOutputDimension);
+    if (!valid) throw new Error(`expected [width, height] or {x, y}, integers in [1, ${kMaxFixedOutputDimension}], got ${JSON.stringify(value)}`);
+    return [pair[0] as number, pair[1] as number];
+}
 
 export class AccumulatePass extends RenderPass {
     private mEnabled = true;
@@ -79,32 +103,38 @@ export class AccumulatePass extends RenderPass {
         this.setProperties(props);
     }
 
+    /**
+     * Validates the whole update before assigning anything. Absent `enabled`, `outputSize`, `autoReset` and `maxFrameCount`
+     * fall back to their defaults (as before); the other properties keep their current value.
+     */
     override setProperties(props: Properties): void {
-        this.mEnabled = props.get("enabled", true);
-        const fmt = props.getOpt<string | number>("outputFormat");
-        if (fmt !== undefined) {
-            const f = typeof fmt === "string" ? ResourceFormat[fmt as keyof typeof ResourceFormat] : fmt;
-            if (f === undefined || (f !== ResourceFormat.Unknown && !(f in kStorageFormats))) throw new RuntimeError(`AccumulatePass: unsupported outputFormat '${fmt}'`);
-            this.outputFormat = f;
+        const reader = new PropertyReader(kPassName, props);
+        const enabled = reader.boolean("enabled", true);
+        const outputFormat = reader.structured("outputFormat", this.outputFormat, parseOutputFormat);
+        const outputSize = reader.enumeration("outputSize", IOSize.Default, IOSize);
+        const fixedOutputSize = reader.structured("fixedOutputSize", this.fixedOutputSize, parseFixedOutputSize);
+        const requestedPrecision = reader.enumeration("precisionMode", this.requestedPrecision, AccumulatePrecision);
+        const autoReset = reader.boolean("autoReset", true);
+        const maxFrameCount = reader.integer("maxFrameCount", 0, 0, kUint32Maximum);
+        const overflowMode = reader.enumeration("overflowMode", this.overflowMode, AccumulateOverflowMode);
+        reader.rejectUnknown();
+
+        this.mEnabled = enabled;
+        if (props.getOpt("outputFormat") !== undefined) {
+            this.outputFormat = outputFormat;
             this.pass = null;
         }
-        this.outputSize = parseIOSize(props.getOpt("outputSize"));
-        const fixed = props.getOpt<number[] | { x: number; y: number }>("fixedOutputSize");
-        if (fixed) this.fixedOutputSize = Array.isArray(fixed) ? [fixed[0]!, fixed[1]!] : [fixed.x, fixed.y];
-        const mode = props.getOpt<string | number>("precisionMode");
-        if (mode !== undefined) {
-            const parsed = typeof mode === "string" ? AccumulatePrecision[mode as keyof typeof AccumulatePrecision] : mode;
-            this.precision = parsed ?? AccumulatePrecision.Single;
-        }
-        this.requestedPrecision = this.precision;
+        this.outputSize = outputSize;
+        this.fixedOutputSize = fixedOutputSize;
+        this.requestedPrecision = requestedPrecision;
+        this.precision = requestedPrecision;
         if (this.precision === AccumulatePrecision.Double) {
             Logger.warning("AccumulatePass: Double precision unavailable in WGSL; using SingleCompensated (docs §8.2)");
             this.precision = AccumulatePrecision.SingleCompensated;
         }
-        this.autoReset = props.get("autoReset", true);
-        this.maxFrameCount = props.get("maxFrameCount", 0);
-        const overflow = props.getOpt<string | number>("overflowMode");
-        if (overflow !== undefined) this.overflowMode = (typeof overflow === "string" ? AccumulateOverflowMode[overflow as keyof typeof AccumulateOverflowMode] : overflow) ?? this.overflowMode;
+        this.autoReset = autoReset;
+        this.maxFrameCount = maxFrameCount;
+        this.overflowMode = overflowMode;
     }
 
     /** Python `enabled` (AccumulatePass::isEnabled/setEnabled: a change resets accumulation). */

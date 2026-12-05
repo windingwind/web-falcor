@@ -24,6 +24,7 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/DebugPasses/ColorMapPass/ColorMapPass.ps.slang";
 
@@ -89,12 +90,26 @@ export class ColorMapPass extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        const map = props.getOpt<string | number>("colorMap");
-        if (map !== undefined) this.colorMap = (typeof map === "string" ? ColorMap[map as keyof typeof ColorMap] : map) ?? ColorMap.Jet;
-        this.channel = props.get("channel", 0);
-        this.autoRange = props.get("autoRange", true);
-        this.minValue = props.get("minValue", 0);
-        this.maxValue = props.get("maxValue", 1);
+        this.setProperties(props);
+    }
+
+    /**
+     * Validates the whole update before assigning anything; absent properties keep their value. min/maxValue are
+     * unbounded floats on purpose: auto-ranging writes arbitrary values back and getProperties() must round-trip.
+     */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("ColorMapPass", props);
+        const colorMap = reader.enumeration("colorMap", this.colorMap, ColorMap);
+        const channel = reader.integer("channel", this.channel, 0, 3);
+        const autoRange = reader.boolean("autoRange", this.autoRange);
+        const minValue = reader.number("minValue", this.minValue, -Number.MAX_VALUE, Number.MAX_VALUE);
+        const maxValue = reader.number("maxValue", this.maxValue, -Number.MAX_VALUE, Number.MAX_VALUE);
+        reader.rejectUnknown();
+        this.colorMap = colorMap;
+        this.channel = channel;
+        this.autoRange = autoRange;
+        this.minValue = minValue;
+        this.maxValue = maxValue;
     }
 
     /** Mirrors ColorMapPass::renderUI (color map / channel are shader defines; the pass key rebuilds). */

@@ -15,6 +15,13 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
+
+/** Native TextureFilteringMode names accepted by BlitPass. */
+enum BlitFilter {
+    Point,
+    Linear,
+}
 
 export class BlitPass extends RenderPass {
     private mFilter: GPUFilterMode = "linear";
@@ -24,8 +31,12 @@ export class BlitPass extends RenderPass {
         this.setProperties(props);
     }
 
+    /** An absent `filter` means Linear (native default); unknown names throw and leave the pass unchanged. */
     override setProperties(props: Properties): void {
-        this.mFilter = props.get<string>("filter", "Linear") === "Point" ? "nearest" : "linear";
+        const reader = new PropertyReader("BlitPass", props);
+        const filter = reader.enumeration("filter", BlitFilter.Linear, BlitFilter);
+        reader.rejectUnknown();
+        this.mFilter = filter === BlitFilter.Point ? "nearest" : "linear";
     }
 
     /** Python `filter`: enumToString/stringToEnum over TextureFilteringMode ("Point", "Linear"). */

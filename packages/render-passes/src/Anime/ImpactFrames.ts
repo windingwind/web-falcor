@@ -14,9 +14,11 @@ import {
     type Device,
     type RenderContext,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 import { addColorOutput, addTexInput, dummyTexture } from "../Stylize/StyleCommon.js";
 
 const kShaderFile = "RenderPasses/Anime/ImpactFrames.cs.slang";
+const kUint32Maximum = 0xffffffff;
 
 /** Graphic state during the event; alpha is always retained from the source. */
 export enum ImpactFrameMode {
@@ -40,23 +42,17 @@ export class ImpactFrames extends RenderPass {
         this.setProperties(properties);
     }
 
-    /** Updates are validated atomically; omitted fields keep their current value. */
+    /** Updates are validated atomically; omitted fields keep their current value; unknown names throw. */
     override setProperties(properties: Properties): void {
-        const frameIndex = properties.get("frameIndex", this.mFrameIndex);
-        const eventFrame = properties.get("eventFrame", this.mEventFrame);
-        const durationFrames = properties.get("durationFrames", this.mDurationFrames);
-        const intensity = properties.get("intensity", this.mIntensity);
-        const modeName = properties.get("mode", ImpactFrameMode[this.mMode]!);
-        const mode = ImpactFrameMode[modeName as keyof typeof ImpactFrameMode];
-        if (
-            ![frameIndex, eventFrame, durationFrames].every((value) => Number.isInteger(value) && value >= 0 && value <= 0xffffffff) ||
-            durationFrames < 1 ||
-            eventFrame + durationFrames > 0xffffffff
-        ) {
+        const reader = new PropertyReader("ImpactFrames", properties);
+        const frameIndex = reader.integer("frameIndex", this.mFrameIndex, 0, kUint32Maximum);
+        const eventFrame = reader.integer("eventFrame", this.mEventFrame, 0, kUint32Maximum);
+        const durationFrames = reader.integer("durationFrames", this.mDurationFrames, 1, kUint32Maximum);
+        const intensity = reader.number("intensity", this.mIntensity, 0, 1);
+        const mode = reader.enumeration("mode", this.mMode, ImpactFrameMode);
+        reader.rejectUnknown();
+        if (eventFrame + durationFrames > kUint32Maximum) {
             throw new Error("ImpactFrames frame parameters must fit uint32; duration must be positive");
-        }
-        if (!Number.isFinite(intensity) || intensity < 0 || intensity > 1 || typeof mode !== "number") {
-            throw new Error("ImpactFrames intensity must be in [0,1] and mode must name ImpactFrameMode");
         }
         this.mFrameIndex = frameIndex;
         this.mEventFrame = eventFrame;

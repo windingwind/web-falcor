@@ -7,7 +7,6 @@
 import {
     Fbo,
     FullScreenPass,
-    Logger,
     Properties,
     RenderData,
     RenderPass,
@@ -23,6 +22,7 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 /** Mouse event forwarded by the host (native MouseEvent): `pos` is normalized to the pass output. */
 export interface PassMouseEvent {
@@ -30,6 +30,21 @@ export interface PassMouseEvent {
     button?: "left" | "right" | "middle";
     pos: [number, number];
 }
+
+/** Properties shared by SideBySidePass and SplitScreenPass. */
+export interface ComparisonSettings {
+    splitLocation: number;
+    showTextLabels: boolean;
+    leftLabel: string;
+    rightLabel: string;
+}
+
+function parseLabel(value: unknown): string {
+    if (typeof value !== "string") throw new Error(`expected a string, got ${JSON.stringify(value)}`);
+    return value;
+}
+
+const kMaxOutputWidth = 16384;
 
 export abstract class ComparisonPass extends RenderPass {
     protected splitShader: FullScreenPass | null = null;
@@ -46,13 +61,24 @@ export abstract class ComparisonPass extends RenderPass {
     protected arrowTex: Texture | null = null;
     private fbo = new Fbo();
 
-    protected parseKeyValuePair(key: string, props: Properties): boolean {
-        if (key === "splitLocation") this.splitLoc = props.get("splitLocation", -1);
-        else if (key === "showTextLabels") this.showLabels = props.get("showTextLabels", false);
-        else if (key === "leftLabel") this.leftLabel = props.get("leftLabel", this.leftLabel);
-        else if (key === "rightLabel") this.rightLabel = props.get("rightLabel", this.rightLabel);
-        else return false;
-        return true;
+    /**
+     * Reads the properties both comparison passes share into locals (nothing is assigned): `splitLocation` is -1 (unset,
+     * centred on the first frame) or a fraction of the output width in [0, 1]; the labels are free text.
+     */
+    protected readCommonProperties(reader: PropertyReader): ComparisonSettings {
+        return {
+            splitLocation: reader.number("splitLocation", this.splitLoc, -1, 1),
+            showTextLabels: reader.boolean("showTextLabels", this.showLabels),
+            leftLabel: reader.structured("leftLabel", this.leftLabel, parseLabel),
+            rightLabel: reader.structured("rightLabel", this.rightLabel, parseLabel),
+        };
+    }
+
+    protected applyCommonProperties(settings: ComparisonSettings): void {
+        this.splitLoc = settings.splitLocation;
+        this.showLabels = settings.showTextLabels;
+        this.leftLabel = settings.leftLabel;
+        this.rightLabel = settings.rightLabel;
     }
 
     override getProperties(): Properties {
@@ -136,11 +162,21 @@ export class SideBySidePass extends ComparisonPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const [key] of props.entries()) {
-            if (key === "imageLeftBound") this.imageLeftBound = props.get("imageLeftBound", 0);
-            else if (!this.parseKeyValuePair(key, props)) Logger.warning(`Unknown property '${key}' in a SideBySidePass properties.`);
-        }
+        this.setProperties(props);
         this.splitShader = FullScreenPass.create(device, { path: "RenderPasses/DebugPasses/SideBySidePass/SideBySide.ps.slang" });
+    }
+
+    /**
+     * Validates the whole update before assigning anything; absent properties keep their value. `imageLeftBound` is a
+     * pixel column (a uint of the output width), not part of getProperties() (native's dictionary omits it too).
+     */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("SideBySidePass", props);
+        const common = this.readCommonProperties(reader);
+        const imageLeftBound = reader.integer("imageLeftBound", this.imageLeftBound, 0, kMaxOutputWidth);
+        reader.rejectUnknown();
+        this.applyCommonProperties(common);
+        this.imageLeftBound = imageLeftBound;
     }
 
     override execute(ctx: RenderContext, renderData: RenderData): void {
@@ -169,9 +205,7 @@ export class SplitScreenPass extends ComparisonPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const [key] of props.entries()) {
-            if (!this.parseKeyValuePair(key, props)) Logger.warning(`Unknown property '${key}' in a SplitScreenPass properties.`);
-        }
+        this.setProperties(props);
         this.splitShader = FullScreenPass.create(device, { path: "RenderPasses/DebugPasses/SplitScreenPass/SplitScreen.ps.slang" });
         // 16x16 R8Unorm arrow sprite (kArrowArray in SplitScreenPass.cpp); only
         // mip 0 is ever loaded by the shader.
@@ -203,6 +237,14 @@ export class SplitScreenPass extends ComparisonPass {
             0,  0,  0,  0,  0,  0,  0,  0,  87, 12, 0,  0,  0,  0,  0,  0,
         ]));
         this.arrowTex = arrow;
+    }
+
+    /** Validates the whole update before assigning anything; absent properties keep their value. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("SplitScreenPass", props);
+        const common = this.readCommonProperties(reader);
+        reader.rejectUnknown();
+        this.applyCommonProperties(common);
     }
 
     /** Mirrors SplitScreenPass::renderUI. */

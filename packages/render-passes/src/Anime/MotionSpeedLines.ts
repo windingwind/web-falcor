@@ -13,6 +13,7 @@ import {
     type Device,
     type RenderContext,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 import { addColorOutput, addTexInput, dummyTexture } from "../Stylize/StyleCommon.js";
 
 const kShaderFile = "RenderPasses/Anime/MotionSpeedLines.cs.slang";
@@ -49,32 +50,23 @@ export class MotionSpeedLines extends RenderPass {
         this.setProperties(properties);
     }
 
-    /** Validate a whole update before publishing any new authoring values. */
+    /** Validate a whole update (unknown names included) before publishing any new authoring values. */
     override setProperties(properties: Properties): void {
-        const mode = SpeedLineMode[properties.get("mode", SpeedLineMode[this.mMode]!) as keyof typeof SpeedLineMode];
-        if (typeof mode !== "number") throw new Error("MotionSpeedLines mode must be Radial or Directional");
-        const frameIndex = readInteger(properties, "frameIndex", this.mFrameIndex, 0, kUint32Maximum);
-        const eventFrame = readInteger(properties, "eventFrame", this.mEventFrame, 0, kUint32Maximum);
-        const duration = readInteger(properties, "durationFrames", this.mDurationFrames, 1, kUint32Maximum);
+        const reader = new PropertyReader("MotionSpeedLines", properties);
+        const mode = reader.enumeration("mode", this.mMode, SpeedLineMode);
+        const frameIndex = reader.integer("frameIndex", this.mFrameIndex, 0, kUint32Maximum);
+        const eventFrame = reader.integer("eventFrame", this.mEventFrame, 0, kUint32Maximum);
+        const duration = reader.integer("durationFrames", this.mDurationFrames, 1, kUint32Maximum);
+        const seed = reader.integer("seed", this.mSeed, 0, kUint32Maximum);
+        const lineCount = reader.integer("lineCount", this.mLineCount, 4, kMaximumLineCount);
+        const width = reader.number("widthPixels", this.mWidthPixels, 0.25, 16);
+        const innerRadius = reader.number("innerRadius", this.mInnerRadius, 0, 1);
+        const intensity = reader.number("intensity", this.mIntensity, 0, 1);
+        const direction = reader.number("directionRadians", this.mDirectionRadians, -Math.PI * 2, Math.PI * 2);
+        const center = reader.vector2("center", this.mCenter, 0, 1);
+        const color = reader.vector3("color", this.mColor, 0, 16);
+        reader.rejectUnknown();
         if (eventFrame + duration > kUint32Maximum) throw new Error("MotionSpeedLines event range exceeds uint32");
-        const seed = readInteger(properties, "seed", this.mSeed, 0, kUint32Maximum);
-        const lineCount = readInteger(properties, "lineCount", this.mLineCount, 4, kMaximumLineCount);
-        const width = readNumber(properties, "widthPixels", this.mWidthPixels, 0.25, 16);
-        const innerRadius = readNumber(properties, "innerRadius", this.mInnerRadius, 0, 1);
-        const intensity = readNumber(properties, "intensity", this.mIntensity, 0, 1);
-        const direction = readNumber(properties, "directionRadians", this.mDirectionRadians, -Math.PI * 2, Math.PI * 2);
-        const center = properties.get("center", this.mCenter);
-        const color = properties.get("color", this.mColor);
-        if (
-            !Array.isArray(center) ||
-            center.length !== 2 ||
-            !center.every((value) => Number.isFinite(value) && value >= 0 && value <= 1) ||
-            !Array.isArray(color) ||
-            color.length !== 3 ||
-            !color.every((value) => Number.isFinite(value) && value >= 0 && value <= 16)
-        ) {
-            throw new Error("MotionSpeedLines center must be a UV pair and color a finite nonnegative RGB triple <=16");
-        }
         this.mMode = mode;
         this.mFrameIndex = frameIndex;
         this.mEventFrame = eventFrame;
@@ -85,8 +77,8 @@ export class MotionSpeedLines extends RenderPass {
         this.mInnerRadius = innerRadius;
         this.mIntensity = intensity;
         this.mDirectionRadians = direction;
-        this.mCenter = [center[0]!, center[1]!];
-        this.mColor = [color[0]!, color[1]!, color[2]!];
+        this.mCenter = center;
+        this.mColor = color;
     }
 
     /** Snapshot values are copied so callers cannot mutate live parameters. */
@@ -150,21 +142,6 @@ export class MotionSpeedLines extends RenderPass {
         root["gDestination"] = destination;
         this.mPass.execute(context, destination.width, destination.height);
     }
-}
-
-/** Numeric controls reject invalid values instead of silently changing a recipe. */
-function readNumber(properties: Properties, name: string, fallback: number, minimum: number, maximum: number): number {
-    const value = properties.get(name, fallback);
-    if (!Number.isFinite(value) || value < minimum || value > maximum)
-        throw new Error(`MotionSpeedLines ${name} must be in [${minimum},${maximum}]`);
-    return value;
-}
-
-/** GPU integer constants are checked before conversion to uint32. */
-function readInteger(properties: Properties, name: string, fallback: number, minimum: number, maximum: number): number {
-    const value = readNumber(properties, name, fallback, minimum, maximum);
-    if (!Number.isInteger(value)) throw new Error(`MotionSpeedLines ${name} must be an integer`);
-    return value;
 }
 
 registerRenderPass("MotionSpeedLines", (device, properties) => new MotionSpeedLines(device, properties), {

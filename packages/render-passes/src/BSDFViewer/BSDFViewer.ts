@@ -29,7 +29,15 @@ import {
     type UIWidgets,
     MaterialType,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
+/** BSDFViewerMode, by native name (the numeric value is what the shader gets). */
+enum BSDFViewerMode {
+    Material,
+    Slice,
+}
+
+const kUint32Maximum = 0xffffffff;
 const kShaderFile = "RenderPasses/BSDFViewer/BSDFViewer.cs.slang";
 const kIdentity3x4 = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
 
@@ -42,7 +50,7 @@ export class BSDFViewer extends RenderPass {
     private frameDim: [number, number] = [0, 0];
     private materialID = 0;
     /** BSDFViewerMode: 0 = Material (shaded sphere), 1 = Slice (BSDF slice over theta_h / theta_d). */
-    private viewerMode = 0;
+    private viewerMode: BSDFViewerMode = BSDFViewerMode.Material;
     // BSDFViewerParams (native defaults).
     private useNormalMapping = false;
     private useFixedTexCoords = false;
@@ -71,11 +79,21 @@ export class BSDFViewer extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        this.materialID = props.get("materialID", 0);
-        const mode = props.getOpt<string | number>("viewerMode");
-        if (mode !== undefined) this.viewerMode = mode === "Slice" || mode === 1 ? 1 : 0;
-        this.useEnvMap = props.get("useEnvMap", this.useEnvMap);
+        this.setProperties(props);
         this.sampleGenerator = SampleGenerator.create(device, SAMPLE_GENERATOR_DEFAULT);
+    }
+
+    /** Validates the whole update before assigning anything; absent properties keep their value; a change restarts accumulation. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("BSDFViewer", props);
+        const materialID = reader.integer("materialID", this.materialID, 0, kUint32Maximum);
+        const viewerMode = reader.enumeration("viewerMode", this.viewerMode, BSDFViewerMode);
+        const useEnvMap = reader.boolean("useEnvMap", this.useEnvMap);
+        reader.rejectUnknown();
+        this.materialID = materialID;
+        this.viewerMode = viewerMode;
+        this.useEnvMap = useEnvMap;
+        this.frameCount = 0;
     }
 
     override getProperties(): Properties {
