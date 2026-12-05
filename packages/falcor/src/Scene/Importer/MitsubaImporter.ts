@@ -31,13 +31,14 @@
 import type { Device } from "../../Core/API/Device.js";
 import type { Scene } from "../Scene.js";
 import { MaterialType } from "../Material/MaterialData.js";
+import { LightType } from "../SceneData.js";
 import { float2, float3, float4, normalize3, sub3, cross, length3 } from "../../Utils/Math/Vector.js";
 import { float4x4, mulMat, matrixFromTranslation, matrixFromScaling, matrixFromRotationAxisAngle, transformPoint, transformVector, extractEulerAngleXYZ } from "../../Utils/Math/Matrix.js";
 import { fovYToFocalLength } from "../Camera/Camera.js";
 import { RuntimeError } from "../../Core/Error.js";
-import { withScriptSearchPath } from "../../Core/AssetResolver.js";
+import { resolveAssetUrl, withScriptSearchPath } from "../../Core/AssetResolver.js";
 import { Logger } from "../../Utils/Logger.js";
-import { SceneBuilderBridge, CameraBridge, MaterialBridge, TriangleMesh, type TriangleMeshDesc } from "../SceneBuilder.js";
+import { SceneBuilderBridge, CameraBridge, LightBridge, MaterialBridge, TriangleMesh, type TriangleMeshDesc } from "../SceneBuilder.js";
 
 const radians = (deg: number) => (deg * Math.PI) / 180;
 const degrees = (rad: number) => (rad * 180) / Math.PI;
@@ -334,15 +335,185 @@ interface ParseContext {
     idCounter: number;
     /** The transform under construction; reset by each <transform> node. */
     transform: float4x4;
+    /** <default name="..." value="..."/> parameter table for $name / ${name} substitution. */
+    defaults: Map<string, string>;
+    /** Active <include> filenames on the recursion stack (cycle detection). */
+    includeStack: Set<string>;
+    /** Loader for <include filename="..."/> (defaults to fetch(resolveAssetUrl(...))). */
+    readInclude: (filename: string) => Promise<string>;
 }
 
 /**
- * Mirrors Mitsuba::parseXML. Returns the (name, id) pair a parent uses to record
- * a named reference, or empty strings for plain properties.
+ * Minimal Element-compatible XML parser used in Node/Vitest where browser DOMParser is absent.
+ * Strictly validates tag matching and attribute syntax (R7).
  */
-function parseXML(ctx: ParseContext, node: Element, parentTag: Tag | null, props: Properties, counter: { arg: number }, depth = 0): [string, string] {
+interface XmlElemLike {
+    readonly nodeName: string;
+    readonly children: XmlElemLike[];
+    readonly attributes: { name: string; value: string }[];
+    readonly ownerDocument: { createElement(tag: string): XmlElemLike };
+    hasAttribute(name: string): boolean;
+    getAttribute(name: string): string | null;
+    setAttribute(name: string, value: string): void;
+    removeAttribute(name: string): void;
+    appendChild(child: XmlElemLike): void;
+}
+
+function unescapeXml(s: string): string {
+    return s
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/&amp;/g, "&");
+}
+
+function parseXmlNodeFallback(source: string): Element {
+    const createElem = (nodeName: string): XmlElemLike => {
+        const attrMap = new Map<string, string>();
+        const elem: XmlElemLike = {
+            nodeName,
+            children: [],
+            get attributes() {
+                return [...attrMap.entries()].map(([name, value]) => ({ name, value }));
+            },
+            ownerDocument: { createElement: createElem },
+            hasAttribute: (k) => attrMap.has(k),
+            getAttribute: (k) => (attrMap.has(k) ? attrMap.get(k)! : null),
+            setAttribute: (k, v) => {
+                attrMap.set(k, v);
+            },
+            removeAttribute: (k) => {
+                attrMap.delete(k);
+            },
+            appendChild: (c) => {
+                elem.children.push(c);
+            },
+        };
+        return elem;
+    };
+    const stack: XmlElemLike[] = [];
+    let root: XmlElemLike | null = null;
+    let i = 0;
+    const n = source.length;
+    while (i < n) {
+        const lt = source.indexOf("<", i);
+        if (lt < 0) break;
+        if (source.startsWith("<!--", lt)) {
+            const end = source.indexOf("-->", lt + 4);
+            if (end < 0) throw new RuntimeError("Mitsuba: unterminated XML comment");
+            i = end + 3;
+            continue;
+        }
+        if (source.startsWith("<?", lt)) {
+            const end = source.indexOf("?>", lt + 2);
+            if (end < 0) throw new RuntimeError("Mitsuba: unterminated XML processing instruction");
+            i = end + 2;
+            continue;
+        }
+        if (source.startsWith("</", lt)) {
+            const gt = source.indexOf(">", lt + 2);
+            if (gt < 0) throw new RuntimeError("Mitsuba: unterminated closing tag");
+            const closeName = source.slice(lt + 2, gt).trim();
+            const top = stack.pop();
+            if (!top || top.nodeName !== closeName) {
+                throw new RuntimeError(`Mitsuba: mismatched closing tag '</${closeName}>'`);
+            }
+            i = gt + 1;
+            continue;
+        }
+        // Opening or self-closing tag
+        let j = lt + 1;
+        while (j < n && !/[\s/>]/.test(source[j]!)) j++;
+        const tagName = source.slice(lt + 1, j);
+        if (!tagName) throw new RuntimeError("Mitsuba: empty XML tag name");
+        const elem = createElem(tagName);
+        let selfClosing = false;
+        while (j < n) {
+            while (j < n && /\s/.test(source[j]!)) j++;
+            if (source[j] === "/" && source[j + 1] === ">") {
+                selfClosing = true;
+                j += 2;
+                break;
+            }
+            if (source[j] === ">") {
+                j++;
+                break;
+            }
+            const attrStart = j;
+            while (j < n && !/[\s=/>]/.test(source[j]!)) j++;
+            const attrName = source.slice(attrStart, j);
+            while (j < n && /\s/.test(source[j]!)) j++;
+            if (source[j] !== "=") throw new RuntimeError(`Mitsuba: expected '=' after attribute '${attrName}'`);
+            j++;
+            while (j < n && /\s/.test(source[j]!)) j++;
+            const quote = source[j];
+            if (quote !== '"' && quote !== "'") throw new RuntimeError(`Mitsuba: expected quoted value for attribute '${attrName}'`);
+            j++;
+            const valStart = j;
+            while (j < n && source[j] !== quote) j++;
+            if (j >= n) throw new RuntimeError(`Mitsuba: unterminated attribute '${attrName}'`);
+            elem.setAttribute(attrName, unescapeXml(source.slice(valStart, j)));
+            j++;
+        }
+        if (stack.length > 0) stack[stack.length - 1]!.appendChild(elem);
+        else {
+            if (root) throw new RuntimeError("Mitsuba: multiple XML root elements");
+            root = elem;
+        }
+        if (!selfClosing) stack.push(elem);
+        i = j;
+    }
+    if (stack.length > 0) throw new RuntimeError(`Mitsuba: unclosed tag '<${stack[stack.length - 1]!.nodeName}>'`);
+    if (!root) throw new RuntimeError("Mitsuba: empty XML document");
+    return root as unknown as Element;
+}
+
+function parseXmlRoot(source: string): Element {
+    if (typeof DOMParser !== "undefined") {
+        const doc = new DOMParser().parseFromString(source, "text/xml");
+        const error = doc.getElementsByTagName("parsererror")[0];
+        if (error) throw new RuntimeError(`Mitsuba: failed to parse XML: ${error.textContent ?? ""}`);
+        const root = doc.documentElement;
+        if (!root) throw new RuntimeError("Mitsuba: empty document");
+        return root;
+    }
+    return parseXmlNodeFallback(source);
+}
+
+/** Substitutes Mitsuba 3 `$name` and `${name}` references in every attribute of `node` (R7: throws on undefined var). */
+function substituteDefaults(node: Element, defaults: ReadonlyMap<string, string>): void {
+    for (const attr of Array.from(node.attributes)) {
+        if (!attr.value.includes("$")) continue;
+        const replaced = attr.value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (_m, braced: string | undefined, bare: string | undefined) => {
+            const key = braced ?? bare!;
+            const val = defaults.get(key);
+            if (val === undefined) {
+                throw new RuntimeError(`Mitsuba: undefined <default> parameter '$${key}' in <${node.nodeName} ${attr.name}="...">`);
+            }
+            return val;
+        });
+        node.setAttribute(attr.name, replaced);
+    }
+}
+
+/**
+ * Mirrors Mitsuba::parseXML with Mitsuba 3 `<default>` and `<include>` support.
+ * Returns the (name, id) pair a parent uses to record a named reference, or empty strings for plain properties.
+ */
+async function parseXML(
+    ctx: ParseContext,
+    node: Element,
+    parentTag: Tag | null,
+    props: Properties,
+    counter: { arg: number },
+    depth = 0,
+): Promise<[string, string]> {
     const tag = kTags[node.nodeName];
     if (tag === undefined) throw new RuntimeError(`Mitsuba: unexpected tag '${node.nodeName}'`);
+
+    // Apply <default> substitutions on all attributes before validation/parsing.
+    if (tag !== "default") substituteDefaults(node, ctx.defaults);
 
     const hasParent = parentTag !== null;
     const parentIsObject = hasParent && parentTag === "object";
@@ -397,7 +568,7 @@ function parseXML(ctx: ParseContext, node: Element, parentTag: Tag | null, props
 
             const nested = new Properties();
             for (const child of Array.from(node.children)) {
-                const [nestedName, nestedID] = parseXML(ctx, child, tag, nested, counter, depth + 1);
+                const [nestedName, nestedID] = await parseXML(ctx, child, tag, nested, counter, depth + 1);
                 if (nestedID !== "") nested.addRef(nestedName, nestedID);
             }
             ctx.instances.set(id, { id, cls: node.nodeName as Class, type, props: nested });
@@ -407,11 +578,41 @@ function parseXML(ctx: ParseContext, node: Element, parentTag: Tag | null, props
             checkAttributes(node, ["name", "id"]);
             return [name, node.getAttribute("id") ?? ""];
         }
+        case "default": {
+            // Mitsuba 3 spec: <default name="k" value="v"/> defines k only if not already set (outer/CLI overrides win).
+            checkAttributes(node, ["name", "value"]);
+            const defName = node.getAttribute("name")!;
+            const defVal = node.getAttribute("value")!;
+            if (!ctx.defaults.has(defName)) ctx.defaults.set(defName, defVal);
+            return ["", ""];
+        }
+        case "include": {
+            // Mitsuba 3 spec: <include filename="sub.xml"/> splices the included <scene>'s children into the parent.
+            checkAttributes(node, ["filename"]);
+            const filename = node.getAttribute("filename")!;
+            if (!filename) throw new RuntimeError("Mitsuba: <include> requires a non-empty filename");
+            if (ctx.includeStack.has(filename)) throw new RuntimeError(`Mitsuba: circular <include> detected for '${filename}'`);
+            ctx.includeStack.add(filename);
+            try {
+                const subXml = await ctx.readInclude(filename);
+                const subRoot = parseXmlRoot(subXml);
+                const subVer = subRoot.getAttribute("version");
+                if (subVer !== null && isLegacyVersion(subVer)) upgradeTree(subRoot);
+                if (subRoot.nodeName === "scene") {
+                    for (const subChild of Array.from(subRoot.children)) {
+                        const [subName, subID] = await parseXML(ctx, subChild, parentTag, props, counter, depth + 1);
+                        if (subID !== "") props.addRef(subName, subID);
+                    }
+                } else {
+                    return await parseXML(ctx, subRoot, parentTag, props, counter, depth + 1);
+                }
+            } finally {
+                ctx.includeStack.delete(filename);
+            }
+            return ["", ""];
+        }
         case "alias":
-        case "default":
         case "path":
-        case "include":
-            // Upstream's parser throws "not implemented" for all four.
             throw new RuntimeError(`Mitsuba: <${node.nodeName}> is not implemented`);
         case "string": {
             checkAttributes(node, ["name", "value"]);
@@ -518,7 +719,7 @@ function parseXML(ctx: ParseContext, node: Element, parentTag: Tag | null, props
             throw new RuntimeError(`Mitsuba: unknown tag '${node.nodeName}'`);
     }
 
-    for (const child of Array.from(node.children)) parseXML(ctx, child, tag, props, counter, depth + 1);
+    for (const child of Array.from(node.children)) await parseXML(ctx, child, tag, props, counter, depth + 1);
 
     if (tag === "transform") props.set("transform", name, ctx.transform);
     return ["", ""];
@@ -566,14 +767,28 @@ interface BSDFInfo {
     isDiffuse: boolean;
 }
 
+export interface MitsubaLoadOptions {
+    /** Parameter overrides for `<default name="..." value="..."/>`. */
+    defaults?: Readonly<Record<string, string>>;
+    /** Custom loader for `<include filename="..."/>` (defaults to HTTP fetch relative to baseUrl). */
+    readInclude?: (filename: string) => Promise<string>;
+}
+
+interface ShapeGroupEntry {
+    meshID: number;
+    localTransform: float4x4;
+}
+
 class MitsubaScene {
     private builder = new SceneBuilderBridge();
     private instances = new Map<string, XMLObject>();
+    private shapeGroups = new Map<string, ShapeGroupEntry[]>();
     private warned = new Set<string>();
 
     constructor(
-        private device: Device,
+        private device: Device | null,
         private baseUrl: string,
+        private options: MitsubaLoadOptions = {},
     ) {}
 
     private warnOnce(msg: string): void {
@@ -588,19 +803,37 @@ class MitsubaScene {
         this.warnOnce(`Type '${name}' is not supported.`);
     }
 
-    async load(source: string): Promise<Scene> {
-        const doc = new DOMParser().parseFromString(source, "text/xml");
-        const error = doc.getElementsByTagName("parsererror")[0];
-        if (error) throw new RuntimeError(`Mitsuba: failed to parse XML: ${error.textContent ?? ""}`);
-        const root = doc.documentElement;
-        if (!root) throw new RuntimeError("Mitsuba: empty document");
-
-        const ctx: ParseContext = { instances: this.instances, idCounter: 0, transform: float4x4.identity() };
-        const [, sceneID] = parseXML(ctx, root, null, new Properties(), { arg: 0 });
+    /** Parses a Mitsuba 3 XML scene into SceneBuilderBridge without requiring a GPU Device (CPU-testable). */
+    async parseToBuilder(source: string): Promise<SceneBuilderBridge> {
+        const root = parseXmlRoot(source);
+        const defaults = new Map<string, string>(Object.entries(this.options.defaults ?? {}));
+        const readInclude =
+            this.options.readInclude ??
+            (async (filename: string) => {
+                const url = await resolveAssetUrl(filename, this.baseUrl);
+                const res = await fetch(url);
+                if (!res.ok) throw new RuntimeError(`Mitsuba: failed to fetch <include filename="${filename}"> (${res.status})`);
+                return res.text();
+            });
+        const ctx: ParseContext = {
+            instances: this.instances,
+            idCounter: 0,
+            transform: float4x4.identity(),
+            defaults,
+            includeStack: new Set<string>(),
+            readInclude,
+        };
+        const [, sceneID] = await parseXML(ctx, root, null, new Properties(), { arg: 0 });
         const scene = this.instances.get(sceneID);
         if (!scene || scene.cls !== "scene") throw new RuntimeError("Mitsuba: the root element must be a <scene>");
 
         await this.buildScene(scene);
+        return this.builder;
+    }
+
+    async load(source: string): Promise<Scene> {
+        if (!this.device) throw new RuntimeError("Mitsuba: Device is required to resolve a Scene");
+        await this.parseToBuilder(source);
         return this.builder.resolve(this.device, this.baseUrl);
     }
 
@@ -777,6 +1010,109 @@ class MitsubaScene {
                 // which crashes; the inner material is what it means (docs §9).
                 if (inner?.material) inner.material.doubleSided = true;
                 return inner ?? none;
+            }
+            case "principled": {
+                // Mitsuba 3 Principled BSDF (base_color, metallic, roughness, spec_trans, eta/specular).
+                const material = new MaterialBridge(MaterialType.Standard, inst.id);
+                const base = await this.lookupTexture(props, "base_color", new float4(0.5, 0.5, 0.5, 1));
+                if (!this.bindTexture(material, "BaseColor", base)) material.baseColor = base.value;
+                const metallic = props.getFloat("metallic", 0);
+                const roughness = props.getFloat("roughness", 0.5);
+                const specTrans = props.getFloat("spec_trans", 0);
+                if (!Number.isFinite(metallic) || metallic < 0 || metallic > 1) {
+                    throw new RuntimeError(`Mitsuba: principled metallic must be in [0, 1] (got ${metallic})`);
+                }
+                if (!Number.isFinite(roughness) || roughness < 0 || roughness > 1) {
+                    throw new RuntimeError(`Mitsuba: principled roughness must be in [0, 1] (got ${roughness})`);
+                }
+                if (!Number.isFinite(specTrans) || specTrans < 0 || specTrans > 1) {
+                    throw new RuntimeError(`Mitsuba: principled spec_trans must be in [0, 1] (got ${specTrans})`);
+                }
+                material.metallic = metallic;
+                material.roughness = roughness;
+                if (props.has("float", "eta")) {
+                    const eta = props.getFloat("eta");
+                    if (!Number.isFinite(eta) || eta < 1) throw new RuntimeError(`Mitsuba: principled eta must be >= 1 (got ${eta})`);
+                    material.indexOfRefraction = eta;
+                } else if (props.has("float", "specular")) {
+                    // Mitsuba 3 principled: F0 = 0.08 * specular -> eta = (1 + sqrt(F0)) / (1 - sqrt(F0))
+                    const spec = Math.min(Math.max(props.getFloat("specular"), 0), 1);
+                    const s = Math.sqrt(0.08 * spec);
+                    material.indexOfRefraction = (1 + s) / Math.max(1 - s, 1e-4);
+                }
+                if (specTrans > 0) material.specularTransmission = specTrans;
+                return { material, baseColor: base.value, isDiffuse: metallic === 0 && specTrans === 0 };
+            }
+            case "blendbsdf": {
+                const weight = props.getFloat("weight", 0.5);
+                if (!Number.isFinite(weight) || weight < 0 || weight > 1) {
+                    throw new RuntimeError(`Mitsuba: blendbsdf weight must be in [0, 1] (got ${weight})`);
+                }
+                const children: BSDFInfo[] = [];
+                for (const [, id] of props.namedReferences()) {
+                    const child = this.instances.get(id);
+                    if (!child || child.cls !== "bsdf") continue;
+                    children.push(await this.buildBSDF(child));
+                }
+                if (children.length !== 2) throw new RuntimeError(`Mitsuba: blendbsdf requires exactly 2 nested BSDFs (got ${children.length})`);
+                if (weight === 0) return children[0]!;
+                if (weight === 1) return children[1]!;
+                const b0 = children[0]!.material;
+                const b1 = children[1]!.material;
+                const material = new MaterialBridge(MaterialType.Standard, inst.id);
+                const lerp = (a: number, b: number) => a * (1 - weight) + b * weight;
+                const c0 = children[0]!.baseColor;
+                const c1 = children[1]!.baseColor;
+                const blended = new float4(lerp(c0.x, c1.x), lerp(c0.y, c1.y), lerp(c0.z, c1.z), lerp(c0.w, c1.w));
+                material.baseColor = blended;
+                material.metallic = lerp(b0?.metallic ?? 0, b1?.metallic ?? 0);
+                material.roughness = lerp(
+                    typeof b0?.roughness === "number" ? b0.roughness : 0.5,
+                    typeof b1?.roughness === "number" ? b1.roughness : 0.5,
+                );
+                material.specularTransmission = lerp(b0?.specularTransmission ?? 0, b1?.specularTransmission ?? 0);
+                return { material, baseColor: blended, isDiffuse: children[0]!.isDiffuse && children[1]!.isDiffuse };
+            }
+            case "normalmap":
+            case "bumpmap": {
+                let inner: BSDFInfo | null = null;
+                for (const [, id] of props.namedReferences()) {
+                    const child = this.instances.get(id);
+                    if (!child || child.cls !== "bsdf") continue;
+                    if (inner) throw new RuntimeError(`Mitsuba: '${inst.type}' BSDF can only have one nested BSDF`);
+                    inner = await this.buildBSDF(child);
+                }
+                const texPropName = inst.type === "normalmap" ? "normalmap" : "map";
+                const mapTex = await this.lookupTexture(props, texPropName, new float4(0.5, 0.5, 1, 1));
+                if (inst.type === "bumpmap") this.warnOnce("bumpmap texture bound to Normal slot.");
+                if (inner?.material) this.bindTexture(inner.material, "Normal", mapTex);
+                return inner ?? none;
+            }
+            case "mask": {
+                let inner: BSDFInfo | null = null;
+                for (const [, id] of props.namedReferences()) {
+                    const child = this.instances.get(id);
+                    if (!child || child.cls !== "bsdf") continue;
+                    if (inner) throw new RuntimeError("Mitsuba: 'mask' BSDF can only have one nested BSDF");
+                    inner = await this.buildBSDF(child);
+                }
+                const opacity = props.getFloat("opacity", 0.5);
+                if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) {
+                    throw new RuntimeError(`Mitsuba: mask opacity must be in [0, 1] (got ${opacity})`);
+                }
+                if (inner?.material && inner.material.baseColor) {
+                    inner.material.baseColor = new float4(inner.material.baseColor.x, inner.material.baseColor.y, inner.material.baseColor.z, opacity);
+                }
+                return inner ?? none;
+            }
+            case "null": {
+                const material = new MaterialBridge(MaterialType.Standard, inst.id);
+                material.specularTransmission = 1;
+                material.indexOfRefraction = 1;
+                material.roughness = 0;
+                material.thinSurface = true;
+                material.doubleSided = true;
+                return { material, baseColor: new float4(1, 1, 1, 1), isDiffuse: false };
             }
             default:
                 this.unsupportedType(inst.type);
@@ -959,10 +1295,49 @@ class MitsubaScene {
             };
             return;
         }
-        if (inst.type === "point" && props.has("float3", "position") && props.has("transform", "to_world")) {
-            throw new RuntimeError("Mitsuba: either 'to_world' or 'position' can be specified, not both");
+        if (inst.type === "directional") {
+            const irradiance = props.getColor3("irradiance", new float3(1, 1, 1));
+            const dirLocal = props.has("float3", "direction") ? props.getFloat3("direction") : new float3(0, 0, 1);
+            if (length3(dirLocal) <= 1e-8) throw new RuntimeError("Mitsuba: directional emitter direction must be non-zero");
+            const light = new LightBridge(LightType.Directional, inst.id);
+            light.direction = normalize3(transformVector(toWorld, dirLocal));
+            light.intensity = irradiance;
+            this.builder.addLight(light);
+            return;
         }
-        // Unsupported upstream: point, spot, projector, directional, directionalarea
+        if (inst.type === "point") {
+            if (props.has("float3", "position") && props.has("transform", "to_world")) {
+                throw new RuntimeError("Mitsuba: either 'to_world' or 'position' can be specified, not both");
+            }
+            const pos = props.has("float3", "position") ? props.getFloat3("position") : transformPoint(toWorld, new float3(0, 0, 0));
+            const intensity = props.getColor3("intensity", new float3(1, 1, 1));
+            const light = new LightBridge(LightType.Point, inst.id);
+            light.position = pos;
+            light.intensity = intensity;
+            light.openingAngle = Math.PI;
+            this.builder.addLight(light);
+            return;
+        }
+        if (inst.type === "spot") {
+            const cutoffDeg = props.getFloat("cutoff_angle", 20);
+            const beamDeg = props.getFloat("beam_width", cutoffDeg * 0.75);
+            if (!Number.isFinite(cutoffDeg) || cutoffDeg <= 0 || cutoffDeg > 90) {
+                throw new RuntimeError(`Mitsuba: spot cutoff_angle must be in (0, 90] (got ${cutoffDeg})`);
+            }
+            if (!Number.isFinite(beamDeg) || beamDeg < 0 || beamDeg > cutoffDeg) {
+                throw new RuntimeError(`Mitsuba: spot beam_width must be in [0, cutoff_angle] (got ${beamDeg})`);
+            }
+            const intensity = props.getColor3("intensity", new float3(1, 1, 1));
+            const light = new LightBridge(LightType.Point, inst.id);
+            light.position = transformPoint(toWorld, new float3(0, 0, 0));
+            light.direction = normalize3(transformVector(toWorld, new float3(0, 0, 1)));
+            light.intensity = intensity;
+            light.openingAngle = radians(cutoffDeg);
+            light.penumbraAngle = radians(cutoffDeg - beamDeg);
+            this.builder.addLight(light);
+            return;
+        }
+        // Unsupported: projector, directionalarea
         this.unsupportedType(inst.type);
     }
 
@@ -986,6 +1361,38 @@ class MitsubaScene {
                     this.buildEmitter(child);
                     break;
                 case "shape": {
+                    if (child.type === "shapegroup") {
+                        const entries: ShapeGroupEntry[] = [];
+                        for (const [, subID] of child.props.namedReferences()) {
+                            const sub = this.instances.get(subID);
+                            if (!sub || sub.cls !== "shape") continue;
+                            const built = await this.buildShape(sub);
+                            if (!built.mesh || !built.material) continue;
+                            const meshID = this.builder.addTriangleMesh(built.mesh, built.material);
+                            entries.push({ meshID, localTransform: built.transform });
+                        }
+                        this.shapeGroups.set(child.id, entries);
+                        break;
+                    }
+                    if (child.type === "instance") {
+                        const instWorld = child.props.getTransform("to_world", float4x4.identity());
+                        let groupID: string | undefined;
+                        for (const [, refID] of child.props.namedReferences()) {
+                            const refObj = this.instances.get(refID);
+                            if (refObj && refObj.cls === "shape" && refObj.type === "shapegroup") {
+                                groupID = refID;
+                                break;
+                            }
+                        }
+                        if (!groupID || !this.shapeGroups.has(groupID)) {
+                            throw new RuntimeError(`Mitsuba: instance '${child.id}' references missing or non-shapegroup target`);
+                        }
+                        for (const entry of this.shapeGroups.get(groupID)!) {
+                            const nodeID = this.builder.addNode(`${child.id}_${entry.meshID}`, mulMat(instWorld, entry.localTransform));
+                            this.builder.addMeshInstance(nodeID, entry.meshID);
+                        }
+                        break;
+                    }
                     const shape = await this.buildShape(child);
                     if (!shape.mesh || !shape.material) break;
                     const meshID = this.builder.addTriangleMesh(shape.mesh, shape.material);
@@ -1001,9 +1408,20 @@ class MitsubaScene {
 }
 
 /**
+ * Parses a Mitsuba 3 XML scene into a SceneBuilderBridge (CPU-only, no Device required).
+ */
+export async function parseMitsubaToBuilder(
+    source: string,
+    baseUrl = "",
+    options: MitsubaLoadOptions = {},
+): Promise<SceneBuilderBridge> {
+    return withScriptSearchPath(baseUrl, () => new MitsubaScene(null, baseUrl, options).parseToBuilder(source));
+}
+
+/**
  * Parses a Mitsuba 3 XML scene and builds a Scene (assets fetched relative to
  * baseUrl). Parallels runPbrtScene for `.pbrt` and runSceneScript for `.pyscene`.
  */
-export async function runMitsubaScene(device: Device, source: string, baseUrl: string): Promise<Scene> {
-    return withScriptSearchPath(baseUrl, () => new MitsubaScene(device, baseUrl).load(source));
+export async function runMitsubaScene(device: Device, source: string, baseUrl: string, options: MitsubaLoadOptions = {}): Promise<Scene> {
+    return withScriptSearchPath(baseUrl, () => new MitsubaScene(device, baseUrl, options).load(source));
 }
