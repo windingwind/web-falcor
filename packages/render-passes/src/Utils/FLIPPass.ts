@@ -56,6 +56,51 @@ function solveSecondDegree(a: number, b: number, c: number): [number, number] {
     return [d1 - d2, d1 + d2];
 }
 
+export interface AutoExposure {
+    startExposure: number;
+    stopExposure: number;
+    exposureDelta: number;
+    numExposures: number;
+}
+
+/**
+ * Pure HDR auto-exposure solve of FLIPPass::computeExposureParameters (tone-mapper-specific range solve).
+ * Returns null for a degenerate reference: a (mostly) black image has Ymedian = 0 and/or Ymax = 0, so
+ * log2(xMax / Y) is +Inf (and a negative or NaN luminance gives NaN). Such values cannot be stored: getProperties() would
+ * export them and PropertyReader.number/integer rejects them (round trip failure). The caller keeps its previous
+ * parameters in that case. A result outside the accepted property ranges (kExposureStopsMax, kNumExposuresMax) is
+ * treated the same way, so a returned value is always one setProperties() accepts.
+ */
+export function solveAutoExposure(toneMapper: FLIPToneMapperType, Ymedian: number, Ymax: number): AutoExposure | null {
+    let tm: number[];
+    if (toneMapper === FLIPToneMapperType.Reinhard) {
+        tm = [0, 1, 0, 0, 1, 1];
+    } else if (toneMapper === FLIPToneMapperType.ACES) {
+        // 0.6 is pre-exposure cancellation.
+        tm = [0.6 * 0.6 * 2.51, 0.6 * 0.03, 0, 0.6 * 0.6 * 2.43, 0.6 * 0.59, 0.14];
+    } else {
+        tm = [0.231683, 0.013791, 0, 0.18, 0.3, 0.018];
+    }
+    const t = 0.85;
+    const [, xMax] = solveSecondDegree(tm[0]! - t * tm[3]!, tm[1]! - t * tm[4]!, tm[2]! - t * tm[5]!);
+
+    const startExposure = Math.log2(xMax / Ymax);
+    const stopExposure = Math.log2(xMax / Ymedian);
+    const numExposures = Math.max(2, Math.ceil(stopExposure - startExposure));
+    const exposureDelta = (stopExposure - startExposure) / (numExposures - 1);
+    if (
+        !Number.isFinite(startExposure) ||
+        !Number.isFinite(stopExposure) ||
+        !Number.isFinite(exposureDelta) ||
+        Math.abs(startExposure) > kExposureStopsMax ||
+        Math.abs(stopExposure) > kExposureStopsMax ||
+        numExposures > kNumExposuresMax
+    ) {
+        return null;
+    }
+    return { startExposure, stopExposure, exposureDelta, numExposures };
+}
+
 /** Mirrors computeMedianMax (FLIPPass.cpp): median + max of the luminance values. */
 export function computeMedianMax(values: Float32Array): [number, number] {
     const sorted = values.slice().sort();
@@ -329,22 +374,13 @@ export class FLIPPass extends RenderPass {
 
     /** Mirrors FLIPPass::computeExposureParameters (tone-mapper-specific range solve). */
     private computeExposureParameters(Ymedian: number, Ymax: number): void {
-        let tm: number[];
-        if (this.toneMapper === FLIPToneMapperType.Reinhard) {
-            tm = [0, 1, 0, 0, 1, 1];
-        } else if (this.toneMapper === FLIPToneMapperType.ACES) {
-            // 0.6 is pre-exposure cancellation.
-            tm = [0.6 * 0.6 * 2.51, 0.6 * 0.03, 0, 0.6 * 0.6 * 2.43, 0.6 * 0.59, 0.14];
-        } else {
-            tm = [0.231683, 0.013791, 0, 0.18, 0.3, 0.018];
-        }
-        const t = 0.85;
-        const [, xMax] = solveSecondDegree(tm[0]! - t * tm[3]!, tm[1]! - t * tm[4]!, tm[2]! - t * tm[5]!);
-
-        this.startExposure = Math.log2(xMax / Ymax);
-        this.stopExposure = Math.log2(xMax / Ymedian);
-        this.numExposures = Math.max(2, Math.ceil(this.stopExposure - this.startExposure));
-        this.exposureDelta = (this.stopExposure - this.startExposure) / (this.numExposures - 1);
+        const solved = solveAutoExposure(this.toneMapper, Ymedian, Ymax);
+        // Degenerate reference (see solveAutoExposure): keep the previous parameters so getProperties() stays valid.
+        if (!solved) return;
+        this.startExposure = solved.startExposure;
+        this.stopExposure = solved.stopExposure;
+        this.numExposures = solved.numExposures;
+        this.exposureDelta = solved.exposureDelta;
     }
 }
 
