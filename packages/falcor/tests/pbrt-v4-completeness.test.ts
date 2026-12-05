@@ -24,6 +24,7 @@ describe("PbrtImporter v4 completeness: point & spot lights (B2, B3)", () => {
         expect(lights[0]!.lightType).toBe(LightType.Point);
         expect([lights[0]!.position.x, lights[0]!.position.y, lights[0]!.position.z]).toEqual([1, 3, 3]);
         expect(lights[0]!.intensity.x).toBeCloseTo(10, 5);
+        expect(lights[0]!.intensity.y).toBeCloseTo(5, 5);
         expect(lights[0]!.openingAngle).toBeCloseTo(Math.PI, 5);
 
         // Point 2 (B2): BOTH I=[2,1,0.5] and power=4*pi -> I * (power / 4pi) = [2, 1, 0.5]
@@ -41,6 +42,7 @@ describe("PbrtImporter v4 completeness: point & spot lights (B2, B3)", () => {
         const cosFalloff = Math.cos((35 * Math.PI) / 180);
         const ke = 2 * Math.PI * (1 - cosFalloff + 0.5 * (cosFalloff - cosTotal));
         expect(lights[3]!.lightType).toBe(LightType.Point);
+        expect([lights[3]!.direction.x, lights[3]!.direction.y, lights[3]!.direction.z]).toEqual([0, -1, 0]);
         expect(lights[3]!.intensity.x).toBeCloseTo(20 / ke, 4);
         expect(lights[3]!.openingAngle).toBeCloseTo((45 * Math.PI) / 180, 5);
         expect(lights[3]!.penumbraAngle).toBeCloseTo((10 * Math.PI) / 180, 5);
@@ -73,10 +75,13 @@ describe("PbrtImporter v4 completeness: mix material (B4), mix/bilerp textures (
             MakeNamedMaterial "baseMatte" "string type" "matte" "texture Kd" "purpleMix" "float sigma" [ 20 ]
             MakeNamedMaterial "chrome" "string type" "mirror" "rgb Kr" [ 0.9 0.9 0.9 ]
             MakeNamedMaterial "blended" "string type" "mix" "string materials" [ "baseMatte" "chrome" ] "float amount" [ 0.5 ]
+            MakeNamedMaterial "clearGlass" "string type" "glass" "float index" [ 1.52 ] "rgb Kt" [ 0.9 1.0 0.95 ]
             MakeNamedMaterial "disneyGold" "string type" "disney" "rgb color" [ 1 0.8 0.2 ] "float metallic" [ 0.9 ] "float roughness" [ 0.2 ] "float clearcoat" [ 0.5 ]
             MakeNamedMaterial "bilerpMat" "string type" "diffuse" "texture reflectance" "quadBilerp"
 
             NamedMaterial "blended"
+            Shape "sphere" "float radius" [ 1 ]
+            NamedMaterial "clearGlass"
             Shape "sphere" "float radius" [ 1 ]
             NamedMaterial "disneyGold"
             Shape "sphere" "float radius" [ 1 ]
@@ -84,18 +89,49 @@ describe("PbrtImporter v4 completeness: mix material (B4), mix/bilerp textures (
             Shape "sphere" "float radius" [ 1 ]
         `;
         const builder = await parsePbrtToBuilder(src, "", { importNotes: notes });
-        const mats = (builder as unknown as { meshMaterials: Array<{ baseColor?: { x: number; y: number; z: number }; metallic?: number; roughness?: number }> }).meshMaterials;
-        expect(mats).toHaveLength(3);
+        const mats = (builder as unknown as {
+            meshMaterials: Array<{
+                baseColor?: { x: number; y: number; z: number };
+                metallic?: number;
+                roughness?: number;
+                specularTransmission?: number;
+                indexOfRefraction?: number;
+            }>;
+        }).meshMaterials;
+        expect(mats).toHaveLength(4);
+
+        // blended = 0.5 * matte(0.75, 0, 0.25, m=0, r=1) + 0.5 * mirror(0.9, 0.9, 0.9, m=1, r=0)
         expect(mats[0]!.metallic).toBeCloseTo(0.5, 5);
         expect(mats[0]!.roughness).toBeCloseTo(0.5, 5);
-        expect(mats[1]!.metallic).toBeCloseTo(0.9, 5);
-        expect(mats[2]!.baseColor!.x).toBeCloseTo(0.5, 5);
+        expect(mats[0]!.baseColor!.x).toBeCloseTo(0.825, 5);
+        expect(mats[0]!.baseColor!.z).toBeCloseTo(0.575, 5);
+
+        // clearGlass
+        expect(mats[1]!.specularTransmission).toBe(1);
+        expect(mats[1]!.indexOfRefraction).toBeCloseTo(1.52, 5);
+
+        // disneyGold
+        expect(mats[2]!.metallic).toBeCloseTo(0.9, 5);
+        expect(mats[2]!.roughness).toBeCloseTo(0.2, 5);
+
+        // bilerpMat mean of (0,0,0), (1,0,0), (0,1,0), (1,1,0) = (0.5, 0.5, 0)
+        expect(mats[3]!.baseColor!.x).toBeCloseTo(0.5, 5);
+        expect(mats[3]!.baseColor!.y).toBeCloseTo(0.5, 5);
+        expect(mats[3]!.baseColor!.z).toBeCloseTo(0, 5);
+
         expect(notes.pbrtMixMaterialLerpApprox).toBe(1);
         // matte.sigma + disney.clearcoat dropped and recorded (B7)
         expect(notes.pbrtV3DroppedParams).toBeGreaterThanOrEqual(2);
     });
 
     it("enforces strict guards on mix material (B4) and mix texture (B6)", async () => {
+        // R7: unknown mix material & out-of-range mix material amount
+        await expect(
+            parsePbrtToBuilder('WorldBegin\nMaterial "mix" "string materials" ["missingA" "missingB"]\nShape "sphere"\n'),
+        ).rejects.toThrow(/unknown material/);
+        await expect(
+            parsePbrtToBuilder('WorldBegin\nMakeNamedMaterial "a" "string type" "diffuse"\nMaterial "mix" "string materials" ["a" "a"] "float amount" [1.5]\nShape "sphere"\n'),
+        ).rejects.toThrow(/amount/);
         // B4: cycle guard
         await expect(
             parsePbrtToBuilder(
@@ -145,6 +181,12 @@ describe("PbrtImporter v4 completeness: cylinder, cone, and bilinearmesh shapes 
         expect(geos[2]!.vertices).toHaveLength(6);
         expect(Array.from(geos[2]!.indices)).toEqual([0, 1, 3, 0, 3, 2, 1, 4, 5, 1, 5, 3]);
 
+        await expect(
+            parsePbrtToBuilder('WorldBegin\nShape "cylinder" "float zmin" [ 2 ] "float zmax" [ 1 ]\n'),
+        ).rejects.toThrow(/zmax > zmin/);
+        await expect(
+            parsePbrtToBuilder('WorldBegin\nShape "cone" "float height" [ 0 ]\n'),
+        ).rejects.toThrow(/height/);
         await expect(
             parsePbrtToBuilder('WorldBegin\nShape "bilinearmesh" "point3 P" [ 0 0 0  1 0 0  0 1 0  1 1 0 ] "integer indices" [ 0 1 2 ]\n'),
         ).rejects.toThrow(/multiple of 4/);
