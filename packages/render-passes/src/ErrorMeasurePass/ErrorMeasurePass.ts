@@ -77,15 +77,25 @@ export class ErrorMeasurePass extends RenderPass {
     private reportRunningError = true;
     private runningErrorSigma = 0.995;
 
+    /** False while the constructor applies the initial properties (the graph's initAsync loads the reference then). */
+    private ready = false;
+    /** Tail of the reference reload chain started by setProperties; await it to know the new reference is loaded. */
+    reloadPromise: Promise<void> = Promise.resolve();
+    /** Error of the last setProperties-triggered reference load (also logged), null after a successful one. */
+    lastReloadError: unknown = null;
+
     constructor(device: Device, props: Properties) {
         super(device);
         this.setProperties(props);
+        this.ready = true;
     }
 
     /**
      * Validates the whole update first; unknown names and invalid values throw and leave the pass unchanged. Absent
-     * properties keep their value. Changing the reference path does not load it (initAsync does); a new
-     * MeasurementsFilePath restarts the measurements CSV.
+     * properties keep their value. After construction a changed ReferenceImagePath loads the new reference
+     * asynchronously like initAsync does (await `reloadPromise`; a failure is logged and kept in `lastReloadError`).
+     * A new MeasurementsFilePath, or a changed ComputeSquaredDifference while a file path is set (the CSV header names
+     * L1 or L2), restarts the measurements CSV.
      */
     override setProperties(props: Properties): void {
         const reader = new PropertyReader("ErrorMeasurePass", props);
@@ -99,7 +109,8 @@ export class ErrorMeasurePass extends RenderPass {
         const runningErrorSigma = reader.number("RunningErrorSigma", this.runningErrorSigma, 0, 1);
         const measurementsFilePath = reader.structured("MeasurementsFilePath", this.measurementsFilePath, parseString);
         reader.rejectUnknown();
-        const measurementsChanged = measurementsFilePath !== this.measurementsFilePath;
+        const measurementsChanged = measurementsFilePath !== this.measurementsFilePath || computeSquaredDifference !== this.computeSquaredDifference;
+        const referenceChanged = referenceImagePath !== this.referenceImagePath;
         this.referenceImagePath = referenceImagePath;
         this.ignoreBackground = ignoreBackground;
         this.computeSquaredDifference = computeSquaredDifference;
@@ -110,6 +121,19 @@ export class ErrorMeasurePass extends RenderPass {
         this.runningErrorSigma = runningErrorSigma;
         this.measurementsFilePath = measurementsFilePath;
         if (measurementsChanged) this.loadMeasurementsFile();
+        if (this.ready && referenceChanged) {
+            this.reloadPromise = this.reloadPromise
+                .then(() => this.initAsync())
+                .then(
+                    () => {
+                        this.lastReloadError = null;
+                    },
+                    (e: unknown) => {
+                        this.lastReloadError = e;
+                        console.error("ErrorMeasurePass: reference reload after setProperties failed:", e);
+                    },
+                );
+        }
     }
 
     /** Mirrors loadMeasurementsFile: starts the CSV (kept in `measurementsCsv`; no file IO on the web, docs §9). */

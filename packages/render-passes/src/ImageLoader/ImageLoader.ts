@@ -66,15 +66,26 @@ export class ImageLoader extends RenderPass {
     /** Output size/format of the last execute (native mOutputSize/mOutputFormat, for the UI). */
     private lastOutput: { width: number; height: number; format: ResourceFormat } | null = null;
 
+    /** False while the constructor applies the initial properties (the graph's initAsync loads the image then). */
+    private ready = false;
+    /** Tail of the reload chain started by setProperties; await it to know the new image is loaded. */
+    reloadPromise: Promise<void> = Promise.resolve();
+    /** Error of the last setProperties-triggered reload (also logged), null after a successful one. */
+    lastReloadError: unknown = null;
+
     constructor(device: Device, props: Properties) {
         super(device);
         this.setProperties(props);
+        this.ready = true;
     }
 
     /**
      * Validates the whole update first; unknown names and invalid values throw and leave the pass unchanged. A property
      * that is absent resets to its default (as before; outputFormat alone keeps its value), so an update describes the
-     * complete state.
+     * complete state. After construction the update has the effect of the UI: outputSize/outputFormat request a graph
+     * recompile (both feed reflect()), and a changed filename/srgb/mips reloads the image asynchronously exactly like the
+     * UI toggles do (initAsync; await `reloadPromise`), then requests a recompile since the Fixed output size follows
+     * the image size. A failed reload is recorded in `lastReloadError` and logged, the previous texture stays in use.
      */
     override setProperties(props: Properties): void {
         const reader = new PropertyReader("ImageLoader", props);
@@ -86,6 +97,8 @@ export class ImageLoader extends RenderPass {
         const outputSize = reader.structured("outputSize", IOSize.Default, parseOutputSize);
         const outputFormat = reader.structured("outputFormat", this.outputFormat, parseOutputFormat);
         reader.rejectUnknown();
+        const reflectChanged = outputSize !== this.outputSize || outputFormat !== this.outputFormat;
+        const reloadNeeded = filename !== this.filename || srgb !== this.srgb || mips !== this.generateMips;
         this.filename = filename;
         this.srgb = srgb;
         this.generateMips = mips;
@@ -93,6 +106,24 @@ export class ImageLoader extends RenderPass {
         this.arraySlice = arrayIndex;
         this.outputSize = outputSize;
         this.outputFormat = outputFormat;
+        if (!this.ready) return;
+        if (reflectChanged) this.requestRecompile();
+        if (reloadNeeded) this.scheduleReload();
+    }
+
+    private scheduleReload(): void {
+        this.reloadPromise = this.reloadPromise
+            .then(() => this.initAsync())
+            .then(
+                () => {
+                    this.lastReloadError = null;
+                    this.requestRecompile();
+                },
+                (e: unknown) => {
+                    this.lastReloadError = e;
+                    console.error("ImageLoader: reload after setProperties failed:", e);
+                },
+            );
     }
 
     override getProperties(): Properties {
