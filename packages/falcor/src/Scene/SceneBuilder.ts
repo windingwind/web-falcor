@@ -254,11 +254,11 @@ export class CameraBridge {
     }
 }
 
-/** Material bridge mirroring the BasicMaterial python properties. Vector
- *  setters normalize python-side vectors into owned JS copies. */
 /** A material texture that was asked for and cannot be loaded (MaterialBridge.resolveTextures). */
 export class TextureLoadError extends RuntimeError {}
 
+/** Material bridge mirroring the BasicMaterial python properties. Vector
+ *  setters normalize python-side vectors into owned JS copies. */
 export class MaterialBridge {
     private _baseColor = new float4(1, 1, 1, 1);
     /** specularParams (occlusion/roughness/metallic; BasicMaterialData default is all-zero). */
@@ -379,18 +379,24 @@ export class MaterialBridge {
                 Logger.warning(`MaterialTextureLoader::loadTexture() - Material '${this.name}' does not have texture slot '${t.slot}'. Ignoring call.`);
                 continue;
             }
-            if (t.path.includes("<MIP>")) {
-                const srgb = slotSrgb && t.useSrgb && !assumeLinearSpaceTextures;
-                const decode = (bytes: Uint8Array, blob: Blob, u: string) => (u.toLowerCase().endsWith(".tga") ? decodeTgaToBitmap(bytes) : u.toLowerCase().endsWith(".dds") ? decodeDdsToBitmap(bytes, u, device) : createImageBitmap(blob, { colorSpaceConversion: "none", premultiplyAlpha: "none" }));
-                const id = await tm.loadTexture(t.path, true, srgb, resolver, baseUrl, decode);
-                if (id === undefined) throw new TextureLoadError(`MaterialTextureLoader: can't load texture '${t.path}' for material '${this.name}' (slot '${t.slot}'): no mip0 file found`);
-                this.assignTextureHandle(t.slot, packTextureHandle(TextureHandleMode.Texture, id));
-                continue;
-            }
             // A texture that was asked for and cannot be loaded is an error, not a material that quietly renders without it.
             const fail = (reason: string): never => {
                 throw new TextureLoadError(`MaterialTextureLoader: can't load texture '${t.path}' for material '${this.name}' (slot '${t.slot}'): ${reason}`);
             };
+            if (t.path.includes("<MIP>")) {
+                const srgb = slotSrgb && t.useSrgb && !assumeLinearSpaceTextures;
+                const decode = (bytes: Uint8Array, blob: Blob, u: string) => (u.toLowerCase().endsWith(".tga") ? decodeTgaToBitmap(bytes) : u.toLowerCase().endsWith(".dds") ? decodeDdsToBitmap(bytes, u, device) : createImageBitmap(blob, { colorSpaceConversion: "none", premultiplyAlpha: "none" }));
+                try {
+                    const id = await tm.loadTexture(t.path, true, srgb, resolver, baseUrl, decode);
+                    // loadTexture answers undefined for a missing mip0 file, an HTTP error and a network failure alike.
+                    if (id === undefined) return fail("no mip0 file could be fetched (missing, HTTP error or network failure)");
+                    this.assignTextureHandle(t.slot, packTextureHandle(TextureHandleMode.Texture, id));
+                } catch (e) {
+                    if (e instanceof TextureLoadError) throw e;
+                    fail(e instanceof Error ? e.message : String(e));
+                }
+                continue;
+            }
             try {
                 const res = await fetch(url);
                 if (!res.ok) return fail(`${url} answered HTTP ${res.status}`);

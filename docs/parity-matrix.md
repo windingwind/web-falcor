@@ -348,6 +348,11 @@ Earlier notes: `.vdb` parsed in-browser → NanoVDB, verified vs native. All Ope
    [`path_state_next`](https://github.com/blender/blender/blob/v4.4.3/intern/cycles/kernel/integrator/path_state.h#L115-L191).
    When a graph omits the total, WebFalcor derives it from the largest per-type
    cap, as Falcor does.
+19. **A material texture that cannot be loaded is an error.** Native `MaterialTextureLoader` / `TextureManager::loadTexture`
+    log a warning and return an invalid handle, so the material renders without the texture. The web `MaterialBridge.resolveTextures`
+    throws `TextureLoadError` (texture path, material, slot, reason: HTTP status, fetch/decode error, or no mip0 file) instead, so a
+    missing or undecodable texture cannot silently change an image (R6, A247). The Python-facing `TextureManager.loadTexture`
+    keeps native's warning and undefined result, and a material that names a slot its type lacks keeps native's warning.
 20. **PathTracer counts bounce kinds per lobe, not in one total (A186, A290/A293).** Falcor
    counts diffuse, specular and transmission bounces inside `maxSurfaceBounces`. WebFalcor
    caps diffuse+specular by `maxSurfaceBounces` and transmission by its own

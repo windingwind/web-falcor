@@ -47,8 +47,14 @@ describe("MaterialBridge.resolveTextures failures (A247)", () => {
     it("a `<MIP>` set with no mip0 file is a TextureLoadError", async () => {
         stubFetch(() => new Response("nope", { status: 404 }));
         await expect(material("wall<MIP>.png").resolveTextures("/media", new TextureManager())).rejects.toThrow(
-            "MaterialTextureLoader: can't load texture 'wall<MIP>.png' for material 'Wall' (slot 'BaseColor'): no mip0 file found",
+            "MaterialTextureLoader: can't load texture 'wall<MIP>.png' for material 'Wall' (slot 'BaseColor'): no mip0 file could be fetched (missing, HTTP error or network failure)",
         );
+    });
+
+    it("a `<MIP>` set whose decode throws is a TextureLoadError with the decode message", async () => {
+        stubFetch(() => new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+        // No createImageBitmap in Node: the default decoder throws a ReferenceError inside tm.loadTexture.
+        await expect(material("wall<MIP>.png").resolveTextures("/media", new TextureManager())).rejects.toBeInstanceOf(TextureLoadError);
     });
 
     it("a material with no textures resolves untouched", async () => {
