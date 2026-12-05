@@ -49,7 +49,7 @@ export class MinimalPathTracer extends RenderPass {
     /** Validates and applies property updates atomically (V3: rejects unknown keys and invalid values). */
     override setProperties(props: Properties): void {
         const reader = new PropertyReader("MinimalPathTracer", props);
-        const maxBounces = reader.integer("maxBounces", this.maxBounces, 0, kMaxBounceLimit);
+        const maxBounces = reader.roundedInteger("maxBounces", this.maxBounces, 0, kMaxBounceLimit);
         const maxTransmissionBounces = reader.integer("maxTransmissionBounces", this.maxTransmissionBounces, 0, kMaxBounceLimit);
         const computeDirect = reader.boolean("computeDirect", this.computeDirect);
         const useImportanceSampling = reader.boolean("useImportanceSampling", this.useImportanceSampling);

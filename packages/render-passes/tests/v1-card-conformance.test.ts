@@ -113,35 +113,19 @@ function valuesFor(type: string, defaultValue: unknown, range: unknown, choices:
 }
 
 /**
- * Passes that ALREADY rejected card-advertised values on main 03796815, before the A221 sweep (verified by running this very test against
- * main). They are not A221 regressions and are outside its scope; they are v1-contract gaps tracked separately. Listed explicitly so the
- * test stays green for A221 without hiding them: each entry must still fail somewhere (checked in afterAll), so closing a gap forces this
- * list to shrink. Reasons: integer-only reader on int params that bind_parameters feeds as floats (CascadedShadowMap, DeferredLighting,
- * MinimalPathTracer, MotionBlur, SSAO, PathTracer), PathTracer samplesPerPixel capped at 16 while the card advertises 64, and MaskBlend whose
- * registered properties (mode, feather, invert) differ from the card's (mask, threshold, softness).
+ * Cards/catalog entries whose pass type was RENAMED after the v1 freeze, so the frozen entry no longer describes the registered pass.
+ * The frozen `MaskBlend` card/catalog (mask, threshold, softness) describes the RPI mask blend; since A197 (0c33de50) that is the plugin pass
+ * `RPIMaskBlend` and the core `MaskBlend` is the native {mode, feather, invert} pass. A235 (harness pin a405268d, uni-review PASS) migrated the
+ * generator, cards and recipes to `RPIMaskBlend`; core MaskBlend must keep REJECTING the legacy keys (asserted below), so these entries are
+ * skipped explicitly here and not silently: the card case counts still include them.
  */
-const kPreExistingGaps = new Set(["CascadedShadowMap", "DeferredLighting", "MaskBlend", "MinimalPathTracer", "MotionBlur", "PathTracer", "SSAO"]);
-const knownGapFailures = new Map<string, number>();
+const kSupersededCards = new Map<string, string>([["MaskBlend", "frozen card describes RPIMaskBlend (A197/A235); core MaskBlend is the native {mode, feather, invert} pass"]]);
 
-/** Logs every failing case as one `FAILCASE pass | param | value | error` line (collected into .scratch/A221/cards/failures.md), then asserts none outside kPreExistingGaps. */
+/** Logs every failing case as one `FAILCASE pass | param | value | error` line, then asserts there is none. */
 function expectNoFailures(failures: string[]): void {
-    const unexpected: string[] = [];
-    for (const line of failures) {
-        const pass = line.split(" | ")[0]!;
-        if (kPreExistingGaps.has(pass)) knownGapFailures.set(pass, (knownGapFailures.get(pass) ?? 0) + 1);
-        else {
-            console.log(`FAILCASE ${line}`);
-            unexpected.push(line);
-        }
-    }
-    expect(unexpected).toEqual([]);
+    for (const line of failures) console.log(`FAILCASE ${line}`);
+    expect(failures).toEqual([]);
 }
-
-afterAll(() => {
-    // Only meaningful when the whole file ran (a filtered run may skip the cards of some gap passes).
-    if (process.env.V1_CARDS_ALLOW_PARTIAL) return;
-    expect([...kPreExistingGaps].filter((pass) => !knownGapFailures.has(pass)), "gap closed: remove it from kPreExistingGaps").toEqual([]);
-});
 
 const make = (type: string, props: Record<string, PropertyValue> = {}) => createPass(kStubDevice, type, new Properties(props));
 
@@ -214,7 +198,7 @@ describe("v1 pass cards: enumeration", () => {
 
 describe("v1 pass cards: examples, defaults, ranges, choices are accepted", () => {
     for (const card of cards) {
-        if (!registered.has(card.name) || unreachable.has(card.name)) continue;
+        if (!registered.has(card.name) || unreachable.has(card.name) || kSupersededCards.has(card.name)) continue;
         it(`${card.name}: example params construct`, () => {
             const params = card.example.passes[0].params ?? {};
             expect(card.example.passes[0].type).toBe(card.name);
@@ -235,6 +219,14 @@ describe("v1 pass cards: examples, defaults, ranges, choices are accepted", () =
             expectNoFailures(failures);
         });
     }
+
+    it("superseded cards: the frozen MaskBlend card is the RPI contract and the core pass keeps rejecting its keys", () => {
+        expect([...kSupersededCards.keys()]).toEqual(["MaskBlend"]);
+        const card = cards.find((c) => c.name === "MaskBlend");
+        expect(card.params.map((param: any) => param.name).sort()).toEqual(["mask", "softness", "threshold"]);
+        for (const key of ["mask", "threshold", "softness"]) expect(() => make("MaskBlend", { [key]: key === "mask" ? "luma" : 0.5 }), key).toThrow(new RegExp(`unknown property '${key}'`));
+        expect(() => make("MaskBlend", { mode: "Mix", feather: 0, invert: false })).not.toThrow();
+    });
 
     it("the number of enumerated value cases cannot silently shrink", () => {
         const total = cards.filter((card) => registered.has(card.name) && !unreachable.has(card.name)).reduce((n, card) => n + cardCases(card).length, 0);
@@ -297,7 +289,7 @@ describe("v1 pass catalogs: enumeration and acceptance", () => {
     });
 
     for (const entry of catalog) {
-        if (!registered.has(entry.type) || unreachable.has(entry.type)) continue;
+        if (!registered.has(entry.type) || unreachable.has(entry.type) || kSupersededCards.has(entry.type)) continue;
         it(`${entry.type}: catalog defaults, range endpoints and choices are accepted`, () => {
             const failures: string[] = [];
             for (const attempt of ["createPass", "setProperties"] as const) {

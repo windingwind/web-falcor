@@ -51,8 +51,8 @@ export class SSAO extends RenderPass {
         const reader = new PropertyReader("SSAO", props);
         const radius = reader.number("radius", this.p.radius, 0, Number.MAX_SAFE_INTEGER);
         const falloff = reader.number("falloff", this.p.falloff, 0, 1);
-        const sliceCount = reader.integer("sliceCount", this.p.sliceCount, 1, 64);
-        const stepsPerSlice = reader.integer("stepsPerSlice", this.p.stepsPerSlice, 1, 128);
+        const sliceCount = reader.roundedInteger("sliceCount", this.p.sliceCount, 1, 64);
+        const stepsPerSlice = reader.roundedInteger("stepsPerSlice", this.p.stepsPerSlice, 1, 128);
         const maxPixelRadius = reader.number("maxPixelRadius", this.p.maxPixelRadius, 0, 4096);
         const power = reader.number("power", this.p.power, 0, 100);
         const noise = reader.boolean("noise", this.p.noise);

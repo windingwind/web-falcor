@@ -47,6 +47,22 @@ export class PropertyReader {
         return value;
     }
 
+    /**
+     * A finite number that is rounded to the nearest integer (Math.round) and must then lie in [minimum, maximum].
+     * For `int` parameters that the agent harness (bind_parameters) supplies as floats such as 3.6: the frozen v1 pass cards
+     * advertise them and the UI path rounds the same way (slider values are Math.round-ed), so the stored value is the rounded one
+     * and getProperties() round-trips it exactly. Use integer() where a fractional value is a caller error.
+     */
+    roundedInteger(name: string, current: number, minimum: number, maximum: number): number {
+        const value = this.take(name);
+        if (value === undefined) return current;
+        const rounded = typeof value === "number" && Number.isFinite(value) ? Math.round(value) : NaN;
+        if (!(rounded >= minimum && rounded <= maximum)) {
+            throw this.invalid(name, `a finite number that rounds to an integer in [${minimum}, ${maximum}]`, value);
+        }
+        return rounded;
+    }
+
     /** A boolean. */
     boolean(name: string, current: boolean): boolean {
         const value = this.take(name);

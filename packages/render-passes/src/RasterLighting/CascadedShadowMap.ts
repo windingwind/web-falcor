@@ -181,8 +181,8 @@ export class CascadedShadowMap extends RenderPass {
     private applyProperties(props: Properties, initial: boolean): void {
         const reader = new PropertyReader("CascadedShadowMap", props);
         const lightIndex = reader.integer("lightIndex", this.lightIndex, -1, 1_000_000);
-        const cascadeCount = reader.integer("cascadeCount", this.cascadeCount, 1, kMaxCascades);
-        const mapSize = reader.integer("mapSize", this.mapSize, 1, 16384);
+        const cascadeCount = reader.roundedInteger("cascadeCount", this.cascadeCount, 1, kMaxCascades);
+        const mapSize = reader.roundedInteger("mapSize", this.mapSize, 1, 16384);
         const splitLambda = reader.number("splitLambda", this.splitLambda, 0, 1);
         const maxDistance = reader.number("maxDistance", this.maxDistance, 0, Number.MAX_SAFE_INTEGER);
         const useAlphaTest = reader.boolean("useAlphaTest", this.useAlphaTest);

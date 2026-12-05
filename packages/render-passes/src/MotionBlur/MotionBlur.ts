@@ -51,8 +51,8 @@ export class MotionBlur extends RenderPass {
     override setProperties(props: Properties): void {
         const reader = new PropertyReader("MotionBlur", props);
         const shutter = reader.number("shutter", this.p.shutter, 0, 100);
-        const tileSize = reader.integer("tileSize", this.p.tileSize, 1, 256);
-        const sampleCount = reader.integer("sampleCount", this.p.sampleCount, 1, 256);
+        const tileSize = reader.roundedInteger("tileSize", this.p.tileSize, 1, 256);
+        const sampleCount = reader.roundedInteger("sampleCount", this.p.sampleCount, 1, 256);
         const softZ = reader.number("softZ", this.p.softZ, 0, 100);
         const noise = reader.boolean("noise", this.p.noise);
         reader.rejectUnknown();

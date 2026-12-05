@@ -196,7 +196,7 @@ export class DeferredLighting extends RenderPass {
         const envSpecularOcclusionFade = reader.boolean("envSpecularOcclusionFade", this.envSpecularOcclusionFade);
         const depthBias = reader.number("depthBias", this.depthBias, -Infinity, Infinity);
         const normalBias = reader.number("normalBias", this.normalBias, -Infinity, Infinity);
-        const pcfRadius = reader.integer("pcfRadius", this.pcfRadius, 0, 16);
+        const pcfRadius = reader.roundedInteger("pcfRadius", this.pcfRadius, 0, 16);
         const cookieLight = reader.integer("cookieLight", this.cookieLight, -1, 1024);
         const cookieWorldSize = reader.structured<number>("cookieWorldSize", this.cookieWorldSize, (value) => {
             if (typeof value !== "number" || !(value > 0)) throw new Error(`cookieWorldSize must be > 0 (${String(value)})`);
