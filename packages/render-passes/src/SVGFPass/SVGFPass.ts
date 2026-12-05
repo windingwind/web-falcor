@@ -78,8 +78,8 @@ export class SVGFPass extends RenderPass {
     override setProperties(props: Properties): void {
         const reader = new PropertyReader("SVGFPass", props);
         const filterEnabled = reader.boolean("Enabled", this.filterEnabled);
-        const filterIterations = reader.integer("Iterations", this.filterIterations, 1, kIterationsMax);
-        const feedbackTap = reader.integer("FeedbackTap", this.feedbackTap, -1, kIterationsMax - 1);
+        const filterIterations = reader.roundedInteger("Iterations", this.filterIterations, 1, kIterationsMax);
+        const feedbackTap = reader.roundedInteger("FeedbackTap", this.feedbackTap, -1, kIterationsMax - 1);
         const varianceEpsilon = reader.number("VarianceEpsilon", this.varianceEpsilon, 0, 1);
         const phiColor = reader.number("PhiColor", this.phiColor, 0, kPhiMax);
         const phiNormal = reader.number("PhiNormal", this.phiNormal, 0, kPhiMax);

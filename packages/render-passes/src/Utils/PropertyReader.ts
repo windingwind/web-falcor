@@ -51,7 +51,10 @@ export class PropertyReader {
      * A finite number that is rounded to the nearest integer (Math.round) and must then lie in [minimum, maximum].
      * For `int` parameters that the agent harness (bind_parameters) supplies as floats such as 3.6: the frozen v1 pass cards
      * advertise them and the UI path rounds the same way (slider values are Math.round-ed), so the stored value is the rounded one
-     * and getProperties() round-trips it exactly. Use integer() where a fractional value is a caller error.
+     * and getProperties() round-trips it exactly.
+     * RULE (A232, follows the card contract, not whether a range is given): count- and budget-like card ints round (bounce budgets, sample counts,
+     * sizes, iteration and frame counts); identifier-like ints (an index or an enum code such as lightIndex, sampleGenerator) use integer() because
+     * rounding 3.6 would silently select another object. The strict ones are pinned in tests/v1-card-conformance.test.ts (kStrictIntegerIds).
      */
     roundedInteger(name: string, current: number, minimum: number, maximum: number): number {
         const value = this.take(name);
@@ -60,7 +63,7 @@ export class PropertyReader {
         if (!(rounded >= minimum && rounded <= maximum)) {
             throw this.invalid(name, `a finite number that rounds to an integer in [${minimum}, ${maximum}]`, value);
         }
-        return rounded;
+        return rounded === 0 ? 0 : rounded; // Math.round(-0.4) is -0
     }
 
     /** A boolean. */

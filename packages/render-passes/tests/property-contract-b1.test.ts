@@ -55,7 +55,7 @@ describe("b1 value validation", () => {
         ["GBufferRT", { cull: "Sideways" }, /cull/],
         ["GBufferRT", { samplePattern: "Random" }, /samplePattern/],
         ["GBufferRT", { sampleCount: 0 }, /sampleCount/],
-        ["GBufferRT", { sampleCount: 2.5 }, /sampleCount/],
+        ["GBufferRT", { sampleCount: 0.4 }, /sampleCount/], // A232: a fractional count rounds now; 0.4 rounds to 0, below the minimum 1
         ["GBufferRT", { outputSize: "Huge" }, /outputSize/],
         ["VBufferRT", { fixedOutputSize: [0, 480] }, /fixedOutputSize/],
         ["VBufferRT", { fixedOutputSize: [640] }, /fixedOutputSize/],

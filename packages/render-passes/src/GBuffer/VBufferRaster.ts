@@ -132,7 +132,7 @@ export class VBufferRaster extends RenderPass {
         const reader = new PropertyReader("VBufferRaster", props);
         const outputSize = reader.structured("outputSize", this.outputSize, parseIOSizeStrict);
         const fixedOutputSize = reader.structured("fixedOutputSize", this.fixedOutputSize, parseFixedOutputSize);
-        const sampleCount = reader.integer("sampleCount", this.sampleCount, 1, 65536);
+        const sampleCount = reader.roundedInteger("sampleCount", this.sampleCount, 1, 65536);
         const useAlphaTest = reader.boolean("useAlphaTest", this.useAlphaTest);
         const adjustShadingNormals = reader.boolean("adjustShadingNormals", this.adjustShadingNormals);
         const samplePattern = reader.structured("samplePattern", this.samplePattern, parseSamplePattern);

@@ -46,7 +46,7 @@ export function readGBufferBase(reader: PropertyReader, props: Properties, curre
     const outputSize = reader.enumeration("outputSize", current.outputSize, IOSize);
     const fixedOutputSize = reader.structured("fixedOutputSize", current.fixedOutputSize, parseFixedSize);
     const samplePattern = reader.structured("samplePattern", current.samplePattern, parseSamplePattern);
-    const sampleCount = reader.integer("sampleCount", current.sampleCount, 1, kSampleCountMax);
+    const sampleCount = reader.roundedInteger("sampleCount", current.sampleCount, 1, kSampleCountMax);
     let useAlphaTest = reader.boolean("useAlphaTest", current.useAlphaTest);
     const disableAlphaTest = reader.boolean("disableAlphaTest", !current.useAlphaTest);
     if (props.has("disableAlphaTest") && !props.has("useAlphaTest")) useAlphaTest = !disableAlphaTest;

@@ -1,7 +1,7 @@
 /**
  * A232: int parameters that bind_parameters supplies as floats (frozen v1 cards advertise them) are accepted and ROUNDED (Math.round, like the UI
  * sliders), the stored/round-tripped value is the rounded integer, and non-numbers / out-of-range values are still rejected atomically.
- * PathTracer samplesPerPixel accepts the card's working range [1, 64] (it used to stop at 16).
+ * PathTracer samplesPerPixel keeps the native limit 16 (the card range 64 is a card defect, see v1-card-conformance kCardDefects).
  */
 import { describe, expect, it, vi } from "vitest";
 
@@ -32,6 +32,11 @@ const kRounded: [string, string, number, number][] = [
     ["MinimalPathTracer", "maxBounces", 0, 254], ["MotionBlur", "sampleCount", 1, 256], ["MotionBlur", "tileSize", 1, 256],
     ["PathTracer", "maxSurfaceBounces", 0, 254], ["PathTracer", "maxDiffuseBounces", 0, 254], ["PathTracer", "maxSpecularBounces", 0, 254],
     ["SSAO", "sliceCount", 1, 64], ["SSAO", "stepsPerSlice", 1, 128],
+    // unranged card ints (A232 review B2): count-like, same rule
+    ["AccumulatePass", "maxFrameCount", 0, 4294967295], ["GBufferRT", "sampleCount", 1, 65536], ["GBufferRaster", "sampleCount", 1, 65536],
+    ["VBufferRT", "sampleCount", 1, 65536], ["VBufferRaster", "sampleCount", 1, 65536], ["PathTracer", "maxTransmissionBounces", 0, 254],
+    ["PathTracer", "maxNestedMaterials", 1, 4], ["SVGFPass", "Iterations", 1, 32], ["SVGFPass", "FeedbackTap", -1, 31], ["WhittedRayTracer", "maxBounces", 0, 254],
+    ["PathTracer", "samplesPerPixel", 1, 16],
 ];
 
 describe("A232 float-for-int card values", () => {
@@ -58,11 +63,16 @@ describe("A232 float-for-int card values", () => {
 });
 
 describe("A232 PathTracer samplesPerPixel", () => {
-    it("accepts the card range [1, 64] (rounded) and rejects 65 and 0", () => {
-        for (const v of [1, 16, 17, 33, 64]) expect(read("PathTracer", "samplesPerPixel", { samplesPerPixel: v })).toBe(v);
-        expect(read("PathTracer", "samplesPerPixel", { samplesPerPixel: 63.6 })).toBe(64);
-        expect(read("PathTracer", "samplesPerPixel", { samplesPerPixel: 1.4 })).toBe(1);
-        for (const v of [0, 0.4, 65, 64.6]) expect(() => make("PathTracer", { samplesPerPixel: v })).toThrow(/samplesPerPixel/);
+    it("keeps the native limit [1, 16]: 17 and 64 (the card's range.hi, a card defect) are rejected loudly", () => {
+        for (const v of [1, 8, 16]) expect(read("PathTracer", "samplesPerPixel", { samplesPerPixel: v })).toBe(v);
+        for (const v of [0, 0.4, 17, 33, 64, 16.6]) expect(() => make("PathTracer", { samplesPerPixel: v }), String(v)).toThrow(/samplesPerPixel/);
+    });
+});
+
+describe("A232 identifier-like ints stay strict", () => {
+    it("CascadedShadowMap.lightIndex and PathTracer.sampleGenerator reject a fractional value", () => {
+        expect(() => make("CascadedShadowMap", { lightIndex: 1.4 })).toThrow(/lightIndex/);
+        expect(() => make("PathTracer", { sampleGenerator: 0.4 })).toThrow(/sampleGenerator/);
     });
 });
 

@@ -118,12 +118,8 @@ const kNRDSampleDataSize = 96;
 const kNoRegion = 0xffffffff;
 /** UI range for the bounce sliders (Params.slang kMaxBounces). */
 const kMaxBounces = 254;
-/**
- * Largest accepted fixed samplesPerPixel. The frozen v1 pass card advertises a working range of [1, 64] (so 64 must be accepted); the
- * old bound 16 was the UI slider / variable-mode budget (kMaxSamplesPerPixel), not a validity limit of the fixed-count path. The UI slider and the
- * variable-sample-count budget stay at 16. Values 17..64 are accepted by property validation only (not exercised on a GPU by A232).
- */
-const kMaxFixedSamplesPerPixel = 64;
+/** Native Falcor kMaxSamplesPerPixel (Params.slang:73, "maximum supported"; validateOptions clamps fixed and variable mode alike). Larger values are rejected loudly. */
+const kMaxSamplesPerPixel = 16;
 
 const kMISHeuristics = ["Balance", "PowerTwo", "PowerExp"] as const;
 
@@ -351,7 +347,7 @@ export class PathTracer extends RenderPass {
         // A supplied total is the default for any per-type cap omitted from this dictionary.
         const diffuse = reader.roundedInteger("maxDiffuseBounces", explicitSurface ? surface : this.maxDiffuseBounces, 0, kMaxBounces);
         const specular = reader.roundedInteger("maxSpecularBounces", explicitSurface ? surface : this.maxSpecularBounces, 0, kMaxBounces);
-        const transmission = reader.integer("maxTransmissionBounces", explicitSurface ? surface : this.maxTransmissionBounces, 0, kMaxBounces);
+        const transmission = reader.roundedInteger("maxTransmissionBounces", explicitSurface ? surface : this.maxTransmissionBounces, 0, kMaxBounces);
         const fixedSeed = reader.integer("fixedSeed", this.params.fixedSeed, 0, 0xffffffff);
         const nextParams = {
             useFixedSeed: this.params.useFixedSeed || props.has("fixedSeed"),
@@ -360,7 +356,7 @@ export class PathTracer extends RenderPass {
             lodBias: reader.number("lodBias", this.params.lodBias, -16, 16),
         };
         const next = {
-            samplesPerPixel: reader.roundedInteger("samplesPerPixel", this.samplesPerPixel, 1, kMaxFixedSamplesPerPixel),
+            samplesPerPixel: reader.roundedInteger("samplesPerPixel", this.samplesPerPixel, 1, kMaxSamplesPerPixel),
             // New graphs without a total adopt Falcor's largest-cap default. An established
             // total stays a hard limit when a per-type cap exceeds it, as in Cycles.
             maxSurfaceBounces: isConstructor && !explicitSurface ? Math.max(diffuse, specular, transmission) : surface,
@@ -385,7 +381,7 @@ export class PathTracer extends RenderPass {
             misPowerExponent: reader.number("misPowerExponent", this.misPowerExponent, 0, Number.MAX_VALUE),
             sampleGeneratorType: reader.integer("sampleGenerator", this.sampleGeneratorType, 0, SAMPLE_GENERATOR_SOBOL),
             adjustShadingNormals: reader.boolean("adjustShadingNormals", this.adjustShadingNormals),
-            maxNestedMaterials: reader.integer("maxNestedMaterials", this.maxNestedMaterials, 1, 4),
+            maxNestedMaterials: reader.roundedInteger("maxNestedMaterials", this.maxNestedMaterials, 1, 4),
             useLightsInDielectricVolumes: reader.boolean("useLightsInDielectricVolumes", this.useLightsInDielectricVolumes),
             disableCaustics: reader.boolean("disableCaustics", this.disableCaustics),
             useSER: reader.boolean("useSER", this.useSER),

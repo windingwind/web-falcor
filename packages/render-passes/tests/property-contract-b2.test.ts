@@ -62,7 +62,7 @@ describe("A221 b2 value validation", () => {
             { fixedOutputSize: [10.5, 10] },
             { fixedOutputSize: [10] },
             { maxFrameCount: -1 },
-            { maxFrameCount: 1.5 },
+            { maxFrameCount: -0.6 }, // A232: a fractional count rounds now; -0.6 rounds to -1, below 0
         ]) {
             expect(() => set(pass, bad), JSON.stringify(bad)).toThrow(new RegExp(Object.keys(bad)[0]!));
             expect(json(pass)).toEqual(before);

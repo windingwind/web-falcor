@@ -77,6 +77,8 @@ function valuesFor(type: string, defaultValue: unknown, range: unknown, choices:
     const literalDefault = typeof defaultValue === "string" && defaultValue.startsWith("(") ? undefined : defaultValue;
     add("default", literalDefault);
     add("example", exampleValue);
+    // Every card int gets a fractional case, ranged or not: bind_parameters supplies floats for int params (A232 rule, see kStrictIntegerIds).
+    if (type === "int" && isNum(literalDefault)) add("default+0.4 (float for int)", literalDefault + 0.4);
     if (type === "bool") {
         add("true", true);
         add("false", false);
@@ -121,6 +123,23 @@ function valuesFor(type: string, defaultValue: unknown, range: unknown, choices:
  */
 const kSupersededCards = new Map<string, string>([["MaskBlend", "frozen card describes RPIMaskBlend (A197/A235); core MaskBlend is the native {mode, feather, invert} pass"]]);
 
+/**
+ * A232 rule for card `int` params (the card contract, not whether a range happens to be given): count- and budget-like ints ROUND a fractional
+ * value (PropertyReader.roundedInteger), identifier-like ints (an index or an enum code, where 3.6 would silently pick another object) stay STRICT.
+ * This pinned list is the closed set of strict ones ("Pass.param"); every other card int must accept a fractional value, and the strict ones must reject it.
+ */
+const kStrictIntegerIds = new Set(["CascadedShadowMap.lightIndex", "PathTracer.sampleGenerator"]);
+
+/**
+ * Card range defects: the card advertises a value the native engine does not support, so the registered pass rightly rejects it.
+ * PathTracer.samplesPerPixel: card range.hi 64 exceeds native kMaxSamplesPerPixel 16 (Falcor Params.slang:73; PathTracer.cpp validateOptions clamps
+ * fixed and variable mode alike), and 64 spp at 1080p needs 2-13 GB per sample buffer. The card generator needs the fix (cards are read-only here).
+ * The excluded case labels are only those above the native limit; the card's other samplesPerPixel cases still run.
+ */
+const kCardDefects = new Map<string, { labels: Set<string>; reason: string }>([
+    ["PathTracer.samplesPerPixel", { labels: new Set(["range.hi", "range.hi-0.4 (float for int)", "range.mid"]), reason: "card range.hi 64 exceeds native kMaxSamplesPerPixel 16 (Params.slang:73, validateOptions)" }],
+]);
+
 /** Logs every failing case as one `FAILCASE pass | param | value | error` line, then asserts there is none. */
 function expectNoFailures(failures: string[]): void {
     for (const line of failures) console.log(`FAILCASE ${line}`);
@@ -131,6 +150,14 @@ const make = (type: string, props: Record<string, PropertyValue> = {}) => create
 
 /** Run a case through the constructor and through setProperties on a default pass; return failure strings. */
 function run(type: string, testCase: Case): string[] {
+    const defect = kCardDefects.get(`${type}.${testCase.param}`);
+    if (defect?.labels.has(testCase.label)) return [];
+    if (kStrictIntegerIds.has(`${type}.${testCase.param}`) && testCase.label.includes("(float for int)")) {
+        const accepted: string[] = [];
+        try { make(type, testCase.props); accepted.push("createPass"); } catch { /* strict: expected */ }
+        try { make(type).setProperties(new Properties(testCase.props)); accepted.push("setProperties"); } catch { /* strict: expected */ }
+        return accepted.length ? [`${type} | ${testCase.param} | ${testCase.label}=${fmt(testCase.props[testCase.param])} | strict id accepted a fractional value via ${accepted.join("+")}`] : [];
+    }
     const errors: Record<string, string> = {};
     try {
         make(type, testCase.props);
@@ -234,7 +261,7 @@ describe("v1 pass cards: examples, defaults, ranges, choices are accepted", () =
     });
 });
 
-const EXPECTED_CARD_CASES = 491;
+const EXPECTED_CARD_CASES = 547;
 
 /* ------------------------------------------------------------------ catalogs */
 
@@ -312,4 +339,4 @@ describe("v1 pass catalogs: enumeration and acceptance", () => {
 });
 
 const EXPECTED_CATALOG_PARAMS = 393;
-const EXPECTED_CATALOG_CASES = 569;
+const EXPECTED_CATALOG_CASES = 589;

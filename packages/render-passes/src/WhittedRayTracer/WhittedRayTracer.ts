@@ -67,7 +67,7 @@ export class WhittedRayTracer extends RenderPass {
 
     override setProperties(props: Properties): void {
         const reader = new PropertyReader(kPassName, props);
-        const maxBounces = reader.integer("maxBounces", this.maxBounces, 0, kMaxBouncesMax);
+        const maxBounces = reader.roundedInteger("maxBounces", this.maxBounces, 0, kMaxBouncesMax);
         const texLODMode = reader.enumeration("texLODMode", this.texLODMode, kTexLODModes);
         const rayConeMode = reader.enumeration("rayConeMode", this.rayConeMode, kRayConeModes);
         const rayConeFilterMode = reader.enumeration("rayConeFilterMode", this.rayConeFilterMode, kFilterModes);

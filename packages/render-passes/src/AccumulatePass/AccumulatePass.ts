@@ -115,7 +115,7 @@ export class AccumulatePass extends RenderPass {
         const fixedOutputSize = reader.structured("fixedOutputSize", this.fixedOutputSize, parseFixedOutputSize);
         const requestedPrecision = reader.enumeration("precisionMode", this.requestedPrecision, AccumulatePrecision);
         const autoReset = reader.boolean("autoReset", true);
-        const maxFrameCount = reader.integer("maxFrameCount", 0, 0, kUint32Maximum);
+        const maxFrameCount = reader.roundedInteger("maxFrameCount", 0, 0, kUint32Maximum);
         const overflowMode = reader.enumeration("overflowMode", this.overflowMode, AccumulateOverflowMode);
         reader.rejectUnknown();
 
