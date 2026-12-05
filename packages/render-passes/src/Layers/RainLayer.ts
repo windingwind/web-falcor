@@ -110,6 +110,8 @@ export class RainLayer extends RenderPass {
         const reader = new PropertyReader(kPassName, props);
         const cur = this.p;
         const next: RainLayerParams = {
+            // Intentional v1-compatible normalisation: a fractional count (e.g. bind_parameters supplying a float for an int param)
+            // is rounded (10.4 -> 10), not rejected. Pinned by tests/property-fix-w2.test.ts.
             count: Math.round(reader.number("count", cur.count, 0, kMaxCount)),
             seed: reader.number("seed", cur.seed, 0, kMaxSeed),
             box: reader.number("box", cur.box, kMinBox, kLimit),

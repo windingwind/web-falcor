@@ -55,7 +55,9 @@ export class LightShafts extends StylePostPass<typeof kDefaults> {
         const reader = new PropertyReader("LightShafts", props);
         const samples = reader.number("samples", this.p.samples, 1, 256);
         const density = reader.number("density", this.p.density, 0, 1);
-        const decay = reader.number("decay", this.p.decay, 0, 4);
+        // Main passed any decay straight to gDecay (illum *= gDecay per sample); only the A221 cap of 4 was new, so the upper bound is
+        // back to the old domain (any finite value). Values above 1 brighten along the ray and are an authoring choice.
+        const decay = reader.number("decay", this.p.decay, 0, Number.MAX_VALUE);
         const weight = reader.number("weight", this.p.weight, 0, kUnbounded);
         const exposure = reader.number("exposure", this.p.exposure, 0, kUnbounded);
         const threshold = reader.number("threshold", this.p.threshold, 0, kUnbounded);

@@ -100,6 +100,12 @@ const kPassName = "VfxLayer";
 /** Generous finite bound for world-space, rate and intensity values. */
 const kLimit = 1e6;
 const kEmitterKeys = new Set(["type", "position", "target", "up", "size", "colour", "intensity", "seed", "speed", "width", "turbulence", "amplitude", "strands", "filaments", "corona"]);
+/**
+ * Seeds were never capped on main: packVfxEmitters feeds `Math.max(0, round(seed)) >>> 0` (a uint32) and the shader reads `uint(e3.x)`.
+ * The packed value goes through a Float32Array, which represents integers exactly only up to 2^24 (larger seeds still render, as
+ * the nearest float32, exactly as before), so the full uint32 range stays accepted rather than [0, 2^24].
+ */
+const kMaxEmitterSeed = 4294967295;
 const kEmitterNumbers = ["size", "intensity", "seed", "speed", "width", "turbulence", "amplitude", "strands", "filaments", "corona"];
 
 /** Validates the emitter list (at most kVfxMaxEmitters objects with a known type, known keys and finite values); returns a deep copy. */
@@ -120,8 +126,9 @@ function parseEmitters(value: unknown): VfxEmitter[] {
         for (const key of kEmitterNumbers) {
             const v = e[key];
             const min = key === "speed" ? -kLimit : 0;
-            if (v !== undefined && !(typeof v === "number" && Number.isFinite(v) && v >= min && v <= kLimit)) {
-                throw new Error(`emitter ${index}: ${key} must be a finite number in [${min}, ${kLimit}], got ${JSON.stringify(v)}`);
+            const max = key === "seed" ? kMaxEmitterSeed : kLimit;
+            if (v !== undefined && !(typeof v === "number" && Number.isFinite(v) && v >= min && v <= max)) {
+                throw new Error(`emitter ${index}: ${key} must be a finite number in [${min}, ${max}], got ${JSON.stringify(v)}`);
             }
         }
         if (e.colour !== undefined) {

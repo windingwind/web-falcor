@@ -18,7 +18,7 @@ import { addColorOutput, addTexInput } from "../Stylize/StyleCommon.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/Film/FilmLightLeak.cs.slang";
-// Float32 retains millisecond-scale time resolution throughout this authoring range.
+// Same cap as main (readRange 0..4096 before A221), so no value that was accepted is rejected now. Float32 retains millisecond-scale time resolution throughout this authoring range.
 const kMaximumTimeSeconds = 4096;
 const kUint32Maximum = 0xffffffff;
 

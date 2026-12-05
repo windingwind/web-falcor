@@ -36,7 +36,9 @@ export class PaperOverlay extends RenderPass {
         const reader = new PropertyReader("PaperOverlay", properties);
         const strength = reader.number("strength", this.mParameters.strength, -kUnbounded, kUnbounded);
         const scale = reader.number("scale", this.mParameters.scale, -kUnbounded, kUnbounded);
-        const seed = reader.number("seed", this.mParameters.seed, -kUnbounded, kUnbounded);
+        // Seed domain is the pre-A221 effective one: any finite number fed gSeed (a uint) through Math.max(0, round) in execute(),
+        // so there is no 1e6 cap (a seed such as 4294967295 was valid on main).
+        const seed = reader.number("seed", this.mParameters.seed, -Number.MAX_VALUE, Number.MAX_VALUE);
         const tint = reader.vector3("tint", this.mParameters.tint as [number, number, number], -kUnbounded, kUnbounded);
         const relief = reader.number("relief", this.mParameters.relief, 0, kMaxPaperRelief);
         reader.rejectUnknown();
