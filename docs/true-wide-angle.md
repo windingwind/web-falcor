@@ -46,8 +46,10 @@ behind the camera to the whole rim.
 ```ts
 const lens = createPass(device, "TrueWideAngleProjection", { projection: "Equidistant", fieldOfView: 180 });
 graph.addPass(lens, "Lens");
-graph.addPass(createPass(device, "ToneMapper", {}), "ToneMapper");
+graph.addPass(createPass(device, "ToneMapper", { outputFormat: "RGBA32Float" }), "ToneMapper");
+graph.addPass(createPass(device, "DisplayTransform", {}), "Display");
 graph.addEdge("Lens.dst", "ToneMapper.src");
+graph.addEdge("ToneMapper.dst", "Display.src");
 // Optional: render the faces with another graph (a path tracer, an unlit albedo pass, ...).
 (lens as TrueWideAngleProjection).setViewGraph(buildFaceGraph, { color: "PathTracer.color", position: "GBuffer.posW" });
 ```

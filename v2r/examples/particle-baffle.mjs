@@ -22,7 +22,7 @@ const kOtherCamera = background
     : { origin: [-2.9, 2.3, 6.3], target: [0, 0.1, 0], fov: 46 };
 const kSize = 512;
 const kRecordOutput = "Physics.records";
-const kColorOutput = "Tone.dst";
+const kColorOutput = "Display.dst";
 const kReadbacks = [kRecordOutput, kColorOutput];
 const kGraph = {
     ir: "v2r-graph/0",
@@ -60,7 +60,8 @@ const kGraph = {
             },
         },
         { id: "Merge", type: "DepthComposite", params: { alphaMode: "additive" } },
-        { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces" } },
+        { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces", outputFormat: "RGBA32Float" } },
+        { id: "Display", type: "DisplayTransform", params: { display: "sRGB" } },
     ],
     edges: [
         "Env.envPrefiltered -> Light.envPrefiltered", "Env.envIrradianceSH -> Light.envIrradianceSH",
@@ -74,6 +75,7 @@ const kGraph = {
         "Draw.color -> Merge.layer",
         "Draw.depth -> Merge.layerDepth",
         "Merge.dst -> Tone.src",
+        "Tone.dst -> Display.src",
     ],
     outputs: kReadbacks,
 };

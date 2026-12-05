@@ -6,7 +6,7 @@ import { join } from "node:path";
 export const kStepSeconds = 1 / 60;
 export const kCamera = { origin: [2.3, 3.25, 11.8], target: [0, 1.0, 3.9], fov: 51 };
 export const kOtherCamera = { origin: [-3.6, 2.82, 10.6], target: [0, 0.9, 4.3], fov: 52 };
-const kColor = "Tone.dst";
+const kColor = "Display.dst";
 const kMotion = "G.mvec";
 const kRay = "Ray.posW";
 const kOutputs = [kColor, kMotion, kRay];
@@ -19,7 +19,8 @@ const graph = {
         { id: "Env", type: "EnvPrefilterPass", params: { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" } },
         { id: "Sky", type: "SkyVisibility", params: { brdf: "Material" } },
         { id: "Light", type: "DeferredLighting", params: { shadowMode: "ShadowMap" } },
-        { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces" } },
+        { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces", outputFormat: "RGBA32Float" } },
+        { id: "Display", type: "DisplayTransform", params: { display: "sRGB" } },
     ],
     edges: [
         "Env.envPrefiltered -> Light.envPrefiltered", "Env.envIrradianceSH -> Light.envIrradianceSH",
@@ -28,6 +29,7 @@ const graph = {
         "G.viewW -> Light.viewW",
         "Shadow.shadowMap -> Light.shadowMap",
         "Light.color -> Tone.src",
+        "Tone.dst -> Display.src",
     ],
     outputs: [kColor],
 };

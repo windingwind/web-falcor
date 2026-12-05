@@ -24,7 +24,7 @@ const graph = physicsRenderGraph({
 graph.passes.push({ id: "Contact", type: "ContactAO" }, { id: "Sensor", type: "SensorAOV" });
 graph.edges.push("G.vbuffer -> Contact.vbuffer", "G.vbuffer -> Sensor.vbuffer", "G.posW -> Sensor.posW");
 graph.outputs = [
-    "Tone.dst", ...(joint ? ["Volume.dst"] : []), "Light.color", "Light.diffuse", "Contact.ao", "G.mvec",
+    "Display.dst", ...(joint ? ["Volume.dst"] : []), "Light.color", "Light.diffuse", "Contact.ao", "G.mvec",
     "Sensor.viewDepth", "Sensor.rayDistance", "Sensor.instanceId", "Sensor.materialId",
 ];
 const solverOutputs = joint ? ["Smoke.cells", "Smoke.domain"] : [];
@@ -119,7 +119,7 @@ for (const label of ["exactRepeat", "cutAfterSkip", "skipAfterRewind"]) {
     assert.deepEqual(frames[label], frames.sequential, label);
 }
 for (const name of solverOutputs) assert.deepEqual(frames.skipOtherCamera[name], frames.sequential[name], name);
-assert.notEqual(frames.skipOtherCamera["Tone.dst"].sha256, frames.sequential["Tone.dst"].sha256);
+assert.notEqual(frames.skipOtherCamera["Display.dst"].sha256, frames.sequential["Display.dst"].sha256);
 if (joint) assert.notEqual(frames.sequential["Volume.dst"].sha256, frames.sequential["Light.color"].sha256);
 
 const setup = { mode, graph, shape, materialEdits };

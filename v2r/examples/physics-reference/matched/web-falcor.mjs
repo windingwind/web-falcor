@@ -233,7 +233,7 @@ const render = physicsRenderGraph({ volume });
 const useSharedClock = process.env.V2R_PHYSICS_CLOCK === "1";
 const clock = useSharedClock ? { units: "SI", stepSeconds } : undefined;
 const physics = { graph, bindings, bvh: "gpu", renderBindings: fixture.renderBindings, clock };
-const cuts = ["Tone.dst", "G.mvec", "Ray.posW"];
+const cuts = ["Display.dst", "G.mvec", "Ray.posW"];
 const otherCamera = { ...spec.camera, origin: [-spec.camera.origin[0], ...spec.camera.origin.slice(1)] };
 
 async function start() {
@@ -272,7 +272,7 @@ try {
     await frame(0);
     compare(recorded, await frame(spec.snapshot, spec.camera, true, cuts), true);
     compare(recorded, await frame(spec.snapshot, spec.camera, true, cuts), true);
-    await writePreview(join(output, "frame.ppm"), recorded.images["Tone.dst"]);
+    await writePreview(join(output, "frame.ppm"), recorded.images["Display.dst"]);
     const stateDigests = Object.fromEntries(outputs.map((name) =>
         [name, createHash("sha256").update(stateBytes(recorded, name)).digest("hex")]));
     await writeFile(join(output, "metrics.json"), JSON.stringify({ engine: "Web-Falcor", adapter, steps, stateDigests }, null, 2) + "\n");

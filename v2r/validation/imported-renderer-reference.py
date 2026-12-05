@@ -23,7 +23,7 @@ def inspect(directory):
         Image.fromarray(np.squeeze(array)).save(directory / f"{name}.png")
 
     def preview(label):
-        picture(label, channel(label, "Tone.dst", 4, "u1")[..., :3])
+        picture(label, channel(label, "Display.dst", 4, "u1")[..., :3])
 
     world = channel("base", "G.posW", 4)
     normals = channel("base", "G.normW", 4)[..., :3]
@@ -84,7 +84,7 @@ def inspect(directory):
             assert error < 0.002, (label, error)
             optics[label] = {"max_error_px": error, "max_coc_px": float(np.abs(values).max())}
             preview(label)
-        assert (directory / "near-Tone.dst.bin").read_bytes() != (directory / "far-Tone.dst.bin").read_bytes()
+        assert (directory / "near-Display.dst.bin").read_bytes() != (directory / "far-Display.dst.bin").read_bytes()
         motion = channel("sliding", "G.mvec", 2)
         optics["horizontal_motion_px"] = float(np.median(motion[..., 0][np.abs(motion[..., 0]) > 0.02]) * size)
         assert abs(optics["horizontal_motion_px"] + 0.06 * size) < 0.01, optics

@@ -16,7 +16,7 @@ const scene = config.media
 const outputs = [
     "G.posW", "G.normW", "G.faceNormalW", "G.diffuseOpacity", "Contact.ao", "Legacy.ao",
     "Sensor.viewDepth", "Sensor.rayDistance", "Sensor.instanceId", "Sensor.materialId",
-    "Light.diffuse", "Tone.dst",
+    "Light.diffuse", "Display.dst",
 ];
 const graph = {
     passes: [
@@ -27,7 +27,8 @@ const graph = {
         { id: "Env", type: "EnvPrefilterPass", params: { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" } },
         { id: "Sky", type: "SkyVisibility", params: { brdf: "LambertGGX" } },
         { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced", brdf: "LambertGGX", areaLightGrid: config.area ? 16 : 4 } },
-        { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces", exposureCompensation: config.exposure ?? 0 } },
+        { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces", exposureCompensation: config.exposure ?? 0, outputFormat: "RGBA32Float" } },
+        { id: "Display", type: "DisplayTransform", params: { display: "sRGB" } },
     ],
     edges: [
         "Env.envPrefiltered -> Light.envPrefiltered", "Env.envIrradianceSH -> Light.envIrradianceSH",
@@ -35,6 +36,7 @@ const graph = {
         "G.vbuffer -> Sensor.vbuffer", "G.posW -> Sensor.posW",
         "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
         "G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW", "Light.color -> Tone.src",
+        "Tone.dst -> Display.src",
     ],
     outputs,
 };
@@ -86,9 +88,9 @@ if (config.lens) {
             "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
             "G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW",
             "G.posW -> Focus.posW", "Focus.cocField -> Bokeh.cocField",
-            "Light.color -> Bokeh.color", "Bokeh.dst -> Tone.src",
+            "Light.color -> Bokeh.color", "Bokeh.dst -> Tone.src", "Tone.dst -> Display.src",
         ],
-        outputs: ["G.posW", "G.mvec", "Focus.cocField", "Tone.dst"],
+        outputs: ["G.posW", "G.mvec", "Focus.cocField", "Display.dst"],
     };
     await still(lensGraph, { ...camera, apertureRadius: 0 }, "pinhole");
     for (const view of ["near", "far"]) {
@@ -97,7 +99,7 @@ if (config.lens) {
     const shifted = { ...camera, projectionShift: [0.12, 0] };
     await call("beginSeq", lensGraph, { width: size, height: size, fps: 24 });
     const frame = (pose, frameIndex, cut = false) =>
-        call("stepSeq", { camera: pose, frameIndex, time: frameIndex / 24, cut, readback: ["G.mvec", "Tone.dst"] });
+        call("stepSeq", { camera: pose, frameIndex, time: frameIndex / 24, cut, readback: ["G.mvec", "Display.dst"] });
     await frame(camera, 0, true);
     const sliding = await frame(shifted, 1);
     const cut = await frame(camera, 2, true);
@@ -113,7 +115,7 @@ if (config.area) {
     const areaGraph = {
         passes: graph.passes.filter(({ id }) => !["Legacy", "Contact", "Sensor"].includes(id)),
         edges: graph.edges.filter((edge) => !/ (Legacy|Contact|Sensor)\./.test(edge)),
-        outputs: ["G.posW", "G.normW", "G.faceNormalW", "G.diffuseOpacity", "Light.diffuse", "Tone.dst"],
+        outputs: ["G.posW", "G.normW", "G.faceNormalW", "G.diffuseOpacity", "Light.diffuse", "Display.dst"],
     };
     const noPanel = await still(areaGraph, camera, "unlit");
     const { radiance, name, position, normal: direction, up, size: panelSize } = config.area;

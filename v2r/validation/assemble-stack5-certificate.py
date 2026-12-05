@@ -25,7 +25,7 @@ CHANNELS = {
         "unit": "normalized UV", "cut_value": [0, 0],
         "description": "Previous UV minus current UV; origin top-left; +X right, +Y down.",
     },
-    "ToneMapper.dst": {"unit": "display RGB"},
+    "DisplayTransform.dst": {"unit": "display RGB, sRGB-encoded"},
     "PlaceableVolume.dst": {"unit": "linear scene radiance"},
     "DeferredLighting.color": {"unit": "linear scene radiance"},
     "DeferredLighting.diffuse": {"unit": "linear scene radiance"},
@@ -62,7 +62,7 @@ def validate_replay(record, mode):
         require("Volume.dst" in frames["sequential"] and "Smoke.cells" in frames["sequential"], "Joint physics output missing")
     for actual, reference in MATCHES.items():
         require(frames[actual] == frames[reference], f"Frame {actual} differs from {reference}")
-    require(frames["skipOtherCamera"]["Tone.dst"] != frames["sequential"]["Tone.dst"], "Cut replay did not change pose")
+    require(frames["skipOtherCamera"]["Display.dst"] != frames["sequential"]["Display.dst"], "Cut replay did not change pose")
     commands = record["commands"]
     captures = {command["label"]: command["args"] for command in commands if "label" in command}
     events = {event["command"]: event for event in record["events"]}

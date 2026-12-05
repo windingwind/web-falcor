@@ -64,7 +64,7 @@ V2R_PHYSICS_BVH=gpu node v2r/examples/physics-dev/run.mjs replica-sink /path/to/
 
 自定义阶段保留 `customPass.ts`、`customPass.slang` 两个相对文件名，增加 `name` 和源码原始字节的 `tsSha256`、`slangSha256`。两个源文件和 `template.json` 同目录。校验摘要后，`/pass` 接收 `{ name, ts, slang }`，其中后两项是 UTF-8 源码文本。弹簧阶段的注册名是 `DevSpringBuffer`，文件名是 `DevSpringBuffer.ts` 与 `DevSpringBuffer.cs.slang`。载入源场景时按 `source.sha256` 查原文件。网格绑定使用合成后场景里的索引，所以需要按 `compositionSha256` 核对合成的 `scene.glb`。
 
-显示图的读回名为 `Tone.dst`、`G.mvec`、`Ray.posW`。物理读回名取对应物理图的 `outputs`。驱动限制物理图最多 16 个阶段、32 条边、8 个输出和 16 MiB 原始缓冲区。网格绑定最多 32 个、合计 100,000 个顶点。相机和采样接口以驱动代码为准。
+显示图的读回名为 `Display.dst`、`G.mvec`、`Ray.posW`。物理读回名取对应物理图的 `outputs`。驱动限制物理图最多 16 个阶段、32 条边、8 个输出和 16 MiB 原始缓冲区。网格绑定最多 32 个、合计 100,000 个顶点。相机和采样接口以驱动代码为准。
 
 ## stack/5 新物理能力的 DEV 参考
 

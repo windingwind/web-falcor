@@ -92,7 +92,7 @@ Inf.
 | `from`, `to` | `Rec709`, `Rec2020`, `DisplayP3`, `ACEScg`, `ACES2065_1` (all linear, scene-referred) | `Rec709` to `ACEScg` |
 | `outputFormat` | `RGBA16Float`, `RGBA32Float` | `RGBA16Float` |
 
-`R11G11B10Float` sources are accepted for `src`, but that format has no sign bit, so negative (out-of-gamut) values cannot occur in it; use a half or full float format when out-of-gamut values matter. `from == to`, a non-float format, and unknown properties are errors; `compile()` rejects an input that is not a
+`R11G11B10Float` sources are accepted for `src`, but that format has no sign bit, so negative (out-of-gamut) values cannot occur in it; use a half or full float format when out-of-gamut values matter. It has no alpha channel either, so the alpha the shader reads is the format's constant 1 and the output alpha is 1. `from == to`, a non-float format, and unknown properties are errors; `compile()` rejects an input that is not a
 single-layer, single-sample float texture of the output size. The graph never inserts the pass itself.
 
 The matrices are derived from the published primaries and white points (`colorSpaceMatrix` in `ColorSpaces.ts`):
@@ -132,10 +132,11 @@ function, Rec.1886 and Rec.2020 a pure 2.4 power.
 The node owns the output encoding, so it is applied once: `RGBA8UnormSrgb` (display `sRGB` or `DisplayP3` only) lets the
 render target do it in hardware, every other format gets it in the shader. A display that `RGBA8UnormSrgb` cannot
 encode needs an explicit `outputFormat`; `Linear` needs a float one. `src` must be a float texture of the output size, so
-an 8-bit or sRGB source (which would be encoded twice) fails `compile()`.
+an 8-bit or sRGB source (which would be encoded twice) fails `compile()`. `R11G11B10Float` is accepted as a source but has no alpha (read as 1) and no sign bit, so negative values cannot occur in it.
 
-Standard graph: `... -> ToneMapper(outputFormat = RGBA32Float) -> DisplayTransform -> output`. With `RGBA32Float` between
-the two nodes the result is byte-identical to the old implicit ToneMapper output (GPU suite
+Standard graph: `... -> ToneMapper(outputFormat = RGBA32Float) -> DisplayTransform -> output`. **The intermediate must be
+`RGBA32Float` for the old output to be reproduced**: with `RGBA16Float` 137 to 304 of 65536 bytes of the test chart differ by 1/255
+(the half-float rounding moves some values across an 8-bit step). With `RGBA32Float` between the two nodes the result is byte-identical to the old implicit ToneMapper output (GPU suite
 `display-transform.gpu.test.ts`); the Mogwai default graph and the scaffolded project graph use it. `ToneMapper` itself
 is unchanged and its default `RGBA8UnormSrgb` still works for graphs that do not need the explicit node. A ToneMapper with
 `clamp = true` truncates HDR before the display node.

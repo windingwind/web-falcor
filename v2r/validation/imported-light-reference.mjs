@@ -14,11 +14,12 @@ const deferred = {
         { id: "Env", type: "EnvPrefilterPass", params: { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" } },
         { id: "Sky", type: "SkyVisibility", params: { brdf: "Material" } },
         { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced" } },
-        { id: "Tone", type: "ToneMapper", params: { operator: "Aces", autoExposure: false, exposureCompensation: -4 } }],
+        { id: "Tone", type: "ToneMapper", params: { operator: "Aces", autoExposure: false, exposureCompensation: -4, outputFormat: "RGBA32Float" } },
+        { id: "Display", type: "DisplayTransform", params: { display: "sRGB" } }],
     edges: ["Env.envPrefiltered -> Light.envPrefiltered", "Env.envIrradianceSH -> Light.envIrradianceSH",
         "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
-        "G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW", "Light.color -> Tone.src"],
-    outputs: ["Light.color", "Tone.dst"],
+        "G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW", "Light.color -> Tone.src", "Tone.dst -> Display.src"],
+    outputs: ["Light.color", "Display.dst"],
 };
 const reference = {
     passes: [gbuffer, { id: "Trace", type: "MinimalPathTracer", params: { maxBounces: 0, computeDirect: true } },

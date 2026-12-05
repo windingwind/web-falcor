@@ -36,7 +36,7 @@ def compare(root):
         save_preview(f"{label}-path", path)
         save_preview(f"{label}-deferred", fast)
     for label in ("imported", "one-off", "point-moved"):
-        file = root / f"{label}-Tone.dst.bin"
+        file = root / f"{label}-Display.dst.bin"
         if file.exists():
             rgb = np.fromfile(file, dtype="u1").reshape(height, width, 4)[..., :3]
             Image.fromarray(rgb).save(root / f"{label}.png")

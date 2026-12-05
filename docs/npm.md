@@ -100,16 +100,18 @@ graph.onResize(canvas.width, canvas.height);
 graph.addPass(createPass(device, "VBufferRT"), "VBufferRT");
 graph.addPass(createPass(device, "PathTracer", { samplesPerPixel: 1 }), "PathTracer");
 graph.addPass(createPass(device, "AccumulatePass"), "Accumulate");
-graph.addPass(createPass(device, "ToneMapper"), "ToneMapper");
+graph.addPass(createPass(device, "ToneMapper", { outputFormat: "RGBA32Float" }), "ToneMapper");
+graph.addPass(createPass(device, "DisplayTransform"), "Display"); // sRGB encoding, explicit
 graph.addEdge("VBufferRT.vbuffer", "PathTracer.vbuffer");
 graph.addEdge("PathTracer.color", "Accumulate.input");
 graph.addEdge("Accumulate.output", "ToneMapper.src");
-graph.markOutput("ToneMapper.dst");
+graph.addEdge("ToneMapper.dst", "Display.src");
+graph.markOutput("Display.dst");
 graph.setScene(scene);
 
 const frame = () => {
     graph.execute(device.renderContext);
-    presentToCanvas(device, graph.getOutput("ToneMapper.dst")!, context.getCurrentTexture(), format);
+    presentToCanvas(device, graph.getOutput("Display.dst")!, context.getCurrentTexture(), format);
     requestAnimationFrame(frame);
 };
 frame();
