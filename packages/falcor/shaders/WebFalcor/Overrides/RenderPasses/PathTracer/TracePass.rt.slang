@@ -253,7 +253,7 @@ struct Scheduler
         gPathTracer.updatePathThroughput(path, albedo);
 
         // As in handleHit: a vertex past the bounce limit only contributes what was gathered on the way in.
-        if (gPathTracer.getPathBounceCount(path) >= kMaxSurfaceBounces || path.getBounces(BounceType::Diffuse) >= kMaxDiffuseBounces || all(path.thp == 0.f))
+        if (gPathTracer.hasFinishedSurfaceBounces(path) || all(path.thp == 0.f))
         {
             path.terminate();
             return;

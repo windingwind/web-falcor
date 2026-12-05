@@ -1,4 +1,5 @@
 /** PathTracedGridVolume host logic: the `useGridVolumes` property and when the PathTracer kernels trace the medium. */
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { Properties } from "@web-falcor/falcor";
 import { PropertyReader } from "../src/Utils/PropertyReader.js";
@@ -60,4 +61,13 @@ describe("gridVolumeTracing", () => {
             expect(gridVolumeDefines(tracing)).toEqual({});
         }
     });
+});
+
+it("checks the same bounce limit before direct lighting at surface and medium vertices", () => {
+    const shaderRoot = new URL("../../falcor/shaders/WebFalcor/Overrides/RenderPasses/PathTracer/", import.meta.url);
+    const surface = readFileSync(new URL("PathTracer.slang", shaderRoot), "utf8");
+    const medium = readFileSync(new URL("TracePass.rt.slang", shaderRoot), "utf8");
+
+    expect(surface).toMatch(/void handleHit\([\s\S]*?if \(hasFinishedSurfaceBounces\(path\)\)[\s\S]*?if \(applyNEE \|\| applyRTXDI\)/);
+    expect(medium).toMatch(/void handleVolumeScatter\([\s\S]*?if \(gPathTracer\.hasFinishedSurfaceBounces\(path\) \|\| all\(path\.thp == 0\.f\)\)[\s\S]*?if \(kUseNEE\)/);
 });
