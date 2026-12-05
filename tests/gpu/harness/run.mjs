@@ -9,6 +9,7 @@
 
 import { createServer } from "vite";
 import { chromium } from "playwright";
+import { gpuSuiteTimeoutMs } from "./suite-budget.mjs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync, realpathSync } from "node:fs";
@@ -152,8 +153,7 @@ if (process.env.HEAP_SAMPLING) {
 }
 
 await page.goto(url);
-// Wall clock for the whole suite (grew past 10 min with ~170 tests; the per-test page keeps streaming results).
-await page.waitForFunction(() => window.__done === true, undefined, { timeout: 55 * 60 * 1000 });
+await page.waitForFunction(() => window.__done === true, undefined, { timeout: gpuSuiteTimeoutMs(filter) });
 
 const fatal = await page.evaluate(() => window.__fatal);
 const results = (await page.evaluate(() => window.__results)) ?? [];
