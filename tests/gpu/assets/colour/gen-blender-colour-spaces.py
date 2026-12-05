@@ -3,7 +3,8 @@ Regenerates blender-colour-spaces.json: a synthetic sample set (greys, ten hues 
 negative primaries) read by Blender 4.4.3's colour management as if it were encoded in ACEScg, Linear Rec.2020,
 Linear DCI-P3 D65 and ACES2065-1, i.e. converted by its OCIO config from that space to its scene-linear space
 ("Linear Rec.709"). Entry result[space][i] = Rec.709 value of samples[i] interpreted in `space`; the engine's
-colorSpaceMatrix(space, Rec709) must reproduce it. (Float EXR load converts to scene linear; the writer does not.)
+colorSpaceMatrix(space, Rec709) must reproduce it. Assumption the fixture rests on (true for float OpenEXR in Blender 4.4): the EXR writer stores the raw floats with no colour
+management conversion on save, and the loader converts from the image's chosen `colorspace_settings` to scene linear.
 Run: blender -b --factory-startup --python gen-blender-colour-spaces.py -- OUT_DIR
 """
 import bpy, json, sys, os

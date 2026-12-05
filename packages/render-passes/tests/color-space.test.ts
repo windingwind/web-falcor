@@ -10,7 +10,7 @@
 import { describe, expect, it } from "vitest";
 import { Properties, RenderPassReflection, ResourceFormat, createPass, type CompileData, type Device, type RenderContext } from "@web-falcor/falcor";
 import "../src/index.js";
-import { ColorSpace, colorSpaceMatrix, rgbToXyz, type Mat3 } from "../src/ColorSpace/ColorSpaces.js";
+import { ColorSpace, colorSpaceMatrix, mulMat3, rgbToXyz, type Mat3 } from "../src/ColorSpace/ColorSpaces.js";
 
 const kStubDevice = {} as Device;
 const kCompileData: CompileData = { defaultTexDims: [64, 48] };
@@ -27,10 +27,17 @@ describe("colour-space matrices", () => {
 
     it("matches the published conversions from Rec.709", () => {
         // ITU-R BT.2087 (Rec.709 -> Rec.2020); Display P3 (D65, no adaptation); ACES: Bradford D65 -> ACES white.
-        expectClose(colorSpaceMatrix(ColorSpace.Rec709, ColorSpace.Rec2020), [0.6274, 0.3293, 0.0433, 0.0691, 0.9195, 0.0114, 0.0164, 0.088, 0.8956], 5e-4);
-        expectClose(colorSpaceMatrix(ColorSpace.Rec709, ColorSpace.DisplayP3), [0.8225, 0.1774, 0, 0.0332, 0.9669, 0, 0.0171, 0.0724, 0.9108], 5e-4);
-        expectClose(colorSpaceMatrix(ColorSpace.Rec709, ColorSpace.ACEScg), [0.6131, 0.3395, 0.0474, 0.0702, 0.9164, 0.0134, 0.0206, 0.1096, 0.8698], 5e-4);
-        expectClose(colorSpaceMatrix(ColorSpace.Rec709, ColorSpace.ACES2065_1), [0.4397, 0.383, 0.1773, 0.0898, 0.8134, 0.0968, 0.0175, 0.1116, 0.8707], 5e-4);
+        expectClose(colorSpaceMatrix(ColorSpace.Rec709, ColorSpace.Rec2020), [0.627404, 0.329282, 0.0433136, 0.069097, 0.91954, 0.0113612, 0.0163916, 0.0880132, 0.895595], 1e-5);
+        expectClose(colorSpaceMatrix(ColorSpace.Rec709, ColorSpace.DisplayP3), [0.8224621, 0.177538, 0, 0.0331941, 0.9668058, 0, 0.0170827, 0.0723974, 0.9105199], 1e-5);
+        expectClose(colorSpaceMatrix(ColorSpace.Rec709, ColorSpace.ACEScg), [0.6130973, 0.3395229, 0.0473793, 0.0701942, 0.9163556, 0.0134526, 0.0206156, 0.1095698, 0.8698151], 1e-5);
+        // ACES2065-1: no published Rec.709 -> AP0 matrix was found, so it is checked through published ones: ACES Central's
+        // AP0 -> AP1 (TRA_1) and AP1 -> AP0 (TRA_2), 10 significant digits (docs.acescentral.com/encodings/acescg, Eq. 1-2).
+        const tra1 = [1.4514393161, -0.2365107469, -0.2149285693, -0.0765537734, 1.1762296998, -0.0996759264, 0.0083161484, -0.0060324498, 0.9977163014];
+        const tra2 = [0.6954522414, 0.1406786965, 0.1638690622, 0.0447945634, 0.8596711185, 0.0955343182, -0.0055258826, 0.0040252103, 1.0015006723];
+        expectClose(colorSpaceMatrix(ColorSpace.ACES2065_1, ColorSpace.ACEScg), tra1, 1e-7);
+        expectClose(colorSpaceMatrix(ColorSpace.ACEScg, ColorSpace.ACES2065_1), tra2, 1e-7);
+        const rec709ToAp1 = [0.6130973, 0.3395229, 0.0473793, 0.0701942, 0.9163556, 0.0134526, 0.0206156, 0.1095698, 0.8698151];
+        expectClose(colorSpaceMatrix(ColorSpace.Rec709, ColorSpace.ACES2065_1), mulMat3(tra2 as unknown as Mat3, rec709ToAp1 as unknown as Mat3) as unknown as number[], 1e-5);
     });
 
     it("round-trips every pair", () => {

@@ -24,6 +24,7 @@ import {
     RenderPass,
     RenderPassReflection,
     ResourceBindFlags,
+    RuntimeError,
     ResourceFormat,
     registerRenderPass,
     type CompileData,
@@ -57,9 +58,9 @@ export class ColorSpaceConvertPass extends RenderPass {
         const to = reader.enumeration("to", this.mTo, ColorSpace);
         const outputFormat = reader.enumeration("outputFormat", this.mOutputFormat, ResourceFormat);
         reader.rejectUnknown();
-        if (from === to) throw new Error(`${kPassName}: 'from' and 'to' are both ${ColorSpace[from]}; remove the node instead of converting a space to itself`);
+        if (from === to) throw new RuntimeError(`${kPassName}: 'from' and 'to' are both ${ColorSpace[from]}; remove the node instead of converting a space to itself`);
         if (!(kColorSpaceConvertFormats as readonly ResourceFormat[]).includes(outputFormat)) {
-            throw new Error(`${kPassName}: outputFormat must be RGBA16Float or RGBA32Float, got ${ResourceFormat[outputFormat]}`);
+            throw new RuntimeError(`${kPassName}: outputFormat must be RGBA16Float or RGBA32Float, got ${ResourceFormat[outputFormat]}`);
         }
         if (outputFormat !== this.mOutputFormat) this.requestRecompile(); // reflected I/O changes
         this.mFrom = from;
@@ -90,10 +91,10 @@ export class ColorSpaceConvertPass extends RenderPass {
         const layers = field.arraySize || 1, samples = field.sampleCount || 1;
         const floating = [ResourceFormat.RGBA16Float, ResourceFormat.RGBA32Float, ResourceFormat.R11G11B10Float].includes(field.format_);
         if (field.type_ !== FieldType.Texture2D || layers !== 1 || samples !== 1 || !floating) {
-            throw new Error(`${kPassName}: 'src' must be a single-layer single-sample float Texture2D (RGBA16Float, RGBA32Float or R11G11B10Float), got ${FieldType[field.type_]} layers=${layers} samples=${samples} ${ResourceFormat[field.format_]}`);
+            throw new RuntimeError(`${kPassName}: 'src' must be a single-layer single-sample float Texture2D (RGBA16Float, RGBA32Float or R11G11B10Float), got ${FieldType[field.type_]} layers=${layers} samples=${samples} ${ResourceFormat[field.format_]}`);
         }
         const [dw, dh] = compileData.defaultTexDims;
-        if (w !== dw || h !== dh) throw new Error(`${kPassName}: 'src' is ${w}x${h} but the output is ${dw}x${dh}; this node does not resample`);
+        if (w !== dw || h !== dh) throw new RuntimeError(`${kPassName}: 'src' is ${w}x${h} but the output is ${dw}x${dh}; this node does not resample`);
     }
 
     override execute(ctx: RenderContext, renderData: RenderData): void {

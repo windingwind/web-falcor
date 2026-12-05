@@ -14,6 +14,8 @@
  *  - ACES2065_1: ACES AP0 (SMPTE ST 2065-1), same white.
  */
 
+import { RuntimeError } from "@web-falcor/falcor";
+
 export type Mat3 = readonly [number, number, number, number, number, number, number, number, number];
 
 export enum ColorSpace {
@@ -51,7 +53,7 @@ export function mulMat3(a: Mat3, b: Mat3): Mat3 {
 export function invMat3(m: Mat3): Mat3 {
     const [a, b, c, d, e, f, g, h, i] = m as readonly number[] as [number, number, number, number, number, number, number, number, number];
     const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
-    if (!Number.isFinite(det) || Math.abs(det) < 1e-12) throw new Error("ColorSpaces: singular matrix");
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-12) throw new RuntimeError("ColorSpaces: singular matrix");
     const k = 1 / det;
     return [
         (e * i - f * h) * k, (c * h - b * i) * k, (b * f - c * e) * k,
