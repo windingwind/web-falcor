@@ -21,6 +21,8 @@ import {
     type RenderContext,
     type RenderData,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
+import { kFreeNumberLimit } from "../Utils/ColourProperty.js";
 import { addColorOutput, addTexInput } from "../Stylize/StyleCommon.js";
 import { kSensorNoiseDefaults, resolveSensorNoise, type SensorNoiseSettings } from "./SensorNoiseModel.js";
 
@@ -34,10 +36,17 @@ export class SensorNoise extends RenderPass {
 
     constructor(device: Device, properties: Properties) {
         super(device);
-        // TODO(pure refactor): values are coerced with Number() as before, so invalid input becomes NaN instead of
-        // being rejected; switching to the shared PropertyReader would change behaviour and belongs in its own change.
-        const read = (name: keyof SensorNoiseSettings): number => Number(properties.get(name, kSensorNoiseDefaults[name]));
-        this.mSettings = {
+        this.setProperties(properties);
+    }
+
+    /**
+     * Reads the six settings (finite numbers; out-of-range levels, chroma and seeds stay valid because the model clamps
+     * or wraps them), then applies them together, so an invalid update leaves the pass unchanged.
+     */
+    override setProperties(properties: Properties): void {
+        const reader = new PropertyReader(kPassName, properties);
+        const read = (name: keyof SensorNoiseSettings): number => reader.number(name, this.mSettings[name], -kFreeNumberLimit, kFreeNumberLimit);
+        const settings: SensorNoiseSettings = {
             readNoise: read("readNoise"),
             shotNoise: read("shotNoise"),
             chroma: read("chroma"),
@@ -45,6 +54,8 @@ export class SensorNoise extends RenderPass {
             time: read("time"),
             fps: read("fps"),
         };
+        reader.rejectUnknown();
+        this.mSettings = settings;
     }
 
     override getProperties(): Properties {

@@ -30,11 +30,42 @@ import {
     type UIWidgets,
     parseRTXDIOptions,
     serializeRTXDIOptions,
+    kDefaultRTXDIOptions,
+    kRTXDIBiasCorrections,
     type RTXDIMode, kRenderPassGBufferAdjustShadingNormals
 } from "@web-falcor/falcor";
 
+import { PropertyReader } from "../Utils/PropertyReader.js";
+
 const kPrepareSurfaceDataFile = "RenderPasses/RTXDIPass/PrepareSurfaceData.cs.slang";
 const kFinalShadingFile = "RenderPasses/RTXDIPass/FinalShading.cs.slang";
+
+const kRTXDIModes: readonly RTXDIMode[] = ["NoResampling", "SpatialResampling", "TemporalResampling", "SpatiotemporalResampling"];
+
+/**
+ * The 'options' dictionary: only RTXDIOptions keys, each with the type of its default (finite number, boolean, mode name,
+ * biasCorrection by name or index 0..3). Returned as given (a copy), so getProperties() normalizes it as before.
+ */
+function parseOptions(value: unknown): Partial<RTXDIOptions> {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`expected an object of RTXDI options, got ${JSON.stringify(value)}`);
+    const out: Record<string, unknown> = {};
+    for (const [key, v] of Object.entries(value)) {
+        if (!Object.hasOwn(kDefaultRTXDIOptions, key)) throw new Error(`unknown option '${key}' (known: ${Object.keys(kDefaultRTXDIOptions).join(", ")})`);
+        const fallback = kDefaultRTXDIOptions[key as keyof RTXDIOptions];
+        if (key === "mode") {
+            if (typeof v !== "string" || !(kRTXDIModes as readonly string[]).includes(v)) throw new Error(`option 'mode' must be one of ${kRTXDIModes.join(", ")}, got ${JSON.stringify(v)}`);
+        } else if (key === "biasCorrection") {
+            const valid = typeof v === "string" ? (kRTXDIBiasCorrections as readonly string[]).includes(v) : typeof v === "number" && Number.isInteger(v) && v >= 0 && v < kRTXDIBiasCorrections.length;
+            if (!valid) throw new Error(`option 'biasCorrection' must be one of ${kRTXDIBiasCorrections.join(", ")} (or its index), got ${JSON.stringify(v)}`);
+        } else if (typeof fallback === "boolean") {
+            if (typeof v !== "boolean") throw new Error(`option '${key}' must be true or false, got ${JSON.stringify(v)}`);
+        } else if (typeof v !== "number" || !Number.isFinite(v)) {
+            throw new Error(`option '${key}' must be a finite number, got ${JSON.stringify(v)}`);
+        }
+        out[key] = v;
+    }
+    return out as Partial<RTXDIOptions>;
+}
 
 /** Mirrors kOutputChannels (all optional, RGBA32Float). */
 const kOutputChannels: { name: string; texname: string; desc: string }[] = [
@@ -58,11 +89,29 @@ export class RTXDIPass extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const [key, value] of props.entries()) {
-            if (key === "options") this.options = value as Partial<RTXDIOptions>;
-            // Native logs a warning for unknown keys (the upstream RTXDI.py
-            // graph passes a stale 'useVBuffer' property that native ignores).
-            else console.warn(`Unknown property '${key}' in RTXDIPass properties.`);
+        this.setProperties(props);
+    }
+
+    /**
+     * Reads 'options' (see parseOptions; replaces the whole dictionary like native) and rejects any other key, then applies it
+     * together. With a scene attached the RTXDI context is recreated, as when the options are edited in the UI.
+     * 'useVBuffer' is accepted and ignored: the stock Falcor RTXDI.py graph passes this stale property, which native ignores
+     * (it is not part of getProperties()).
+     */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("RTXDIPass", props);
+        const options = reader.structured("options", this.options, parseOptions);
+        reader.structured("useVBuffer", undefined, (v) => {
+            if (typeof v !== "boolean" && v !== 0 && v !== 1) throw new Error(`expected true, false, 0 or 1, got ${JSON.stringify(v)}`);
+            return undefined;
+        });
+        reader.rejectUnknown();
+        if (!props.has("options")) return;
+        this.options = options;
+        if (this.scene) {
+            this.rtxdi = new RTXDI(this.device, this.scene, this.options);
+            this.prepareSurfaceDataPass = null;
+            this.finalShadingPass = null;
         }
     }
 

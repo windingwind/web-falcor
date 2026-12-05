@@ -32,6 +32,8 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 
+import { PropertyReader } from "../Utils/PropertyReader.js";
+
 const kShaderFile = "RenderPasses/SceneDebugger/SceneDebugger.cs.slang";
 
 /** Mirrors SceneDebuggerMode (SharedTypes.slang). */
@@ -104,14 +106,35 @@ export class SceneDebugger extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        const mode = props.getOpt<string | number>("mode");
-        if (mode !== undefined) this.modeValue = (typeof mode === "string" ? kModes[mode] : mode) ?? this.modeValue;
-        // Which BSDF property BSDFProperties mode visualizes (SceneDebuggerBSDFProperty:
-        // 0 Emission, 1 Roughness, 2 GuideNormal, 3 DiffuseReflectionAlbedo, ...).
-        const bp = props.getOpt<string | number>("bsdfProperty");
-        if (bp !== undefined) this.bsdfProperty = (typeof bp === "string" ? kBSDFProps[bp] : bp) ?? this.bsdfProperty;
-        if (props.has("showVolumes")) this.showVolumes = !!props.get<number | boolean>("showVolumes", 1);
-        if (props.has("useVBuffer")) this.useVBuffer = !!props.get<number | boolean>("useVBuffer", 0);
+        this.setProperties(props);
+    }
+
+    /**
+     * Reads every property, then applies them together (an invalid update changes nothing). `mode` and `bsdfProperty`
+     * take an enum name or its index; `showVolumes` and `useVBuffer` take a boolean or 0 / 1 (getProperties reports 0 / 1).
+     * bsdfProperty selects which BSDF property BSDFProperties mode visualizes (SceneDebuggerBSDFProperty).
+     */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("SceneDebugger", props);
+        const enumValue = (table: Record<string, number>) => (v: unknown): number => {
+            const value = typeof v === "string" && Object.hasOwn(table, v) ? table[v] : v;
+            if (typeof value !== "number" || !Object.values(table).includes(value)) throw new Error(`expected one of ${Object.keys(table).join(", ")} (or its index), got ${JSON.stringify(v)}`);
+            return value;
+        };
+        const flag = (v: unknown): boolean => {
+            if (typeof v === "boolean") return v;
+            if (v === 0 || v === 1) return v === 1;
+            throw new Error(`expected true, false, 0 or 1, got ${JSON.stringify(v)}`);
+        };
+        const mode = reader.structured("mode", this.modeValue, enumValue(kModes));
+        const bsdfProperty = reader.structured("bsdfProperty", this.bsdfProperty, enumValue(kBSDFProps));
+        const showVolumes = reader.structured("showVolumes", this.showVolumes, flag);
+        const useVBuffer = reader.structured("useVBuffer", this.useVBuffer, flag);
+        reader.rejectUnknown();
+        this.modeValue = mode;
+        this.bsdfProperty = bsdfProperty;
+        this.showVolumes = showVolumes;
+        this.useVBuffer = useVBuffer;
     }
 
     override getProperties(): Properties {

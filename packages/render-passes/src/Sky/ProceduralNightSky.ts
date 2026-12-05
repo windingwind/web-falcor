@@ -47,6 +47,8 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
+import { kFreeNumberLimit, parseColourProperty } from "../Utils/ColourProperty.js";
 import { addColorOutput, addTexInput, dummyTexture, parseColour } from "../Stylize/StyleCommon.js";
 
 const kShaderFile = "RenderPasses/Sky/ProceduralNightSky.cs.slang";
@@ -145,6 +147,14 @@ export const kDefaultNightSky: NightSkyParams = {
 };
 
 const kColourKeys = ["zenithColour", "horizonColour", "groundColour", "nebulaColourA", "nebulaColourB", "auroraColourLow", "auroraColourHigh"] as const;
+
+/** The plain numeric parameters (the rest are mode, composite, upAxis and the colours). */
+const kNumberKeys = [
+    "skyScale", "horizonFade", "time", "seed", "rotation", "rotationSpeed", "starIntensity", "starDensity", "starGrid", "starSize",
+    "starTwinkle", "starColourVar", "nebulaIntensity", "nebulaScale", "nebulaThreshold", "nebulaWarp", "nebulaDust", "auroraIntensity",
+    "auroraCurtains", "auroraLayers", "auroraHeight", "auroraThickness", "auroraDistance", "auroraSpacing", "auroraAzimuth", "auroraWave",
+    "auroraFreq", "auroraRayFreq", "auroraWidth", "auroraExtent", "auroraSpeed",
+] as const;
 
 /** Enabled layers of a mode string: bit 0 stars, 1 nebula, 2 aurora. Throws on unknown names. */
 export function nightSkyLayerMask(mode: string): number {
@@ -358,8 +368,7 @@ export class ProceduralNightSky extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(this.p) as (keyof NightSkyParams)[]) (this.p as unknown as Record<string, unknown>)[k] = props.get(k, this.p[k]);
-        resolveNightSkyParams(this.p);
+        this.setProperties(props);
     }
 
     get params(): NightSkyParams {
@@ -370,9 +379,29 @@ export class ProceduralNightSky extends RenderPass {
         return new Properties({ ...this.p });
     }
 
+    /**
+     * Reads every property into a new parameter set (finite numbers; out-of-range values are clamped by
+     * resolveNightSkyParams as before; mode is a '+'-list of layers or 'none'; colours as "#RRGGBB" or linear triples),
+     * then applies it, so an invalid update leaves the pass unchanged.
+     */
     override setProperties(props: Properties): void {
-        for (const k of Object.keys(this.p) as (keyof NightSkyParams)[]) (this.p as unknown as Record<string, unknown>)[k] = props.get(k, this.p[k]);
-        resolveNightSkyParams(this.p);
+        const reader = new PropertyReader("ProceduralNightSky", props);
+        const next: NightSkyParams = { ...this.p };
+        next.mode = reader.structured("mode", this.p.mode, (v) => {
+            if (typeof v !== "string") throw new Error(`expected a string, got ${JSON.stringify(v)}`);
+            nightSkyLayerMask(v);
+            return v;
+        });
+        next.composite = reader.structured("composite", this.p.composite, (v) => {
+            if (typeof v !== "string" || !(kComposites as readonly string[]).includes(v)) throw new Error(`expected one of ${kComposites.join(", ")}, got ${JSON.stringify(v)}`);
+            return v;
+        });
+        for (const key of kNumberKeys) next[key] = reader.number(key, this.p[key], -kFreeNumberLimit, kFreeNumberLimit);
+        next.upAxis = reader.vector3("upAxis", this.p.upAxis as [number, number, number], -kFreeNumberLimit, kFreeNumberLimit);
+        for (const key of kColourKeys) next[key] = reader.structured(key, this.p[key], (v) => parseColourProperty(v) as number[]);
+        reader.rejectUnknown();
+        resolveNightSkyParams(next);
+        this.p = next;
     }
 
     override renderUI(ui: UIWidgets): void {

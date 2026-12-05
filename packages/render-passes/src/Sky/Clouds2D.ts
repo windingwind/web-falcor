@@ -32,6 +32,8 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
+import { kFreeNumberLimit, parseColourProperty } from "../Utils/ColourProperty.js";
 import { addColorOutput, addTexInput, dummyTexture, keyLightDir, parseColour } from "../Stylize/StyleCommon.js";
 
 const kShaderFile = "RenderPasses/Sky/Clouds2D.cs.slang";
@@ -206,9 +208,25 @@ export class Clouds2D extends RenderPass {
         return new Properties({ ...this.p });
     }
 
+    /**
+     * Reads every property into a new parameter set (finite numbers: out-of-range values are clamped by
+     * resolveClouds2DParams as before; colours as "#RRGGBB" or linear triples; vectors with their exact length),
+     * then applies it, so an invalid update leaves the pass unchanged.
+     */
     override setProperties(props: Properties): void {
-        for (const k of Object.keys(this.p) as (keyof Clouds2DParams)[]) (this.p as unknown as Record<string, unknown>)[k] = props.get(k, this.p[k]);
-        resolveClouds2DParams(this.p);
+        const reader = new PropertyReader("Clouds2D", props);
+        const next: Clouds2DParams = { ...this.p };
+        for (const key of ["coverage", "softness", "scale", "height", "curvature", "time", "seed", "octaves", "warp", "shadowStep", "absorption", "brightness", "silver", "opacity", "horizonFade"] as const) {
+            next[key] = reader.number(key, this.p[key], -kFreeNumberLimit, kFreeNumberLimit);
+        }
+        next.wind = reader.vector2("wind", this.p.wind as [number, number], -kFreeNumberLimit, kFreeNumberLimit);
+        next.lightDir = reader.vector3("lightDir", this.p.lightDir as [number, number, number], -kFreeNumberLimit, kFreeNumberLimit);
+        next.upAxis = reader.vector3("upAxis", this.p.upAxis as [number, number, number], -kFreeNumberLimit, kFreeNumberLimit);
+        next.litColour = reader.structured("litColour", this.p.litColour, (v) => parseColourProperty(v) as number[]);
+        next.shadeColour = reader.structured("shadeColour", this.p.shadeColour, (v) => parseColourProperty(v) as number[]);
+        reader.rejectUnknown();
+        resolveClouds2DParams(next);
+        this.p = next;
     }
 
     /** The light direction used for shading (lightDir, else the scene's key light, else up). */

@@ -1,9 +1,11 @@
 /** Co-registered metric depth and integer IDs from the same G-buffer sample. */
 
 import {
-    ComputePass, RenderPass, RenderPassReflection, ResourceBindFlags, ResourceFormat, normalize3, registerRenderPass,
+    ComputePass, Properties, RenderPass, RenderPassReflection, ResourceBindFlags, ResourceFormat, normalize3, registerRenderPass,
     sub3, type CompileData, type Device, type RenderContext, type RenderData,
 } from "@web-falcor/falcor";
+
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kName = "SensorAOV";
 const kShader = "RenderPasses/SensorAOV/SensorAOV.cs.slang";
@@ -20,7 +22,15 @@ export class SensorAOV extends RenderPass {
     private mKernel: ComputePass | null = null;
     private mDefinesKey = "";
 
-    constructor(device: Device) { super(device); }
+    constructor(device: Device, props: Properties) {
+        super(device);
+        this.setProperties(props);
+    }
+
+    /** SensorAOV has no properties; any key is rejected. */
+    override setProperties(props: Properties): void {
+        new PropertyReader(kName, props).rejectUnknown();
+    }
 
     override reflect(compileData: CompileData): RenderPassReflection {
         const reflection = new RenderPassReflection();
@@ -60,6 +70,6 @@ export class SensorAOV extends RenderPass {
     }
 }
 
-registerRenderPass(kName, (device) => new SensorAOV(device), {
+registerRenderPass(kName, (device, props) => new SensorAOV(device, props), {
     desc: "Co-registered view depth, ray distance, instance ID and material ID",
 });

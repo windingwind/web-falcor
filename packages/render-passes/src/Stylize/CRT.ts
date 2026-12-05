@@ -10,6 +10,8 @@
  */
 
 import { Properties, registerRenderPass, type Device, type RenderData, type ShaderVar } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
+import { kFreeNumberLimit, parseNameOrIndex } from "../Utils/ColourProperty.js";
 import { StylePostPass, enumIndex, type PortSpec } from "./StyleCommon.js";
 
 const kMasks = ["none", "aperture", "slot", "dot"] as const;
@@ -22,8 +24,20 @@ export class CRT extends StylePostPass<typeof kDefaults> {
     protected readonly ports: readonly PortSpec[] = [["src", "Colour (linear)", false, "gSrc"]];
 
     constructor(device: Device, props: Properties) {
-        super(device, props, kDefaults);
-        enumIndex("CRT", "mask", this.p.mask, kMasks);
+        super(device, new Properties(), kDefaults);
+        this.setProperties(props);
+    }
+
+    /** Reads every property (finite numbers; the shader clamps sourceLines, beamMin and beamMax), then applies them together. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("CRT", props);
+        const next = { ...this.p };
+        for (const key of ["sourceLines", "beamMin", "beamMax", "maskStrength", "curvature", "halation", "vignette", "brightness", "strength"] as const) {
+            next[key] = reader.number(key, this.p[key], -kFreeNumberLimit, kFreeNumberLimit);
+        }
+        next.mask = reader.structured("mask", this.p.mask, (value) => parseNameOrIndex(value, kMasks) as string);
+        reader.rejectUnknown();
+        this.p = next;
     }
 
     protected setConstants(cb: ShaderVar, _W: number, _H: number, _rd: RenderData): void {

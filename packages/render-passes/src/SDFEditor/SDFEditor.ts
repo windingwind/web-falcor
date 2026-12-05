@@ -48,6 +48,7 @@ import {
     type ShaderVar,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 import { Marker2DSet, SDF2DShapeType } from "./Marker2DSet.js";
 import { SelectionWheel, kInvalidIndex, type SelectionWheelDesc } from "./SelectionWheel.js";
 
@@ -356,12 +357,18 @@ export class SDFEditor extends RenderPass {
     private undoPressedCount = 0;
     private redoPressedCount = 0;
 
-    constructor(device: Device, _props: Properties) {
+    constructor(device: Device, props: Properties) {
         super(device);
+        this.setProperties(props);
         this.markers = new Marker2DSet(device, 100);
         this.wheel = new SelectionWheel(this.markers);
         this.editingDataBuffer = new Buffer(device, { size: kEditingDataSize, structSize: kEditingDataSize, bindFlags: ResourceBindFlags.ShaderResource, memoryType: MemoryType.DeviceLocal, name: "SDFEditor::editingData" });
         this.pickingInfo = new Buffer(device, { size: 12, structSize: 12, bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess, memoryType: MemoryType.DeviceLocal, name: "SDFEditor::pickingInfo" });
+    }
+
+    /** SDFEditor has no properties; any key is rejected. */
+    override setProperties(props: Properties): void {
+        new PropertyReader("SDFEditor", props).rejectUnknown();
     }
 
     override getProperties(): Properties {

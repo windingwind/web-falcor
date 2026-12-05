@@ -4,6 +4,7 @@
  * through unchanged when both fields connect.
  */
 
+import { PropertyReader } from "./Utils/PropertyReader.js";
 import {
     Properties,
     RenderData,
@@ -18,8 +19,14 @@ import {
 } from "@web-falcor/falcor";
 
 export class RenderPassTemplate extends RenderPass {
-    constructor(device: Device, _props: Properties) {
+    constructor(device: Device, props: Properties) {
         super(device);
+        this.setProperties(props);
+    }
+
+    /** The template has no properties; any key is rejected. */
+    override setProperties(props: Properties): void {
+        new PropertyReader("RenderPassTemplate", props).rejectUnknown();
     }
 
     override getProperties(): Properties {

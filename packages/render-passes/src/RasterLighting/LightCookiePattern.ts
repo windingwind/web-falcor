@@ -38,6 +38,8 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
+import { kFreeNumberLimit, parseColourProperty, parseNameOrIndex } from "../Utils/ColourProperty.js";
 import { enumIndex, parseColour } from "../Stylize/StyleCommon.js";
 
 const kShaderFile = "RenderPasses/RasterLighting/LightCookiePattern.cs.slang";
@@ -77,12 +79,25 @@ export class LightCookiePattern extends RenderPass {
         this.setProperties(props);
     }
 
+    /**
+     * Reads every property into a new parameter set (finite numbers: the shader clamps out-of-range values as before;
+     * size is rounded and must land in [1, 4096]; vectors with their exact length), then applies it, so an invalid
+     * update leaves the pass unchanged. `mode` is a mode name or its index.
+     */
     override setProperties(props: Properties): void {
-        for (const k of Object.keys(kDefaults) as (keyof LightCookiePatternParams)[]) if (props.has(k)) (this.p as Record<string, unknown>)[k] = props.get(k, kDefaults[k] as never);
-        enumIndex("LightCookiePattern", "mode", this.p.mode, kLightCookieModes);
-        const size = Math.round(Number(this.p.size));
-        if (!(size >= 1 && size <= 4096)) throw new Error(`LightCookiePattern: size must be in [1, 4096] (${this.p.size})`);
-        this.p.size = size;
+        const reader = new PropertyReader("LightCookiePattern", props);
+        const next: LightCookiePatternParams = JSON.parse(JSON.stringify(this.p));
+        next.mode = reader.structured("mode", this.p.mode, (v) => parseNameOrIndex(v, kLightCookieModes) as string);
+        next.size = Math.round(reader.number("size", this.p.size, 0.5, 4096.5));
+        for (const key of ["seed", "strength", "time", "coverage", "softness", "scale", "octaves", "frame", "mullion", "spotSize", "sway", "swaySpeed"] as const) {
+            next[key] = reader.number(key, this.p[key], -kFreeNumberLimit, kFreeNumberLimit);
+        }
+        next.shadowColor = reader.structured("shadowColor", this.p.shadowColor, parseColourProperty);
+        next.wind = reader.numberList("wind", this.p.wind, -kFreeNumberLimit, kFreeNumberLimit, 2, 2);
+        next.rect = reader.numberList("rect", this.p.rect, -kFreeNumberLimit, kFreeNumberLimit, 4, 4);
+        next.panes = reader.numberList("panes", this.p.panes, -kFreeNumberLimit, kFreeNumberLimit, 2, 2);
+        reader.rejectUnknown();
+        this.p = next;
     }
 
     override getProperties(): Properties {
