@@ -15,6 +15,8 @@
 
 import { Properties, registerRenderPass, type Device, type RenderData, type ShaderVar } from "@web-falcor/falcor";
 import { StylePostPass, cameraData, enumIndex, keyLightDir, type PortSpec } from "./StyleCommon.js";
+import { kUnbounded, readName } from "./StyleProperties.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kModes = ["fresnel", "depth_offset"] as const;
 const kDefaults = {
@@ -43,8 +45,25 @@ export class RimLight extends StylePostPass<typeof kDefaults> {
     ];
 
     constructor(device: Device, props: Properties) {
-        super(device, props, kDefaults);
-        enumIndex("RimLight", "mode", this.p.mode, kModes);
+        super(device, new Properties(), kDefaults);
+        this.setProperties(props);
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("RimLight", props);
+        const mode = readName(reader, "mode", this.p.mode, kModes);
+        const colour = reader.vector3("colour", this.p.colour as [number, number, number], 0, kUnbounded);
+        const intensity = reader.number("intensity", this.p.intensity, 0, kUnbounded);
+        const power = reader.number("power", this.p.power, 0, kUnbounded);
+        const up = reader.vector3("up", this.p.up as [number, number, number], -kUnbounded, kUnbounded);
+        const upBias = reader.number("upBias", this.p.upBias, 0, 1);
+        const widthPx = reader.number("widthPx", this.p.widthPx, 0, kUnbounded);
+        const depthThreshold = reader.number("depthThreshold", this.p.depthThreshold, 0, kUnbounded);
+        const lightDir = reader.vector3("lightDir", this.p.lightDir as [number, number, number], -kUnbounded, kUnbounded);
+        const lightFacing = reader.number("lightFacing", this.p.lightFacing, 0, 1);
+        const tint = reader.number("tint", this.p.tint, 0, 1);
+        reader.rejectUnknown();
+        this.p = { mode, colour, intensity, power, up, upBias, widthPx, depthThreshold, lightDir, lightFacing, tint };
     }
 
     protected setConstants(cb: ShaderVar, _W: number, _H: number, _rd: RenderData): void {

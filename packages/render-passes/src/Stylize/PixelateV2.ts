@@ -31,6 +31,8 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, cameraData, dummyTexture, enumIndex } from "./StyleCommon.js";
+import { kUnbounded, readName } from "./StyleProperties.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/Stylize/PixelateV2.cs.slang";
 const kModes = ["avg", "nearest", "majority"] as const;
@@ -43,8 +45,19 @@ export class PixelateV2 extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(kDefaults) as (keyof typeof kDefaults)[]) (this.p as Record<string, unknown>)[k] = props.get(k, kDefaults[k]);
-        enumIndex("PixelateV2", "mode", this.p.mode, kModes);
+        this.setProperties(props);
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("PixelateV2", props);
+        const block = reader.number("block", this.p.block, 1, 32);
+        const mode = readName(reader, "mode", this.p.mode, kModes);
+        const offset = reader.vector2("offset", this.p.offset as [number, number], -kUnbounded, kUnbounded);
+        const outline = reader.number("outline", this.p.outline, 0, 1);
+        const outlineThreshold = reader.number("outlineThreshold", this.p.outlineThreshold, 0, kUnbounded);
+        const normalThreshold = reader.number("normalThreshold", this.p.normalThreshold, 0, 2);
+        reader.rejectUnknown();
+        this.p = { block, mode, offset, outline, outlineThreshold, normalThreshold };
     }
 
     override getProperties(): Properties {

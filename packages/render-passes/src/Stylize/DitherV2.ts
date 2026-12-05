@@ -25,6 +25,8 @@ import {
     type Texture,
 } from "@web-falcor/falcor";
 import { StylePostPass, cameraData, enumIndex, type PortSpec } from "./StyleCommon.js";
+import { kUnbounded, readName } from "./StyleProperties.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kPatterns = ["bayer2", "bayer4", "bayer8", "blue_noise", "ps1", "ign"] as const;
 const kSpaces = ["screen", "view_sphere", "world"] as const;
@@ -107,9 +109,21 @@ export class DitherV2 extends StylePostPass<typeof kDefaults> {
     ];
 
     constructor(device: Device, props: Properties) {
-        super(device, props, kDefaults);
-        enumIndex("DitherV2", "pattern", this.p.pattern, kPatterns);
-        enumIndex("DitherV2", "space", this.p.space, kSpaces);
+        super(device, new Properties(), kDefaults);
+        this.setProperties(props);
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("DitherV2", props);
+        const pattern = readName(reader, "pattern", this.p.pattern, kPatterns);
+        const space = readName(reader, "space", this.p.space, kSpaces);
+        const levels = reader.number("levels", this.p.levels, 2, 256);
+        const scale = reader.number("scale", this.p.scale, 0, kUnbounded);
+        const worldScale = reader.number("worldScale", this.p.worldScale, 0, kUnbounded);
+        const strength = reader.number("strength", this.p.strength, 0, 1);
+        const mix = reader.number("mix", this.p.mix, 0, 1);
+        reader.rejectUnknown();
+        this.p = { pattern, space, levels, scale, worldScale, strength, mix };
     }
 
     protected setConstants(cb: ShaderVar, _W: number, H: number, _rd: RenderData): void {

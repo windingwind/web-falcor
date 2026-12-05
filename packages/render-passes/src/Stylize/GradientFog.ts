@@ -14,6 +14,8 @@
 
 import { Properties, registerRenderPass, type Device, type RenderData, type ShaderVar } from "@web-falcor/falcor";
 import { StylePostPass, cameraData, enumIndex, parseColour, type PortSpec } from "./StyleCommon.js";
+import { kUnbounded, readName, stopListParser } from "./StyleProperties.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kSkyModes = ["fog", "keep"] as const;
 const kMaxStops = 4;
@@ -40,9 +42,22 @@ export class GradientFog extends StylePostPass<typeof kDefaults> {
     ];
 
     constructor(device: Device, props: Properties) {
-        super(device, props, kDefaults);
-        enumIndex("GradientFog", "skyMode", this.p.skyMode, kSkyModes);
-        this.fogStops();
+        super(device, new Properties(), kDefaults);
+        this.setProperties(props);
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("GradientFog", props);
+        const stops = reader.structured("stops", this.p.stops as unknown as Stop[], stopListParser(1, kMaxStops, "distance"));
+        const density = reader.number("density", this.p.density, 0, kUnbounded);
+        const start = reader.number("start", this.p.start, -kUnbounded, kUnbounded);
+        const heightFalloff = reader.number("heightFalloff", this.p.heightFalloff, -kUnbounded, kUnbounded);
+        const heightRef = reader.number("heightRef", this.p.heightRef, -kUnbounded, kUnbounded);
+        const up = reader.vector3("up", this.p.up as [number, number, number], -kUnbounded, kUnbounded);
+        const skyMode = readName(reader, "skyMode", this.p.skyMode, kSkyModes);
+        const maxOpacity = reader.number("maxOpacity", this.p.maxOpacity, 0, 1);
+        reader.rejectUnknown();
+        this.p = { stops: stops as unknown as number[], density, start, heightFalloff, heightRef, up, skyMode, maxOpacity };
     }
 
     fogStops(): [number, [number, number, number]][] {

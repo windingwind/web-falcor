@@ -15,6 +15,8 @@
 
 import { Properties, registerRenderPass, type Device, type RenderData, type ShaderVar } from "@web-falcor/falcor";
 import { StylePostPass, enumIndex, keyLightDir, parseColour, type PortSpec } from "./StyleCommon.js";
+import { kUnbounded, readName, stopListParser } from "./StyleProperties.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kModes = ["half_lambert", "lambert"] as const;
 const kRampNames = ["tf2_warm", "valorant", "anime_hard", "anime_soft", "custom"] as const;
@@ -52,9 +54,24 @@ export class RampShade extends StylePostPass<typeof kDefaults> {
     ];
 
     constructor(device: Device, props: Properties) {
-        super(device, props, kDefaults);
-        enumIndex("RampShade", "mode", this.p.mode, kModes);
-        this.rampStops();
+        super(device, new Properties(), kDefaults);
+        this.setProperties(props);
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("RampShade", props);
+        const mode = readName(reader, "mode", this.p.mode, kModes);
+        const ramp = readName(reader, "ramp", this.p.ramp, kRampNames);
+        const stops = reader.structured("stops", this.p.stops as unknown as Stop[], stopListParser(0, kMaxStops, "position"));
+        const gamma = reader.number("gamma", this.p.gamma, 0, kUnbounded);
+        const hardness = reader.number("hardness", this.p.hardness, 0, 1);
+        const overbright = reader.number("overbright", this.p.overbright, 0, kUnbounded);
+        const ambient = reader.number("ambient", this.p.ambient, 0, kUnbounded);
+        const mix = reader.number("mix", this.p.mix, 0, 1);
+        const lightDir = reader.vector3("lightDir", this.p.lightDir as [number, number, number], -kUnbounded, kUnbounded);
+        reader.rejectUnknown();
+        if (ramp === "custom" && stops.length < 2) throw new Error(`RampShade: ramp 'custom' needs 2-${kMaxStops} stops`);
+        this.p = { mode, ramp, stops: stops as unknown as number[], gamma, hardness, overbright, ambient, mix, lightDir };
     }
 
     /** The active ramp as [pos, linear rgb] pairs. */

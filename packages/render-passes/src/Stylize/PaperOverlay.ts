@@ -4,6 +4,8 @@ import {
     registerRenderPass, type CompileData, type Device, type RenderContext,
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput } from "./StyleCommon.js";
+import { kUnbounded } from "./StyleProperties.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/Stylize/PaperOverlay.cs.slang";
 /**
@@ -23,12 +25,25 @@ export class PaperOverlay extends RenderPass {
 
     constructor(device: Device, properties: Properties) {
         super(device);
-        for (const key of Object.keys(kDefaults) as (keyof typeof kDefaults)[]) {
-            (this.mParameters as Record<string, unknown>)[key] = properties.get(key, kDefaults[key]);
-        }
+        this.setProperties(properties);
     }
 
-    override getProperties(): Properties { return new Properties({ ...this.mParameters }); }
+    /**
+     * strength, scale and seed keep any finite value because execute() clamps them (strength to [0, 1], scale to at
+     * least 0.1, seed to a non-negative integer); relief is range-checked as documented above.
+     */
+    override setProperties(properties: Properties): void {
+        const reader = new PropertyReader("PaperOverlay", properties);
+        const strength = reader.number("strength", this.mParameters.strength, -kUnbounded, kUnbounded);
+        const scale = reader.number("scale", this.mParameters.scale, -kUnbounded, kUnbounded);
+        const seed = reader.number("seed", this.mParameters.seed, -kUnbounded, kUnbounded);
+        const tint = reader.vector3("tint", this.mParameters.tint as [number, number, number], -kUnbounded, kUnbounded);
+        const relief = reader.number("relief", this.mParameters.relief, 0, kMaxPaperRelief);
+        reader.rejectUnknown();
+        this.mParameters = { strength, scale, seed, tint, relief };
+    }
+
+    override getProperties(): Properties { return new Properties({ ...this.mParameters, tint: [...this.mParameters.tint] }); }
 
     override reflect(compileData: CompileData): RenderPassReflection {
         const reflection = new RenderPassReflection();

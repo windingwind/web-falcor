@@ -8,6 +8,8 @@
 
 import { Properties, registerRenderPass, type Device, type RenderData, type ShaderVar } from "@web-falcor/falcor";
 import { StylePostPass, enumIndex, parseColour, type PortSpec } from "./StyleCommon.js";
+import { readName, stopListParser } from "./StyleProperties.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 type Stop = [number, string | number[]];
 export const kGradientMaps: Record<string, Stop[]> = {
@@ -26,8 +28,18 @@ export class GradientMap extends StylePostPass<typeof kDefaults> {
     protected readonly ports: readonly PortSpec[] = [["src", "Colour (linear)", false, "gSrc"]];
 
     constructor(device: Device, props: Properties) {
-        super(device, props, kDefaults);
-        this.mapStops();
+        super(device, new Properties(), kDefaults);
+        this.setProperties(props);
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("GradientMap", props);
+        const preset = readName(reader, "preset", this.p.preset, kNames);
+        const stops = reader.structured("stops", this.p.stops as unknown as Stop[], stopListParser(0, kMaxStops, "position"));
+        const strength = reader.number("strength", this.p.strength, 0, 1);
+        reader.rejectUnknown();
+        if (preset === "custom" && stops.length < 2) throw new Error(`GradientMap: preset 'custom' needs 2-${kMaxStops} stops`);
+        this.p = { preset, stops: stops as unknown as number[], strength };
     }
 
     mapStops(): [number, [number, number, number]][] {

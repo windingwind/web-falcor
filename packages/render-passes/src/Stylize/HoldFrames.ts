@@ -23,6 +23,8 @@ import {
     type RenderContext,
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput } from "./StyleCommon.js";
+import { kUnbounded } from "./StyleProperties.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/Stylize/HoldFrames.cs.slang";
 
@@ -34,8 +36,15 @@ export class HoldFrames extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        this.p.hold = props.get("hold", 2);
-        this.p.phase = props.get("phase", 0);
+        this.setProperties(props);
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("HoldFrames", props);
+        const hold = reader.number("hold", this.p.hold, 1, 8);
+        const phase = reader.number("phase", this.p.phase, -kUnbounded, kUnbounded);
+        reader.rejectUnknown();
+        this.p = { hold, phase };
     }
 
     override getProperties(): Properties { return new Properties({ ...this.p } as Record<string, PropertyValue>); }

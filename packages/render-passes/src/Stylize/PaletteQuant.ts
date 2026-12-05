@@ -13,6 +13,8 @@
 
 import { Properties, registerRenderPass, type Device, type RenderData, type ShaderVar } from "@web-falcor/falcor";
 import { StylePostPass, enumIndex, parseColour, type PortSpec } from "./StyleCommon.js";
+import { colourListParser, readName } from "./StyleProperties.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 export const kPalettes: Record<string, string[]> = {
     "1bit_mac": ["#000000", "#ffffff"],
@@ -53,9 +55,20 @@ export class PaletteQuant extends StylePostPass<typeof kDefaults> {
     protected readonly ports: readonly PortSpec[] = [["src", "Colour (linear)", false, "gSrc"]];
 
     constructor(device: Device, props: Properties) {
-        super(device, props, kDefaults);
-        this.paletteLinear();
-        enumIndex("PaletteQuant", "space", this.p.space, kSpaces);
+        super(device, new Properties(), kDefaults);
+        this.setProperties(props);
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("PaletteQuant", props);
+        const palette = readName(reader, "palette", this.p.palette, kPaletteNames);
+        const colours = reader.structured("colours", this.p.colours, colourListParser(0, kMaxColours)) as string[];
+        const space = readName(reader, "space", this.p.space, kSpaces);
+        const dither = reader.number("dither", this.p.dither, 0, 1);
+        const mix = reader.number("mix", this.p.mix, 0, 1);
+        reader.rejectUnknown();
+        if (palette === "custom" && colours.length < 2) throw new Error(`PaletteQuant: palette 'custom' needs 2-${kMaxColours} colours`);
+        this.p = { palette, colours, space, dither, mix };
     }
 
     /** Active palette in linear RGB (empty for rgb555). */

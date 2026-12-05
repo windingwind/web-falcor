@@ -11,6 +11,8 @@
 
 import { Properties, registerRenderPass, type Device, type RenderData, type ShaderVar } from "@web-falcor/falcor";
 import { StylePostPass, cameraData, keyLightDir, type PortSpec } from "./StyleCommon.js";
+import { kUnbounded } from "./StyleProperties.js";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kDefaults = {
     samples: 64,
@@ -45,7 +47,23 @@ export class LightShafts extends StylePostPass<typeof kDefaults> {
     ];
 
     constructor(device: Device, props: Properties) {
-        super(device, props, kDefaults);
+        super(device, new Properties(), kDefaults);
+        this.setProperties(props);
+    }
+
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("LightShafts", props);
+        const samples = reader.number("samples", this.p.samples, 1, 256);
+        const density = reader.number("density", this.p.density, 0, 1);
+        const decay = reader.number("decay", this.p.decay, 0, 4);
+        const weight = reader.number("weight", this.p.weight, 0, kUnbounded);
+        const exposure = reader.number("exposure", this.p.exposure, 0, kUnbounded);
+        const threshold = reader.number("threshold", this.p.threshold, 0, kUnbounded);
+        const tint = reader.vector3("tint", this.p.tint as [number, number, number], 0, kUnbounded);
+        const lightDir = reader.vector3("lightDir", this.p.lightDir as [number, number, number], -kUnbounded, kUnbounded);
+        const sunUV = reader.vector2("sunUV", this.p.sunUV as [number, number], -kUnbounded, kUnbounded);
+        reader.rejectUnknown();
+        this.p = { samples, density, decay, weight, exposure, threshold, tint, lightDir, sunUV };
     }
 
     protected setConstants(cb: ShaderVar, _W: number, _H: number, _rd: RenderData): void {
