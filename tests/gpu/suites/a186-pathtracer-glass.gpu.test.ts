@@ -213,12 +213,17 @@ for (const type of ["PathTracer", "MinimalPathTracer"] as const) {
         }
     });
 
-    gpuTest(`A217.${type}.glassAndTransparentShareTotal`, async ({ device }) => {
-        const atCap = await centreThroughStack(device, type, { ...stable, [total]: 5, maxTransmissionBounces: 4, maxTransparentBounces: 1 }, true);
-        const overCap = await centreThroughStack(device, type, { ...stable, [total]: 4, maxTransmissionBounces: 4, maxTransparentBounces: 1 }, true);
-        console.log(`# A217_MIXED_BUDGET ${type} total5=${atCap} total4=${overCap}`);
-        expectEq(atCap > 0.98, true, "four glass events and one null event fit five bounces");
-        expectEq(overCap < 1e-5, true, "the null event and glass share the total cap");
+    gpuTest(`A217.${type}.transparentEventsUseSeparateBudget`, async ({ device }) => {
+        const render = (maxTotal: number, maxTransparentBounces: number) => centreThroughStack(device, type, {
+            ...stable, [total]: maxTotal, maxTransmissionBounces: 4, maxTransparentBounces,
+        }, true);
+        const open = await render(4, 1);
+        const surfaceLimited = await render(3, 1);
+        const transparentLimited = await render(4, 0);
+        console.log(`# A217_MIXED_BUDGET ${type} open=${open} surfaceLimited=${surfaceLimited} transparentLimited=${transparentLimited}`);
+        expectEq(open > 0.98, true, "one null event leaves four bounces for transmission");
+        expectEq(surfaceLimited < 1e-5, true, "transmission still counts toward the surface cap");
+        expectEq(transparentLimited < 1e-5, true, "null events still obey the transparent cap");
     });
 }
 

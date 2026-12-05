@@ -288,15 +288,7 @@ struct PathTracer
     uint getPathBounceCount(const PathState path)
     {
         return path.getBounces(BounceType::Diffuse) + path.getBounces(BounceType::Specular)
-            + path.getBounces(BounceType::Transmission) + path.getBounces(kTransparentBounceType);
-    }
-
-    /** The inclusive limit passed to queries that increment the existing transparent counter. */
-    uint getTransparentBounceLimit(const PathState path)
-    {
-        const uint used = path.getBounces(kTransparentBounceType);
-        const uint remaining = kMaxSurfaceBounces - min(kMaxSurfaceBounces, getPathBounceCount(path));
-        return min(MAX_TRANSPARENT_BOUNCES, used + remaining);
+            + path.getBounces(BounceType::Transmission);
     }
 
     /** Count only bounces whose outgoing ray was allowed to continue. */
@@ -305,7 +297,7 @@ struct PathTracer
         const uint diffuse = min(kMaxDiffuseBounces, path.getBounces(BounceType::Diffuse));
         const uint specular = min(kMaxSpecularBounces, path.getBounces(BounceType::Specular));
         const uint transmission = min(kMaxTransmissionBounces, path.getBounces(BounceType::Transmission));
-        return min(kMaxSurfaceBounces, diffuse + specular + transmission + path.getBounces(kTransparentBounceType));
+        return min(kMaxSurfaceBounces, diffuse + specular + transmission);
     }
 
     /** Generate the path state for a primary hit in screen space.

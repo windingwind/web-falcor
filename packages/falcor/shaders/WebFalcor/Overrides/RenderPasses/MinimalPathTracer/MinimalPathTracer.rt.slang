@@ -121,7 +121,7 @@ struct ScatterRayData
     float3 thp;       ///< Current path throughput. This is updated at each path vertex.
     uint scatterBounces;      ///< BSDF events, including the primary outgoing event.
     uint transmissionBounces; ///< Transmission subset of the BSDF events.
-    uint transparentBounces;  ///< Null events, counted in the total cap.
+    uint transparentBounces;  ///< Null events with an independent cap.
     float3 origin;            ///< Next path segment origin.
     float3 direction; ///< Next path segment direction.
 
@@ -141,14 +141,6 @@ struct ScatterRayData
         this.origin = float3(0, 0, 0);
         this.direction = float3(0, 0, 0);
         this.sg = sg;
-    }
-
-    uint getTotalBounces() { return scatterBounces + transparentBounces; }
-
-    uint getTransparentBounceLimit()
-    {
-        const uint remaining = kMaxBounces - min(kMaxBounces, getTotalBounces());
-        return min(MAX_TRANSPARENT_BOUNCES, transparentBounces + remaining);
     }
 
 };
@@ -248,7 +240,7 @@ void traceScatterRay(inout ScatterRayData rayData)
     const Ray ray = Ray(rayData.origin, rayData.direction, 0.f, kRayTMax);
     float hitT;
     HitInfo hit;
-    if (!query.traceAlphaScatter(ray, rayData.getTransparentBounceLimit(), rayData.transparentBounces, rayData.sg, hit, hitT))
+    if (!query.traceAlphaScatter(ray, MAX_TRANSPARENT_BOUNCES, rayData.transparentBounces, rayData.sg, hit, hitT))
     {
         rayData.terminated = true;
         return;
@@ -318,7 +310,7 @@ float3 evalDirectAnalytic(const ShadingData sd, const IMaterialInstance mi, inou
 /** Sample a scatter event within the total and transmission caps. */
 bool generateScatterRay(const ShadingData sd, const IMaterialInstance mi, bool isCurveHit, float3 rayOrigin, inout ScatterRayData rayData)
 {
-    if (rayData.getTotalBounces() >= kMaxBounces) return false;
+    if (rayData.scatterBounces >= kMaxBounces) return false;
 
     BSDFSample bsdfSample;
     if (mi.sample(sd, rayData.sg, bsdfSample, kUseImportanceSampling))
@@ -383,7 +375,7 @@ void handleHit(const HitInfo hit, inout ScatterRayData rayData)
     // Analytic light at a scatter hit is indirect, including the first scatter hit.
     if (kUseAnalyticLights)
     {
-        const uint remaining = rayData.getTransparentBounceLimit() - rayData.transparentBounces;
+        const uint remaining = MAX_TRANSPARENT_BOUNCES - rayData.transparentBounces;
         const float3 Lr = evalDirectAnalytic(sd, mi, rayData.sg, remaining);
         rayData.radiance += rayData.thp * Lr;
     }
@@ -422,11 +414,10 @@ float3 tracePath(const uint2 pixel, const uint2 frameDim)
     SampleGenerator sg = SampleGenerator(pixel, gFrameCount);
     for (uint i = 0; i < gPRNGDimension; i++) sampleNext1D(sg);
     uint transparentBounces = 0u;
-    const uint cameraTransparentLimit = min(MAX_TRANSPARENT_BOUNCES, kMaxBounces);
 #ifdef SCENE_HAS_ALPHA_BLEND
     if (hit.isValid() && sampleAlphaBlendPassThrough(hit, sg))
     {
-        if (cameraTransparentLimit == 0u) return float3(0.f);
+        if (MAX_TRANSPARENT_BOUNCES == 0u) return float3(0.f);
         ++transparentBounces;
         const ShadingData sd = loadShadingData(hit, primaryRayOrigin, primaryRayDir);
         const float3 normal = dot(sd.faceN, primaryRayDir) >= 0.f ? sd.faceN : -sd.faceN;
@@ -434,7 +425,7 @@ float3 tracePath(const uint2 pixel, const uint2 frameDim)
         const Ray ray = Ray(primaryRayOrigin, primaryRayDir, afterAlphaBlendHit(dot(afterHit - primaryRayOrigin, primaryRayDir)), kRayTMax);
         SceneRayQuery<1> query;
         float hitT;
-        if (!query.traceAlphaScatter(ray, cameraTransparentLimit, transparentBounces, sg, hit, hitT)) return float3(0.f);
+        if (!query.traceAlphaScatter(ray, MAX_TRANSPARENT_BOUNCES, transparentBounces, sg, hit, hitT)) return float3(0.f);
     }
 #endif
     if (hit.isValid())
@@ -469,7 +460,7 @@ float3 tracePath(const uint2 pixel, const uint2 frameDim)
 
             // Add contribution of direct light from analytic lights.
             // Light probe and mesh lights are handled by the scatter ray hit/miss shaders.
-            outColor += kUseAnalyticLights ? evalDirectAnalytic(sd, mi, sg, cameraTransparentLimit - transparentBounces) : float3(0.f);
+            outColor += kUseAnalyticLights ? evalDirectAnalytic(sd, mi, sg, MAX_TRANSPARENT_BOUNCES - transparentBounces) : float3(0.f);
         }
 
         // Prepare ray payload.

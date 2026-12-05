@@ -167,7 +167,7 @@ struct VisibilityQuery : IVisibilityQuery
 VisibilityQuery createVisibilityQuery(inout PathState path)
 {
     VisibilityQuery vq;
-    vq.transparentBudget = gPathTracer.getTransparentBounceLimit(path) - path.getBounces(kTransparentBounceType);
+    vq.transparentBudget = MAX_TRANSPARENT_BOUNCES - path.getBounces(kTransparentBounceType);
 #if TRACE_GRID_VOLUMES
     vq.volumeSampler = TinyUniformSampleGenerator(jenkinsHash(path.sg.next()));
 #endif
@@ -281,7 +281,7 @@ struct Scheduler
                     const Ray ray = ls.getVisibilityRay();
                     logTraceRay(PixelStatsRayType::Visibility);
                     SceneRayQuery<kUseAlphaTest> sceneRayQuery;
-                    const uint remaining = gPathTracer.getTransparentBounceLimit(path) - path.getBounces(kTransparentBounceType);
+                    const uint remaining = MAX_TRANSPARENT_BOUNCES - path.getBounces(kTransparentBounceType);
                     const float surfaceT = sceneRayQuery.traceAlphaTransmittance(ray, remaining);
                     if (surfaceT > 0.f)
                     {
@@ -356,7 +356,7 @@ struct Scheduler
 #if TRACE_GRID_VOLUMES && defined(SCENE_HAS_ALPHA_BLEND)
         // Each medium segment ends before spending a null event at its surface.
         float segmentStart = advanceVertex ? ray.tMin : 0.f;
-        const uint limit = gPathTracer.getTransparentBounceLimit(path);
+        const uint limit = MAX_TRANSPARENT_BOUNCES;
         while (true)
         {
             hit = sceneRayQuery.traceRay(ray, hitT);
@@ -374,7 +374,7 @@ struct Scheduler
         }
 #else
         uint transparentBounces = path.getBounces(kTransparentBounceType);
-        const bool reachedHit = sceneRayQuery.traceAlphaScatter(ray, gPathTracer.getTransparentBounceLimit(path), transparentBounces, path.sg, hit, hitT);
+        const bool reachedHit = sceneRayQuery.traceAlphaScatter(ray, MAX_TRANSPARENT_BOUNCES, transparentBounces, path.sg, hit, hitT);
         const float segmentMaxT = hit.isValid() ? hitT : ray.tMax;
 #if TRACE_GRID_VOLUMES
         const float segmentMinT = advanceVertex ? ray.tMin : 0.f;
@@ -419,7 +419,7 @@ struct Scheduler
 #ifdef SCENE_HAS_ALPHA_BLEND
         if (path.isHit() && sampleAlphaBlendPassThrough(path.hit, path.sg))
         {
-            if (gPathTracer.getTransparentBounceLimit(path) > 0u)
+            if (MAX_TRANSPARENT_BOUNCES > 0u)
             {
                 path.incrementBounces(kTransparentBounceType);
                 const ShadingData sd = loadShadingData(path.hit, path.origin, path.dir);

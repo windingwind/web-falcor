@@ -81,7 +81,7 @@ for (const type of ["PathTracer", "MinimalPathTracer"] as const) {
     });
 
     gpuTest(`A217.${type}.cameraAlphaUsesItsOwnBudget`, async ({ device }) => {
-        const render = createGraph(device, await makeScene(device, 0, true));
+        const render = createGraph(device, await makeScene(device, 0, true), 0);
         const open = await render(2);
         const limited = await render(1);
         console.log(`# A217_${type}_CAMERA open=${open} limited=${limited}`);
