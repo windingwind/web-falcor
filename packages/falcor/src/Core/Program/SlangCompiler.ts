@@ -451,16 +451,27 @@ export class SlangCompiler {
         // Bools in cbuffer/structured-buffer layouts aren't host-shareable in WGSL; lower them to u32.
         // RWTextures that are only written become write-only (WGSL's read_write is r32-only).
         const entryPointCode = entryPoints.map((_ep, i) => lowerWriteOnlyStorageTextures(relaxSubgroupUniformity(lowerHostShareableBools(linked.getEntryPointCode(i, 0)))));
-        // slang-wasm can abort WGSL emission silently (e.g. fp64 internal
-        // errors return an empty string with no diagnostics) — fail loudly.
-        for (const code of entryPointCode) {
-            if (!code || (!code.includes("@compute") && !code.includes("@fragment") && !code.includes("@vertex"))) {
-                console.error(`# slang-empty-emission DEFINES: ${JSON.stringify([...defines.entries()])}`);
-                throw new RuntimeError("Slang emitted no entry point (silent WGSL backend failure — check for fp64/unsupported constructs)");
-            }
+        // slang-wasm can abort WGSL emission silently (no diagnostics, empty code): fail loudly, naming the program.
+        for (const [i, code] of entryPointCode.entries()) {
+            if (!code || (!code.includes("@compute") && !code.includes("@fragment") && !code.includes("@vertex"))) throw new RuntimeError(emptyEmissionMessage(paths, entryPoints[i]!.name, defines, slang.getLastError()));
         }
         const layout = linked.getLayout(0);
         if (!layout) throw new RuntimeError("Slang reflection unavailable");
         return { entryPointCode, reflection: layout.toJsonObject() };
     }
+}
+
+/**
+ * Error text for a silent WGSL emission failure (slang-wasm returns no code and no diagnostic). Names the program, the
+ * entry point and every define, and lists the known causes, so the failure is attributable (R7: no silent miss).
+ */
+export function emptyEmissionMessage(paths: readonly string[], entryPoint: string, defines: DefineList, lastError?: { type: string; message: string }): string {
+    const defineList = [...defines.entries()].map(([k, v]) => (v === "" ? k : `${k}=${v}`)).join(" ");
+    const last = lastError && lastError.message ? `\nslang last error: ${lastError.type}: ${lastError.message}` : "";
+    return (
+        `Slang emitted no WGSL for entry point '${entryPoint}' of ${paths.join(" + ")} (silent backend failure, no diagnostic).\n` +
+        "Likely causes: a type that outgrows its interface's [anyValueSize] slot (e.g. a material instance larger than " +
+        "FALCOR_MATERIAL_INSTANCE_SIZE; see tests/material-instance-size.test.ts), fp64 constructs, or another construct the " +
+        `WGSL backend cannot emit.\ndefines (${defines.size}): ${defineList}${last}`
+    );
 }
