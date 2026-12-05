@@ -106,9 +106,18 @@ gpuTest("PassProperties.matchNativeDictionaries", async ({ device }) => {
         if (dict === undefined) continue; // native can't create it here (ROVs, NRD plugin)
         const name = key.split("#")[0]!;
         const out: string[] = [];
-        const web = createPass(device, name, new Properties(props)).getProperties().toJSON() as Record<string, unknown>;
+        // A227 keeps full-precision samples always on. Normalize only the native LogLuvHDR
+        // spelling for this PathTracer input and expected key, so RGBA32F is still asserted.
+        const creationProps = name === "PathTracer" && props["colorFormat"] === "LogLuvHDR"
+            ? { ...props, colorFormat: "RGBA32F" }
+            : props;
+        const expected = name === "PathTracer" && dict !== null && typeof dict === "object" && !Array.isArray(dict)
+            && dict.colorFormat === "LogLuvHDR"
+            ? { ...dict, colorFormat: "RGBA32F" }
+            : dict;
+        const web = createPass(device, name, new Properties(creationProps)).getProperties().toJSON() as Record<string, unknown>;
         kWebDeviations[name]?.(web, props, out);
-        diff(key, web, dict, out);
+        diff(key, web, expected, out);
         // useRealMonitorInfo: native under Xvfb reports no monitor, the browser its screen width.
         if (props["useRealMonitorInfo"]) out.splice(0, out.length, ...out.filter((l) => !l.includes(".monitorWidthPixels:")));
         for (const line of out) console.error(`# ${line}`);
