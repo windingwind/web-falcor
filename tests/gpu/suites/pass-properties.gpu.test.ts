@@ -35,13 +35,6 @@ const kWebDeviations: Record<string, (web: Record<string, unknown>, props: Recor
         delete web["exposureFormula"];
         if (!("useSceneMetadata" in props)) web["useSceneMetadata"] = true;
     },
-    PathTracer: (web, props, out) => {
-        // Train 4+5 ruling A keeps A219's Sobol default (7b20b6d3) and native's Tiny Uniform oracle.
-        if (!("sampleGenerator" in props)) {
-            if (web["sampleGenerator"] !== 2) out.push(`PathTracer.sampleGenerator: ${web["sampleGenerator"]} vs port default 2`);
-            web["sampleGenerator"] = 0;
-        }
-    },
 };
 
 gpuTest("PassProperties.matchNativeDictionaries", async ({ device }) => {

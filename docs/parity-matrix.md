@@ -259,6 +259,8 @@ Earlier notes: `.vdb` parsed in-browser → NanoVDB, verified vs native. All Ope
 
 ## 9. Known behavioral divergences (accepted, documented)
 
+**A219 PathTracer sampling.** Tiny Uniform (`sampleGenerator: 0`) remains the default. Sobol (`sampleGenerator: 2`) is opt-in until its frame-time cost is resolved.
+
 1. **Async boundaries.** Device creation, shader compilation, buffer readback and
    screenshot capture are `async` on the web (native Falcor blocks). APIs that are
    synchronous in Falcor and *cannot* be async-hidden return Promises; graph execution

@@ -1,4 +1,4 @@
-import { EnvMap, MaterialType, RenderGraph, SAMPLE_GENERATOR_TINY_UNIFORM, Scene, createPass, float2, float3, float4, type Device } from "@web-falcor/falcor";
+import { EnvMap, MaterialType, RenderGraph, SAMPLE_GENERATOR_SOBOL, SAMPLE_GENERATOR_TINY_UNIFORM, Scene, createPass, float2, float3, float4, type Device } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import { expectClose, expectEq, gpuTest } from "../harness/registry.js";
 import { readOutput } from "./gltf-finite-read.js";
@@ -56,7 +56,7 @@ async function measure(device: Device, scene: Scene, cap: number, legacy: boolea
         useRussianRoulette: false,
         useNEE: false,
         useMIS: false,
-        ...(legacy ? { sampleGenerator: SAMPLE_GENERATOR_TINY_UNIFORM } : {}),
+        sampleGenerator: legacy ? SAMPLE_GENERATOR_TINY_UNIFORM : SAMPLE_GENERATOR_SOBOL,
     }), "Trace");
     graph.addPass(createPass(device, "AccumulatePass", { precisionMode: "SingleCompensated" }), "Accumulate");
     graph.addEdge("V.vbuffer", "Trace.vbuffer");

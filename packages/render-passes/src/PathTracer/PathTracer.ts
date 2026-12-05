@@ -42,6 +42,7 @@ import {
     ResourceFormat,
     ResourceType,
     SAMPLE_GENERATOR_SOBOL,
+    SAMPLE_GENERATOR_TINY_UNIFORM,
     SampleGenerator,
     Sampler,
     Texture,
@@ -295,7 +296,7 @@ export class PathTracer extends RenderPass {
     private useAlphaTest = true;
     private adjustShadingNormals = false;
     private gbufferAdjustShadingNormals = false;
-    private sampleGeneratorType = SAMPLE_GENERATOR_SOBOL;
+    private sampleGeneratorType = SAMPLE_GENERATOR_TINY_UNIFORM;
     private maxNestedMaterials = 2;
     private useLightsInDielectricVolumes = false;
     private disableCaustics = false;

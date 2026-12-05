@@ -1,4 +1,4 @@
-import { RenderGraph, createPass, initScripting, runSceneScript, type Device, type Scene } from "@web-falcor/falcor";
+import { RenderGraph, SAMPLE_GENERATOR_SOBOL, SAMPLE_GENERATOR_TINY_UNIFORM, createPass, initScripting, runSceneScript, type Device, type Scene } from "@web-falcor/falcor";
 import { AccumulatePass, PathTracer } from "@web-falcor/render-passes";
 import { expectEq, gpuTest } from "../harness/registry.js";
 import { readOutput } from "./gltf-finite-read.js";
@@ -15,7 +15,7 @@ function makeGraph(device: Device, scene: Scene, width: number, height: number, 
     const tracer = createPass(device, "PathTracer", {
         samplesPerPixel: kSamplesPerFrame,
         fixedSeed: 0,
-        ...(legacy ? { sampleGenerator: 0 } : {}),
+        sampleGenerator: legacy ? SAMPLE_GENERATOR_TINY_UNIFORM : SAMPLE_GENERATOR_SOBOL,
     }) as PathTracer;
     const accumulate = createPass(device, "AccumulatePass", { enabled: true, precisionMode: "SingleCompensated" }) as AccumulatePass;
     graph.addPass(createPass(device, "VBufferRT", { samplePattern: "Center", sampleCount: 16, useAlphaTest: true }), "V");

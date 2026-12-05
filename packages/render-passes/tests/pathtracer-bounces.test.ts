@@ -54,11 +54,11 @@ describe("A186 Step 1: PathTracer bounce semantics & properties", () => {
         expect(low.getProperties().toJSON()["maxSurfaceBounces"]).toBe(4);
     });
 
-    it("defaults to Sobol and round-trips every explicit generator through the PathTracer factory", () => {
+    it("defaults to Tiny Uniform and round-trips every explicit generator through the PathTracer factory", () => {
         const pathTracer = createPass(kStubDevice, "PathTracer", new Properties());
         const graph = new RenderGraph(kStubDevice, "A219SamplerRecipe");
         graph.addPass(pathTracer, "Trace");
-        expect(pathTracer.getProperties().toJSON()["sampleGenerator"]).toBe(2);
+        expect(pathTracer.getProperties().toJSON()["sampleGenerator"]).toBe(0);
         for (const sampleGenerator of [0, 1, 2]) {
             pathTracer.setProperties(new Properties({ sampleGenerator }));
             const exported = pathTracer.getProperties();

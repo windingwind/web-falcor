@@ -1,6 +1,6 @@
 import {
     EnvMap, LightType, MaterialType, Properties, RenderGraph, Scene, createPass, float2, float3, float4, type Device,
-    SAMPLE_GENERATOR_TINY_UNIFORM,
+    SAMPLE_GENERATOR_SOBOL, SAMPLE_GENERATOR_TINY_UNIFORM,
 } from "@web-falcor/falcor";
 import { PathTracer } from "@web-falcor/render-passes";
 import { expectEq, gpuTest } from "../harness/registry.js";
@@ -259,7 +259,7 @@ if (new URLSearchParams(location.search).has("a219SobolDEV")) {
         if (!reference) throw new Error("A219 Sobol comparison requires the public a206Cycles reference");
         const scene = directScene(device, true);
         const tiny = await batches(device, scene, false, reference, SAMPLE_GENERATOR_TINY_UNIFORM);
-        const sobol = await batches(device, scene, false, reference);
+        const sobol = await batches(device, scene, false, reference, SAMPLE_GENERATOR_SOBOL);
         scene.destroy();
         const referenceMean = reference.reduce((sum, value, i) => sum + (i % 3 === 0 ? value : 0), 0) / count;
         console.log(`# A219_SOBOL ${JSON.stringify({ tiny, sobol, referenceMean, varianceReduction: tiny.variance / sobol.variance })}`);
