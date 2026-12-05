@@ -1,7 +1,7 @@
 import { encode } from "fast-png";
 import {
     EnvMap, LightType, Properties, RenderGraph, ResourceBindFlags, ResourceFormat, ResourceType, Scene, Texture, TextureManager,
-    createPass, float2, float3, float4, type Device,
+    createPass, float2, float3, float4, mulMatVec, type Device,
 } from "@web-falcor/falcor";
 import { decodeGltfTextureImage } from "../../../packages/falcor/src/Scene/Importer/GltfTextureImage.js";
 import { buildGltfMaterials, type GltfMaterialInput } from "../../../packages/falcor/src/Scene/Importer/GltfMaterialTextures.js";
@@ -43,7 +43,7 @@ async function makeScene(device: Device, withLight = false) {
     return scene;
 }
 
-gpuTest("A217.GBuffer.linearZIsViewDepth", async ({ device }) => {
+gpuTest("A217.GBuffer.linearZUsesNativeConventions", async ({ device }) => {
     const scene = await makeScene(device);
     const graph = new RenderGraph(device, "A217 linearZ");
     graph.onResize(size, size);
@@ -61,9 +61,11 @@ gpuTest("A217.GBuffer.linearZIsViewDepth", async ({ device }) => {
             const values = await readOutput(device, graph, `${type}.linearZ`);
             const actual = values[pixel * 2]!;
             const derivative = values[pixel * 2 + 1]!;
-            expectEq(Math.abs(actual - depth) < 1e-4, true, `${type} ${policy} view depth ${actual} vs ${depth}`);
+            const clip = mulMatVec(scene.camera.getData().viewProjMatNoJitter, new float4(0, 0, 4 - depth, 1));
+            const expected = type === "GBufferRaster" ? clip.z : clip.w;
+            expectClose(actual, expected, 1e-4, `${type} ${policy} native linearZ`);
             expectEq(Math.abs(derivative) < 1e-4, true, `${type} fronto-parallel plane derivative ${derivative}`);
-            expectEq(values[0], 0, `${type} miss depth`);
+            expectEq(values[0], type === "GBufferRT" ? 100_000_000 : 0, `${type} miss depth`);
             expectEq(values[1], 0, `${type} miss derivative`);
         }
     }

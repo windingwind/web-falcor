@@ -354,10 +354,16 @@ struct GBufferRT
 
         if (is_valid(gLinearZ))
         {
-            const float3 forward = normalize(gScene.camera.data.cameraW);
-            const float curLinearZ = dot(sd.posW - gScene.camera.getPosition(), forward);
-            const float ddxLinearZ = abs(dot(computeDdxPosW(sd.posW, sd.faceN, invFrameDim), forward));
-            const float ddyLinearZ = abs(dot(computeDdyPosW(sd.posW, sd.faceN, invFrameDim), forward));
+            float4 curPosH = mul(gScene.camera.data.viewProjMatNoJitter, float4(sd.posW, 1.f));
+            float curLinearZ = curPosH.w;
+
+            // TODO: Improve computation of derivatives:
+            float3 ddxPosW = computeDdxPosW(sd.posW, sd.faceN, invFrameDim);
+            float3 ddyPosW = computeDdyPosW(sd.posW, sd.faceN, invFrameDim);
+            float4 curPosH_dx = mul(gScene.camera.data.viewProjMatNoJitter, float4(sd.posW + ddxPosW, 1.f));
+            float4 curPosH_dy = mul(gScene.camera.data.viewProjMatNoJitter, float4(sd.posW + ddyPosW, 1.f));
+            float ddxLinearZ = abs(curPosH_dx.w - curLinearZ);
+            float ddyLinearZ = abs(curPosH_dy.w - curLinearZ);
             float dLinearZ = max(ddxLinearZ, ddyLinearZ);
             gLinearZ[pixel] = float2(curLinearZ, dLinearZ);
         }
@@ -431,7 +437,7 @@ struct GBufferRT
         if (is_valid(gDepth))
             gDepth[pixel] = 1.f;
         if (is_valid(gLinearZ))
-            gLinearZ[pixel] = float2(0.f);
+            gLinearZ[pixel] = float2(kEnvMapDepth, 0.f);
         if (is_valid(gMotionVectorW))
             gMotionVectorW[pixel] = {};
         if (is_valid(gNormalWRoughnessMaterialID))

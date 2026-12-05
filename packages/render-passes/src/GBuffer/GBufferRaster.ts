@@ -82,7 +82,7 @@ const kChannels: { name: string; texname: string; format: ResourceFormat; desc: 
     { name: "emissive", texname: "gEmissive", format: ResourceFormat.RGBA32Float, desc: "Emissive color" },
     { name: "viewW", texname: "gViewW", format: ResourceFormat.RGBA32Float, desc: "View direction in world space" },
     { name: "pnFwidth", texname: "gPosNormalFwidth", format: ResourceFormat.RG32Float, desc: "Position and guide normal filter width" },
-    { name: "linearZ", texname: "gLinearZAndDeriv", format: ResourceFormat.RG32Float, desc: "View-space depth and maximum absolute pixel derivative (zero on miss)" },
+    { name: "linearZ", texname: "gLinearZAndDeriv", format: ResourceFormat.RG32Float, desc: "Native clip-space Z and maximum absolute pixel derivative (zero on miss)" },
     { name: "mask", texname: "gMask", format: ResourceFormat.R32Float, desc: "Mask" },
     { name: "vbuffer", texname: "gVBuffer", format: ResourceFormat.RGBA32Uint, desc: "Visibility buffer" },
 ];
