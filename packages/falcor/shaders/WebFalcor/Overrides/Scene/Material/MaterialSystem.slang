@@ -859,8 +859,18 @@ struct MaterialSystem : IBsdfLut
             // The alpha texture is the base colour texture: sample it through the base colour slot's UV set and
             // transform, so cutouts line up with the shaded colour.
             const BasicMaterialData basic = getBasicMaterialData(materialID);
-            alpha = sampleTextureSlot(basic, 0 /* TextureSlot.BaseColor */, header.getAlphaTextureHandle(), s, v.texC, v.getTexC1(), float4(1.f), lod).a;
-            if (basic.usesBaseColorFactor()) alpha *= basic.baseColor.a;
+            const TextureHandle handle = header.getAlphaTextureHandle();
+            // Texture optimization folds constant RGBA into baseColor. It is the
+            // opacity for a uniform MASK, even without a glTF color factor.
+            if (handle.getMode() == TextureHandle::Mode::Uniform)
+            {
+                alpha = basic.baseColor.a;
+            }
+            else
+            {
+                alpha = sampleTextureSlot(basic, 0 /* TextureSlot.BaseColor */, handle, s, v.texC, v.getTexC1(), float4(1.f), lod).a;
+                if (basic.usesBaseColorFactor()) alpha *= basic.baseColor.a;
+            }
         }
         else
         {

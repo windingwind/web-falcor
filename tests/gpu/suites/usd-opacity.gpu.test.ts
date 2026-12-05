@@ -32,10 +32,8 @@ gpuTest("UsdOpacity.mapsLikePreviewSurfaceConverter", async ({ device }) => {
     expectEq(texCutout!.basic.texBaseColor !== undefined, true, "textured cutout opacity is packed into a base colour texture");
     expectClose(texCutout!.header?.alphaThreshold ?? 0, 0.7, 1e-6, "with the threshold");
 
-    // Native's alpha test reads the base colour *texture's* alpha (the uniform
-    // fallback is 1), so the untextured cutout stays visible there and here;
-    // the textured one is cut wherever the checker's red channel is below its 0.7
-    // threshold (the checker's reds are 0.55 and 0.90).
+    // Constant and textured opacity follow the same threshold. The textured
+    // cutout discards texels below 0.7 (the checker's reds are 0.55 and 0.90).
     const size = 96;
     const graph = new RenderGraph(device, "UsdOpacity");
     graph.addPass(createPass(device, "GBufferRT", { samplePattern: "Center", useAlphaTest: true }), "GBuffer");
@@ -62,7 +60,7 @@ gpuTest("UsdOpacity.mapsLikePreviewSurfaceConverter", async ({ device }) => {
     const full = counts[0]!;
     console.error(`# USD opacity hits: transmit ${counts[0]}, uniform cutout ${counts[1]}, textured transmission ${counts[2]}, textured cutout ${counts[3]} (expect ~${Math.round(full * keptFraction)} = ${(keptFraction * 100).toFixed(0)}% of a full quad)`);
     expectEq(counts[0]! > 100 && counts[2]! > 100, true, "the transmissive quads are hit");
-    expectEq(Math.abs(counts[1]! - full) <= full * 0.05, true, "the untextured cutout is not cut (native's alpha test reads the texture)");
+    expectEq(counts[1], 0, "uniform opacity 0.3 is below the 0.5 threshold");
     expectEq(Math.abs(counts[3]! - full * keptFraction) <= full * 0.1, true, `the textured cutout keeps only the passing texels (${counts[3]})`);
     expectEq(keptFraction > 0.1 && keptFraction < 0.9, true, "the checker really does cut part of the quad");
     void AlphaMode;
