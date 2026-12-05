@@ -29,7 +29,11 @@ gpuTest("NRD.relaxDenoisesTowardsTheReference", async ({ device }) => {
     scene.camera.setAspectRatio(w / h);
     const g = new RenderGraph(device, "PathTracerNRD");
     g.addPass(createPass(device, "GBufferRT", { samplePattern: "Center", useAlphaTest: true }), "GBufferRT");
-    g.addPass(createPass(device, "PathTracer", { samplesPerPixel: 1, maxSurfaceBounces: 10, useRussianRoulette: true }), "PathTracer");
+    g.addPass(createPass(device, "PathTracer", {
+        samplesPerPixel: 1,
+        maxSurfaceBounces: 10, maxDiffuseBounces: 10, maxSpecularBounces: 10, maxTransmissionBounces: 10,
+        useRussianRoulette: true,
+    }), "PathTracer");
     g.addPass(createPass(device, "AccumulatePass", { enabled: true, precisionMode: "Single" }), "Reference");
     g.addPass(createPass(device, "NRD", { maxIntensity: 250 }), "NRDDiffuseSpecular");
     g.addPass(createPass(device, "NRD", { method: "SpecularReflectionMv", worldSpaceMotion: false }), "NRDReflectionMotionVectors");
@@ -143,7 +147,11 @@ gpuTest("NRD.reblurDenoisesTowardsTheReference", async ({ device }) => {
     scene.camera.setAspectRatio(w / h);
     const g = new RenderGraph(device, "ReBLUR");
     g.addPass(createPass(device, "GBufferRT", { samplePattern: "Center", useAlphaTest: true }), "GBufferRT");
-    g.addPass(createPass(device, "PathTracer", { samplesPerPixel: 1, maxSurfaceBounces: 10, useRussianRoulette: true }), "PathTracer");
+    g.addPass(createPass(device, "PathTracer", {
+        samplesPerPixel: 1,
+        maxSurfaceBounces: 10, maxDiffuseBounces: 10, maxSpecularBounces: 10, maxTransmissionBounces: 10,
+        useRussianRoulette: true,
+    }), "PathTracer");
     g.addPass(createPass(device, "AccumulatePass", { enabled: true, precisionMode: "Single" }), "Reference");
     g.addPass(createPass(device, "NRD", { method: "ReblurDiffuseSpecular", maxIntensity: 250 }), "NRD");
     g.addPass(createPass(device, "ModulateIllumination", { useResidualRadiance: false }), "Modulate");

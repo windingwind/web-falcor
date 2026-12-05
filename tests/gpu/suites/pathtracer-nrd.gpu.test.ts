@@ -38,7 +38,13 @@ gpuTest("PathTracerNRD.outputsMatchNative", async ({ device }) => {
     scene.camera.setAspectRatio(w / h);
     const graph = new RenderGraph(device, "PathTracerNRDOutputs");
     graph.addPass(createPass(device, "GBufferRT", { samplePattern: "Center", useAlphaTest: true }), "GBufferRT");
-    graph.addPass(createPass(device, "PathTracer", { sampleGenerator: SAMPLE_GENERATOR_TINY_UNIFORM, samplesPerPixel: 1, maxSurfaceBounces: 10, useRussianRoulette: true, rouletteMode: "native" }), "PathTracer");
+    graph.addPass(createPass(device, "PathTracer", {
+        sampleGenerator: SAMPLE_GENERATOR_TINY_UNIFORM,
+        samplesPerPixel: 1,
+        maxSurfaceBounces: 10, maxDiffuseBounces: 10, maxSpecularBounces: 10, maxTransmissionBounces: 10,
+        useRussianRoulette: true,
+        rouletteMode: "native",
+    }), "PathTracer");
     graph.addEdge("GBufferRT.vbuffer", "PathTracer.vbuffer");
     graph.addEdge("GBufferRT.viewW", "PathTracer.viewW");
     for (const name of radiance) {
