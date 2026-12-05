@@ -54,7 +54,10 @@ export class CrossFade extends RenderPass {
         const fadeFrameCount = reader.number("fadeFrameCount", this.fadeFrameCount, 1, kFrameCountLimit);
         const fadeFactor = reader.number("fadeFactor", this.fadeFactor, 0, 1);
         reader.rejectUnknown();
+        const formatChanged = outputFormat !== this.outputFormat;
         this.outputFormat = outputFormat;
+        // outputFormat feeds reflect(); the graph must recompile to reallocate "out".
+        if (formatChanged) this.requestRecompile();
         this.enableAutoFade = enableAutoFade;
         this.waitFrameCount = waitFrameCount;
         this.fadeFrameCount = fadeFrameCount;
@@ -108,7 +111,7 @@ export class CrossFade extends RenderPass {
         const scaleB = mix;
 
         const output = renderData.getTexture("out")!;
-        this.outputFormat = output.format;
+        // The outputFormat property is never overwritten from the texture; reflect() already derives the format from it.
 
         this.pass ??= ComputePass.create(this.device, { path: kShaderFile });
         this.dummy ??= new Texture(this.device, {

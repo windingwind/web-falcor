@@ -81,7 +81,10 @@ export class Composite extends RenderPass {
         this.mode = mode;
         this.scaleA = scaleA;
         this.scaleB = scaleB;
+        const formatChanged = outputFormat !== this.outputFormat;
         this.outputFormat = outputFormat;
+        // outputFormat feeds reflect(); the graph must recompile to reallocate "out" (mirrors the other passes' setProperties).
+        if (formatChanged) this.requestRecompile();
     }
 
     override getProperties(): Properties {
@@ -110,13 +113,14 @@ export class Composite extends RenderPass {
 
     override execute(ctx: RenderContext, renderData: RenderData): void {
         const output = renderData.getTexture("out")!;
-        this.outputFormat = output.format;
+        // The shader define follows the allocated texture; the outputFormat property is never overwritten from it.
+        const formatDefine = outputFormatDefine(output.format);
 
-        const key = `${this.mode}:${outputFormatDefine(this.outputFormat)}`;
+        const key = `${this.mode}:${formatDefine}`;
         if (!this.pass || this.passKey !== key) {
             this.pass = ComputePass.create(this.device, {
                 path: kShaderFile,
-                defines: { COMPOSITE_MODE: this.mode, OUTPUT_FORMAT: outputFormatDefine(this.outputFormat) },
+                defines: { COMPOSITE_MODE: this.mode, OUTPUT_FORMAT: formatDefine },
             });
             this.passKey = key;
         }
