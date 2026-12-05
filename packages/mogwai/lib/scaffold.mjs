@@ -120,7 +120,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 }
 
 function graphJs(name) {
-    return `// Path tracer -> ToneMapper -> ${name}; open in Mogwai with ?script=<this file>.
+    return `// Path tracer -> ToneMapper -> DisplayTransform -> ${name}; open in Mogwai with ?script=<this file>.
 // A JS render-graph script: its context has what Python's \`from falcor import *\` gives (plus \`m\`).
 export default function ({ m, RenderGraph, createPass }) {
     const g = RenderGraph("${name}");
@@ -128,7 +128,8 @@ export default function ({ m, RenderGraph, createPass }) {
     g.addPass(createPass("PathTracer", { samplesPerPixel: 1 }), "PathTracer");
     g.addPass(createPass("PathLightSampler", { mode: "Tree" }), "PathLights");
     g.addPass(createPass("AccumulatePass", { enabled: true, precisionMode: "Single" }), "AccumulatePass");
-    g.addPass(createPass("ToneMapper", { autoExposure: false, exposureCompensation: 0 }), "ToneMapper");
+    g.addPass(createPass("ToneMapper", { autoExposure: false, exposureCompensation: 0, outputFormat: "RGBA32Float" }), "ToneMapper");
+    g.addPass(createPass("DisplayTransform", { display: "sRGB" }), "DisplayTransform");
     g.addPass(createPass("${name}", { scale: 1 }), "${name}");
     g.addEdge("VBufferRT.vbuffer", "PathTracer.vbuffer");
     g.addEdge("PathLights.distribution", "PathTracer.lightDistribution");
@@ -137,7 +138,8 @@ export default function ({ m, RenderGraph, createPass }) {
     g.addEdge("VBufferRT.mvec", "PathTracer.mvec");
     g.addEdge("PathTracer.color", "AccumulatePass.input");
     g.addEdge("AccumulatePass.output", "ToneMapper.src");
-    g.addEdge("ToneMapper.dst", "${name}.src");
+    g.addEdge("ToneMapper.dst", "DisplayTransform.src");
+    g.addEdge("DisplayTransform.dst", "${name}.src");
     g.markOutput("${name}.dst");
     m.addGraph(g);
 }

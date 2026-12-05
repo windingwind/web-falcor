@@ -694,6 +694,10 @@
       "url": "/packages/render-passes/src/DepthOfField/DepthOfField.cs.slang"
     },
     {
+      "path": "RenderPasses/DisplayTransform/DisplayTransform.ps.slang",
+      "url": "/packages/render-passes/src/DisplayTransform/DisplayTransform.ps.slang"
+    },
+    {
       "path": "RenderPasses/Dissolve/Dissolve.cs.slang",
       "url": "/packages/render-passes/src/Dissolve/Dissolve.cs.slang"
     },

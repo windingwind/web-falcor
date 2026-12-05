@@ -186,6 +186,10 @@ const kContractCases: readonly PassContractCase[] = [
         nonDefault: { from: "Rec2020", to: "ACES2065_1", outputFormat: "RGBA32Float" },
     },
     {
+        type: "DisplayTransform",
+        nonDefault: { inputSpace: "ACEScg", display: "DisplayP3", outputFormat: "RGB10A2Unorm" },
+    },
+    {
         type: "GBufferRaster",
         nonDefault: {
             outputSize: "Fixed",

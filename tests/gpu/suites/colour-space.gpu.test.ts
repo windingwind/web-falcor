@@ -4,7 +4,9 @@
  *     the target gamut, negative and above one: nothing is clamped).
  *  2. Against Blender 4.4.3's OCIO (tests/gpu/assets/colour/blender-colour-spaces.json, regenerate with
  *     gen-blender-colour-spaces.py there): samples read as ACEScg / Rec.2020 / DCI-P3 D65 / ACES2065-1 and converted to
- *     Rec.709 by OCIO equal the pass's output from that space to Rec.709.
+ *     Rec.709 by OCIO equal the pass's output times the correction for the config's own constants, which imply whites of
+ *     xy (0.312727, 0.329023) for its Rec.709 and (0.31271, 0.32902) for its Rec.2020 / P3 (raw difference up to 3.1e-4,
+ *     accounted for below, not tolerated).
  *  3. A pair there and back is the identity within float precision.
  */
 
@@ -76,8 +78,9 @@ gpuTest("ColourSpace.shaderMatchesCpuMatrixForAllPairs", async ({ device }) => {
 });
 
 // Constants of Blender 4.4.3's colormanagement/config.ocio: XYZ(D65) -> RGB matrices of its linear spaces (row-major 3x3 of
-// the 4x4 MatrixTransforms). The config builds Rec.709 from the sRGB-spec white (xy 0.312727, 0.329023) and Rec.2020 / DCI-P3
-// D65 from (0.31271, 0.32902), and applies no adaptation between them; our matrices use one D65 (0.3127, 0.3290) for all.
+// the 4x4 MatrixTransforms). The matrices imply whites of xy (0.312727, 0.329023) for Rec.709 (Lindbloom sRGB on the tabulated
+// D65 XYZ 0.95047, 1, 1.08883) and (0.31271, 0.32902) for Rec.2020 and DCI-P3 D65, with no adaptation between them; our
+// matrices use one D65, xy (0.3127, 0.3290), for all.
 // ACEScg and ACES2065-1 go through OCIO builtins (AP1 / AP0 -> XYZ D65, Bradford) and then the Rec.709 matrix.
 const kOcioXyzToRec709: Mat3 = [3.240437356492007, -1.5371305409000549, -0.4985288240756933, -0.9692674982687597, 1.8760136862977035, 0.0415560804587997, 0.0556434463874256, -0.2040259700872272, 1.0572254813610864];
 const kOcioXyzToRec2020: Mat3 = [1.7166634277958805, -0.3556733197301399, -0.2533680878902478, -0.6666738361988869, 1.6164557398246981, 0.0157682970961337, 0.0176424817849772, -0.0427769763827532, 0.9422432810184308];

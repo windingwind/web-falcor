@@ -189,13 +189,17 @@ function buildDefaultGraph(device: Device, width: number, height: number, scene:
     graph.addPass(createPass(device, "PathTracer", { samplesPerPixel: 1, emissiveSampler: "LightBVH" }), "PathTracer");
     graph.addPass(createPass(device, "PathLightSampler", { mode: "Tree" }), "PathLights");
     graph.addPass(createPass(device, "AccumulatePass", { enabled: true, precisionMode: "Single" }), "Accumulate");
-    graph.addPass(createPass(device, "ToneMapper", { autoExposure: false }), "ToneMapper");
+    // Explicit display chain: ToneMapper writes linear display-referred RGBA32Float (an exact intermediate), DisplayTransform
+    // owns the sRGB encoding (hardware sRGB target), which the ToneMapper used to apply implicitly (A220).
+    graph.addPass(createPass(device, "ToneMapper", { autoExposure: false, outputFormat: "RGBA32Float" }), "ToneMapper");
+    graph.addPass(createPass(device, "DisplayTransform", { display: "sRGB" }), "DisplayTransform");
     graph.addEdge("VBufferRT.vbuffer", "PathTracer.vbuffer");
     graph.addEdge("PathLights.distribution", "PathTracer.lightDistribution");
     graph.addEdge("PathLights.environmentImportance", "PathTracer.environmentImportance");
     graph.addEdge("PathTracer.color", "Accumulate.input");
     graph.addEdge("Accumulate.output", "ToneMapper.src");
-    graph.markOutput("ToneMapper.dst");
+    graph.addEdge("ToneMapper.dst", "DisplayTransform.src");
+    graph.markOutput("DisplayTransform.dst");
     graph.setScene(scene);
     return graph;
 }

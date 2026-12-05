@@ -109,3 +109,37 @@ matches it within 1e-5.
 
 This is ACEScg as a **grading space** (convert in, grade, convert out). The engine still renders in linear Rec.709;
 rendering in ACEScg is not part of this node.
+
+## Display transform (`DisplayTransform`, A220)
+
+The colour pipeline now has an explicit display step, after OCIO's split of a *view transform* (what `ToneMapper`
+does: exposure, white balance, tone curve) from a *display* (primaries and transfer function). Before A220 the display
+was implicit: `ToneMapper`'s default `RGBA8UnormSrgb` target applied the sRGB encoding in hardware.
+
+`DisplayTransform`: input `src` (linear, display-referred, float), output `dst`.
+
+| property | values | default |
+|---|---|---|
+| `inputSpace` | `Rec709`, `Rec2020`, `DisplayP3`, `ACEScg`, `ACES2065_1` | `Rec709` |
+| `display` | `sRGB` (Rec.709 primaries, piecewise OETF), `DisplayP3` (P3 primaries, sRGB OETF), `Rec1886` (Rec.709, power 2.4), `Rec2020` (Rec.2020, power 2.4), `Linear` (Rec.709, no transfer, no clip) | `sRGB` |
+| `outputFormat` | `RGBA8UnormSrgb`, `RGBA8Unorm`, `RGB10A2Unorm`, `RGBA16Float`, `RGBA32Float` | `RGBA8UnormSrgb` |
+
+`Rec2100PQ` (PQ / HDR) is reserved: it is rejected with an error until it has its own design. The pass converts the
+gamut with the `ColorSpaceConvertPass` matrices, clips to [0,1] for the SDR displays (gamut and range clip, no gamut
+mapping), then applies the transfer. The transfers match Blender 4.4.3's OCIO config: Display P3 uses the sRGB piecewise
+function, Rec.1886 and Rec.2020 a pure 2.4 power.
+
+The node owns the output encoding, so it is applied once: `RGBA8UnormSrgb` (display `sRGB` or `DisplayP3` only) lets the
+render target do it in hardware, every other format gets it in the shader. A display that `RGBA8UnormSrgb` cannot
+encode needs an explicit `outputFormat`; `Linear` needs a float one. `src` must be a float texture of the output size, so
+an 8-bit or sRGB source (which would be encoded twice) fails `compile()`.
+
+Standard graph: `... -> ToneMapper(outputFormat = RGBA32Float) -> DisplayTransform -> output`. With `RGBA32Float` between
+the two nodes the result is byte-identical to the old implicit ToneMapper output (GPU suite
+`display-transform.gpu.test.ts`); the Mogwai default graph and the scaffolded project graph use it. `ToneMapper` itself
+is unchanged and its default `RGBA8UnormSrgb` still works for graphs that do not need the explicit node. A ToneMapper with
+`clamp = true` truncates HDR before the display node.
+
+Measured against Blender 4.4.3's Standard view on its sRGB, Display P3, Rec.1886 and Rec.2020 displays
+(`tests/gpu/assets/colour/blender-display-devices.json`, `gen-blender-display-devices.py`): see the GPU suite for the
+bars.

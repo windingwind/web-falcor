@@ -26,7 +26,8 @@ describe("colour-space matrices", () => {
     });
 
     it("matches the published conversions from Rec.709", () => {
-        // ITU-R BT.2087 (Rec.709 -> Rec.2020); Display P3 (D65, no adaptation); ACES: Bradford D65 -> ACES white.
+        // ITU-R BT.2087 (Rec.709 -> Rec.2020); Display P3 (D65, no adaptation); both also as in W3C CSS Color Module Level 4 (sample
+        // code, 7 decimals), which use the xy D65 (0.3127, 0.3290); ACES: Bradford D65 -> ACES white (aces-dev).
         expectClose(colorSpaceMatrix(ColorSpace.Rec709, ColorSpace.Rec2020), [0.627404, 0.329282, 0.0433136, 0.069097, 0.91954, 0.0113612, 0.0163916, 0.0880132, 0.895595], 1e-5);
         expectClose(colorSpaceMatrix(ColorSpace.Rec709, ColorSpace.DisplayP3), [0.8224621, 0.177538, 0, 0.0331941, 0.9668058, 0, 0.0170827, 0.0723974, 0.9105199], 1e-5);
         expectClose(colorSpaceMatrix(ColorSpace.Rec709, ColorSpace.ACEScg), [0.6130973, 0.3395229, 0.0473793, 0.0701942, 0.9163556, 0.0134526, 0.0206156, 0.1095698, 0.8698151], 1e-5);
