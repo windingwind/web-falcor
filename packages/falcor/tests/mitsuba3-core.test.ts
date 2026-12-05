@@ -147,6 +147,12 @@ describe("MitsubaImporter Mitsuba 3 Core: strict BSDFs (B1-B5) & emitters", () =
                         <bsdf type="diffuse"><rgb name="reflectance" value="0.8, 0.2, 0.2"/></bsdf>
                     </bsdf>
                 </shape>
+                <shape type="sphere" id="sMaskTex0">
+                    <bsdf type="mask" id="mTex0">
+                        <float name="opacity" value="0"/>
+                        <bsdf type="diffuse"><texture name="reflectance" type="bitmap"><string name="filename" value="albedo.png"/></texture></bsdf>
+                    </bsdf>
+                </shape>
             </scene>
         `;
         const builder = await parseMitsubaToBuilder(xml);
@@ -163,9 +169,10 @@ describe("MitsubaImporter Mitsuba 3 Core: strict BSDFs (B1-B5) & emitters", () =
                 roughness?: number;
                 alphaMode?: number;
                 baseColor?: { w: number };
+                textures?: Map<string, unknown>;
             }>;
         }).meshMaterials;
-        expect(mats).toHaveLength(3);
+        expect(mats).toHaveLength(4);
         expect(mats[0]!.metallic).toBeCloseTo(0.5, 5);
         expect(mats[0]!.roughness).toBeCloseTo(0.5, 5);
         // B5: null BSDF is fully masked (alpha 0, AlphaMode.Mask) so shadow/visibility rays pass through
@@ -174,6 +181,10 @@ describe("MitsubaImporter Mitsuba 3 Core: strict BSDFs (B1-B5) & emitters", () =
         // B4: mask opacity=0 sets AlphaMode.Mask and baseColor.w=0
         expect(mats[2]!.alphaMode).toBe(AlphaMode.Mask);
         expect(mats[2]!.baseColor!.w).toBe(0);
+        // B4r: mask opacity=0 over textured diffuse strips BaseColor texture so alpha=0 is never overridden
+        expect(mats[3]!.alphaMode).toBe(AlphaMode.Mask);
+        expect(mats[3]!.baseColor!.w).toBe(0);
+        expect(mats[3]!.textures?.size ?? 0).toBe(0);
     });
 
     it("enforces strict R7 validation on principled (B1), blendbsdf (B2), bumpmap/normalmap (B3), mask (B4), and emitters", async () => {
@@ -188,10 +199,16 @@ describe("MitsubaImporter Mitsuba 3 Core: strict BSDFs (B1-B5) & emitters", () =
             parseMitsubaToBuilder('<scene version="3.0.0"><shape type="sphere"><bsdf type="principled"><float name="specular" value="1.5"/></bsdf></shape></scene>'),
         ).rejects.toThrow(/specular must be in \[0, 1\]/);
 
-        // B2: blendbsdf rejects textured children
+        // B2 / B2r: blendbsdf rejects textured, conductor/roughconductor, and thindielectric children
         await expect(
             parseMitsubaToBuilder('<scene version="3.0.0"><shape type="sphere"><bsdf type="blendbsdf"><float name="weight" value="0.5"/><bsdf type="diffuse"><texture name="reflectance" type="bitmap"><string name="filename" value="a.png"/></texture></bsdf><bsdf type="diffuse"/></bsdf></shape></scene>'),
         ).rejects.toThrow(/blendbsdf with textured child BSDFs/);
+        await expect(
+            parseMitsubaToBuilder('<scene version="3.0.0"><shape type="sphere"><bsdf type="blendbsdf"><float name="weight" value="0.5"/><bsdf type="conductor"><rgb name="eta" value="0.2, 0.4, 1.4"/><rgb name="k" value="3.9, 2.4, 1.7"/></bsdf><bsdf type="diffuse"/></bsdf></shape></scene>'),
+        ).rejects.toThrow(/conductor\/roughconductor/);
+        await expect(
+            parseMitsubaToBuilder('<scene version="3.0.0"><shape type="sphere"><bsdf type="blendbsdf"><float name="weight" value="0.5"/><bsdf type="thindielectric"/><bsdf type="diffuse"/></bsdf></shape></scene>'),
+        ).rejects.toThrow(/thindielectric/);
 
         // B3: bumpmap throws; normalmap without inner BSDF throws
         await expect(
@@ -209,7 +226,12 @@ describe("MitsubaImporter Mitsuba 3 Core: strict BSDFs (B1-B5) & emitters", () =
             parseMitsubaToBuilder('<scene version="3.0.0"><shape type="sphere"><bsdf type="mask"><texture name="opacity" type="bitmap"><string name="filename" value="m.png"/></texture><bsdf type="diffuse"/></bsdf></shape></scene>'),
         ).rejects.toThrow(/textured opacity/);
 
-        // Emitters: directional with both direction & to_world throws; zero direction throws; spot cutoff_angle > 90 throws
+        // B5r: null BSDF combined with an interior medium throws (cannot silently drop volume boundary)
+        await expect(
+            parseMitsubaToBuilder('<scene version="3.0.0"><shape type="sphere"><bsdf type="null"/><medium name="interior" type="homogeneous"><rgb name="sigma_s" value="0.5, 0.5, 0.5"/><rgb name="sigma_a" value="0.1, 0.1, 0.1"/></medium></shape></scene>'),
+        ).rejects.toThrow(/null.*interior medium/);
+
+        // Emitters & S1 principled metallic range: directional with both direction & to_world throws; zero direction throws; spot cutoff_angle > 90 throws; metallic > 1 throws
         await expect(
             parseMitsubaToBuilder('<scene version="3.0.0"><emitter type="directional"><vector name="direction" x="0" y="-1" z="0"/><transform name="to_world"><translate x="1"/></transform></emitter></scene>'),
         ).rejects.toThrow(/cannot specify both/);
@@ -219,5 +241,8 @@ describe("MitsubaImporter Mitsuba 3 Core: strict BSDFs (B1-B5) & emitters", () =
         await expect(
             parseMitsubaToBuilder('<scene version="3.0.0"><emitter type="spot"><float name="cutoff_angle" value="120"/></emitter></scene>'),
         ).rejects.toThrow(/cutoff_angle/);
+        await expect(
+            parseMitsubaToBuilder('<scene version="3.0.0"><shape type="sphere"><bsdf type="principled"><float name="metallic" value="2.0"/></bsdf></shape></scene>'),
+        ).rejects.toThrow(/metallic/);
     });
 });

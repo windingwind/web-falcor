@@ -813,6 +813,8 @@ interface BSDFInfo {
     isDiffuse: boolean;
     /** True when any texture slot (BaseColor, Normal, etc.) was bound on `material` (B2). */
     hasTexture?: boolean;
+    /** True when this BSDF is Mitsuba's `null` (invisible boundary) BSDF (B5r). */
+    isNull?: boolean;
 }
 
 export interface MitsubaLoadOptions {
@@ -1139,6 +1141,13 @@ class MitsubaScene {
                 }
                 const b0 = children[0]!.material;
                 const b1 = children[1]!.material;
+                // B2r: conductor/roughconductor encode eta/k in baseColor/transmissionColor (not albedo), and thindielectric requires thinSurface.
+                if (b0?.materialType === MaterialType.PBRTConductor || b1?.materialType === MaterialType.PBRTConductor) {
+                    throw new RuntimeError("Mitsuba: blendbsdf with conductor/roughconductor children is not supported (eta/k cannot be lerped as albedo)");
+                }
+                if (b0?.thinSurface || b1?.thinSurface) {
+                    throw new RuntimeError("Mitsuba: blendbsdf with thindielectric children is not supported (thinSurface cannot be lerped)");
+                }
                 const ior0 = b0?.indexOfRefraction ?? 1.5;
                 const ior1 = b1?.indexOfRefraction ?? 1.5;
                 if (((b0?.specularTransmission ?? 0) > 0 || (b1?.specularTransmission ?? 0) > 0) && Math.abs(ior0 - ior1) > 1e-4) {
@@ -1198,10 +1207,14 @@ class MitsubaScene {
                     throw new RuntimeError(`Mitsuba: mask BSDF constant fractional opacity (${opacity}) is not supported (only 0 or 1)`);
                 }
                 if (opacity === 0) {
-                    const bc = inner.material.baseColor ?? new float4(0, 0, 0, 0);
-                    inner.material.baseColor = new float4(bc.x, bc.y, bc.z, 0);
-                    inner.material.alphaMode = AlphaMode.Mask;
-                    inner.material.alphaThreshold = 0.5;
+                    // B4r: replace with a fresh untextured fully-masked material so an inner BaseColor texture
+                    // cannot override baseColor.w = 0 during alpha testing (MaterialSystem.slang).
+                    const masked = new MaterialBridge(MaterialType.Standard, inst.id);
+                    masked.baseColor = new float4(0, 0, 0, 0);
+                    masked.alphaMode = AlphaMode.Mask;
+                    masked.alphaThreshold = 0.5;
+                    masked.doubleSided = true;
+                    return { material: masked, baseColor: new float4(0, 0, 0, 0), isDiffuse: false, hasTexture: false };
                 }
                 return inner;
             }
@@ -1212,7 +1225,7 @@ class MitsubaScene {
                 material.alphaMode = AlphaMode.Mask;
                 material.alphaThreshold = 0.5;
                 material.doubleSided = true;
-                return { material, baseColor: new float4(0, 0, 0, 0), isDiffuse: false, hasTexture: false };
+                return { material, baseColor: new float4(0, 0, 0, 0), isDiffuse: false, hasTexture: false, isNull: true };
             }
             default:
                 this.unsupportedType(inst.type);
@@ -1306,6 +1319,10 @@ class MitsubaScene {
         for (const [name, id] of props.namedReferences()) {
             const child = this.instances.get(id);
             if (!child || child.cls !== "medium" || name !== "interior") continue;
+            // B5r: masked null BSDF discards hits before shading, so it cannot act as a volume medium boundary.
+            if (bsdf?.isNull) {
+                throw new RuntimeError("Mitsuba: 'null' BSDF combined with an interior medium is not supported (masked null surfaces cannot act as volume boundaries)");
+            }
             const medium = this.buildMedium(child);
             if (medium) {
                 material.volumeScattering = medium.sigmaS;
