@@ -1,7 +1,7 @@
 # A253: WGSL validation in the all-shader CPU check
 
 Standalone tool (this pin): `tests/helpers/wgsl-validator.ts` (WgslBatch) validates WGSL with Tint through Dawn, and
-`tests/wgsl-validator.test.ts` holds its controls, including A196's Resolve error class (textureLoad on a write-only storage
+`tests/wgsl-dawn/wgsl-validator.dawn.ts` holds its Dawn controls (outside the default vitest glob, because the NEMO/VP landing runs `vitest` on every package and Dawn + lavapipe exist only in the vp01 runner; run them with `npm run test:wgsl` in `packages/falcor` under the env below; they FAIL, never skip, without Dawn or a CPU adapter), including A196's Resolve error class (textureLoad on a write-only storage
 texture; the real GlassRefractionResolve fix, 91a732f0, is not on main yet) and the `@interpolate` fixup case. Hooking it into
 the all-shader check (`shader-programs-compile.test.ts`, A211) and the release-guard step are follow-ups; the sections below
 describe that integration.
