@@ -11,6 +11,7 @@
  */
 
 import {
+    SAMPLE_GENERATOR_TINY_UNIFORM,
     runPbrtScene,
     getGlobalSettings,
     RenderGraph,
@@ -33,7 +34,7 @@ async function render(device: Device, scene: Scene, frames: number): Promise<Flo
     const graph = new RenderGraph(device, "Default");
     graph.onResize(W, H);
     graph.addPass(createPass(device, "VBufferRT", { useAlphaTest: false }), "VBufferRT");
-    graph.addPass(createPass(device, "PathTracer", { samplesPerPixel: 1 }), "PathTracer");
+    graph.addPass(createPass(device, "PathTracer", { samplesPerPixel: 1, sampleGenerator: SAMPLE_GENERATOR_TINY_UNIFORM }), "PathTracer");
     graph.addPass(createPass(device, "AccumulatePass", { enabled: true, precisionMode: "Single" }), "Accumulate");
     graph.addEdge("VBufferRT.vbuffer", "PathTracer.vbuffer");
     graph.addEdge("PathTracer.color", "Accumulate.input");

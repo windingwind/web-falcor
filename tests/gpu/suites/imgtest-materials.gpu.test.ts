@@ -12,7 +12,7 @@
  * one mesh instanced N times rendered only its last instance.)
  */
 
-import { initScripting, Properties, runGraphScript, runSceneScript } from "@web-falcor/falcor";
+import { Properties, SAMPLE_GENERATOR_TINY_UNIFORM, initScripting, runGraphScript, runSceneScript } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
 
@@ -25,7 +25,7 @@ gpuTest("ImageTestMaterials.matchesNativeOracle", async ({ device }) => {
     // Native-equivalent configuration of the oracle (the golden is a native capture): Russian roulette off, sample clamps off, and
     // transmission bounces counted inside maxSurfaceBounces (=3). A186 gave transmission its own budget (default 10), so pin it to the
     // same 3 (the A254 inheritance semantics, and the pre-A186 behaviour). Measured by uni-engine A293: 370 bad pixels (limit 400).
-    graph!.getPass("PathTracer")!.setProperties(new Properties({ useRussianRoulette: false, sampleClampDirect: 0, sampleClampIndirect: 0, maxTransmissionBounces: 3 }));
+    graph!.getPass("PathTracer")!.setProperties(new Properties({ sampleGenerator: SAMPLE_GENERATOR_TINY_UNIFORM, useRussianRoulette: false, sampleClampDirect: 0, sampleClampIndirect: 0, maxTransmissionBounces: 3 }));
 
     const sceneSource = await (await fetch("/Falcor/media/test_scenes/material_test.pyscene")).text();
     const scene = await runSceneScript(device, sceneSource, "/Falcor/media/test_scenes");
