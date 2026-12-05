@@ -1024,6 +1024,8 @@ export class PathTracer extends RenderPass {
         {
             const root = this.generatePass.getRootVar();
             this.scene.bindShaderData(root);
+            // GeneratePaths shares PathTracer's module and can reflect this binding even when only trace samples it.
+            if (lightDistribution) this.trySet(root, "gPathLightDistribution", lightDistribution);
             if (this.rtxdi) this.rtxdi.setShaderData(root, mvec);
             this.bindStats(root, frameDim);
             if (this.scene.useEnvLight) {
