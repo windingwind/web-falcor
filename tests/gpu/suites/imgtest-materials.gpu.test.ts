@@ -1,15 +1,9 @@
 /**
- * OVERALL VERIFY — upstream image test: the UNMODIFIED PathTracerMaterials.py
- * graph over its own upstream scene (nested_dielectrics.pyscene: nested glass/
- * water volumes via nestedPriority + volumeAbsorption, rotated env map,
- * maxSurfaceBounces=20, stratified VBufferRT jitter), 4 accumulated frames,
- * diffed against the native PNG capture.
+ * Native capture of PathTracerMaterials.py and material_test.pyscene.
+ * The upstream graph sets maxSurfaceBounces=3 and inherits that cap for each omitted lobe.
  *
  * Regenerate the oracle with:
- *   Falcor/build/linux-gcc/bin/Debug/Mogwai --script tests/oracle/render-native-imgtest-dielectrics.py --headless
- *
- * (Historical: this test exposed the SceneBuilder multi-instancing bug —
- * one mesh instanced N times rendered only its last instance.)
+ *   Falcor/build/linux-gcc/bin/Debug/Mogwai --script tests/oracle/render-native-imgtest-materials.py --headless
  */
 
 import { Properties, SAMPLE_GENERATOR_TINY_UNIFORM, initScripting, runGraphScript, runSceneScript } from "@web-falcor/falcor";
@@ -22,10 +16,16 @@ gpuTest("ImageTestMaterials.matchesNativeOracle", async ({ device }) => {
     await initScripting("/node_modules/pyodide");
     const source = await (await fetch("/Falcor/tests/image_tests/renderpasses/graphs/PathTracerMaterials.py")).text();
     const [graph] = await runGraphScript(device, source);
-    // Native-equivalent configuration of the oracle (the golden is a native capture): Russian roulette off, sample clamps off, and
-    // transmission bounces counted inside maxSurfaceBounces (=3). A186 gave transmission its own budget (default 10), so pin it to the
-    // same 3 (the A254 inheritance semantics, and the pre-A186 behaviour). Measured by uni-engine A293: 370 bad pixels (limit 400).
-    graph!.getPass("PathTracer")!.setProperties(new Properties({ sampleGenerator: SAMPLE_GENERATOR_TINY_UNIFORM, useRussianRoulette: false, sampleClampDirect: 0, sampleClampIndirect: 0, maxTransmissionBounces: 3 }));
+    // Native capture uses Tiny Uniform, no roulette or clamps, and total 3 inherited by every lobe.
+    graph!.getPass("PathTracer")!.setProperties(new Properties({
+        sampleGenerator: SAMPLE_GENERATOR_TINY_UNIFORM,
+        useRussianRoulette: false,
+        sampleClampDirect: 0,
+        sampleClampIndirect: 0,
+        maxDiffuseBounces: 3,
+        maxSpecularBounces: 3,
+        maxTransmissionBounces: 3,
+    }));
 
     const sceneSource = await (await fetch("/Falcor/media/test_scenes/material_test.pyscene")).text();
     const scene = await runSceneScript(device, sceneSource, "/Falcor/media/test_scenes");
