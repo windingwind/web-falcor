@@ -217,6 +217,7 @@ export class GltfImporter {
             );
             await builder.prepareImportedMeshTangents(parsed.meshes);
         }
+        await Scene.prepareEmissiveTextures(device, parsed.materials, textureManager);
         const scene = new Scene(device, parsed.meshes, parsed.materials, [...lights, ...parsed.lights], textureManager, [], parsed.nodes, parsed.animations, parsed.cameraNodeID, parsed.weightTracks);
         scene.importNotes = parsed.importNotes;
         const importedCameras = parsed.cameras && parsed.cameras.length > 0

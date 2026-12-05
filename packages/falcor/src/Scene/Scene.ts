@@ -1193,9 +1193,25 @@ export class Scene {
         return (await Scene.createWithBvh(undefined, ...args)).scene;
     }
 
+    /**
+     * Reads the emissive textures of `materials` from the GPU before a Scene is constructed: LightCollection integrates
+     * them per triangle on the CPU in the (synchronous) constructor and emissive rebuilds, and TextureManager has no CPU
+     * image read (readLinearPixels throws for a texture that was not read). Scene.create / createWithBvh and the glTF
+     * importer call it; code that constructs a Scene directly must await it first.
+     */
+    static async prepareEmissiveTextures(device: Device, materials: readonly SceneMaterialDesc[], textureManager: TextureManager): Promise<void> {
+        const ids = new Set<number>();
+        for (const m of materials) {
+            const h = m.basic?.texEmissive;
+            if (h !== undefined && ((h >>> 29) & 0x3) === TextureHandleMode.Texture) ids.add(h & 0x1fffffff);
+        }
+        await textureManager.prepareLinearPixels(device, ids);
+    }
+
     /** Scene.create that also returns the triangle BVH (for the scene cache), or reuses a cached one. */
     static async createWithBvh(cachedBvh: BvhBuildResult | undefined, ...args: ConstructorParameters<typeof Scene>): Promise<{ scene: Scene; bvh: BvhBuildResult }> {
-        const [, meshes, materials = [], , , , nodes = [], animations = [], , weightTracks = [], curves = []] = args;
+        const [device, meshes, materials = [], , textureManager, , nodes = [], animations = [], , weightTracks = [], curves = []] = args;
+        if (textureManager) await Scene.prepareEmissiveTextures(device, materials, textureManager);
         Scene.roundVertices(meshes);
         const withBvh = [...args] as ConstructorParameters<typeof Scene>;
         const dynamic = Scene.dynamicMeshesOf(meshes, nodes, animations, weightTracks, curves);

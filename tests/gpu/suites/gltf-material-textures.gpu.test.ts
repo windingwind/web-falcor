@@ -53,6 +53,7 @@ gpuTest("GltfMaterialTextures.rolesFactorsAndIgnoredAlpha", async ({ device }) =
     expectEq(manager.getSource(basic.texEmissive! & kTextureIDMask)!.srgb, true, "emission is sRGB");
     expectEq(manager.getSource(basic.texSpecular! & kTextureIDMask)!.srgb, false, "metal/rough is linear");
     expectEq(manager.getSource(basic.texNormalMap! & kTextureIDMask)!.srgb, false, "normal data is linear");
+    await manager.prepareLinearPixels(device, [basic.texSpecular! & kTextureIDMask, basic.texEmissive! & kTextureIDMask]);
     const rough = manager.readLinearPixels(basic.texSpecular! & kTextureIDMask)!;
     expectEq(Math.abs(rough.rgb[1]! - 128 / 255) < 1e-5, true, "roughness texture stays unfactored in linear space (shader applies roughnessFactor)");
     expectEq(Math.abs(rough.rgb[2]! - 240 / 255) < 1e-5, true, "metallic blue channel is preserved unfactored behind ignored alpha");

@@ -56,6 +56,26 @@ describe("TextureManager analysis (A244)", () => {
         await expect(tm.prepareAnalyses(stubDevice(), [3])).rejects.toThrow("TextureManager: prepareAnalyses: no texture 3");
     });
 
+    it("readLinearPixels of a texture that was not read is a named error, not a canvas read (A246)", () => {
+        const tm = new TextureManager();
+        const id = tm.addTexture({ bitmap: bitmap(4, 4), srgb: true });
+        expect(() => tm.readLinearPixels(id)).toThrow(RuntimeError);
+        expect(() => tm.readLinearPixels(id)).toThrow(`TextureManager: texture ${id} has not been read; await prepareLinearPixels(device, [${id}]) first`);
+        expect(tm.readLinearPixels(id + 1)).toBeNull();
+    });
+
+    it("prepareLinearPixels rejects unknown, empty, oversize images and a lost device by name (A246)", async () => {
+        const tm = new TextureManager();
+        await expect(tm.prepareLinearPixels(stubDevice(), [5])).rejects.toThrow("TextureManager: prepareLinearPixels: no texture 5");
+        const empty = tm.addTexture({ bitmap: bitmap(0, 3), srgb: false });
+        await expect(tm.prepareLinearPixels(stubDevice(), [empty])).rejects.toThrow(`TextureManager: texture ${empty} has no texels (0x3; a closed or empty image)`);
+        const wide = tm.addTexture({ bitmap: bitmap(300, 2), srgb: false });
+        await expect(tm.prepareLinearPixels(stubDevice({ maxDim: 256 }), [wide])).rejects.toThrow(`TextureManager: texture ${wide} (300x2) exceeds the device's 2D texture limit 256`);
+        const ok = tm.addTexture({ bitmap: bitmap(2, 2), srgb: false });
+        await expect(tm.prepareLinearPixels(stubDevice({ lost: true }), [ok])).rejects.toThrow("TextureManager: GPU device lost before reading 1 texture(s)");
+        await expect(tm.prepareLinearPixels(stubDevice(), [])).resolves.toBeUndefined();
+    });
+
     it("works without VideoFrame or OffscreenCanvas in the environment (nothing reads them)", async () => {
         expect(typeof VideoFrame).toBe("undefined");
         const tm = new TextureManager();

@@ -46,6 +46,7 @@ async function renderPanel(
     const lights = opts.dirLight
         ? [{ type: LightType.Directional, dirW: new float3(0, 0, -1), intensity: new float3(opts.dirLight, opts.dirLight, opts.dirLight) }]
         : [];
+    await manager.prepareLinearPixels(device, Array.from({ length: manager.count }, (_, i) => i)); // emissive integration reads texels from the GPU
     const scene = new Scene(device, [panel(opts.withUv1)], materials, lights, manager);
     if (opts.env) {
         scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([opts.env, opts.env, opts.env, 1]) } as never));

@@ -118,38 +118,78 @@ export class TextureManager {
         return this.sources.length;
     }
 
-    /**
-     * Reads a texture back as linear float RGB (sRGB-decoded when flagged) for
-     * CPU-side integration (mirrors GPU nearest-sampling of mip 0).
-     */
     /** Returns the raw source (displacement needs a standalone texture). */
     getSource(textureID: number): TextureSource | undefined {
         return this.sources[textureID];
     }
 
+    /**
+     * The texture as linear float RGB (sRGB-decoded when flagged), read from the GPU by prepareLinearPixels. Mip 0, the
+     * texels the material arrays hold. A texture that was not prepared is a named error: there is no CPU read of the
+     * image (a 2D canvas can return transparent black under GPU pressure, which would zero the emissive power silently).
+     */
     readLinearPixels(textureID: number): { width: number; height: number; rgb: Float32Array } | null {
-        const cached = this.linearPixels.get(textureID);
-        if (cached) return cached;
-        const source = this.sources[textureID];
-        if (!source) return null;
-        const { bitmap, srgb } = source;
-        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-        const c2d = canvas.getContext("2d", { willReadFrequently: true })!;
-        c2d.drawImage(bitmap, 0, 0);
-        const bytes = c2d.getImageData(0, 0, bitmap.width, bitmap.height).data;
-        const rgb = new Float32Array(bitmap.width * bitmap.height * 3);
-        const decode = (b: number) => {
-            const c = b / 255;
-            return srgb ? (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)) : c;
-        };
-        for (let i = 0; i < bitmap.width * bitmap.height; i++) {
-            rgb[i * 3] = decode(bytes[i * 4]!);
-            rgb[i * 3 + 1] = decode(bytes[i * 4 + 1]!);
-            rgb[i * 3 + 2] = decode(bytes[i * 4 + 2]!);
+        if (!this.sources[textureID]) return null;
+        const pixels = this.linearPixels.get(textureID);
+        if (!pixels) throw new RuntimeError(`TextureManager: texture ${textureID} has not been read; await prepareLinearPixels(device, [${textureID}]) first`);
+        return pixels;
+    }
+
+    /**
+     * Reads the given textures back for CPU-side integration (emissive triangle flux): each image is uploaded as RGBA8
+     * Unorm exactly like build() uploads it (straight alpha, no colour conversion), read back from the GPU and decoded
+     * (sRGB when flagged). A failed upload or readback, an empty or oversize image and a lost device throw.
+     */
+    async prepareLinearPixels(device: Device, textureIDs: Iterable<number>): Promise<void> {
+        const gpu = device.gpuDevice;
+        const pending = [...new Set(textureIDs)].filter((id) => !this.linearPixels.has(id));
+        if (pending.length === 0) return;
+        for (const id of pending) {
+            const src = this.sources[id];
+            if (!src) throw new RuntimeError(`TextureManager: prepareLinearPixels: no texture ${id}`);
+            const { width, height } = src.bitmap;
+            if (width < 1 || height < 1) throw new RuntimeError(`TextureManager: texture ${id} has no texels (${width}x${height}; a closed or empty image)`);
+            if (width > gpu.limits.maxTextureDimension2D || height > gpu.limits.maxTextureDimension2D) throw new RuntimeError(`TextureManager: texture ${id} (${width}x${height}) exceeds the device's 2D texture limit ${gpu.limits.maxTextureDimension2D}`);
         }
-        const result = { width: bitmap.width, height: bitmap.height, rgb };
-        this.linearPixels.set(textureID, result);
-        return result;
+        if ((await Promise.race([gpu.lost, Promise.resolve(null)])) !== null) throw new RuntimeError(`TextureManager: GPU device lost before reading ${pending.length} texture(s)`);
+        for (const id of pending) {
+            const { bitmap, srgb } = this.sources[id]!;
+            const { width, height } = bitmap;
+            gpu.pushErrorScope("out-of-memory");
+            gpu.pushErrorScope("validation");
+            let bytes: Uint8Array | undefined;
+            let failure: unknown;
+            let texture: Texture | undefined;
+            try {
+                // Image uploads (copyExternalImageToTexture) need RenderAttachment.
+                texture = new Texture(device, { type: ResourceType.Texture2D, width, height, format: ResourceFormat.RGBA8Unorm, bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.RenderTarget });
+                device.renderContext.submitBeforeQueueWrite();
+                gpu.queue.copyExternalImageToTexture({ source: bitmap }, { texture: texture.gpuTexture }, { width, height, depthOrArrayLayers: 1 });
+                bytes = await device.renderContext.readTextureSubresource(texture, 0);
+            } catch (error) {
+                failure = error;
+            }
+            const validation = await gpu.popErrorScope();
+            const memory = await gpu.popErrorScope();
+            texture?.destroy();
+            const gpuError = validation ?? memory;
+            if (failure !== undefined || gpuError !== null || !bytes || bytes.length !== width * height * 4) {
+                const why = failure !== undefined ? (failure instanceof Error ? failure.message : String(failure)) : gpuError ? `GPU ${gpuError.constructor.name}: ${gpuError.message}` : "no or short readback";
+                throw new RuntimeError(`TextureManager: GPU read of texture ${id} (${width}x${height}) failed: ${why}`);
+            }
+            const decode = (b: number) => {
+                const c = b / 255;
+                return srgb ? (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)) : c;
+            };
+            const rgb = new Float32Array(width * height * 3);
+            for (let i = 0; i < width * height; i++) {
+                rgb[i * 3] = decode(bytes[i * 4]!);
+                rgb[i * 3 + 1] = decode(bytes[i * 4 + 1]!);
+                rgb[i * 3 + 2] = decode(bytes[i * 4 + 2]!);
+            }
+            this.linearPixels.set(id, { width, height, rgb });
+            Logger.debug(`TextureManager: texture ${id} read on the GPU for CPU integration (${width}x${height})`);
+        }
     }
 
     /**
