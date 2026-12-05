@@ -22,6 +22,7 @@ import { applyImportPlacement, validateImportPlacement } from "./Importer/SceneI
 import { FbxImporter, kAssimpSceneExtensions, objMaterialLibraries, type ImportedCamera } from "./Importer/FbxImporter.js";
 import { PlyImporter, isPointCloudPly } from "./Importer/PlyImporter.js";
 import { UsdImporter } from "./Importer/UsdImporter.js";
+import { TextureLoadError } from "./Material/TextureLoadError.js";
 import { convertToLinearSweptSphere, convertToPolytube } from "./Curves/CurveTessellation.js";
 import { optimizeMaterialTextures, removeDuplicateMaterials } from "./Material/MaterialOptimizer.js";
 import { TextureManager } from "./Material/TextureManager.js";
@@ -254,8 +255,7 @@ export class CameraBridge {
     }
 }
 
-/** A material texture that was asked for and cannot be loaded (MaterialBridge.resolveTextures). */
-export class TextureLoadError extends RuntimeError {}
+export { TextureLoadError } from "./Material/TextureLoadError.js";
 
 /** Material bridge mirroring the BasicMaterial python properties. Vector
  *  setters normalize python-side vectors into owned JS copies. */

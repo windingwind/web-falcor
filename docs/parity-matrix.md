@@ -353,6 +353,10 @@ Earlier notes: `.vdb` parsed in-browser → NanoVDB, verified vs native. All Ope
     throws `TextureLoadError` (texture path, material, slot, reason: HTTP status, fetch/decode error, or no mip0 file) instead, so a
     missing or undecodable texture cannot silently change an image (R6, A247). The Python-facing `TextureManager.loadTexture`
     keeps native's warning and undefined result, and a material that names a slot its type lacks keeps native's warning.
+    The USD (`resolveMaterialTextures`: single slots, base colour + opacity, transmission, packed roughness/metallic) and assimp
+    FBX/OBJ importers follow the same rule (A249): they used to warn and continue, or skip silently on an HTTP error or an
+    undecodable format, and now throw `TextureLoadError`. The glTF importer already threw; its PNG indexed-palette fallback to the
+    browser decoder still loads the texture and stays a warning.
 20. **PathTracer counts bounce kinds per lobe, not in one total (A186, A290/A293).** Falcor
    counts diffuse, specular and transmission bounces inside `maxSurfaceBounces`. WebFalcor
    caps diffuse+specular by `maxSurfaceBounces` and transmission by its own

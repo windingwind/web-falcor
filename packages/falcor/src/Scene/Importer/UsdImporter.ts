@@ -15,6 +15,7 @@ import { float2, float3, float4 } from "../../Utils/Math/Vector.js";
 import { float4x4, inverse, mulMat, transformPoint } from "../../Utils/Math/Matrix.js";
 import { RuntimeError } from "../../Core/Error.js";
 import { Logger } from "../../Utils/Logger.js";
+import { TextureLoadError } from "../Material/TextureLoadError.js";
 import { decomposeTRS, type AnimationChannel, type SceneNode, type SkinDesc } from "../Animation/SceneAnimation.js";
 import { extractBasisCurvesFromUsda, type BasisCurvesDesc } from "../Curves/CurveTessellation.js";
 import { loadOpenSubdiv, tessellateUsdMesh, type TessellatedMesh } from "./Subdivision.js";
@@ -363,7 +364,7 @@ export class UsdImporter {
         const materialNames: string[] = [];
         const materialIndex = new Map<number | string, number>();
         const texCoordTransforms: ((s: number, t: number) => [number, number])[] = [];
-        const textureJobs: { desc: SceneMaterialDesc; material: UsdMaterial; inputs: Map<string, UsdaTextureInput> }[] = [];
+        const textureJobs: { name: string; desc: SceneMaterialDesc; material: UsdMaterial; inputs: Map<string, UsdaTextureInput> }[] = [];
 
         const getOrAddMaterial = (materialId: number | undefined, materialPath: string | undefined, meshPath?: string): number => {
             const id = materialId ?? -1;
@@ -411,7 +412,7 @@ export class UsdImporter {
                     else if (JSON.stringify(texTransform) !== JSON.stringify(input.transform)) Logger.warning(`Shader input '${input.texture}' specifies a texture transform that differs from that used on another texture, which is not supported. Applying the first encountered non-idenity transform to all textures.`);
                 }
                 const hasTexture = [m.diffuseColorTextureId, m.roughnessTextureId, m.metallicTextureId, m.normalTextureId, m.emissiveColorTextureId, m.opacityTextureId, m.displacementTextureId].some((t) => t !== undefined && t >= 0) || [...inputs.values()].some((i) => i.file !== undefined);
-                if (hasTexture) textureJobs.push({ desc, material: m, inputs });
+                if (hasTexture) textureJobs.push({ name, desc, material: m, inputs });
             } else {
                 // ImporterContext::getDefaultMaterial: the display color, roughness 0.3, double-sided.
                 const c = color ?? [0.7, 0.7, 0.7];
@@ -707,8 +708,8 @@ export class UsdImporter {
 
         // Resolve UsdUVTexture images (URI, embedded-encoded, or pre-decoded).
         if (textureManager) {
-            for (const { desc, material: m, inputs } of textureJobs) {
-                await resolveMaterialTextures(usd, m, desc, textureManager, baseUrl, !!options.assumeLinearSpaceTextures, inputs);
+            for (const { name, desc, material: m, inputs } of textureJobs) {
+                await resolveMaterialTextures(name, usd, m, desc, textureManager, baseUrl, !!options.assumeLinearSpaceTextures, inputs);
             }
         }
         const metadata = layerText ? (usdRenderSettings(layerText)?.metadata ?? null) : null;
@@ -741,8 +742,10 @@ function applyUniformOpacity(m: UsdMaterial, desc: SceneMaterialDesc): void {
  *  packed into one ORM texture like the native CreateSpecularTexture kernel,
  *  reading the connected output channel; opacity through packBaseColorAlpha or
  *  createSpecularTransmissionTexture; normal, emissive and displacement direct.
- *  The packing kernels run on the CPU here (the port decodes textures there). */
-async function resolveMaterialTextures(
+ *  The packing kernels run on the CPU here (the port decodes textures there).
+ *  A texture that is asked for and cannot be loaded is a TextureLoadError (A249). Exported for tests. */
+export async function resolveMaterialTextures(
+    materialName: string,
     usd: TinyUsdzScene,
     m: UsdMaterial,
     desc: SceneMaterialDesc,
@@ -770,12 +773,16 @@ async function resolveMaterialTextures(
         const c = usdChannelIndex(output);
         return c >= 0 ? c : -2;
     };
+    // A texture that was asked for and cannot be loaded is an error, not a material that quietly renders without it.
+    const fail = (what: string, err: unknown): never => {
+        if (err instanceof TextureLoadError) throw err;
+        throw new TextureLoadError(`UsdImporter: can't load ${what} for material '${materialName}': ${err instanceof Error ? err.message : String(err)}`);
+    };
     const load = async (id: number | undefined, input: string, slotSrgb: boolean): Promise<number | undefined> => {
         try {
             return textureManager.addTexture({ bitmap: await bitmapOf(input, id), srgb: srgbOf(input, slotSrgb) });
         } catch (err) {
-            Logger.warning(`UsdImporter: failed to load texture ${id} (${String(err)})`);
-            return undefined;
+            return fail(`the '${input}' texture${fileOf(input) !== undefined ? ` '${fileOf(input)}'` : ` ${id}`}`, err);
         }
     };
     const threshold = m.opacityThreshold ?? 0;
@@ -807,7 +814,7 @@ async function resolveMaterialTextures(
             const bitmap = await createImageBitmap(new ImageData(packed, w, h), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
             desc.basic.texBaseColor = packTextureHandle(TextureHandleMode.Texture, textureManager.addTexture({ bitmap, srgb: srgbOf("diffusecolor", true) }));
         } catch (err) {
-            Logger.warning(`UsdImporter: failed to pack base colour and opacity (${String(err)})`);
+            fail("the base colour and opacity textures", err);
         }
     } else if (has("diffusecolor", m.diffuseColorTextureId) && !(threshold > 0 && opacityTextured)) {
         const id = await load(m.diffuseColorTextureId, "diffusecolor", true);
@@ -827,7 +834,7 @@ async function resolveMaterialTextures(
             desc.basic.texTransmission = packTextureHandle(TextureHandleMode.Texture, textureManager.addTexture({ bitmap, srgb: false }));
             desc.basic.specularTransmission = 1;
         } catch (err) {
-            Logger.warning(`UsdImporter: failed to build the transmission texture (${String(err)})`);
+            fail("the opacity (transmission) texture", err);
         }
     }
     if (has("displacement", m.displacementTextureId)) {
@@ -858,7 +865,7 @@ async function resolveMaterialTextures(
             const bitmap = await createImageBitmap(new ImageData(orm, w, h), { premultiplyAlpha: "none" });
             desc.basic.texSpecular = packTextureHandle(TextureHandleMode.Texture, textureManager.addTexture({ bitmap, srgb: false }));
         } catch (err) {
-            Logger.warning(`UsdImporter: failed to pack spec texture (${String(err)})`);
+            fail("the roughness/metallic (specular) textures", err);
         }
     }
     if (has("normal", m.normalTextureId)) {

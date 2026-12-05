@@ -17,6 +17,7 @@ import { float2, float3, float4, normalize3, cross, sub3, add3 } from "../../Uti
 import { float4x4, mulMat, transformPoint, transformVector } from "../../Utils/Math/Matrix.js";
 import { RuntimeError } from "../../Core/Error.js";
 import { Logger } from "../../Utils/Logger.js";
+import { TextureLoadError } from "../Material/TextureLoadError.js";
 import { MaterialType, ShadingModel, packTextureHandle, TextureHandleMode } from "../Material/MaterialData.js";
 import type { MaterialExtensionDesc } from "../Material/MaterialExtension.js";
 import { getTextureSlotSrgb } from "../Material/TextureSlots.js";
@@ -689,6 +690,59 @@ async function combineMetalRoughBitmaps(rough: ImageBitmap | undefined, metal: I
     return createImageBitmap(new ImageData(out, w, h), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
 }
 
+type DecodedTexture = Parameters<TextureManager["addTexture"]>[0];
+
+/** Fetches and decodes one texture file. Throws TextureLoadError when it cannot (missing file, HTTP error, undecodable format). */
+export async function fetchAndDecodeTexture(baseUrl: string, norm: string, srgb: boolean): Promise<DecodedTexture> {
+    const url = baseUrl ? `${baseUrl}/${norm}` : norm;
+    let res: Response;
+    try {
+        res = await fetch(url);
+    } catch (e) {
+        throw new TextureLoadError(`FbxImporter: can't load texture '${norm}': ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (!res.ok) throw new TextureLoadError(`FbxImporter: can't load texture '${norm}': ${url} answered HTTP ${res.status}`);
+    const ext = norm.slice(norm.lastIndexOf(".")).toLowerCase();
+    // The browser's createImageBitmap decodes png/jpg/webp/bmp only.
+    // BC-compressed DDS (the common game-asset format — Bistro, Sponza,
+    // SunTemple) is decoded here on the CPU to RGBA8 at a bounded size
+    // (decodeDDSToRGBA caps the mip) so it feeds the existing RGBA8
+    // texture-array path, and TGA goes through the CPU decoder. Other
+    // undecodable formats throw a TextureLoadError (a texture the scene asks for is never dropped silently).
+    let bitmap: ImageBitmap;
+    let compressed: ReturnType<typeof ddsCompressedPayload>;
+    let ddsBytes: Uint8Array | undefined;
+    try {
+        if (ext === ".tga") {
+            // Browsers cannot decode TGA; native reads it through FreeImage.
+            const buffer = await res.arrayBuffer();
+            const image = await WorkerPool.get().run("decodeTGA", { buffer }, [buffer]);
+            bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(image.rgba), image.width, image.height), {
+                premultiplyAlpha: "none",
+                colorSpaceConversion: "none",
+            });
+        } else if (ext === ".dds") {
+            const buffer = await res.arrayBuffer();
+            // The GPU gets the full-resolution BC chain; the capped decode serves CPU analysis.
+            compressed = ddsCompressedPayload(buffer, srgb);
+            ddsBytes = new Uint8Array(buffer);
+            const level = ddsAnalysisLevel(buffer, srgb, 512);
+            level.data = level.data.slice();
+            const { width, height, rgba } = await WorkerPool.get().run("decodeDDSLevel", { level }, [level.data.buffer]);
+            // ImageData holds raw RGBA already — no colour-space/premultiply
+            // decode step applies, so createImageBitmap needs no options.
+            const imageData = new ImageData(new Uint8ClampedArray(rgba), width, height);
+            bitmap = await createImageBitmap(imageData, { premultiplyAlpha: "none" });
+        } else {
+            // Same decode options as the pyscene path and the scene cache (a cached scene must render the same).
+            bitmap = await createImageBitmap(await res.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+        }
+    } catch (e) {
+        throw new TextureLoadError(`FbxImporter: can't load texture '${norm}' (${ext || "no extension"}): ${e instanceof Error ? e.message : String(e)}`);
+    }
+    return { bitmap, srgb, compressed, bytes: ddsBytes, dds: ddsBytes !== undefined };
+}
+
 export class FbxImporter {
     /**
      * Parses an assimp-readable scene into scene descs (mirrors
@@ -722,11 +776,9 @@ export class FbxImporter {
 
         // Textures (loaded per unique path; slot decides sRGB like loadMaterialTexture).
         const textureIDs = new Map<string, number>();
-        const skippedFormats = new Set<string>();
-        type DecodedTexture = Parameters<TextureManager["addTexture"]>[0];
         // Fetch + decode run concurrently (a few at a time); registration below stays in load order,
         // so texture IDs match a sequential load.
-        const decodes = new Map<string, Promise<DecodedTexture | undefined>>();
+        const decodes = new Map<string, Promise<DecodedTexture>>();
         let inFlight = 0;
         const waiting: (() => void)[] = [];
         const limited = async <T>(job: () => Promise<T>): Promise<T> => {
@@ -744,7 +796,7 @@ export class FbxImporter {
             const norm = path.replace(/\\/g, "/");
             return { norm, srgb, key: `${norm}|${srgb}` };
         };
-        const decodeTexture = (path: string, slotSrgb: boolean): Promise<DecodedTexture | undefined> => {
+        const decodeTexture = (path: string, slotSrgb: boolean): Promise<DecodedTexture> => {
             const { norm, srgb, key } = textureKey(path, slotSrgb);
             let pending = decodes.get(key);
             if (!pending) {
@@ -757,56 +809,11 @@ export class FbxImporter {
             const { key } = textureKey(path, slotSrgb);
             if (textureIDs.has(key)) return textureIDs.get(key);
             const decoded = await decodeTexture(path, slotSrgb);
-            if (!decoded) return undefined;
             const id = textureManager.addTexture(decoded);
             textureIDs.set(key, id);
             return id;
         };
-        const fetchAndDecode = async (norm: string, srgb: boolean): Promise<DecodedTexture | undefined> => {
-            const url = baseUrl ? `${baseUrl}/${norm}` : norm;
-            const res = await fetch(url);
-            if (!res.ok) return undefined;
-            const ext = norm.slice(norm.lastIndexOf(".")).toLowerCase();
-            // The browser's createImageBitmap decodes png/jpg/webp/bmp only.
-            // BC-compressed DDS (the common game-asset format — Bistro, Sponza,
-            // SunTemple) is decoded here on the CPU to RGBA8 at a bounded size
-            // (decodeDDSToRGBA caps the mip) so it feeds the existing RGBA8
-            // texture-array path, and TGA goes through the CPU decoder. Other
-            // undecodable formats skip so geometry loads with a base colour.
-            let bitmap: ImageBitmap;
-            let compressed: ReturnType<typeof ddsCompressedPayload>;
-            let ddsBytes: Uint8Array | undefined;
-            try {
-                if (ext === ".tga") {
-                    // Browsers cannot decode TGA; native reads it through FreeImage.
-                    const buffer = await res.arrayBuffer();
-                    const image = await WorkerPool.get().run("decodeTGA", { buffer }, [buffer]);
-                    bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(image.rgba), image.width, image.height), {
-                        premultiplyAlpha: "none",
-                        colorSpaceConversion: "none",
-                    });
-                } else if (ext === ".dds") {
-                    const buffer = await res.arrayBuffer();
-                    // The GPU gets the full-resolution BC chain; the capped decode serves CPU analysis.
-                    compressed = ddsCompressedPayload(buffer, srgb);
-                    ddsBytes = new Uint8Array(buffer);
-                    const level = ddsAnalysisLevel(buffer, srgb, 512);
-                    level.data = level.data.slice();
-                    const { width, height, rgba } = await WorkerPool.get().run("decodeDDSLevel", { level }, [level.data.buffer]);
-                    // ImageData holds raw RGBA already — no colour-space/premultiply
-                    // decode step applies, so createImageBitmap needs no options.
-                    const imageData = new ImageData(new Uint8ClampedArray(rgba), width, height);
-                    bitmap = await createImageBitmap(imageData, { premultiplyAlpha: "none" });
-                } else {
-                    // Same decode options as the pyscene path and the scene cache (a cached scene must render the same).
-                    bitmap = await createImageBitmap(await res.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
-                }
-            } catch {
-                skippedFormats.add(ext);
-                return undefined;
-            }
-            return { bitmap, srgb, compressed, bytes: ddsBytes, dds: ddsBytes !== undefined };
-        };
+        const fetchAndDecode = (norm: string, srgb: boolean) => fetchAndDecodeTexture(baseUrl, norm, srgb);
 
         // Helper to pack separate OBJ/FBX roughness + metallic maps into one linear MetalRough texture (reuses if identical).
         const packedMetalRoughIDs = new Map<string, number>();
@@ -831,7 +838,8 @@ export class FbxImporter {
         for (const mat of json.materials) {
             for (const { aiType, slot } of kTextureMappings[importMode]) {
                 const file = textureFile(mat, aiType);
-                if (file) void decodeTexture(file, getTextureSlotSrgb(MaterialType.Standard, shadingModel, slot) ?? false);
+                // Prefetch only: the failure is rethrown where loadTexture awaits the same promise.
+                if (file) decodeTexture(file, getTextureSlotSrgb(MaterialType.Standard, shadingModel, slot) ?? false).catch(() => undefined);
             }
             for (const [aiType, srgb] of [
                 [aiTextureType.BASE_COLOR, true],
@@ -1061,9 +1069,6 @@ export class FbxImporter {
         // Analytic lights (directional/point/spot/area), placed by their node's world transform (A216).
         const lights = buildAssimpLights(json.lights ?? [], nameToWorld, fileName.toLowerCase().endsWith(".fbx"));
 
-        if (skippedFormats.size > 0) {
-            Logger.warning(`FbxImporter: skipped textures with undecodable formats [${[...skippedFormats].join(", ")}] (no decoder for them); materials fall back to base color.`);
-        }
         // Natively a material enters the scene only when createMeshes adds a mesh using it, in aiScene
         // mesh order (instanced or not); assimp's unused ones (OBJ's DefaultMaterial) never do.
         const remap = new Map<number, number>();
