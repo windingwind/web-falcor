@@ -356,7 +356,8 @@ Earlier notes: `.vdb` parsed in-browser → NanoVDB, verified vs native. All Ope
     The USD (`resolveMaterialTextures`: single slots, base colour + opacity, transmission, packed roughness/metallic) and assimp
     FBX/OBJ importers follow the same rule (A249): they used to warn and continue, or skip silently on an HTTP error or an
     undecodable format, and now throw `TextureLoadError`. The glTF importer already threw; its PNG indexed-palette fallback to the
-    browser decoder still loads the texture and stays a warning.
+    browser decoder still loads the texture and stays a warning. Assimp materials that no mesh references (OBJ's
+    DefaultMaterial) load no textures, so a missing one cannot fail an import; they are reported by count and name (conductor ruling, A249 N2).
 20. **PathTracer counts bounce kinds per lobe, not in one total (A186, A290/A293).** Falcor
    counts diffuse, specular and transmission bounces inside `maxSurfaceBounces`. WebFalcor
    caps diffuse+specular by `maxSurfaceBounces` and transmission by its own

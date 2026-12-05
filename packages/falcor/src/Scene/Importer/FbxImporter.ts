@@ -743,6 +743,22 @@ export async function fetchAndDecodeTexture(baseUrl: string, norm: string, srgb:
     return { bitmap, srgb, compressed, bytes: ddsBytes, dds: ddsBytes !== undefined };
 }
 
+/**
+ * Materials a mesh with triangles references, like native (a material enters the scene only when createMeshes adds a
+ * mesh using it). The others (OBJ's DefaultMaterial, unreferenced FBX materials) load no textures, so a missing
+ * texture on one cannot fail the import; they are reported by count and name instead (A249 N2).
+ */
+export function usedMaterialIndices(meshes: readonly { materialindex: number; triangles: { length: number } }[]): Set<number> {
+    return new Set(meshes.filter((m) => m.triangles.length > 0).map((m) => m.materialindex));
+}
+
+/** The import report line for materials no mesh references; undefined when there are none. */
+export function unusedMaterialReport(names: readonly string[], used: ReadonlySet<number>): string | undefined {
+    const unused = names.filter((_, i) => !used.has(i));
+    if (unused.length === 0) return undefined;
+    return `FbxImporter: ${unused.length} material(s) are referenced by no mesh and were not loaded (no textures fetched): ${unused.map((n) => `'${n}'`).join(", ")}`;
+}
+
 export class FbxImporter {
     /**
      * Parses an assimp-readable scene into scene descs (mirrors
@@ -833,9 +849,11 @@ export class FbxImporter {
             return id;
         };
 
-        // Start every material texture's fetch + decode up front (legacy + PBR texture types).
+        // Start every used material's texture fetch + decode up front (legacy + PBR texture types).
         const isObj = importMode === ImportMode.OBJ;
-        for (const mat of json.materials) {
+        const usedIndices = usedMaterialIndices(json.meshes);
+        for (const [mi, mat] of json.materials.entries()) {
+            if (!usedIndices.has(mi)) continue;
             for (const { aiType, slot } of kTextureMappings[importMode]) {
                 const file = textureFile(mat, aiType);
                 // Prefetch only: the failure is rethrown where loadTexture awaits the same promise.
@@ -858,14 +876,16 @@ export class FbxImporter {
         // Materials (createMaterial; supports OBJ/MTL PBR, FBX PBR, and legacy Default/OBJ modes, A216).
         const materials: SceneMaterialDesc[] = [];
         const materialNames: string[] = [];
-        for (const mat of json.materials) {
+        for (const [mi, mat] of json.materials.entries()) {
+            // A material no mesh references loads no textures (A249 N2).
+            const used = usedIndices.has(mi);
             const built = await buildAssimpMaterialDesc(
                 mat,
                 isObj,
                 shadingModel,
                 Boolean(options.useSpecGloss),
-                loadTexture,
-                packMetalRoughFiles,
+                used ? loadTexture : async () => undefined,
+                used ? packMetalRoughFiles : async () => undefined,
             );
             materialNames.push(built.name);
             materials.push(built.desc);
@@ -1069,6 +1089,8 @@ export class FbxImporter {
         // Analytic lights (directional/point/spot/area), placed by their node's world transform (A216).
         const lights = buildAssimpLights(json.lights ?? [], nameToWorld, fileName.toLowerCase().endsWith(".fbx"));
 
+        const unusedReport = unusedMaterialReport(materialNames, usedIndices);
+        if (unusedReport) Logger.warning(unusedReport);
         // Natively a material enters the scene only when createMeshes adds a mesh using it, in aiScene
         // mesh order (instanced or not); assimp's unused ones (OBJ's DefaultMaterial) never do.
         const remap = new Map<number, number>();

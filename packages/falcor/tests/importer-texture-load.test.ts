@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TextureLoadError } from "../src/Scene/SceneBuilder.js";
-import { fetchAndDecodeTexture } from "../src/Scene/Importer/FbxImporter.js";
+import { fetchAndDecodeTexture, unusedMaterialReport, usedMaterialIndices } from "../src/Scene/Importer/FbxImporter.js";
 import { resolveMaterialTextures } from "../src/Scene/Importer/UsdImporter.js";
 import { TextureManager } from "../src/Scene/Material/TextureManager.js";
 
@@ -83,5 +83,25 @@ describe("USD importer textures (resolveMaterialTextures)", () => {
             throw new Error("unexpected fetch");
         });
         await expect(run({}, [])).resolves.toBeUndefined();
+    });
+});
+
+describe("assimp materials no mesh references (A249 N2)", () => {
+    const meshes = [
+        { materialindex: 2, triangles: { length: 3 } },
+        { materialindex: 0, triangles: { length: 0 } }, // a mesh without triangles uses nothing
+        { materialindex: 2, triangles: { length: 6 } },
+    ];
+
+    it("only materials of meshes with triangles are used", () => {
+        expect([...usedMaterialIndices(meshes)]).toEqual([2]);
+    });
+
+    it("the others are reported by count and name, and nothing is reported when all are used", () => {
+        const used = usedMaterialIndices(meshes);
+        expect(unusedMaterialReport(["DefaultMaterial", "Empty", "Wall"], used)).toBe(
+            "FbxImporter: 2 material(s) are referenced by no mesh and were not loaded (no textures fetched): 'DefaultMaterial', 'Empty'",
+        );
+        expect(unusedMaterialReport(["Wall"], new Set([0]))).toBeUndefined();
     });
 });
