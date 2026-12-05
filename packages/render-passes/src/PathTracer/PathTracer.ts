@@ -333,16 +333,10 @@ export class PathTracer extends RenderPass {
         const reader = new PropertyReader("PathTracer", props);
         const explicitSurface = props.has("maxSurfaceBounces");
         let surface = reader.integer("maxSurfaceBounces", this.maxSurfaceBounces, 0, kMaxBounces);
-        // The surface budget counts diffuse and specular events. Transmission has its own budget.
-        const diffuseDefault = explicitSurface
-            ? (isConstructor ? surface : Math.min(this.maxDiffuseBounces, surface))
-            : this.maxDiffuseBounces;
-        const specularDefault = explicitSurface
-            ? (isConstructor ? surface : Math.min(this.maxSpecularBounces, surface))
-            : this.maxSpecularBounces;
-        const diffuse = reader.integer("maxDiffuseBounces", diffuseDefault, 0, kMaxBounces);
-        const specular = reader.integer("maxSpecularBounces", specularDefault, 0, kMaxBounces);
-        const transmission = reader.integer("maxTransmissionBounces", this.maxTransmissionBounces, 0, kMaxBounces);
+        // A supplied total is the default for any per-type cap omitted from this dictionary.
+        const diffuse = reader.integer("maxDiffuseBounces", explicitSurface ? surface : this.maxDiffuseBounces, 0, kMaxBounces);
+        const specular = reader.integer("maxSpecularBounces", explicitSurface ? surface : this.maxSpecularBounces, 0, kMaxBounces);
+        const transmission = reader.integer("maxTransmissionBounces", explicitSurface ? surface : this.maxTransmissionBounces, 0, kMaxBounces);
         if (isConstructor && !explicitSurface) surface = Math.min(kMaxBounces, diffuse + specular);
         const fixedSeed = reader.integer("fixedSeed", this.params.fixedSeed, 0, 0xffffffff);
         const nextParams = {

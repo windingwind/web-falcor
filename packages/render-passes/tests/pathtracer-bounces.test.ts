@@ -11,23 +11,41 @@ import "../src/index.js";
 const kStubDevice = {} as Device;
 
 describe("A186 Step 1: PathTracer bounce semantics & properties", () => {
-    it("keeps maxTransmissionBounces at 10 when maxSurfaceBounces is set low (e.g. 3)", () => {
-        const pt = createPass(kStubDevice, "PathTracer", new Properties({ maxSurfaceBounces: 3 }));
-        const props = pt.getProperties().toJSON();
-        expect(props["maxSurfaceBounces"]).toBe(3);
-        expect(props["maxDiffuseBounces"]).toBe(3);
-        expect(props["maxSpecularBounces"]).toBe(3);
-        expect(props["maxTransmissionBounces"]).toBe(10);
+    it.each([1, 2, 3, 4])("inherits every omitted per-type cap from generator total %i", (total) => {
+        const pt = createPass(kStubDevice, "PathTracer", new Properties({ samplesPerPixel: 1, maxSurfaceBounces: total }));
+        expect(pt.getProperties().toJSON()).toMatchObject({
+            maxSurfaceBounces: total,
+            maxDiffuseBounces: total,
+            maxSpecularBounces: total,
+            maxTransmissionBounces: total,
+        });
     });
 
-    it("preserves explicit maxTransmissionBounces when setProperties lowers maxSurfaceBounces", () => {
-        const pt = createPass(kStubDevice, "PathTracer", new Properties({ maxTransmissionBounces: 12 }));
-        pt.setProperties(new Properties({ maxSurfaceBounces: 2 }));
-        const props = pt.getProperties().toJSON();
-        expect(props["maxSurfaceBounces"]).toBe(2);
-        expect(props["maxDiffuseBounces"]).toBe(2);
-        expect(props["maxSpecularBounces"]).toBe(2);
-        expect(props["maxTransmissionBounces"]).toBe(12);
+    it.each([2, 0])("keeps scene_edit_shading's authored diffuse cap %i in a partial dictionary", (diffuse) => {
+        const params = { maxSurfaceBounces: 2, maxDiffuseBounces: diffuse };
+        const pt = createPass(kStubDevice, "PathTracer", new Properties(params));
+        expect(pt.getProperties().toJSON()).toMatchObject({
+            ...params,
+            maxSpecularBounces: 2,
+            maxTransmissionBounces: 2,
+        });
+
+        // The recipe also explicitly disables both these lobes.
+        const recipe = { ...params, maxSpecularBounces: 0, maxTransmissionBounces: 0 };
+        const replay = createPass(kStubDevice, "PathTracer", new Properties(recipe));
+        expect(replay.getProperties().toJSON()).toMatchObject(recipe);
+    });
+
+    it("inherits omitted caps on an explicit live total and preserves caps when the total is omitted", () => {
+        const pt = createPass(kStubDevice, "PathTracer", new Properties({
+            maxSurfaceBounces: 1, maxDiffuseBounces: 0, maxTransmissionBounces: 12,
+        }));
+        pt.setProperties(new Properties({ maxSurfaceBounces: 4, maxDiffuseBounces: 0 }));
+        const caps = { maxSurfaceBounces: 4, maxDiffuseBounces: 0, maxSpecularBounces: 4, maxTransmissionBounces: 4 };
+        expect(pt.getProperties().toJSON()).toMatchObject(caps);
+
+        pt.setProperties(new Properties({ samplesPerPixel: 2 }));
+        expect(pt.getProperties().toJSON()).toMatchObject({ ...caps, samplesPerPixel: 2 });
     });
 
     it("infers maxSurfaceBounces from diffuse + specular only and rejects invalid maxTransmissionBounces atomically", () => {
