@@ -24,6 +24,7 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 import { addColorOutput, addTexInput } from "./StyleCommon.js";
 
 const kShaderFile = "RenderPasses/Stylize/TiltShift.cs.slang";
@@ -37,7 +38,21 @@ export class TiltShift extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(kDefaults) as (keyof typeof kDefaults)[]) this.p[k] = props.get(k, kDefaults[k]);
+        this.setProperties(props);
+    }
+
+    /** Validates the whole update first; an invalid or unknown property leaves the pass unchanged. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("TiltShift", props);
+        const next = {
+            bandCenter: reader.number("bandCenter", this.p.bandCenter, 0, 1),
+            bandWidth: reader.number("bandWidth", this.p.bandWidth, 0, 10),
+            feather: reader.number("feather", this.p.feather, 0, 10),
+            maxBlur: reader.number("maxBlur", this.p.maxBlur, 0, 1024),
+            angle: reader.number("angle", this.p.angle, -3600, 3600),
+        };
+        reader.rejectUnknown();
+        this.p = next;
     }
 
     override getProperties(): Properties { return new Properties({ ...this.p } as Record<string, PropertyValue>); }

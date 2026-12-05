@@ -12,13 +12,22 @@
  */
 
 import { Properties, registerRenderPass, type Device, type RenderData, type ShaderVar } from "@web-falcor/falcor";
+import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 import { StylePostPass, cameraData, keyLightDir, parseColour, type PortSpec } from "./StyleCommon.js";
 
 const kDefaults = {
     threshold: 0.2, softness: 0.05, hueShift: -15, valueDrop: 0.3, satKeep: 1.1,
-    nearTint: [0.85, 0.9, 1.1] as number[], farTint: [0.8, 1.0, 0.95] as number[], near: 0, far: 0,
+    nearTint: [0.85, 0.9, 1.1] as number[] | string, farTint: [0.8, 1.0, 0.95] as number[] | string, near: 0, far: 0,
     brightness: 1, strength: 1, lightDir: [0, 0, 0] as number[],
 };
+
+/** A linear [r, g, b] triple, each in [0, 1e6], or an sRGB "#RRGGBB" string (both as parseColour reads them). */
+function parseTint(value: unknown): number[] | string {
+    if (typeof value === "string" && /^#?[0-9a-fA-F]{6}$/.test(value)) return value;
+    if (!Array.isArray(value) || value.length !== 3 || !value.every((c) => typeof c === "number" && Number.isFinite(c) && c >= 0 && c <= 1e6))
+        throw new Error(`expected [r, g, b] (finite numbers in [0, 1e6]) or "#RRGGBB", got ${JSON.stringify(value)}`);
+    return [...value] as number[];
+}
 
 export class ShadowTint extends StylePostPass<typeof kDefaults> {
     protected readonly shaderFile = "RenderPasses/Stylize/ShadowTint.cs.slang";
@@ -33,7 +42,29 @@ export class ShadowTint extends StylePostPass<typeof kDefaults> {
     ];
 
     constructor(device: Device, props: Properties) {
-        super(device, props, kDefaults);
+        super(device, new Properties(), kDefaults);
+        this.setProperties(props);
+    }
+
+    /** Validates the whole update first; an invalid or unknown property leaves the pass unchanged. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("ShadowTint", props);
+        const next = {
+            threshold: reader.number("threshold", this.p.threshold, -10, 10),
+            softness: reader.number("softness", this.p.softness, 0, 10),
+            hueShift: reader.number("hueShift", this.p.hueShift, -3600, 3600),
+            valueDrop: reader.number("valueDrop", this.p.valueDrop, 0, 1),
+            satKeep: reader.number("satKeep", this.p.satKeep, 0, 100),
+            nearTint: reader.structured<number[] | string>("nearTint", this.p.nearTint, parseTint),
+            farTint: reader.structured<number[] | string>("farTint", this.p.farTint, parseTint),
+            near: reader.number("near", this.p.near, 0, 1e6),
+            far: reader.number("far", this.p.far, 0, 1e6),
+            brightness: reader.number("brightness", this.p.brightness, 0, 1e6),
+            strength: reader.number("strength", this.p.strength, 0, 1),
+            lightDir: reader.vector3("lightDir", this.p.lightDir as Vector3, -1e6, 1e6),
+        };
+        reader.rejectUnknown();
+        this.p = next;
     }
 
     protected setConstants(cb: ShaderVar, _W: number, _H: number, _rd: RenderData): void {

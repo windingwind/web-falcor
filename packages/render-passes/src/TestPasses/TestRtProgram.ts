@@ -19,13 +19,14 @@ import {
     RenderPassReflection,
     ResourceBindFlags,
     ResourceFormat,
-    RuntimeError,
     registerRenderPass,
     type CompileData,
     type Device,
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+
+import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/TestPasses/TestRtProgram.rt.slang";
 const kMode = "mode";
@@ -47,11 +48,16 @@ export class TestRtProgram extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const [key, value] of props.entries()) {
-            if (key === kMode) this.mode = Number(value);
-            else Logger.warning(`Unknown property '${key}' in TestRtProgram properties.`);
-        }
-        if (this.mode !== 0 && this.mode !== 1) throw new RuntimeError("mode has to be 0 or 1");
+        this.setProperties(props);
+    }
+
+    /** Validates the whole update first; an invalid or unknown property leaves the pass unchanged. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("TestRtProgram", props);
+        const mode = reader.integer(kMode, this.mode, 0, 1);
+        reader.rejectUnknown();
+        if (mode !== this.mode) this.pass = null; // MODE is a shader define
+        this.mode = mode;
     }
 
     override getProperties(): Properties {

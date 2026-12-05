@@ -42,6 +42,7 @@ import {
     type Scene,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 import { addColorOutput, addTexInput, cameraData, dummyTexture } from "./StyleCommon.js";
 
 const kShaderFile = "RenderPasses/Stylize/StopMotion.cs.slang";
@@ -61,6 +62,27 @@ const kDefaults = {
     seed: 0,
 };
 type Params = typeof kDefaults;
+
+const kMaxUint32 = 4294967295;
+
+/** { node index: hold in frames }: node index an integer >= 0, hold a finite number >= 1. */
+function parseNodeHolds(value: unknown): Record<string, number> {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("expected an object { node: frames }");
+    const holds: Record<string, number> = {};
+    for (const [k, v] of Object.entries(value)) {
+        if (!Number.isInteger(Number(k)) || Number(k) < 0 || typeof v !== "number" || !Number.isFinite(v) || v < 1)
+            throw new Error(`entry ${k}: ${JSON.stringify(v)} (node index >= 0, hold >= 1 frame)`);
+        holds[k] = v;
+    }
+    return holds;
+}
+
+/** Up to kStopMotionMaxIds non-negative integer object ids. */
+function parseJitterIds(value: unknown): number[] {
+    if (!Array.isArray(value) || value.length > kStopMotionMaxIds || !value.every((x) => typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= kMaxUint32))
+        throw new Error(`expected up to ${kStopMotionMaxIds} non-negative integers, got ${JSON.stringify(value)}`);
+    return [...value] as number[];
+}
 
 const pcg = (v: number): number => {
     const state = (Math.imul(v >>> 0, 747796405) + 2891336453) >>> 0;
@@ -91,20 +113,22 @@ export class StopMotion extends RenderPass {
 
     /** Updates the given properties (others keep their values), e.g. setProperties(new Properties({ time })) per frame. */
     override setProperties(props: Properties): void {
-        const next: Params = { ...this.p };
-        for (const k of Object.keys(kDefaults) as (keyof Params)[]) (next as Record<string, unknown>)[k] = props.get(k, next[k] as never);
-        const holds = next.nodeHolds ?? {};
-        if (typeof holds !== "object" || Array.isArray(holds)) throw new Error("StopMotion: nodeHolds must be an object { node: frames }");
-        for (const [k, v] of Object.entries(holds))
-            if (!Number.isInteger(Number(k)) || Number(k) < 0 || !(Number(v) >= 1)) throw new Error(`StopMotion: nodeHolds entry ${k}: ${String(v)} (node index >= 0, hold >= 1 frame)`);
-        if (!(next.fps > 0)) throw new Error("StopMotion: fps must be > 0");
-        if (!(next.jitterPx >= 0 && next.jitterPx <= kStopMotionMaxJitterPx)) throw new Error(`StopMotion: jitterPx must be in [0, ${kStopMotionMaxJitterPx}]`);
-        if (!Array.isArray(next.jitterIds) || next.jitterIds.length > kStopMotionMaxIds || next.jitterIds.some((x) => !Number.isInteger(Number(x)) || Number(x) < 0))
-            throw new Error(`StopMotion: jitterIds must be up to ${kStopMotionMaxIds} non-negative integers`);
-        if (!(next.idChannel >= 0 && next.idChannel <= 3)) throw new Error("StopMotion: idChannel must be 0..3");
-        const holdsChanged = JSON.stringify(holds) !== JSON.stringify(this.p.nodeHolds) || next.fps !== this.p.fps;
-        next.nodeHolds = { ...holds };
-        this.p = next;
+        const reader = new PropertyReader("StopMotion", props);
+        const next: Params = {
+            fps: reader.number("fps", this.p.fps, 1e-3, 1e4),
+            time: reader.number("time", this.p.time, -1e7, 1e7),
+            nodeHolds: reader.structured("nodeHolds", this.p.nodeHolds, parseNodeHolds),
+            jitterPx: reader.number("jitterPx", this.p.jitterPx, 0, kStopMotionMaxJitterPx),
+            jitterHold: reader.number("jitterHold", this.p.jitterHold, 1, 1000),
+            jitterIds: reader.structured("jitterIds", this.p.jitterIds, parseJitterIds),
+            idChannel: reader.number("idChannel", this.p.idChannel, 0, 3),
+            flicker: reader.number("flicker", this.p.flicker, 0, 1),
+            flickerHold: reader.number("flickerHold", this.p.flickerHold, 1, 1000),
+            seed: reader.number("seed", this.p.seed, -kMaxUint32, kMaxUint32),
+        };
+        reader.rejectUnknown();
+        const holdsChanged = JSON.stringify(next.nodeHolds) !== JSON.stringify(this.p.nodeHolds) || next.fps !== this.p.fps;
+        this.p = { ...next, nodeHolds: { ...next.nodeHolds }, jitterIds: [...next.jitterIds] };
         if (holdsChanged) this.applyHolds();
     }
 

@@ -22,11 +22,29 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 
+import { PropertyReader } from "./PropertyReader.js";
+
 const kShaderFile = "RenderPasses/Utils/Composite/Composite.cs.slang";
 
 export enum CompositeMode {
     Add = 0,
     Multiply = 1,
+}
+
+const kScaleLimit = 1e6;
+
+/** A CompositeMode name ("Add", "Multiply") or value. */
+function parseMode(value: unknown): CompositeMode {
+    const mode = typeof value === "string" && Object.hasOwn(CompositeMode, value) ? CompositeMode[value as keyof typeof CompositeMode] : value;
+    if (mode !== CompositeMode.Add && mode !== CompositeMode.Multiply) throw new Error(`expected Add or Multiply, got ${JSON.stringify(value)}`);
+    return mode;
+}
+
+/** A ResourceFormat name or value. */
+export function parseFormat(value: unknown): ResourceFormat {
+    const format = typeof value === "string" && Object.hasOwn(ResourceFormat, value) ? ResourceFormat[value as keyof typeof ResourceFormat] : value;
+    if (typeof format !== "number" || ResourceFormat[format] === undefined) throw new Error(`expected a ResourceFormat name, got ${JSON.stringify(value)}`);
+    return format;
 }
 
 /** Mirrors CompositeMode.slangh OUTPUT_FORMAT_*. */
@@ -49,12 +67,21 @@ export class Composite extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        const mode = props.getOpt<string | number>("mode");
-        if (mode !== undefined) this.mode = (typeof mode === "string" ? CompositeMode[mode as keyof typeof CompositeMode] : mode) ?? CompositeMode.Add;
-        this.scaleA = props.get("scaleA", 1);
-        this.scaleB = props.get("scaleB", 1);
-        const fmt = props.getOpt<string | number>("outputFormat");
-        if (fmt !== undefined) this.outputFormat = (typeof fmt === "string" ? ResourceFormat[fmt as keyof typeof ResourceFormat] : fmt) ?? this.outputFormat;
+        this.setProperties(props);
+    }
+
+    /** Validates the whole update first; an invalid or unknown property leaves the pass unchanged. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("Composite", props);
+        const mode = reader.structured<CompositeMode>("mode", this.mode, parseMode);
+        const scaleA = reader.number("scaleA", this.scaleA, -kScaleLimit, kScaleLimit);
+        const scaleB = reader.number("scaleB", this.scaleB, -kScaleLimit, kScaleLimit);
+        const outputFormat = reader.structured<ResourceFormat>("outputFormat", this.outputFormat, parseFormat);
+        reader.rejectUnknown();
+        this.mode = mode;
+        this.scaleA = scaleA;
+        this.scaleB = scaleB;
+        this.outputFormat = outputFormat;
     }
 
     override getProperties(): Properties {

@@ -11,6 +11,7 @@
  */
 
 import { Properties, registerRenderPass, type Device, type RenderData, type ShaderVar } from "@web-falcor/falcor";
+import { PropertyReader } from "../Utils/PropertyReader.js";
 import { StylePostPass, enumIndex, type PortSpec } from "./StyleCommon.js";
 
 const kSources = ["src", "albedo"] as const;
@@ -21,8 +22,15 @@ const kDefaults = {
     minChroma: 0.05,
     satKeep: 1,
     satRest: 0,
-    source: "src" as string,
+    source: "src" as string | number,
 };
+
+/** A source name, or its index (as enumIndex has always accepted). */
+function parseSource(value: unknown): string | number {
+    if (typeof value === "string" && (kSources as readonly string[]).includes(value)) return value;
+    if (typeof value === "number" && Number.isInteger(value) && value >= 0 && value < kSources.length) return value;
+    throw new Error(`expected one of ${kSources.join(", ")}, got ${JSON.stringify(value)}`);
+}
 
 export class SelectiveColour extends StylePostPass<typeof kDefaults> {
     protected readonly shaderFile = "RenderPasses/Stylize/SelectiveColour.cs.slang";
@@ -33,8 +41,24 @@ export class SelectiveColour extends StylePostPass<typeof kDefaults> {
     ];
 
     constructor(device: Device, props: Properties) {
-        super(device, props, kDefaults);
-        enumIndex("SelectiveColour", "source", this.p.source, kSources);
+        super(device, new Properties(), kDefaults);
+        this.setProperties(props);
+    }
+
+    /** Validates the whole update first; an invalid or unknown property leaves the pass unchanged. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("SelectiveColour", props);
+        const next = {
+            keepHue: reader.number("keepHue", this.p.keepHue, -360, 720),
+            hueWidth: reader.number("hueWidth", this.p.hueWidth, 0, 360),
+            softness: reader.number("softness", this.p.softness, 0, 360),
+            minChroma: reader.number("minChroma", this.p.minChroma, 0, 10),
+            satKeep: reader.number("satKeep", this.p.satKeep, -100, 100),
+            satRest: reader.number("satRest", this.p.satRest, -100, 100),
+            source: reader.structured<string | number>("source", this.p.source, parseSource),
+        };
+        reader.rejectUnknown();
+        this.p = next;
     }
 
     protected setConstants(cb: ShaderVar, _W: number, _H: number, _rd: RenderData): void {

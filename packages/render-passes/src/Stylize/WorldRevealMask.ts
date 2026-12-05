@@ -45,6 +45,7 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 import { addColorOutput, addTexInput, dummyTexture, enumIndex } from "./StyleCommon.js";
 
 const kShaderFile = "RenderPasses/Stylize/WorldRevealMask.cs.slang";
@@ -54,8 +55,8 @@ const kIdModes = ["none", "only", "except"] as const;
 export const kWorldRevealMaxIds = 8;
 
 const kDefaults = {
-    shape: "sphere" as string,
-    space: "world" as string,
+    shape: "sphere" as string | number,
+    space: "world" as string | number,
     center: [0, 0, 0] as number[],
     radius: 1,
     normal: [0, 1, 0] as number[],
@@ -72,7 +73,7 @@ const kDefaults = {
     strength: 1,
     edgeColour: [1, 0.6, 0.2] as number[],
     edgeIntensity: 0,
-    idMode: "none" as string,
+    idMode: "none" as string | number,
     ids: [] as number[],
     idChannel: 0,
 };
@@ -82,6 +83,22 @@ const vec3 = (pass: string, key: string, v: unknown): [number, number, number] =
     if (!Array.isArray(v) || v.length !== 3 || v.some((x) => !Number.isFinite(Number(x)))) throw new Error(`${pass}: ${key} must be [x, y, z] (got ${JSON.stringify(v)})`);
     return [Number(v[0]), Number(v[1]), Number(v[2])];
 };
+
+const kMaxUint32 = 4294967295;
+
+/** A member name of `names`, or its index (as enumIndex has always accepted). */
+function parseName(value: unknown, names: readonly string[]): string | number {
+    if (typeof value === "string" && names.includes(value)) return value;
+    if (typeof value === "number" && Number.isInteger(value) && value >= 0 && value < names.length) return value;
+    throw new Error(`expected one of ${names.join(", ")}, got ${JSON.stringify(value)}`);
+}
+
+/** Up to `max` non-negative integer ids. */
+function parseIds(value: unknown, max: number): number[] {
+    if (!Array.isArray(value) || value.length > max || !value.every((x) => typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= kMaxUint32))
+        throw new Error(`expected up to ${max} non-negative integers, got ${JSON.stringify(value)}`);
+    return [...value] as number[];
+}
 
 export class WorldRevealMask extends RenderPass {
     private p: Params = { ...kDefaults };
@@ -94,15 +111,32 @@ export class WorldRevealMask extends RenderPass {
 
     /** Updates the given properties (others keep their values), e.g. setProperties(new Properties({ time })) per frame. */
     override setProperties(props: Properties): void {
-        const next = { ...this.p };
-        for (const k of Object.keys(kDefaults) as (keyof Params)[]) (next as Record<string, unknown>)[k] = props.get(k, next[k] as never);
-        enumIndex("WorldRevealMask", "shape", next.shape, kShapes);
-        enumIndex("WorldRevealMask", "space", next.space, kSpaces);
-        enumIndex("WorldRevealMask", "idMode", next.idMode, kIdModes);
-        for (const k of ["center", "normal", "halfExtents", "edgeColour"] as const) vec3("WorldRevealMask", k, next[k]);
-        if (!Array.isArray(next.ids) || next.ids.length > kWorldRevealMaxIds || next.ids.some((x) => !Number.isInteger(Number(x)) || Number(x) < 0))
-            throw new Error(`WorldRevealMask: ids must be up to ${kWorldRevealMaxIds} non-negative integers`);
-        if (!(Number(next.idChannel) >= 0 && Number(next.idChannel) <= 3)) throw new Error("WorldRevealMask: idChannel must be 0..3");
+        const reader = new PropertyReader("WorldRevealMask", props);
+        const big = 1e6;
+        const next: Params = {
+            shape: reader.structured<string | number>("shape", this.p.shape, (v) => parseName(v, kShapes)),
+            space: reader.structured<string | number>("space", this.p.space, (v) => parseName(v, kSpaces)),
+            center: reader.vector3("center", this.p.center as Vector3, -big, big),
+            radius: reader.number("radius", this.p.radius, -big, big),
+            normal: reader.vector3("normal", this.p.normal as Vector3, -big, big),
+            offset: reader.number("offset", this.p.offset, -big, big),
+            halfExtents: reader.vector3("halfExtents", this.p.halfExtents as Vector3, -big, big),
+            speed: reader.number("speed", this.p.speed, -big, big),
+            time: reader.number("time", this.p.time, -1e7, 1e7),
+            edgeWidth: reader.number("edgeWidth", this.p.edgeWidth, 0, big),
+            noiseScale: reader.number("noiseScale", this.p.noiseScale, 1e-6, big),
+            noiseAmp: reader.number("noiseAmp", this.p.noiseAmp, 0, big),
+            seed: reader.number("seed", this.p.seed, -kMaxUint32, kMaxUint32),
+            invert: reader.boolean("invert", this.p.invert),
+            background: reader.number("background", this.p.background, 0, 1),
+            strength: reader.number("strength", this.p.strength, 0, 1),
+            edgeColour: reader.vector3("edgeColour", this.p.edgeColour as Vector3, 0, big),
+            edgeIntensity: reader.number("edgeIntensity", this.p.edgeIntensity, 0, big),
+            idMode: reader.structured<string | number>("idMode", this.p.idMode, (v) => parseName(v, kIdModes)),
+            ids: reader.structured<number[]>("ids", this.p.ids, (v) => parseIds(v, kWorldRevealMaxIds)),
+            idChannel: reader.number("idChannel", this.p.idChannel, 0, 3),
+        };
+        reader.rejectUnknown();
         this.p = next;
     }
 

@@ -22,7 +22,12 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 
+import { PropertyReader } from "./PropertyReader.js";
+import { parseFormat } from "./Composite.js";
+
 const kShaderFile = "RenderPasses/Utils/CrossFade/CrossFade.cs.slang";
+
+const kFrameCountLimit = 1e9;
 
 export class CrossFade extends RenderPass {
     private outputFormat = ResourceFormat.RGBA32Float;
@@ -37,12 +42,23 @@ export class CrossFade extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        const fmt = props.getOpt<string | number>("outputFormat");
-        if (fmt !== undefined) this.outputFormat = (typeof fmt === "string" ? ResourceFormat[fmt as keyof typeof ResourceFormat] : fmt) ?? this.outputFormat;
-        this.enableAutoFade = props.get("enableAutoFade", true);
-        this.waitFrameCount = props.get("waitFrameCount", 10);
-        this.fadeFrameCount = props.get("fadeFrameCount", 100);
-        this.fadeFactor = props.get("fadeFactor", 0.5);
+        this.setProperties(props);
+    }
+
+    /** Validates the whole update first; an invalid or unknown property leaves the pass unchanged. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("CrossFade", props);
+        const outputFormat = reader.structured<ResourceFormat>("outputFormat", this.outputFormat, parseFormat);
+        const enableAutoFade = reader.boolean("enableAutoFade", this.enableAutoFade);
+        const waitFrameCount = reader.number("waitFrameCount", this.waitFrameCount, 0, kFrameCountLimit);
+        const fadeFrameCount = reader.number("fadeFrameCount", this.fadeFrameCount, 1, kFrameCountLimit);
+        const fadeFactor = reader.number("fadeFactor", this.fadeFactor, 0, 1);
+        reader.rejectUnknown();
+        this.outputFormat = outputFormat;
+        this.enableAutoFade = enableAutoFade;
+        this.waitFrameCount = waitFrameCount;
+        this.fadeFrameCount = fadeFrameCount;
+        this.fadeFactor = fadeFactor;
     }
 
     override getProperties(): Properties {

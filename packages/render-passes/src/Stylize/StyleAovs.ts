@@ -47,6 +47,7 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 import { addColorOutput, addTexInput, cameraData, dummyTexture, enumIndex, keyLightDir } from "./StyleCommon.js";
 
 const kShaderFile = "RenderPasses/Stylize/StyleAovs.cs.slang";
@@ -64,8 +65,18 @@ const kOutputs = [
 ] as const;
 const kCustomOutput = "custom";
 
+const kMaxUint32 = 4294967295;
+const kMaxInstanceScalars = 1 << 24;
+
+/** An id source name, or its index (as enumIndex has always accepted). */
+function parseIdSource(value: unknown): string | number {
+    if (typeof value === "string" && (kIdSources as readonly string[]).includes(value)) return value;
+    if (typeof value === "number" && Number.isInteger(value) && value >= 0 && value < kIdSources.length) return value;
+    throw new Error(`expected one of ${kIdSources.join(", ")}, got ${JSON.stringify(value)}`);
+}
+
 export class StyleAovs extends RenderPass {
-    private p = { idSource: "instance" as string, hashSeed: 0, flatLod: 16, lightDir: [0, 0, 0] as number[], curvatureDepthThreshold: 0.05 };
+    private p = { idSource: "instance" as string | number, hashSeed: 0, flatLod: 16, lightDir: [0, 0, 0] as number[], curvatureDepthThreshold: 0.05 };
     private pass: ComputePass | null = null;
     private passKey = "";
     private customPass: ComputePass | null = null;
@@ -77,9 +88,24 @@ export class StyleAovs extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
-        for (const k of Object.keys(this.p) as (keyof typeof this.p)[]) (this.p as Record<string, unknown>)[k] = props.get(k, this.p[k]);
-        enumIndex("StyleAovs", "idSource", this.p.idSource, kIdSources);
-        this.setInstanceScalars(props.get<number[]>("instanceScalars", []));
+        this.setProperties(props);
+    }
+
+    /** Validates the whole update first; an invalid or unknown property leaves the pass unchanged. */
+    override setProperties(props: Properties): void {
+        const reader = new PropertyReader("StyleAovs", props);
+        const next = {
+            idSource: reader.structured<string | number>("idSource", this.p.idSource, parseIdSource),
+            hashSeed: reader.number("hashSeed", this.p.hashSeed, -kMaxUint32, kMaxUint32),
+            flatLod: reader.number("flatLod", this.p.flatLod, 0, 16),
+            lightDir: reader.vector3("lightDir", this.p.lightDir as Vector3, -1e6, 1e6),
+            curvatureDepthThreshold: reader.number("curvatureDepthThreshold", this.p.curvatureDepthThreshold, 0, 100),
+        };
+        const scalars = reader.numberList("instanceScalars", this.instanceScalars, -1e30, 1e30, 0, kMaxInstanceScalars);
+        const scalarsGiven = props.getOpt("instanceScalars") !== undefined;
+        reader.rejectUnknown();
+        this.p = next;
+        if (scalarsGiven) this.setInstanceScalars(scalars);
     }
 
     override getProperties(): Properties {
