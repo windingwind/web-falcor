@@ -428,11 +428,14 @@ gpuTest("MotionBlur.mvecAndShutterReference", async ({ device }) => {
 });
 
 gpuTest("MotionBlur.g44ViewDepthAndC4SkyRotation", async ({ device }) => {
-    // 1. G44: GBufferRaster.viewDepth and GBufferRT.viewDepth both match dot(posW - camPos, camFwd) on hits and 0 on miss.
+    // 1. G44: GBufferRaster.viewDepth and GBufferRT.viewDepth both match -viewZ = dot(posW - camPos, camFwd) on hits
+    //    and 0 on miss, EVEN with nonzero off-axis projectionShift (where cameraW is tilted), and MotionBlur with
+    //    viewDepth wired matches the posW fallback.
     const scene = new Scene(device, [floor(20, 0), ...box([-0.6, 0, -0.6], [0.6, 1.2, 0.6], 1)], [mat(0.4, 0.4, 0.4), mat(0.9, 0.2, 0.1)]);
     const size = 64, fov = 50;
     const camPos: V3 = [0, 1.6, 4.0], camTgt: V3 = [0, 0.6, 0];
     setCam(scene, camPos, camTgt, fov);
+    scene.camera.setProjectionShift(0.25, -0.15);
     const fwdRaw = [camTgt[0] - camPos[0], camTgt[1] - camPos[1], camTgt[2] - camPos[2]];
     const fwdLen = Math.hypot(fwdRaw[0]!, fwdRaw[1]!, fwdRaw[2]!);
     const camFwd: V3 = [fwdRaw[0]! / fwdLen, fwdRaw[1]! / fwdLen, fwdRaw[2]! / fwdLen];
@@ -456,11 +459,31 @@ gpuTest("MotionBlur.g44ViewDepthAndC4SkyRotation", async ({ device }) => {
             rtHits++;
         } else if (rtVd[i]! !== 0) rtMissBad++;
     }
-    console.error(`# G44 viewDepth: GR hits=${grHits} maxErr=${maxGrErr.toExponential(2)} missBad=${grMissBad}; RT hits=${rtHits} maxErr=${maxRtErr.toExponential(2)} missBad=${rtMissBad}`);
+    // Off-axis wired viewDepth vs unwired posW fallback control on MotionBlur.
+    const mbCtrlProps = { shutter: 1.0, tileSize: 20, sampleCount: 15, noise: false };
+    const gWired = graphOf(device, scene, size, [["GBufferRaster", "G"], ["MotionBlur", "MB", mbCtrlProps]],
+        [["G.diffuseOpacity", "MB.color"], ["G.mvec", "MB.mvec"], ["G.posW", "MB.posW"], ["G.viewDepth", "MB.viewDepth"]], ["MB.dst"]);
+    const gUnwired = graphOf(device, scene, size, [["GBufferRaster", "G"], ["MotionBlur", "MB", mbCtrlProps]],
+        [["G.diffuseOpacity", "MB.color"], ["G.mvec", "MB.mvec"], ["G.posW", "MB.posW"]], ["MB.dst"]);
+    setCam(scene, camPos, camTgt, fov);
+    scene.camera.setProjectionShift(0.25, -0.15);
+    gWired.execute(device.renderContext);
+    gUnwired.execute(device.renderContext);
+    setCam(scene, [camPos[0] + 0.3, camPos[1], camPos[2]], [camTgt[0] + 0.3, camTgt[1], camTgt[2]], fov);
+    scene.camera.setProjectionShift(0.25, -0.15);
+    gWired.execute(device.renderContext);
+    gUnwired.execute(device.renderContext);
+    const mbWired = await read(device, gWired.getOutput("MB.dst")!);
+    const mbUnwired = await read(device, gUnwired.getOutput("MB.dst")!);
+    let maxWiredDiff = 0;
+    for (let i = 0; i < mbWired.length; i++) maxWiredDiff = Math.max(maxWiredDiff, Math.abs(mbWired[i]! - mbUnwired[i]!));
+
+    console.error(`# G44 viewDepth (off-axis shift 0.25,-0.15): GR hits=${grHits} maxErr=${maxGrErr.toExponential(2)} missBad=${grMissBad}; RT hits=${rtHits} maxErr=${maxRtErr.toExponential(2)} missBad=${rtMissBad}; MB wired vs posW maxDiff=${maxWiredDiff.toExponential(2)}`);
     expectEq(grHits > 200 && rtHits > 200, true, "enough hit pixels for viewDepth");
-    expectEq(maxGrErr < 1e-4 && maxRtErr < 1e-4, true, `viewDepth matches dot(posW-camPos, camFwd): GR=${maxGrErr} RT=${maxRtErr}`);
+    expectEq(maxGrErr < 1e-4 && maxRtErr < 1e-4, true, `viewDepth matches -viewZ under projectionShift: GR=${maxGrErr} RT=${maxRtErr}`);
     expectEq(grMissBad, 0, "GBufferRaster.viewDepth is 0 on miss");
     expectEq(rtMissBad, 0, "GBufferRT.viewDepth is 0 on miss");
+    expectEq(maxWiredDiff < 1e-4, true, `off-axis MotionBlur wired viewDepth matches posW fallback (maxDiff=${maxWiredDiff})`);
 
     // 2. C4: Sky velocity under pure camera rotation vs pure translation (with G.viewDepth wired into MotionBlur).
     const skyScene = new Scene(device, [], []);

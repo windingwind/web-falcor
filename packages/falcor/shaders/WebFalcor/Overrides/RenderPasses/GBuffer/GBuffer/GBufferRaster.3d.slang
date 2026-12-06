@@ -378,7 +378,7 @@ GBufferPSOut shadeGBuffer(const VertexData v, const uint materialID, const float
     }
 #endif
 #if is_valid(gViewDepth)
-    psOut.viewDepth = dot(sd.posW - gScene.camera.data.posW, normalize(gScene.camera.data.cameraW));
+    psOut.viewDepth = -mul(gScene.camera.data.viewMat, float4(sd.posW, 1.f)).z;
 #endif
 
     // Store hit information (DXR stores barycentric weights for vertices B and C).

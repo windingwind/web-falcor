@@ -369,7 +369,7 @@ struct GBufferRT
             gLinearZ[pixel] = float2(curLinearZ, dLinearZ);
         }
         if (is_valid(gViewDepth))
-            gViewDepth[pixel] = dot(sd.posW - gScene.camera.data.posW, normalize(gScene.camera.data.cameraW));
+            gViewDepth[pixel] = -mul(gScene.camera.data.viewMat, float4(sd.posW, 1.f)).z;
 
         // Output a depth buffer similar to raster (NDC).
         if (is_valid(gDepth))

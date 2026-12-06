@@ -99,9 +99,21 @@ void neighborMaxMain(uint3 tid: SV_DispatchThreadID)
     if (any(t >= int2(gTileDim))) return;
     float2 best = float2(0.f);
     float bestL = -1.f;
-    float maxSpread = 0.f;
-    float2 nbLo = float2(1e30f);
-    float2 nbHi = float2(-1e30f);
+    for (int dy = -1; dy <= 1; dy++)
+    {
+        for (int dx = -1; dx <= 1; dx++)
+        {
+            const int2 q = t + int2(dx, dy);
+            if (any(q < 0) || any(q >= int2(gTileDim))) continue;
+            const float2 v = gTileIn[uint2(q)].xy;
+            const float l = dot(v, v);
+            if (l > bestL) { bestL = l; best = v; }
+        }
+    }
+    // Conservative global 3x3 neighborhood spread bound: for any pixel p in tile q,
+    // |v(p) - best| <= tileSpread(q) + |vMax(q) - best|, so the pairwise diameter across the entire 3x3
+    // neighborhood is bounded by 2 * maxDev. Only classify uniform when this upper bound is < 0.5 px.
+    float maxDev = 0.f;
     for (int dy = -1; dy <= 1; dy++)
     {
         for (int dx = -1; dx <= 1; dx++)
@@ -109,16 +121,10 @@ void neighborMaxMain(uint3 tid: SV_DispatchThreadID)
             const int2 q = t + int2(dx, dy);
             if (any(q < 0) || any(q >= int2(gTileDim))) continue;
             const float4 tile = gTileIn[uint2(q)];
-            const float2 v = tile.xy;
-            const float l = dot(v, v);
-            if (l > bestL) { bestL = l; best = v; }
-            maxSpread = max(maxSpread, tile.z);
-            nbLo = min(nbLo, v);
-            nbHi = max(nbHi, v);
+            maxDev = max(maxDev, tile.z + length(tile.xy - best));
         }
     }
-    // Uniform-velocity tile classification: every pixel in the 3x3 tile neighborhood moves with the same velocity (< 0.5 px spread).
-    const bool isUniform = bestL >= 0.f && maxSpread < 0.5f && length(nbHi - nbLo) < 0.5f;
+    const bool isUniform = bestL >= 0.f && (2.f * maxDev < 0.5f);
     gOut[uint2(t)] = float4(best, isUniform ? 1.f : 0.f, 1.f);
 }
 
