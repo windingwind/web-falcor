@@ -1,6 +1,6 @@
 import {
     LightType, MaterialType, RenderGraph, SAMPLE_GENERATOR_TINY_UNIFORM, Scene,
-    createPass, float2, float3, float4,
+    createPass, float2, float3, float4, initScripting, runSceneScript,
     matrixFromRotationAxisAngle, matrixFromScaling, matrixFromTranslation, mulMat,
     type AnalyticLight, type Device, type float4x4,
 } from "@web-falcor/falcor";
@@ -298,4 +298,55 @@ gpuTest("A302.AreaLightMIS.discEllipsoidBackfaceShadowDisabledAndDeltaMirror", a
         expectEq(Math.abs(neeOnly.mean - Le) / Le < 0.01, true, `Delta mirror NEE-only ${neeOnly.mean} matches ${Le}`);
         scene.destroy();
     }
+});
+
+gpuTest("A302.AreaLightMIS.gridVolumeCollisionBehindLampPreservesArrival", async ({ device }) => {
+    await initScripting("/node_modules/pyodide");
+    const albedo = 0.8;
+    const Le = 10;
+    // Dense absorbing GridVolume at y in [1.75, 3.25] (strictly behind the Rect light at y=1).
+    // Optical depth = 6 * 1.5 = 9 -> exp(-9) ~= 1.2e-4, so ~99.99% of scatter rays passing through
+    // the lamp undergo a real grid-volume collision behind it. Analytic area-light arrivals
+    // up to the medium collision distance must be accumulated before handleVolumeScatter runs.
+    const source = [
+        "v = GridVolume('medium')",
+        "v.densityGrid = Grid.createBox(6, 1.5, 6, 0.25)",
+        "v.densityScale = 6.0",
+        "v.albedo = float3(0, 0, 0)",
+        "sceneBuilder.addGridVolume(v, sceneBuilder.addNode('MediumNode', Transform(translation=float3(0, 2.5, 0))))",
+        "m = PBRTDiffuseMaterial('Floor')",
+        "m.baseColor = float4(0.8, 0.8, 0.8, 1)",
+        // Offset quad by x=1.5 so its diagonal seam stays clear of (0, 0, 0).
+        "sceneBuilder.addMeshInstance(sceneBuilder.addNode('FloorNode', Transform(translation=float3(1.5, 0, 0))), sceneBuilder.addTriangleMesh(TriangleMesh.createQuad(float2(20, 20)), m))",
+        "light = RectLight('Key')",
+        "light.position = float3(0, 1, 0)",
+        "light.scaling = float3(1, 1, 1)",
+        `light.rotation = float3(${Math.PI / 2}, 0, 0)`,
+        "light.intensity = float3(10, 10, 10)",
+        "sceneBuilder.addLight(light)",
+    ].join("\n");
+    const scene = await runSceneScript(device, source, "");
+    scene.camera.setPosition(new float3(0, 0.25, 0));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setUpVector(new float3(0, 0, -1));
+    scene.camera.setAspectRatio(1);
+    scene.camera.setFrameHeight(24);
+    scene.camera.setFocalLength(10000);
+
+    const expected = (4 * albedo * Le / (Math.PI * Math.SQRT2)) * Math.atan(Math.SQRT1_2);
+    const nee = await measureRadiance(device, scene, { useNEE: true, useMIS: false });
+    const bsdf = await measureRadiance(device, scene, { useNEE: false, useMIS: false });
+    const mis = await measureRadiance(device, scene, { useNEE: true, useMIS: true });
+    console.log(
+        `# A302 GridVolumeBehindLamp expected=${expected.toFixed(6)} ` +
+        `NEE=${nee.mean.toFixed(6)}±${nee.se.toFixed(6)} ` +
+        `BSDF=${bsdf.mean.toFixed(6)}±${bsdf.se.toFixed(6)} ` +
+        `MIS=${mis.mean.toFixed(6)}±${mis.se.toFixed(6)}`,
+    );
+    for (const [label, res] of [["VolumeBehind NEE", nee], ["VolumeBehind BSDF", bsdf], ["VolumeBehind MIS", mis]] as const) {
+        const diff = Math.abs(res.mean - expected);
+        expectEq(diff / expected < 0.01, true, `${label} relative error ${diff / expected} < 1%`);
+        expectEq(diff <= Math.max(4 * res.se, 0.005 * expected), true, `${label} within 4 SE`);
+    }
+    scene.destroy();
 });

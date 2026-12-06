@@ -669,9 +669,10 @@ struct PathTracer
 #endif
 
         // Sample local light source.
+        // PathTracer uses the exact ellipsoid Jacobian for Sphere lights, keeping shared sampleSphereAreaLight unchanged for other passes.
         AnalyticLightSample lightSample;
         const LightData light = gScene.getLight(lightIndex);
-        if (!sampleLight(vertex.pos, light, sg, lightSample)) return false;
+        if (!sampleLightForPathTracer(vertex.pos, light, sg, lightSample)) return false;
         ls.shadowDisabled = light.shadowDisabled != 0u;
         // A302 step 2: finite analytic area lights (Rect, Disc, Sphere) with shadows enabled participate in NEE/BSDF MIS.
         ls.isMisEligible = isAnalyticAreaLight(light) && !ls.shadowDisabled;
@@ -915,7 +916,13 @@ struct PathTracer
         post-scatter ray segment (tMin, tMax), weighted by MIS against the exact same selection + solid-angle
         density used by generateAnalyticLightSample (A302 / A219 part 2 step 2).
     */
-    void accumulateAnalyticAreaLights(inout PathState path, const float3 rayOrigin, const float3 rayDir, const float tMin, const float tMax)
+    void accumulateAnalyticAreaLights(
+        inout PathState path,
+        const float3 receiverPos,
+        const float3 rayOrigin,
+        const float3 rayDir,
+        const float tMin,
+        const float tMax)
     {
         if (!kUseAnalyticLights) return;
         const uint lightCount = gScene.getLightCount();
@@ -944,7 +951,7 @@ struct PathTracer
 
             float hitDist;
             float dirPdf;
-            if (!intersectAnalyticAreaLight(rayOrigin, rayDir, tMin, tMax, light, hitDist, dirPdf)) continue;
+            if (!intersectAnalyticAreaLight(receiverPos, rayOrigin, rayDir, tMin, tMax, light, hitDist, dirPdf)) continue;
 
             float3 emission = light.intensity;
             if (!path.interiorList.isEmpty())
@@ -959,7 +966,7 @@ struct PathTracer
             if (neeHadSupport && kUseMIS)
             {
 #if USE_PATH_LIGHT_DISTRIBUTION
-                const PathLightReceiver receiver = PathLightReceiver(rayOrigin, path.normal, path.isLightSampledUpper(), path.isLightSampledLower());
+                const PathLightReceiver receiver = PathLightReceiver(receiverPos, path.normal, path.isLightSampledUpper(), path.isLightSampledLower());
                 const float selectionPdf = pathAnalyticLightPMF(receiver, i);
 #else
                 const float selectionPdf = 1.f / float(lightCount);
@@ -976,8 +983,9 @@ struct PathTracer
         After handling the hit, a new scatter ray is generated or the path is terminated.
         \param[in,out] path The path state.
         \param[in,out] vq Visibility query.
+        \param[in,out] lightSamplePos Preserved un-offset receiver position (sd.posW) for reverse area-light MIS.
     */
-    void handleHit<VisibilityQuery : IVisibilityQuery>(inout PathState path, inout VisibilityQuery vq)
+    void handleHit<VisibilityQuery : IVisibilityQuery>(inout PathState path, inout VisibilityQuery vq, inout float3 lightSamplePos)
     {
         // Upon hit:
         // - Load vertex/material data
@@ -1083,6 +1091,9 @@ struct PathTracer
             path.terminate();
             return;
         }
+
+        // Preserve exact un-offset shading position (= vertex.pos) for reverse area-light MIS on the next segment.
+        lightSamplePos = sd.posW;
 
         // Compute origin for rays traced from this path vertex.
         if (isCurveHit)

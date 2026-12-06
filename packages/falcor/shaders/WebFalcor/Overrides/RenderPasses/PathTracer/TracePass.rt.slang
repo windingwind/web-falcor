@@ -196,7 +196,7 @@ struct Scheduler
         \param[in] hit Hit info.
         \param[in] hitT Hit distance.
     */
-    void handleHit(inout PathPayload payload, const HitInfo hit, const float hitT)
+    void handleHit(inout PathPayload payload, const HitInfo hit, const float hitT, inout float3 lightSamplePos)
     {
         PathState path = PathPayload::unpack(payload);
         path.setHit(hit);
@@ -210,10 +210,10 @@ struct Scheduler
         gPathTracer.handleDeltaTransmissionHit(path);
 #elif TRACE_GRID_VOLUMES
         VisibilityQuery vq = createVisibilityQuery(path);
-        gPathTracer.handleHit(path, vq);
+        gPathTracer.handleHit(path, vq, lightSamplePos);
 #else
         VisibilityQuery vq;
-        gPathTracer.handleHit(path, vq);
+        gPathTracer.handleHit(path, vq, lightSamplePos);
 #endif
 
         payload = PathPayload::pack(path);
@@ -309,14 +309,14 @@ struct Scheduler
         GeneratePaths left such pixels to this pass even without a surface hit.
         \param[in,out] path Path state from generatePath.
     */
-    void traceCameraSegmentThroughVolume(inout PathState path)
+    void traceCameraSegmentThroughVolume(inout PathState path, inout float3 lightSamplePos)
     {
         if (path.isHit())
         {
             const float hitDistance = length(loadShadingData(path.hit, path.origin, path.dir).posW - path.origin);
             if (traceGridVolumeSegment(path, 0.f, hitDistance)) return;
             VisibilityQuery vq = createVisibilityQuery(path);
-            gPathTracer.handleHit(path, vq);
+            gPathTracer.handleHit(path, vq, lightSamplePos);
         }
         else
         {
@@ -332,8 +332,9 @@ struct Scheduler
     /** Trace a ray to find the next hit.
         This replaces `PathTracer::nextHit` but without support for volume sampling.
         \param[in,out] path Path state.
+        \param[in,out] lightSamplePos Preserved un-offset receiver position (sd.posW) for reverse area-light MIS.
     */
-    void nextHit(inout PathState path)
+    void nextHit(inout PathState path, inout float3 lightSamplePos)
     {
         // Advance to next path vertex.
         path.incrementVertexIndex();
@@ -349,14 +350,27 @@ struct Scheduler
         const HitInfo hit = sceneRayQuery.traceRay(ray, hitT, RAY_FLAG_NONE, 0xff);
         const float segmentMaxT = hit.isValid() ? hitT : ray.tMax;
 #if TRACE_GRID_VOLUMES
-        // The medium acts on the segment up to the surface hit (or the far limit on a miss).
-        if (traceGridVolumeSegment(path, ray.tMin, segmentMaxT)) return;
-#endif
+        // Track medium up to the surface hit; accumulate analytic area lights up to the actual collision distance
+        // before handleVolumeScatter mutates path state, so lamps in front of a medium collision are preserved.
+        const GridVolumeSegment volumeSegment = PathTracedGridVolume::trackSegment(ray.origin, ray.dir, ray.tMin, segmentMaxT, path.sg);
+        gPathTracer.addToPathContribution(path, volumeSegment.emission, path.getVertexIndex() <= 2);
+        const float lampMaxT = volumeSegment.scattered ? volumeSegment.distance : segmentMaxT;
 #if !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)
-        gPathTracer.accumulateAnalyticAreaLights(path, ray.origin, ray.dir, ray.tMin, segmentMaxT);
+        gPathTracer.accumulateAnalyticAreaLights(path, lightSamplePos, ray.origin, ray.dir, ray.tMin, lampMaxT);
+#endif
+        if (volumeSegment.scattered)
+        {
+            path.clearHit();
+            handleVolumeScatter(path, ray.origin + volumeSegment.distance * ray.dir, volumeSegment.albedo);
+            return;
+        }
+#else
+#if !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)
+        gPathTracer.accumulateAnalyticAreaLights(path, lightSamplePos, ray.origin, ray.dir, ray.tMin, segmentMaxT);
+#endif
 #endif
         PathPayload payload = PathPayload::pack(path);
-        if (hit.isValid()) handleHit(payload, hit, hitT);
+        if (hit.isValid()) handleHit(payload, hit, hitT, lightSamplePos);
         else handleMiss(payload);
 
         path = PathPayload::unpack(payload);
@@ -368,6 +382,7 @@ struct Scheduler
     void tracePath(uint pathID)
     {
         PathState path; // WebFalcor: '= {}' rejected by newer Slang
+        float3 lightSamplePos = float3(0.f);
 
         gPathTracer.generatePath(pathID, path);
         gPathTracer.setupPathLogging(path);
@@ -376,10 +391,10 @@ struct Scheduler
         // Camera rays through the medium (with or without a surface behind it) take the volume-aware camera segment.
         if (PathTracedGridVolume::meetsVolume(path.origin, path.dir, 0.f, kRayTMax))
         {
-            traceCameraSegmentThroughVolume(path);
+            traceCameraSegmentThroughVolume(path, lightSamplePos);
             while (path.isActive())
             {
-                nextHit(path);
+                nextHit(path, lightSamplePos);
             }
             gPathTracer.writeOutput(path);
             return;
@@ -395,10 +410,10 @@ struct Scheduler
             gPathTracer.handleDeltaTransmissionHit(path);
 #elif TRACE_GRID_VOLUMES
             VisibilityQuery vq = createVisibilityQuery(path);
-            gPathTracer.handleHit(path, vq);
+            gPathTracer.handleHit(path, vq, lightSamplePos);
 #else
             VisibilityQuery vq;
-            gPathTracer.handleHit(path, vq);
+            gPathTracer.handleHit(path, vq, lightSamplePos);
 #endif
         }
         else
@@ -411,7 +426,7 @@ struct Scheduler
         // Trace path.
         while (path.isActive())
         {
-            nextHit(path);
+            nextHit(path, lightSamplePos);
         }
 
 #if !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)

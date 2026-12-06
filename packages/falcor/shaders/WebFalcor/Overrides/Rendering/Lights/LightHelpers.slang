@@ -107,9 +107,11 @@ bool finalizeAreaLightSample(const float3 shadingPosW, const LightData light, in
 }
 
 /** Intersects a world-space ray with a finite analytic area light (Rect, Disc, or Sphere) over (tMin, tMax).
-    Uses the exact same local shape, one-sidedness, and solid-angle PDF contract as sample*AreaLight.
+    Uses the exact same local shape, one-sidedness, and solid-angle PDF contract as PathTracer's analytic light sampler,
+    evaluating the solid-angle density from the preserved receiver position `receiverPosW` (= vertex.pos).
 */
 bool intersectAnalyticAreaLight(
+    const float3 receiverPosW,
     const float3 rayOriginW,
     const float3 rayDirW,
     const float tMin,
@@ -165,10 +167,13 @@ bool intersectAnalyticAreaLight(
     }
 
     if (effectiveArea <= 0.f) return false;
-    const float cosTheta = dot(normalW, -rayDirW);
+    const float3 hitPosW = rayOriginW + t * rayDirW;
+    const float3 toLight = hitPosW - receiverPosW;
+    const float distSqr = max(dot(toLight, toLight), kMinLightDistSqr);
+    const float3 dirFromReceiver = toLight / sqrt(distSqr);
+    const float cosTheta = dot(normalW, -dirFromReceiver);
     if (cosTheta <= 0.f) return false;
 
-    const float distSqr = max(t * t, kMinLightDistSqr);
     hitDist = t;
     solidAnglePdf = distSqr / (cosTheta * effectiveArea);
     return true;
@@ -216,7 +221,30 @@ bool sampleSphereAreaLight(const float3 shadingPosW, const LightData light, cons
     // Setup world space normal.
     ls.normalW = normalize(mul(light.transMatIT, float4(pos, 0.f)).xyz);
 
+    return finalizeAreaLightSample(shadingPosW, light, ls);
+}
+
+/** PathTracer-scoped spherical/ellipsoidal area light sampler using the exact local-to-world surface Jacobian.
+    Keeps shared sampleSphereAreaLight unchanged for MinimalPathTracer and WhittedRayTracer.
+*/
+bool sampleSphereAreaLightExact(const float3 shadingPosW, const LightData light, const float2 u, out AnalyticLightSample ls)
+{
+    float3 pos = sample_sphere(u);
+    ls.posW = mul(light.transMat, float4(pos, 1.f)).xyz;
+    ls.normalW = normalize(mul(light.transMatIT, float4(pos, 0.f)).xyz);
     return finalizeAreaLightSampleWithArea(shadingPosW, light, analyticSphereEffectiveArea(light, pos), ls);
+}
+
+/** PathTracer-scoped wrapper over sampleLight that uses exact ellipsoid Jacobian for Sphere lights
+    while keeping shared sampleLight/sampleSphereAreaLight unchanged for other passes.
+*/
+bool sampleLightForPathTracer<S : ISampleGenerator>(const float3 shadingPosW, const LightData light, inout S sg, out AnalyticLightSample ls)
+{
+    if (light.type == uint(LightType::Sphere))
+    {
+        return sampleSphereAreaLightExact(shadingPosW, light, sampleNext2D(sg), ls);
+    }
+    return sampleLight(shadingPosW, light, sg, ls);
 }
 
 /** Samples disc area light source.
