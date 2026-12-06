@@ -1282,6 +1282,10 @@
       "url": "/packages/render-passes/src/Water/WaterWaves.slang"
     },
     {
+      "path": "RenderPasses/Weather/RainOcclusion.slangh",
+      "url": "/packages/render-passes/src/Weather/RainOcclusion.slangh"
+    },
+    {
       "path": "RenderPasses/Weather/RainWetness.cs.slang",
       "url": "/packages/render-passes/src/Weather/RainWetness.cs.slang"
     },

@@ -467,3 +467,150 @@ gpuTest("RainLayer.skyOcclusion", async ({ device }) => {
     log(`RainLayer sky occlusion: explicit None = default ${explicitNone}; ${lines.join("; ")}`);
     expectEq(ok, true, "roofed drops vanish (CPU parity), open-sky streaks unchanged bit for bit, explicit None = default");
 });
+
+gpuTest("RainOcclusionMap.occludesRainLayerRipplesAndWetness", async ({ device }) => {
+    const scene = makeScene(device, kSky);
+    await warmUp(device, scene);
+
+    // 1. RainLayer with skyOcclusion: "OcclusionMap" under kPoseUnder (floor y=0 roofs z < 6, open sky z > 6):
+    //    must agree with skyOcclusion: "RayTraced" on >= 98% of pixels and hide roofed drops while drawing open-sky drops.
+    setPose(scene, kPoseUnder);
+    const gRT = rainGraph(device, scene, { ...kRainUnder, skyOcclusion: "RayTraced" }, ["R.color"]);
+    gRT.execute(device.renderContext);
+    const colRT = await read(device, gRT.getOutput("R.color")!);
+
+    const gOM = buildGraph(
+        device,
+        scene,
+        [
+            ["RainOcclusionMap", "Occ", { box: 24, resolution: 512 }],
+            ["RainLayer", "R", { ...kRainUnder, skyOcclusion: "OcclusionMap" }],
+        ],
+        [
+            ["G.posW", "R.posW"],
+            ["Occ.occlusionDepth", "R.rainOcclusionDepth"],
+            ["Occ.occlusionMatrix", "R.rainOcclusionMatrix"],
+        ],
+        ["R.color"],
+        kSize,
+        kSize,
+    );
+    gOM.execute(device.renderContext);
+    const colOM = await read(device, gOM.getOutput("R.color")!);
+
+    let agreeRain = 0, litOM = 0;
+    for (let k = 0; k < kSize * kSize; k++) {
+        let e = 0;
+        for (let c = 0; c < 4; c++) e = Math.max(e, Math.abs(colOM[k * 4 + c]! - colRT[k * 4 + c]!));
+        if (e <= 2e-3) agreeRain++;
+        if (colOM[k * 4 + 3]! > 0) litOM++;
+    }
+    const agreeFrac = agreeRain / (kSize * kSize);
+    log(`RainOcclusionMap -> RainLayer: agree with RayTraced ${(agreeFrac * 100).toFixed(2)}% (${agreeRain}/${kSize * kSize}), lit open-sky px ${litOM}`);
+    expectEq(agreeFrac >= 0.98, true, `RainLayer OcclusionMap agrees with RayTraced >= 98% (got ${(agreeFrac * 100).toFixed(2)}%)`);
+    expectEq(litOM > 200, true, "RainLayer OcclusionMap still draws open-sky streaks");
+
+    // 2. RainWetness with skyOcclusion: "OcclusionMap" at kPoseA: agrees with RayTraced on >= 98% of pixels.
+    setPose(scene, kPoseA);
+    const gWetRT = buildGraph(
+        device,
+        scene,
+        [
+            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
+            ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }],
+            ["RainWetness", "W", { ...kWet, skyOcclusion: "RayTraced" }],
+        ],
+        kWetEdges,
+        ["W.wetness"],
+        kSize,
+        kSize,
+    );
+    gWetRT.execute(device.renderContext);
+    const wetRT = await read(device, gWetRT.getOutput("W.wetness")!);
+
+    const gWetOM = buildGraph(
+        device,
+        scene,
+        [
+            ["RainOcclusionMap", "Occ", { box: 24, resolution: 512 }],
+            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
+            ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }],
+            ["RainWetness", "W", { ...kWet, skyOcclusion: "OcclusionMap" }],
+        ],
+        [
+            ...kWetEdges,
+            ["Occ.occlusionDepth", "W.rainOcclusionDepth"],
+            ["Occ.occlusionMatrix", "W.rainOcclusionMatrix"],
+        ],
+        ["W.wetness"],
+        kSize,
+        kSize,
+    );
+    gWetOM.execute(device.renderContext);
+    const wetOM = await read(device, gWetOM.getOutput("W.wetness")!);
+    let agreeWet = 0;
+    for (let k = 0; k < kSize * kSize; k++) {
+        if (Math.abs(wetOM[k * 4]! - wetRT[k * 4]!) <= 1e-2) agreeWet++;
+    }
+    const wetFrac = agreeWet / (kSize * kSize);
+    log(`RainOcclusionMap -> RainWetness: agree with RayTraced ${(wetFrac * 100).toFixed(2)}%`);
+    expectEq(wetFrac >= 0.98, true, `RainWetness OcclusionMap agrees with RayTraced >= 98%`);
+
+    // 3. Ripples with skyOcclusion: "OcclusionMap": drops on a water plane at y = -1 underneath the y = 0 floor
+    //    must be occluded (zero wave height), whereas drops on y = 0 open sky produce non-zero ripples.
+    const runRipples = async (levelY: number, occ: boolean) => {
+        const passes: PassDecl[] = [
+            ...(occ ? [["RainOcclusionMap", "Occ", { box: 24, resolution: 512 }] as PassDecl] : []),
+            ["Ripples", "Rip", {
+                centre: [0, levelY, 0], size: 8, resolution: 64, dropsPerStep: 8, substeps: 2, seed: 7,
+                skyOcclusion: occ ? "OcclusionMap" : "None",
+            }],
+        ];
+        const edges: [string, string][] = [
+            ["G.posW", "Rip.posW"], ["G.normW", "Rip.normW"],
+            ...(occ ? [["Occ.occlusionDepth", "Rip.rainOcclusionDepth"] as [string, string], ["Occ.occlusionMatrix", "Rip.rainOcclusionMatrix"] as [string, string]] : []),
+        ];
+        const g = buildGraph(device, scene, passes, edges, ["Rip.normWOut"], kSize, kSize);
+        for (let f = 0; f < 4; f++) g.execute(device.renderContext);
+        const ripPass = g.getPasses().find((p) => p.name === "Rip")!.pass as unknown as { fieldTexture: unknown };
+        const field = await read(device, ripPass.fieldTexture as never);
+        let maxAbsH = 0;
+        for (let i = 0; i < field.length; i += 4) maxAbsH = Math.max(maxAbsH, Math.abs(field[i]!));
+        return maxAbsH;
+    };
+    const hRoofedNone = await runRipples(-1, false);
+    const hRoofedOcc = await runRipples(-1, true);
+    const hOpenOcc = await runRipples(0, true);
+    log(`RainOcclusionMap -> Ripples: roofed(None)=${hRoofedNone.toExponential(2)}, roofed(OccMap)=${hRoofedOcc.toExponential(2)}, open(OccMap)=${hOpenOcc.toExponential(2)}`);
+    expectEq(hRoofedNone > 1e-4, true, "roofed plane ripples without occlusion (control)");
+    expectEq(hRoofedOcc, 0, "roofed plane has zero rain ripples under OcclusionMap");
+    expectEq(hOpenOcc > 1e-4, true, "open-sky plane still ripples under OcclusionMap");
+
+    // 4. R6/R7 compile() validation: skyOcclusion: "OcclusionMap" without connected edges must throw on all 3 passes.
+    for (const [passType, props] of [
+        ["RainLayer", { skyOcclusion: "OcclusionMap" }],
+        ["Ripples", { skyOcclusion: "OcclusionMap" }],
+        ["RainWetness", { skyOcclusion: "OcclusionMap" }],
+    ] as const) {
+        let threw = false;
+        try {
+            const gBad = buildGraph(
+                device,
+                scene,
+                [[passType, "P", props as Record<string, unknown>]],
+                passType === "RainLayer"
+                    ? [["G.posW", "P.posW"]]
+                    : passType === "Ripples"
+                        ? [["G.posW", "P.posW"], ["G.normW", "P.normW"]]
+                        : [["G.posW", "P.posW"], ["G.normW", "P.normW"], ["G.specRough", "P.specRough"], ["G.posW", "P.color"]],
+                [passType === "RainLayer" ? "P.color" : passType === "Ripples" ? "P.normWOut" : "P.dst"],
+                kSize,
+                kSize,
+            );
+            gBad.execute(device.renderContext);
+        } catch {
+            threw = true;
+        }
+        expectEq(threw, true, `${passType} compile() rejects OcclusionMap without rainOcclusionDepth/Matrix`);
+    }
+});

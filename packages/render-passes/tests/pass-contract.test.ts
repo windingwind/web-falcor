@@ -328,6 +328,14 @@ const kContractCases: readonly PassContractCase[] = [
         },
     },
     {
+        type: "RainOcclusionMap",
+        nonDefault: {
+            box: 64,
+            resolution: 512,
+            upAxis: [0, 0, 1],
+        },
+    },
+    {
         type: "DepthOfField",
         nonDefault: {
             useCamera: false,

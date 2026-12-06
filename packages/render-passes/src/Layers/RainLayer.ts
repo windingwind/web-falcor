@@ -44,6 +44,7 @@ import {
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, dummyTexture, parseColour } from "../Stylize/StyleCommon.js";
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
+import { addRainOcclusionInputs, kRainOcclusionMatrixBytes, validateRainOcclusionInputs } from "../Weather/RainOcclusionMap.js";
 import { parseColourProperty, type ColourValue } from "./LayerProperties.js";
 
 const kShaderFile = "RenderPasses/Layers/RainLayer.cs.slang";
@@ -69,7 +70,7 @@ const kDefaults = {
     skyOcclusion: "None" as RainSkyOcclusion,
     skyOcclusionDistance: 1e30,
 };
-export const kRainSkyOcclusionModes = ["None", "RayTraced"] as const;
+export const kRainSkyOcclusionModes = ["None", "RayTraced", "OcclusionMap"] as const;
 export type RainSkyOcclusion = (typeof kRainSkyOcclusionModes)[number];
 export type RainLayerParams = typeof kDefaults;
 
@@ -162,25 +163,44 @@ export class RainLayer extends RenderPass {
         const r = new RenderPassReflection();
         const [w, h] = compileData.defaultTexDims;
         addTexInput(r, "posW", "Scene world position (occlusion)", true);
+        addRainOcclusionInputs(r);
         addColorOutput(r, "color", "Rain layer: streak radiance (rgb), coverage (a)", w, h);
         addColorOutput(r, "depth", "Nearest streak view depth (r)", w, h, true);
         return r;
     }
 
-    /** Sky occlusion needs the scene (BVH); without one the pass draws every drop. */
-    private occluded(): boolean {
-        return this.p.skyOcclusion === "RayTraced" && !!this.scene;
+    override compile(_ctx: RenderContext, compileData: CompileData): void {
+        validateRainOcclusionInputs(kPassName, this.p.skyOcclusion === "OcclusionMap", compileData);
     }
 
-    private kernel(e: Entry): ComputePass {
-        // Only skyVisibility traces rays: it gets the scene defines and the visibility service in BVH mode. The other
-        // kernels (splat included) are the plain shader without defines, the same program with and without sky occlusion.
+    /** Sky occlusion mode active on this execute: "RayTraced" (BVH), "OcclusionMap" (top-down depth), or "None". */
+    private activeSkyMode(rd: RenderData): RainSkyOcclusion {
+        if (this.p.skyOcclusion === "RayTraced" && this.scene) return "RayTraced";
+        if (this.p.skyOcclusion === "OcclusionMap") {
+            const d = rd.getTexture("rainOcclusionDepth");
+            const m = rd.getBuffer("rainOcclusionMatrix");
+            if (!d || !m || m.size < kRainOcclusionMatrixBytes) {
+                throw new Error("RainLayer: skyOcclusion 'OcclusionMap' requires connected 'rainOcclusionDepth' and 'rainOcclusionMatrix' (>= 64 B).");
+            }
+            return "OcclusionMap";
+        }
+        return "None";
+    }
+
+    private kernel(e: Entry, skyMode: RainSkyOcclusion): ComputePass {
+        // Only skyVisibility performs occlusion: RayTraced uses BVH defines, OcclusionMap uses RAIN_USE_OCCLUSION_MAP.
+        // The other kernels (splat included) stay identical across all modes.
         if (e === "skyVisibility") {
-            const defines = this.scene!.getSceneDefines().addAll({ RAIN_SKY_OCCLUSION: 1, VIS_MODE: 2 });
+            const key = skyMode === "OcclusionMap"
+                ? "OcclusionMap"
+                : this.scene!.getSceneDefines().addAll({ RAIN_SKY_OCCLUSION: 1, VIS_MODE: 2 }).key();
             let k = this.passes.get(e);
-            if (!k || defines.key() !== this.skyKey) {
+            if (!k || key !== this.skyKey) {
+                const defines = skyMode === "OcclusionMap"
+                    ? { RAIN_USE_OCCLUSION_MAP: 1 }
+                    : this.scene!.getSceneDefines().addAll({ RAIN_SKY_OCCLUSION: 1, VIS_MODE: 2 });
                 this.passes.set(e, (k = ComputePass.create(this.device, { path: kShaderFile, csEntry: e, defines })));
-                this.skyKey = defines.key();
+                this.skyKey = key;
             }
             return k;
         }
@@ -209,7 +229,8 @@ export class RainLayer extends RenderPass {
         const u = this.p.upAxis.map(Number);
         const ul = Math.hypot(u[0]!, u[1]!, u[2]!) || 1;
         const count = cam ? this.p.count : 0;
-        const sky = this.occluded() && count > 0;
+        const skyMode = this.activeSkyMode(rd);
+        const sky = skyMode !== "None" && count > 0;
         const visSize = sky ? count * 4 : 4;
         if (!this.dropVisible || this.dropVisible.size !== visSize) {
             this.dropVisible = new Buffer(this.device, { size: visSize, structSize: 4, bindFlags: flags, memoryType: MemoryType.DeviceLocal, name: "RainLayer::dropVisible" });
@@ -224,7 +245,7 @@ export class RainLayer extends RenderPass {
             gViewProj0: rows[0], gViewProj1: rows[1], gViewProj2: rows[2], gViewProj3: rows[3], gSkyOcc: sky ? 1 : 0,
         };
         const run = (e: Entry, x: number, y: number) => {
-            const k = this.kernel(e);
+            const k = this.kernel(e, skyMode);
             const root = k.getRootVar();
             const cb = root["CB"]!;
             for (const [name, v] of Object.entries(consts)) cb[name] = v as never;
@@ -234,8 +255,13 @@ export class RainLayer extends RenderPass {
             root["gColor"] = color;
             root["gDepth"] = depthOut ?? dummyTexture(this.device, "out:depth");
             if (e === "skyVisibility") {
-                this.scene!.bindShaderData(root);
-                root["SkyCB"]!["gSkyDist"] = Math.max(Number(this.p.skyOcclusionDistance), 1e-3);
+                if (skyMode === "OcclusionMap") {
+                    root["gRainOcclusionDepth"] = rd.getTexture("rainOcclusionDepth")!;
+                    root["gRainOcclusionMatrix"] = rd.getBuffer("rainOcclusionMatrix")!;
+                } else {
+                    this.scene!.bindShaderData(root);
+                    root["SkyCB"]!["gSkyDist"] = Math.max(Number(this.p.skyOcclusionDistance), 1e-3);
+                }
                 root["gDropVisibleOut"] = this.dropVisible!;
             } else {
                 root["gDropVisible"] = this.dropVisible!;

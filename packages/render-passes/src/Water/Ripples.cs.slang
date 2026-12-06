@@ -23,6 +23,14 @@
  * COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
  * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
+#ifndef RAIN_USE_OCCLUSION_MAP
+#define RAIN_USE_OCCLUSION_MAP 0
+#endif
+
+#if RAIN_USE_OCCLUSION_MAP
+#include "RenderPasses/Weather/RainOcclusion.slangh"
+#endif
+
 cbuffer CB
 {
     uint2 gFrameDim;
@@ -154,6 +162,11 @@ void step(uint3 tid: SV_DispatchThreadID)
     for (uint k = 0; k < gDrops; k++)
     {
         const float2 dc = float2(rnd(gStep, k, 1u), rnd(gStep, k, 2u)) * float(N);
+#if RAIN_USE_OCCLUSION_MAP
+        const float2 dropPlanar = gCentre + (dc - 0.5f * float(N)) * cs;
+        const float3 dropPosW = gLevel * gUp + dropPlanar.x * gT1 + dropPlanar.y * gT2;
+        if (!rainOcclusionVisible(dropPosW)) continue;
+#endif
         h -= gDropStrength * bump(length(cc - dc), gDropRadius / cs);
     }
     for (uint e = 0; e < gEmitterCount; e++)

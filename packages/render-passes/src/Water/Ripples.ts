@@ -48,6 +48,7 @@ import {
 import { addColorOutput, addTexInput, dummyTexture } from "../Stylize/StyleCommon.js";
 import { HistoryTracker, PingPongTextures } from "../Utils/History.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
+import { addRainOcclusionInputs, kRainOcclusionMatrixBytes, validateRainOcclusionInputs } from "../Weather/RainOcclusionMap.js";
 
 const kShaderFile = "RenderPasses/Water/Ripples.cs.slang";
 const kEntries = ["clearContact", "contact", "step", "apply"] as const;
@@ -164,6 +165,7 @@ const kDefaults = {
     upMin: 0.9,
     edgeFade: 0.05,
     maskChannel: 1,
+    skyOcclusion: "None" as "None" | "OcclusionMap",
 };
 export type RipplesParams = typeof kDefaults;
 
@@ -231,8 +233,13 @@ export class Ripples extends RenderPass {
             upMin: reader.number("upMin", p.upMin, -1, 1),
             edgeFade: reader.number("edgeFade", p.edgeFade, 0, kLimit),
             maskChannel: reader.integer("maskChannel", p.maskChannel, 0, 3),
+            skyOcclusion: reader.structured<"None" | "OcclusionMap">("skyOcclusion", p.skyOcclusion, (v) => {
+                if (v !== "None" && v !== "OcclusionMap") throw new Error(`must be "None" or "OcclusionMap", got ${JSON.stringify(v)}`);
+                return v;
+            }),
         };
         reader.rejectUnknown();
+        if (next.skyOcclusion !== this.p.skyOcclusion) this.passes.delete("step");
         this.p = next;
     }
 
@@ -268,14 +275,22 @@ export class Ripples extends RenderPass {
         addTexInput(r, "normW", "World shading normal");
         addTexInput(r, "mask", "Optional water mask (channel maskChannel), e.g. RainWetness.wetness (puddles in g)", true);
         addTexInput(r, "ids", "Optional StyleAovs.ids (raw geometry instance id in r) for contactIds", true);
+        addRainOcclusionInputs(r);
         addColorOutput(r, "normWOut", "Normal with the ripples", w, h);
         addColorOutput(r, "height", "Field height (r), water weight (g), slope (ba)", w, h, true);
         return r;
     }
 
-    private kernel(e: Entry): ComputePass {
+    override compile(_ctx: RenderContext, compileData: CompileData): void {
+        validateRainOcclusionInputs(kPassName, this.p.skyOcclusion === "OcclusionMap", compileData);
+    }
+
+    private kernel(e: Entry, useOccMap = false): ComputePass {
         let k = this.passes.get(e);
-        if (!k) this.passes.set(e, (k = ComputePass.create(this.device, { path: kShaderFile, csEntry: e })));
+        if (!k) {
+            const defines = e === "step" && useOccMap ? { RAIN_USE_OCCLUSION_MAP: 1 } : undefined;
+            this.passes.set(e, (k = ComputePass.create(this.device, { path: kShaderFile, csEntry: e, defines })));
+        }
         return k;
     }
 
@@ -284,7 +299,13 @@ export class Ripples extends RenderPass {
         if (!out || !posW || !normW) return;
         const W = out.width, H = out.height;
         const N = this.p.resolution, sub = this.p.substeps;
-        const frame = this.history.begin(this.scene, `${N}`);
+        const useOccMap = this.p.skyOcclusion === "OcclusionMap";
+        const occDepth = rd.getTexture("rainOcclusionDepth");
+        const occMat = rd.getBuffer("rainOcclusionMatrix");
+        if (useOccMap && (!occDepth || !occMat || occMat.size < kRainOcclusionMatrixBytes)) {
+            throw new Error("Ripples: skyOcclusion 'OcclusionMap' requires connected 'rainOcclusionDepth' and 'rainOcclusionMatrix' (>= 64 B).");
+        }
+        const frame = this.history.begin(this.scene, `${N}:${useOccMap}`);
         this.pp.get(ctx, N, N, frame);
         const tex = this.pp.textures!;
         const flags = ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess;
@@ -316,11 +337,15 @@ export class Ripples extends RenderPass {
             gSponge: Math.max(Number(this.p.sponge), 0),
         };
         const run = (e: Entry, x: number, y: number, extra: Record<string, unknown>, bind: Record<string, unknown>) => {
-            const k = this.kernel(e);
+            const k = this.kernel(e, useOccMap);
             const root = k.getRootVar();
             const cb = root["CB"]!;
             for (const [name, v] of Object.entries({ ...consts, ...extra })) cb[name] = v as never;
             for (const [name, v] of Object.entries(bind)) root[name] = v as never;
+            if (e === "step" && useOccMap) {
+                root["gRainOcclusionDepth"] = occDepth!;
+                root["gRainOcclusionMatrix"] = occMat!;
+            }
             k.execute(ctx, x, y);
         };
         const heightOut = rd.getTexture("height") ?? dummyTexture(this.device, "out:height");

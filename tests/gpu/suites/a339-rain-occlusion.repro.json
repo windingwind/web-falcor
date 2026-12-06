@@ -1,0 +1,3 @@
+{
+  "test": "rain-wetness.gpu.test.ts::RainOcclusionMap.occludesRainLayerRipplesAndWetness"
+}

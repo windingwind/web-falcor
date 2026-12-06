@@ -379,3 +379,9 @@ Earlier notes: `.vdb` parsed in-browser → NanoVDB, verified vs native. All Ope
    discretization (`160×90×64` default) and the Wrenninge/Hillaire multi-scattering octave sum
    (`multiScatterOctaves: 2` default, range `[1, 4]`) approximate Cycles' full path-traced
    multi-bounce heterogeneous volumes.
+25. **RainOcclusionMap finite-box and texel-quantization limits (A339).** `RainOcclusionMap`
+   rasterizes opaque/masked scene geometry into a texel-snapped top-down `resolution × resolution`
+   orthographic depth map over a `box × box` world-space footprint centered on `scene.camera.position`.
+   Points outside `box` conservatively report unoccluded, and roof edges quantize to `box / resolution`
+   texels (vs Cycles exact ray occlusion). `skyOcclusion: "RayTraced"` remains available on `RainLayer`
+   and `RainWetness` when exact out-of-box BVH occlusion is needed.

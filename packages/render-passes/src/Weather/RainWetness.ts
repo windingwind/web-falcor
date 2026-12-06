@@ -36,6 +36,7 @@ import {
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, dummyTexture } from "../Stylize/StyleCommon.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
+import { addRainOcclusionInputs, kRainOcclusionMatrixBytes, validateRainOcclusionInputs } from "./RainOcclusionMap.js";
 
 const kShaderFile = "RenderPasses/Weather/RainWetness.cs.slang";
 
@@ -56,7 +57,7 @@ const kDefaults = {
     time: 0,
     seed: 0,
     upAxis: [0, 1, 0] as number[],
-    skyOcclusion: "None" as "None" | "RayTraced",
+    skyOcclusion: "None" as "None" | "RayTraced" | "OcclusionMap",
 };
 export type RainWetnessParams = typeof kDefaults;
 
@@ -106,8 +107,10 @@ export class RainWetness extends RenderPass {
         const time = reader.number("time", this.p.time, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
         const seed = reader.number("seed", this.p.seed, 0, Number.MAX_SAFE_INTEGER);
         const upAxis = reader.vector3("upAxis", [this.p.upAxis[0]!, this.p.upAxis[1]!, this.p.upAxis[2]!], -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
-        const skyOcclusion = reader.structured<"None" | "RayTraced">("skyOcclusion", this.p.skyOcclusion, (v) => {
-            if (v !== "None" && v !== "RayTraced") throw new Error(`must be "None" or "RayTraced", got ${JSON.stringify(v)}`);
+        const skyOcclusion = reader.structured<"None" | "RayTraced" | "OcclusionMap">("skyOcclusion", this.p.skyOcclusion, (v) => {
+            if (v !== "None" && v !== "RayTraced" && v !== "OcclusionMap") {
+                throw new Error(`must be "None", "RayTraced" or "OcclusionMap", got ${JSON.stringify(v)}`);
+            }
             return v;
         });
         reader.rejectUnknown();
@@ -152,11 +155,16 @@ export class RainWetness extends RenderPass {
         addTexInput(r, "specRough", "Specular reflectance (rgb) and roughness (a)");
         addTexInput(r, "diffuse", "DeferredLighting.diffuse (darkening acts on it; else on the colour)", true);
         addTexInput(r, "specular", "DeferredLighting.specular (damped under puddles)", true);
+        addRainOcclusionInputs(r);
         addColorOutput(r, "dst", "Colour with wet darkening", w, h);
         addColorOutput(r, "specRoughOut", "Wet specular reflectance and roughness", w, h);
         addColorOutput(r, "normWOut", "Normal with puddle flattening and ripples", w, h);
         addColorOutput(r, "wetness", "wet (r), puddle (g), ripple height (b)", w, h, true);
         return r;
+    }
+
+    override compile(_ctx: RenderContext, compileData: CompileData): void {
+        validateRainOcclusionInputs("RainWetness", this.p.skyOcclusion === "OcclusionMap", compileData);
     }
 
     override execute(ctx: RenderContext, rd: RenderData): void {
@@ -167,13 +175,25 @@ export class RainWetness extends RenderPass {
         const W = dst.width, H = dst.height;
         const diffuse = rd.getTexture("diffuse"), specular = rd.getTexture("specular");
         const { up, t1, t2 } = planarBasis(this.p.upAxis);
-        const skyOcclusion = this.p.skyOcclusion === "RayTraced" && this.scene !== null;
-        const defines = skyOcclusion
+        const skyOcclusionRT = this.p.skyOcclusion === "RayTraced" && this.scene !== null;
+        const skyOcclusionMap = this.p.skyOcclusion === "OcclusionMap";
+        const occDepth = rd.getTexture("rainOcclusionDepth");
+        const occMat = rd.getBuffer("rainOcclusionMatrix");
+        if (skyOcclusionMap && (!occDepth || !occMat || occMat.size < kRainOcclusionMatrixBytes)) {
+            throw new Error("RainWetness: skyOcclusion 'OcclusionMap' requires connected 'rainOcclusionDepth' and 'rainOcclusionMatrix' (>= 64 B).");
+        }
+        const defines = skyOcclusionRT
             ? this.scene!.getSceneDefines().add("WET_SKY_OCCLUSION", 1).add("VIS_MODE", 2)
-            : { WET_SKY_OCCLUSION: 0 };
+            : skyOcclusionMap
+                ? { WET_SKY_OCCLUSION: 0, RAIN_USE_OCCLUSION_MAP: 1 }
+                : { WET_SKY_OCCLUSION: 0 };
         this.cp ??= ComputePass.create(this.device, { path: kShaderFile, csEntry: "main", defines });
         const root = this.cp.getRootVar();
-        if (skyOcclusion) this.scene!.bindShaderData(root);
+        if (skyOcclusionRT) this.scene!.bindShaderData(root);
+        if (skyOcclusionMap) {
+            root["gRainOcclusionDepth"] = occDepth!;
+            root["gRainOcclusionMatrix"] = occMat!;
+        }
         const cb = root["CB"]!;
         const n = (k: keyof RainWetnessParams) => Number(this.p[k]);
         const vals: Record<string, unknown> = {

@@ -18,6 +18,9 @@
 #ifndef RAIN_SKY_OCCLUSION
 #define RAIN_SKY_OCCLUSION 0
 #endif
+#ifndef RAIN_USE_OCCLUSION_MAP
+#define RAIN_USE_OCCLUSION_MAP 0
+#endif
 
 #if RAIN_SKY_OCCLUSION
 #include "Scene/SceneDefines.slangh"
@@ -27,6 +30,9 @@ cbuffer SkyCB
 {
     float gSkyDist;       ///< length of the upward occlusion ray (world units)
 };
+RWStructuredBuffer<uint> gDropVisibleOut;     ///< skyVisibility: 1 per drop, 1 = open sky
+#elif RAIN_USE_OCCLUSION_MAP
+#include "RenderPasses/Weather/RainOcclusion.slangh"
 RWStructuredBuffer<uint> gDropVisibleOut;     ///< skyVisibility: 1 per drop, 1 = open sky
 #endif
 
@@ -82,13 +88,18 @@ float rnd(uint i, uint salt)
 
 float viewDepth(float3 x)
 {
-    return dot(x - gCamPos, gCamFwd);
+    const float3 d = x - gCamPos;
+    return fma(d.x, gCamFwd.x, fma(d.y, gCamFwd.y, d.z * gCamFwd.z));
 }
 
+// A230: explicit FMA prevents driver tier-0 vs tier-1 FMA contraction drift (+/- 1/4096 in fixed-point accum).
 float4 clip(float3 x)
 {
-    const float4 h = float4(x, 1.f);
-    return float4(dot(gViewProj0, h), dot(gViewProj1, h), dot(gViewProj2, h), dot(gViewProj3, h));
+    return float4(
+        fma(gViewProj0.x, x.x, fma(gViewProj0.y, x.y, fma(gViewProj0.z, x.z, gViewProj0.w))),
+        fma(gViewProj1.x, x.x, fma(gViewProj1.y, x.y, fma(gViewProj1.z, x.z, gViewProj1.w))),
+        fma(gViewProj2.x, x.x, fma(gViewProj2.y, x.y, fma(gViewProj2.z, x.z, gViewProj2.w))),
+        fma(gViewProj3.x, x.x, fma(gViewProj3.y, x.y, fma(gViewProj3.z, x.z, gViewProj3.w))));
 }
 
 float2 toPixel(float4 c)
@@ -131,10 +142,10 @@ void plot(int2 q, float w, float d)
     if (d >= sceneDepthAt(uint2(q))) return;
     const uint k = uint(q.y) * gFrameDim.x + uint(q.x);
     const float3 e = gColour * (w * gIntensity);
-    gAccum[4 * k + 0].add(uint(e.r * kFixed + 0.5f));
-    gAccum[4 * k + 1].add(uint(e.g * kFixed + 0.5f));
-    gAccum[4 * k + 2].add(uint(e.b * kFixed + 0.5f));
-    gAccum[4 * k + 3].add(uint(w * kFixed + 0.5f));
+    gAccum[4 * k + 0].add(uint(fma(e.r, kFixed, 0.5f)));
+    gAccum[4 * k + 1].add(uint(fma(e.g, kFixed, 0.5f)));
+    gAccum[4 * k + 2].add(uint(fma(e.b, kFixed, 0.5f)));
+    gAccum[4 * k + 3].add(uint(fma(w, kFixed, 0.5f)));
     gDepthBits[k].min(asuint(d));
 }
 
@@ -200,7 +211,7 @@ void splat(uint3 tid: SV_DispatchThreadID)
     }
 }
 
-#if RAIN_SKY_OCCLUSION
+#if RAIN_SKY_OCCLUSION || RAIN_USE_OCCLUSION_MAP
 [numthreads(64, 1, 1)]
 void skyVisibility(uint3 tid: SV_DispatchThreadID)
 {
@@ -208,7 +219,11 @@ void skyVisibility(uint3 tid: SV_DispatchThreadID)
     if (i >= gCount) return;
     float3 head, vel;
     dropState(i, head, vel);
+#if RAIN_USE_OCCLUSION_MAP
+    gDropVisibleOut[i] = rainOcclusionVisible(head) ? 1u : 0u;
+#else
     gDropVisibleOut[i] = visibility(head, float3(0.f), gUp, gSkyDist) == 0.f ? 0u : 1u;
+#endif
 }
 #endif
 

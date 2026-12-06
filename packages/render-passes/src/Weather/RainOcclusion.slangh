@@ -1,0 +1,42 @@
+/**
+ * Shared top-down orthographic rain occlusion lookup for RainLayer, Ripples, and RainWetness (A339 / M7-RAIN-b).
+ * Reads the R32Float depth texture and 64-byte (4 x float4 row-major) world-to-ortho-NDC matrix produced by RainOcclusionMap.
+ */
+#pragma once
+
+Texture2D<float> gRainOcclusionDepth;
+StructuredBuffer<float4> gRainOcclusionMatrix; ///< 4 x float4 rows = 64 B world-to-ortho-NDC matrix
+
+/// Returns true when world point `posW` has open sky above it (unoccluded), false when geometry lies above it.
+/// Points outside the orthographic box conservatively return true (unoccluded).
+bool rainOcclusionVisible(float3 posW)
+{
+    const float4 h = float4(posW, 1.f);
+    const float4 r0 = gRainOcclusionMatrix[0];
+    const float4 r1 = gRainOcclusionMatrix[1];
+    const float4 r2 = gRainOcclusionMatrix[2];
+    const float x = fma(r0.x, h.x, fma(r0.y, h.y, fma(r0.z, h.z, r0.w)));
+    const float y = fma(r1.x, h.x, fma(r1.y, h.y, fma(r1.z, h.z, r1.w)));
+    const float z = fma(r2.x, h.x, fma(r2.y, h.y, fma(r2.z, h.z, r2.w)));
+    if (abs(x) >= 1.f || abs(y) >= 1.f || z <= 0.f || z >= 1.f) return true;
+    uint w, ht;
+    gRainOcclusionDepth.GetDimensions(w, ht);
+    if (w == 0u || ht == 0u) return true;
+    const float2 uv = float2(x * 0.5f + 0.5f, 0.5f - y * 0.5f);
+    const int2 tc = clamp(int2(floor(uv * float2(w, ht))), int2(0), int2(int(w) - 1, int(ht) - 1));
+    const float mapZ = gRainOcclusionDepth.Load(int3(tc, 0));
+    // 1-texel-equivalent depth bias prevents surfaces from self-occluding against their own top-down depth.
+    const float bias = max(2.f / float(max(w, ht)), 1e-3f);
+    return z <= mapZ + bias;
+}
+
+/// Surface-aware rain occlusion lookup: offsets by ~1 ortho texel along `normalW` so exposed vertical walls
+/// do not self-occlude against their own top face (matching Visibility.slangh normal-offset ray origins).
+bool rainOcclusionVisibleSurface(float3 posW, float3 normalW)
+{
+    uint w, ht;
+    gRainOcclusionDepth.GetDimensions(w, ht);
+    const float invRadius = length(gRainOcclusionMatrix[0].xyz);
+    const float texelWorld = (w > 0u && invRadius > 0.f) ? (2.f / (float(w) * invRadius)) : 0.f;
+    return rainOcclusionVisible(posW + normalW * texelWorld);
+}
