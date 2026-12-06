@@ -56,6 +56,8 @@ async function measure(device: Device, scene: Scene, cap: number, legacy: boolea
         useRussianRoulette: false,
         useNEE: false,
         useMIS: false,
+        // Match the Cycles oracle’s FP32 radiance before comparing the two sample streams.
+        colorFormat: "RGBA32F",
         sampleGenerator: legacy ? SAMPLE_GENERATOR_TINY_UNIFORM : SAMPLE_GENERATOR_SOBOL,
     }), "Trace");
     graph.addPass(createPass(device, "AccumulatePass", { precisionMode: "SingleCompensated" }), "Accumulate");
