@@ -266,7 +266,8 @@ describe("v1 pass cards: examples, defaults, ranges, choices are accepted", () =
             expect(() => readReplayPassProperties("PathTracer", frozen, "v9")).toThrow(/Unsupported replay recipe version/);
             const current = { colorFormat: "RGBA32F" };
             expect(readReplayPassProperties("PathTracer", current, "v1")).toBe(current);
-            expect(log).toHaveBeenCalledExactlyOnceWith('A227 v1-pathtracer-rgba32f: pass "legacy" maps LogLuvHDR to RGBA32F.');
+            expect(log).toHaveBeenCalledTimes(1);
+            expect(log).toHaveBeenCalledWith('A227 v1-pathtracer-rgba32f: pass "legacy" maps LogLuvHDR to RGBA32F.');
         } finally {
             log.mockRestore();
         }
