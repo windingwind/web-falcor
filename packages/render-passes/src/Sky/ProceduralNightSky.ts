@@ -480,12 +480,13 @@ export class ProceduralNightSky extends RenderPass {
 
     override execute(ctx: RenderContext, rd: RenderData): void {
         const dst = rd.getTexture("dst");
+        const layer = rd.getTexture("layer"), layerDepth = rd.getTexture("layerDepth");
         const env = rd.getTexture("env");
-        if (!dst && !env) return;
+        const screenRef = dst ?? layer ?? layerDepth;
+        if (!screenRef && !env) return;
         const color = rd.getTexture("color"), posW = rd.getTexture("posW");
         const envIn = rd.getTexture("envIn");
         validateEnvTextureResource("ProceduralNightSky", "envIn", envIn, ResourceType.Texture2D, this.device);
-        const layer = rd.getTexture("layer"), layerDepth = rd.getTexture("layerDepth");
         const p = resolveNightSkyParams(this.p);
         const D = derived(p);
         this.pass ??= ComputePass.create(this.device, { path: kShaderFile });
@@ -504,7 +505,7 @@ export class ProceduralNightSky extends RenderPass {
         const S = p.skyScale;
         const root = this.pass.getRootVar();
 
-        const bindCommon = (cb: ReturnType<ComputePass["getRootVar"]>) => {
+        const bindCommon = (cb: ReturnType<ComputePass["getRootVar"]>, hasDst: number) => {
             cb["gMask"] = D.mask;
             cb["gReplace"] = p.composite === "replace" ? 1 : 0;
             cb["gSalt"] = D.salt;
@@ -525,14 +526,14 @@ export class ProceduralNightSky extends RenderPass {
             cb["gAurLow"] = [...p.auroraColourLow, 0];
             cb["gAurHigh"] = [...p.auroraColourHigh, 0];
             cb["gSkyAxisX"] = [...skyX, envIn ? 1 : 0];
-            cb["gSkyAxisY"] = [...skyY, 0];
+            cb["gSkyAxisY"] = [...skyY, hasDst];
             cb["gSkyAxisZ"] = [...skyZ, 0];
             root["gEnvIn"] = envIn ?? dummyTexture(this.device);
             root["gEnvSampler"] = this.envSampler!;
         };
 
-        if (dst) {
-            const W = dst.width, H = dst.height;
+        if (screenRef) {
+            const W = screenRef.width, H = screenRef.height;
             let fwd = [0, 0, -1], up = [0, 1, 0], tanY = Math.tan(Math.PI / 8), aspect = W / H;
             if (this.scene) {
                 const cam = this.scene.camera;
@@ -555,10 +556,10 @@ export class ProceduralNightSky extends RenderPass {
             cb["gCamRight"] = [...rs.map((v) => v * tanY * aspect), (2 * tanY) / H];
             cb["gCamUp"] = [...us.map((v) => v * tanY), S];
             cb["gCamFwd"] = [...fs, p.horizonFade];
-            bindCommon(cb);
+            bindCommon(cb, dst ? 1 : 0);
             root["gColor"] = color ?? dummyTexture(this.device);
             root["gPosW"] = posW ?? dummyTexture(this.device);
-            root["gDst"] = dst;
+            root["gDst"] = dst ?? dummyTexture(this.device, "out:dst");
             root["gLayer"] = layer ?? dummyTexture(this.device, "out:layer");
             root["gLayerDepth"] = layerDepth ?? dummyTexture(this.device, "out:layerDepth");
             this.pass.execute(ctx, W, H);
@@ -576,7 +577,7 @@ export class ProceduralNightSky extends RenderPass {
             cb["gCamRight"] = [1, 0, 0, (2 * Math.PI) / EW];
             cb["gCamUp"] = [0, 1, 0, S];
             cb["gCamFwd"] = [0, 0, -1, p.horizonFade];
-            bindCommon(cb);
+            bindCommon(cb, 1);
             root["gColor"] = dummyTexture(this.device);
             root["gPosW"] = dummyTexture(this.device);
             root["gDst"] = env;

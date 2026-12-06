@@ -183,4 +183,92 @@ gpuTest("NightSkyEnv.a369ProceduralNightSkyEnvAndEnvMapPass", async ({ device })
     // ProceduralNightSky(composite="add") adds blue aurora on top of the HDRI without losing the red HDRI lobe.
     expectEq(withAurora.center[0] >= rot0.center[0] * 0.95, true, `aurora add preserves HDRI red (${withAurora.center[0]} vs ${rot0.center[0]})`);
     expectEq(withAurora.center[2] > rot0.center[2] + 0.01, true, `aurora add increases blue irradiance (${withAurora.center[2]} vs ${rot0.center[2]})`);
+
+    // 3. Layer-only / layerDepth-only graph (no dst, no env): screen path must still dispatch and write layer + layerDepth.
+    {
+        const scene = makeMatteQuadScene(device);
+        const g = new RenderGraph(device, "A369LayerOnly");
+        g.onResize(W, H);
+        g.addPass(createPass(device, "GBufferRaster", {}), "GB");
+        g.addPass(
+            createPass(device, "ProceduralNightSky", {
+                mode: "none",
+                composite: "replace",
+                skyScale: 1.0,
+                zenithColour: [0.1, 0.2, 0.8],
+                horizonColour: [0.1, 0.2, 0.8],
+                groundColour: [0.1, 0.2, 0.8],
+            }),
+            "Night",
+        );
+        g.addEdge("GB.posW", "Night.posW");
+        g.markOutput("Night.layer");
+        g.markOutput("Night.layerDepth");
+        g.setScene(scene);
+        g.execute(device.renderContext);
+        const lay = await readOut(device, g, "Night.layer");
+        const dep = await readOut(device, g, "Night.layerDepth");
+        const bgLay = samplePixel(lay, 2, 2);
+        const fgLay = samplePixel(lay, W >> 1, H >> 1);
+        const bgDep = samplePixel(dep, 2, 2)[0];
+        expectEq(bgLay[2] > 0.7 && bgLay[0] < 0.2, true, `layer-only graph writes blue sky to background (${bgLay})`);
+        expectEq(fgLay[0] === 0 && fgLay[1] === 0 && fgLay[2] === 0, true, `layer-only graph zeros foreground (${fgLay})`);
+        expectEq(bgDep > 1e38, true, `layer-only graph writes kSkyDepth to layerDepth (${bgDep})`);
+    }
+
+    // 4. Simultaneous dst + env with a directional HDRI wired to ProceduralNightSky(composite="add").envIn:
+    //    background in dst samples the wired HDRI (+ layers), while foreground preserves Light.color lit by Night.env.
+    const renderSimultaneous = async (rotationY: number) => {
+        const scene = makeMatteQuadScene(device);
+        scene.setEnvMap(makeDirectionalEnvMap(device));
+        const g = new RenderGraph(device, "A369SimultaneousDstEnv");
+        g.onResize(W, H);
+        g.addPass(createPass(device, "GBufferRaster", {}), "GB");
+        g.addPass(createPass(device, "EnvMapPass", { intensity: 1.0, rotation: [0, rotationY, 0], envWidth: 128 }), "Env");
+        g.addPass(
+            createPass(device, "ProceduralNightSky", {
+                mode: "nebula+aurora",
+                composite: "add",
+                nebulaIntensity: 0.4,
+                nebulaThreshold: 0.1,
+                nebulaColourA: [0.0, 0.1, 0.8],
+                nebulaColourB: [0.0, 0.1, 0.8],
+                envWidth: 128,
+            }),
+            "Night",
+        );
+        g.addPass(createPass(device, "EnvPrefilterPass", { resolution: 32, mipLevels: 4, sampleCount: 32 }), "Prefilter");
+        g.addPass(createPass(device, "DeferredLighting", { shadowMode: "None" }), "Light");
+        g.addEdge("Env.env", "Night.envIn");
+        g.addEdge("GB.posW", "Night.posW");
+        g.addEdge("GB.diffuseOpacity", "Night.color");
+        g.addEdge("GB.vbuffer", "Light.vbuffer");
+        g.addEdge("GB.viewW", "Light.viewW");
+        g.addEdge("Night.env", "Prefilter.envMap");
+        g.addEdge("Prefilter.envPrefiltered", "Light.envPrefiltered");
+        g.addEdge("Prefilter.envIrradianceSH", "Light.envIrradianceSH");
+        g.markOutput("Night.dst");
+        g.markOutput("Light.color");
+        g.setScene(scene);
+        g.execute(device.renderContext);
+        const dstBuf = await readOut(device, g, "Night.dst");
+        const lightBuf = await readOut(device, g, "Light.color");
+        return {
+            dstFg: samplePixel(dstBuf, W >> 1, H >> 1),
+            lightFg: samplePixel(lightBuf, W >> 1, H >> 1),
+            dstBg: samplePixel(dstBuf, 2, 2),
+        };
+    };
+
+    const sim0 = await renderSimultaneous(0);
+    const sim180 = await renderSimultaneous(180);
+    // Foreground in Night.dst preserves GB.diffuseOpacity (0.8 grey matte albedo) untouched.
+    for (let c = 0; c < 3; c++) {
+        expectEq(Math.abs(sim0.dstFg[c]! - 0.8) < 0.02, true, `simultaneous dst preserves foreground channel ${c} (${sim0.dstFg})`);
+    }
+    // Background in Night.dst matches the directional HDRI (green at rot=0, red at rot=180) while Light.color fg (lit by Night.env) swaps red -> green.
+    expectEq(sim0.dstBg[1] > sim0.dstBg[0] * 3, true, `simultaneous dst bg samples -z green HDRI at rot=0 (${sim0.dstBg})`);
+    expectEq(sim0.lightFg[0] > sim0.lightFg[1] * 3, true, `simultaneous Light fg lit by +z red HDRI via Night.env at rot=0 (${sim0.lightFg})`);
+    expectEq(sim180.dstBg[0] > sim180.dstBg[1] * 3, true, `simultaneous dst bg swaps to red HDRI at rot=180 (${sim180.dstBg})`);
+    expectEq(sim180.lightFg[1] > sim180.lightFg[0] * 3, true, `simultaneous Light fg swaps to green HDRI via Night.env at rot=180 (${sim180.lightFg})`);
 });

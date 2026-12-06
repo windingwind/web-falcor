@@ -3,6 +3,8 @@
  * Stars on jittered 3D grids, domain-warped fBm nebula with dust lanes, layered aurora curtains. Up axis +y.
  */
 
+import Utils.Math.MathHelpers;
+
 cbuffer CB
 {
     uint2 gFrameDim;
@@ -34,7 +36,7 @@ cbuffer CB
     float4 gAurLow;
     float4 gAurHigh;
     float4 gSkyAxisX;       ///< xyz = toSkyFrame(upAxis) * (1,0,0), w = gHasEnvIn (1 if envIn bound)
-    float4 gSkyAxisY;       ///< xyz = toSkyFrame(upAxis) * (0,1,0)
+    float4 gSkyAxisY;       ///< xyz = toSkyFrame(upAxis) * (0,1,0), w = gHasDst (1 if dst bound in gMode==0)
     float4 gSkyAxisZ;       ///< xyz = toSkyFrame(upAxis) * (0,0,1)
 };
 
@@ -200,9 +202,10 @@ void main(uint3 tid: SV_DispatchThreadID)
         return;
     }
     const float4 src = gHasColor != 0 ? gColor[pix] : float4(0.f, 0.f, 0.f, 1.f);
+    const bool writeDst = gSkyAxisY.w > 0.5f;
     if (gHasPos != 0 && gPosW[pix].w != 0.f)
     {
-        gDst[pix] = src;
+        if (writeDst) gDst[pix] = src;
         if (gHasLayer != 0) gLayer[pix] = float4(0.f);
         if (gHasLayerDepth != 0) gLayerDepth[pix] = float4(kSkyDepth, 0.f, 0.f, 1.f);
         return;
@@ -219,11 +222,19 @@ void main(uint3 tid: SV_DispatchThreadID)
         o = float4(bg + L, 1.f);
         lay = o;
     }
+    else if (gSkyAxisX.w > 0.5f)
+    {
+        // Shared HDRI background + IBL source: map sky-frame ray back to world via transpose(toSkyFrame) and sample envIn.
+        const float3 wDir = normalize(float3(dot(gSkyAxisX.xyz, d), dot(gSkyAxisY.xyz, d), dot(gSkyAxisZ.xyz, d)));
+        const float3 envBg = max(gEnvIn.SampleLevel(gEnvSampler, world_to_latlong_map(wDir), 0.f).rgb, float3(0.f));
+        o = float4(envBg + L, 1.f);
+        lay = o;
+    }
     else if (any(L != 0.f))
     {
         o.rgb = src.rgb + L;
     }
-    gDst[pix] = o;
+    if (writeDst) gDst[pix] = o;
     if (gHasLayer != 0) gLayer[pix] = lay;
     if (gHasLayerDepth != 0) gLayerDepth[pix] = float4(kSkyDepth, 0.f, 0.f, 1.f);
 }
