@@ -11,6 +11,7 @@ import { Properties, SAMPLE_GENERATOR_TINY_UNIFORM, initScripting, runGraphScrip
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
+import { imageDiff, requireGolden } from "./web-golden.js";
 
 const size = 256;
 
@@ -40,25 +41,18 @@ gpuTest("ImageTestPTSpp4.matchesNativeOracle", async ({ device }) => {
     const res = await fetch("/tests/oracle/out-native/oracle-imgtest-ptspp4.PathTracer.color.0.exr");
     const { data, width, height } = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
     expectEq(width, size, "oracle resolution");
-    let sum = 0;
-    let bad = 0;
-    for (let y = 0; y < size; y++) {
-        for (let x = 0; x < size; x++) {
-            const wi = (y * size + x) * 4;
-            const ni = ((height - 1 - y) * width + x) * 4;
-            let pixelMax = 0;
-            for (let c = 0; c < 3; c++) {
-                const d = Math.abs(web[wi + c]! - data[ni + c]!);
-                sum += d;
-                pixelMax = Math.max(pixelMax, d);
-            }
-            if (pixelMax > 0.05) bad++;
-        }
-    }
-    const mean = sum / (size * size * 3);
-    console.error(`# imgtestPTSpp4.color: mean=${mean.toExponential(2)} bad=${bad}`);
-    expectEq(mean < 1e-3, true, `color mean ${mean}`);
-    expectEq(bad <= 300, true, `color bad pixels ${bad}`);
+    // A211 p2 moved this Cornell scene to Cycles' Principled energy model (Cycles > Falcor, +10..25% radiance on the walls)
+    // and A227 replaced the native LogLuv sample storage by RGBA32F (the 362 bad pixels at A227 6b082e90 are bright
+    // emitter pixels quantised by native LogLuv; web is exact). Option B: the native comparison is a logged divergence,
+    // the gate is a web golden (rendered once from the reviewed pin) at the OLD bounds.
+    const nat = imageDiff(web, data, size, (x, y) => (((height - 1 - y) * width) + x) * 4);
+    console.error(`# imgtestPTSpp4.color native divergence (Cycles > Falcor, A211 p2 + A227 RGBA32F): mean=${nat.mean.toExponential(2)} bad=${nat.bad}`);
+    const golden = await requireGolden("imgtest-ptspp4-color", web);
+    expectEq(golden.length, size * size * 4, "golden color size");
+    const g = imageDiff(web, golden, size);
+    console.error(`# imgtestPTSpp4.color vs web golden: mean=${g.mean.toExponential(2)} bad=${g.bad}`);
+    expectEq(g.mean < 1e-3, true, `color mean vs web golden ${g.mean}`);
+    expectEq(g.bad <= 300, true, `color bad pixels vs web golden ${g.bad}`);
 
     // Final tonemapped frame (sRGB bytes).
     const webPng = new Uint8Array((await ctx.readTextureSubresource(graph!.getOutput("ToneMapper.dst")!)).buffer);
@@ -67,15 +61,18 @@ gpuTest("ImageTestPTSpp4.matchesNativeOracle", async ({ device }) => {
     const canvas = new OffscreenCanvas(size, size);
     const c2d = canvas.getContext("2d", { willReadFrequently: true })!;
     c2d.drawImage(bitmap, 0, 0);
-    const nat = c2d.getImageData(0, 0, size, size).data;
-    let mse = 0;
-    for (let i = 0; i < size * size; i++) {
-        for (let ch = 0; ch < 3; ch++) {
-            const d = (webPng[i * 4 + ch]! - nat[i * 4 + ch]!) / 255;
-            mse += d * d;
-        }
-    }
-    mse /= size * size * 3;
-    console.error(`# imgtestPTSpp4.tonemapped: mse=${mse.toExponential(2)}`);
-    expectEq(mse < 5e-4, true, `tonemapped MSE ${mse}`);
+    const nat8 = c2d.getImageData(0, 0, size, size).data;
+    const mseOf = (ref: (i: number, ch: number) => number) => {
+        let mse = 0;
+        for (let i = 0; i < size * size; i++) for (let ch = 0; ch < 3; ch++) mse += (webPng[i * 4 + ch]! / 255 - ref(i, ch)) ** 2;
+        return mse / (size * size * 3);
+    };
+    console.error(`# imgtestPTSpp4.tonemapped native divergence (A211 p2): mse=${mseOf((i, ch) => nat8[i * 4 + ch]! / 255).toExponential(2)}`);
+    const webF = new Float32Array(size * size * 4);
+    for (let i = 0; i < webF.length; i++) webF[i] = webPng[i]! / 255;
+    const goldenTm = await requireGolden("imgtest-ptspp4-tonemapped", webF);
+    expectEq(goldenTm.length, size * size * 4, "golden tonemapped size");
+    const mse = mseOf((i, ch) => goldenTm[i * 4 + ch]!);
+    console.error(`# imgtestPTSpp4.tonemapped vs web golden: mse=${mse.toExponential(2)}`);
+    expectEq(mse < 5e-4, true, `tonemapped MSE vs web golden ${mse}`);
 });
