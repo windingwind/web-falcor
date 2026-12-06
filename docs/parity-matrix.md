@@ -354,11 +354,16 @@ Earlier notes: `.vdb` parsed in-browser → NanoVDB, verified vs native. All Ope
    (policy limit 400), not 0, because the budgets are not identical. Russian roulette is off in
    native and on by default in WebFalcor since A206; the other native-oracle tests pin it off.
    (Numbering follows A254's 18; renumber on rebase if A247's 19 lands first.)
-21. **PathTracer `rouletteMode` ('throughput' default, 'native') (A310).** The default
+21. **PathTracer exposes roulette and clamp properties that native has none of (A206, A310).** WebFalcor's
+    `PathTracer` dictionary carries `rrStartBounce`, `rrMaxSurvival`, `rouletteMode` (item 22), `sampleClampDirect` and `sampleClampIndirect`
+    (native has none) and `useRussianRoulette` defaults to `true` (native `false`). The native-dictionary test
+    `PassProperties.matchNativeDictionaries` declares exactly these in its `kWebDeviations.PathTracer` entry: it drops the
+    four extension keys before comparing key order and values, expects the declared roulette default, and pins the
+    extension defaults (3, 0.95, 0, 10). Any other extra key, missing key or value drift still fails.
+22. **PathTracer `rouletteMode` ('throughput' default, 'native') (A310).** The default
    `throughput` rule is the A206 one: survival = min(`rrMaxSurvival`, sqrt(max|thp|)) from vertex
    `rrStartBounce`. Falcor's rule is survival = min(1, luminance(thp)) from vertex 0; `native`
    selects it (`rrStartBounce` and `rrMaxSurvival` then have no effect). Both are unbiased but give
    different noise, so a native-oracle comparison of noise-sensitive outputs (NRD guide buffers with
    a single sample) needs `rouletteMode: "native"`. `PathTracerNRD` pins it. The value is a validated
    enum on the render-graph node; an unknown name throws.
-   (Numbering: A310 take 22 if the PathTracer-extensions item 21 from fix/a310-native-parity lands first.)

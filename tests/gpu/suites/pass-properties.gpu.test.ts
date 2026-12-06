@@ -29,11 +29,26 @@ function diff(path: string, web: unknown, nat: Json, out: string[]): void {
  * Intended Web-Falcor departures from native dictionaries, applied to the web side before comparing.
  * ToneMapper (A188): useSceneMetadata defaults to false (native true, a silent override of the exposure settings),
  * and exposureFormula is a Web-Falcor key after native's.
+ * PathTracer (A206, docs/parity-matrix.md item 21): five Web-Falcor-only keys (incl. rouletteMode, item 22) (pinned at their defaults when the oracle
+ * case does not set them) are dropped before the comparison, which still checks every other key, the key order and
+ * the values; `useRussianRoulette` defaults to true (native false), pinned the same way.
  */
+const kPathTracerExtensions: Record<string, number | string> = { rrStartBounce: 3, rrMaxSurvival: 0.95, rouletteMode: "throughput", sampleClampDirect: 0, sampleClampIndirect: 10 };
 const kWebDeviations: Record<string, (web: Record<string, unknown>, props: Record<string, unknown>, out: string[]) => void> = {
     ToneMapper: (web, props) => {
         delete web["exposureFormula"];
         if (!("useSceneMetadata" in props)) web["useSceneMetadata"] = true;
+    },
+    PathTracer: (web, props) => {
+        for (const [k, v] of Object.entries(kPathTracerExtensions)) {
+            if (!(k in web)) throw new Error(`PathTracer extension key '${k}' is missing`);
+            if (!(k in props) && web[k] !== v) throw new Error(`PathTracer extension '${k}' default is ${JSON.stringify(web[k])}, declared ${v}`);
+            delete web[k];
+        }
+        if (!("useRussianRoulette" in props)) {
+            if (web["useRussianRoulette"] !== true) throw new Error("PathTracer useRussianRoulette default is no longer the declared true");
+            web["useRussianRoulette"] = false;
+        }
     },
 };
 
