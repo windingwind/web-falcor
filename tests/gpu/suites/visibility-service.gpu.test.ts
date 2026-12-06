@@ -261,8 +261,8 @@ gpuTest("Visibility.allConsumersFailClosedWithoutCsmEdges", async ({ device }) =
         g.markOutput("F.dst");
     });
 
-    // StyleShade with undersized RawBuffer (EnvPrefilterPass.envIrradianceSH = 144 B < 320 B) fails closed in compile().
-    expectNamedCompileError("StyleShade", "StyleShade", (g) => {
+    // StyleShade with undersized RawBuffer (EnvPrefilterPass.envIrradianceSH = 144 B < 320 B) fails closed on cascadeData.
+    expectNamedCompileError("StyleShade", "cascadeData", (g) => {
         g.addPass(createPass(device, "EnvPrefilterPass", {}), "Env");
         g.addPass(createPass(device, "StyleShade", {}), "S");
         g.addEdge("G.vbuffer", "S.vbuffer");
