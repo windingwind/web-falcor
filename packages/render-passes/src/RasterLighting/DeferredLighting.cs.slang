@@ -12,9 +12,12 @@
  *  - emission.
  *
  * Host defines:
- *  BRDF_MODEL          0 = scene material eval (IMaterialInstance::eval; Falcor StandardBSDF:
- *                          Frostbite diffuse + GGX, height-correlated Smith, Schlick Fresnel)
- *                      1 = classic Lambert + GGX from the material's BSDFProperties
+ *  BRDF_MODEL          0 = scene material eval for direct light (IMaterialInstance::eval; for Standard materials the
+ *                          Principled v2 BSDF of StandardMaterialInstance, A211 phase 2) and the material's own
+ *                          directional albedos for env light
+ *                      1 = the same material BSDF for direct light, split into diffuse / specular
+ *                          (StandardMaterialInstance.evalComponents, A211 phase 3), with the Principled energy terms and
+ *                          layers applied to the env light; to be unified with 0 in A211 phase 4
  *  SHADOW_MODE         0 = none, 1 = shadow map (cascaded, PCF), 2 = ray traced (SceneRayQuery)
  *  RT_LIGHT_VISIBILITY (SHADOW_MODE 1 with scene geometry) every light the shadow map does not cover is ray traced
  *  USE_ANALYTIC_LIGHTS / USE_ENV_LIGHT / USE_ENV_BACKGROUND / USE_EMISSIVE  (0/1)
@@ -411,69 +414,6 @@ float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint li
 
 // ---------------------------------------------------------------------------
 // BRDFs
-
-/// Lambert + GGX (height-correlated Smith, Schlick Fresnel), times cos(theta_l). Split into diffuse / specular.
-void evalLambertGGX(const BSDFProperties p, const float3 N, const float3 V, const float3 L, const float f90, out float3 diff, out float3 spec)
-{
-    diff = float3(0.f);
-    spec = float3(0.f);
-    const float NoL = dot(N, L);
-    const float NoV = dot(N, V);
-    if (NoL <= kMinCosTheta || NoV <= kMinCosTheta) return;
-    diff = p.diffuseReflectionAlbedo * (M_1_PI * NoL);
-    if (p.roughness <= 0.f) return; // delta specular: no contribution from a point light (as eval())
-    const float3 H = normalize(V + L);
-    const float NoH = saturate(dot(N, H));
-    const float VoH = saturate(dot(V, H));
-    const float a = max(p.roughness * p.roughness, 0.0064f);
-    const float a2 = a * a;
-    const float dd = NoH * NoH * (a2 - 1.f) + 1.f;
-    const float D = a2 / (M_PI * dd * dd);
-    const float vis = 0.5f / (NoL * sqrt(NoV * NoV * (1.f - a2) + a2) + NoV * sqrt(NoL * NoL * (1.f - a2) + a2));
-    // WebFalcor: F90 is 1 except for KHR_materials_specular, whose weight is the dielectric's grazing reflectance.
-    const float3 F = p.specularReflectance + (f90 - p.specularReflectance) * pow(1.f - VoH, 5.f);
-    spec = F * (D * vis * NoL);
-}
-
-/// WebFalcor: LambertGGX with KHR_materials_anisotropy specular (anisotropic GGX D and height-correlated visibility
-/// with Blender Cycles Principled alphas ax = r^2 / sqrt(1 - 0.9 a), ay = r^2 * sqrt(1 - 0.9 a) along T and B).
-void evalLambertGGXAnisotropic(const BSDFProperties p, const float3 N, const float3 T, const float3 B, const float3 V, const float3 L, const float f90, const float2 alphas, out float3 diff, out float3 spec)
-{
-    diff = float3(0.f);
-    spec = float3(0.f);
-    const float NoL = dot(N, L);
-    const float NoV = dot(N, V);
-    if (NoL <= kMinCosTheta || NoV <= kMinCosTheta) return;
-    diff = p.diffuseReflectionAlbedo * (M_1_PI * NoL);
-    if (p.roughness <= 0.f) return;
-    const float3 H = normalize(V + L);
-    const float at = alphas.x, ab = alphas.y;
-    const float ToH = dot(T, H), BoH = dot(B, H), NoH = saturate(dot(N, H));
-    const float d = ToH * ToH / (at * at) + BoH * BoH / (ab * ab) + NoH * NoH;
-    const float D = 1.f / (M_PI * at * ab * d * d);
-    const float vis = 0.5f / (NoL * length(float3(at * dot(T, V), ab * dot(B, V), NoV)) + NoV * length(float3(at * dot(T, L), ab * dot(B, L), NoL)));
-    const float VoH = saturate(dot(V, H));
-    const float3 F = p.specularReflectance + (f90 - p.specularReflectance) * pow(1.f - VoH, 5.f);
-    spec = F * (D * vis * NoL);
-}
-
-/// WebFalcor: the KHR_materials_clearcoat GGX reflection (dielectric Fresnel, ior 1.5, as the path tracer's coat), times cos(theta_l).
-float evalCoatGGX(const float3 N, const float3 V, const float3 L, const float roughness)
-{
-    const float NoL = dot(N, L);
-    const float NoV = dot(N, V);
-    if (NoL <= kMinCosTheta || NoV <= kMinCosTheta) return 0.f;
-    const float3 H = normalize(V + L);
-    const float NoH = saturate(dot(N, H));
-    const float VoH = saturate(dot(V, H));
-    const float a = max(roughness * roughness, 0.0064f);
-    const float a2 = a * a;
-    const float dd = NoH * NoH * (a2 - 1.f) + 1.f;
-    const float D = a2 / (M_PI * dd * dd);
-    const float vis = 0.5f / (NoL * sqrt(NoV * NoV * (1.f - a2) + a2) + NoV * sqrt(NoL * NoL * (1.f - a2) + a2));
-    const float F = gScene.materials.bsdfCoatFresnel(VoH);
-    return F * D * vis * NoL;
-}
 
 #if HAS_FINITE_EMITTERS
 uint areaSampleHash(uint v)
@@ -901,6 +841,14 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         }
 #endif
         SampleGenerator sg = SampleGenerator(pixel, 0);
+#if BRDF_MODEL != 0
+        // A211 phase 3: direct analytic light is the material BSDF itself (StandardMaterialInstance.evalComponents: Principled v2,
+        // coat, sheen, anisotropy and thin/diffuse transmission layered as in the path tracer). It is accumulated apart from the
+        // env terms below, which this model layers afterwards (the BSDF's own layering must not be applied twice).
+        float3 directDiffuse = float3(0.f), directSpecular = float3(0.f);
+        StandardMaterialInstance smi;
+        const bool stdMtl = gScene.materials.getStandardMaterialInstance(sd, lod, hints, smi);
+#endif
 
 #if USE_EMISSIVE
         other += props.emission;
@@ -950,7 +898,6 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             }
 #endif
         }
-        float3 coatSpecular = float3(0.f);
         // KHR_materials_sheen as Cycles' Principled sheen (render-fix step 9, BsdfEnergyLut.slangh): Zeltner LTC lobe,
         // tint = sheenColor, layered on top of coat and base by 1 - max_c(tint * albedo).
         float3 sheenTint = float3(0.f);
@@ -987,9 +934,6 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         const float3 projAnisoT = rawAnisoT - shadingN * dot(shadingN, rawAnisoT);
         const float3 anisotropyT = dot(projAnisoT, projAnisoT) > 1e-8f ? normalize(projAnisoT) : sd.frame.T;
         const float3 anisotropyB = normalize(cross(shadingN, anisotropyT));
-        const float anisoR2 = props.roughness * props.roughness;
-        const float anisoAspect = sqrt(1.f - 0.9f * anisotropyStrength);
-        const float2 anisotropyAlphas = max(float2(anisoR2 / anisoAspect, anisoR2 * anisoAspect), float2(0.0064f));
 #endif
 
 #if USE_ANALYTIC_LIGHTS
@@ -1045,13 +989,13 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
                 // Scene material: total BSDF (diffuse/specular split not exposed by eval(); reported as diffuse).
                 diffuse += mi.eval(sd, ls.dir, sg) * ls.Li * (vis / float(sampleCount));
 #else
-                float3 fd, fs;
-                if (hasAnisotropy) evalLambertGGXAnisotropic(props, shadingN, anisotropyT, anisotropyB, sd.V, ls.dir, specularF90, anisotropyAlphas, fd, fs);
-                else evalLambertGGX(props, shadingN, sd.V, ls.dir, specularF90, fd, fs);
-                if (hasCoat) coatSpecular += evalCoatGGX(coatN, sd.V, ls.dir, coatRoughness) * ls.Li * (vis / float(sampleCount));
-                if (hasSheen) sheenLight += sheenWeight * principledSheenEval(sheen, ls.dir) * ls.Li * (vis / float(sampleCount));
-                diffuse += fd * ls.Li * (vis / float(sampleCount));
-                specular += fs * energy.multiscatter * ls.Li * (vis / float(sampleCount));
+                if (stdMtl)
+                {
+                    const BSDFComponents bc = smi.evalComponents(sd, ls.dir, sg);
+                    directDiffuse += bc.diffuse * ls.Li * (vis / float(sampleCount));
+                    directSpecular += bc.specular * ls.Li * (vis / float(sampleCount));
+                }
+                else directDiffuse += mi.eval(sd, ls.dir, sg) * ls.Li * (vis / float(sampleCount));
 #endif
             }
         }
@@ -1188,7 +1132,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #endif
             const float attenuation = 1.f - coatWeight * coatFresnel;
             diffuse *= attenuation;
-            specular = specular * attenuation + coatWeight * (coatSpecular + coatEnv);
+            specular = specular * attenuation + coatWeight * coatEnv;
         }
         // Sheen on top of coat and base (Cycles' Principled order), layering everything below by 1 - max_c(weight).
         if (hasSheen)
@@ -1197,6 +1141,8 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             diffuse = diffuse * sheenLayer + sheenLight;
             specular *= sheenLayer;
         }
+        diffuse += directDiffuse;
+        specular += directSpecular;
 #endif
         // A material without active lobes (the glTF importer's KHR_materials_unlit) reflects nothing. The material
         // eval honours that, but the LambertGGX model and its env specular albedo do not, so drop both terms;

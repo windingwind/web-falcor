@@ -32,6 +32,7 @@ import Rendering.Materials.Fresnel;
 #endif
 import Utils.Math.MathHelpers;
 import Utils.Geometry.GeometryHelpers;
+import Utils.Sampling.SampleGenerator;
 #if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY || ENV_SPEC_OCCLUSION
 import Scene.RaytracingInline;
 #endif
@@ -391,64 +392,6 @@ float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint li
 #endif
 }
 
-void evalLambertGGX(const BSDFProperties p, const float3 N, const float3 V, const float3 L, const float f90, out float3 diff, out float3 spec)
-{
-    diff = float3(0.f);
-    spec = float3(0.f);
-    const float NoL = dot(N, L);
-    const float NoV = dot(N, V);
-    if (NoL <= kMinCosTheta || NoV <= kMinCosTheta) return;
-    diff = p.diffuseReflectionAlbedo * (M_1_PI * NoL);
-    if (p.roughness <= 0.f) return;
-    const float3 H = normalize(V + L);
-    const float NoH = saturate(dot(N, H));
-    const float VoH = saturate(dot(V, H));
-    const float a = max(p.roughness * p.roughness, 0.0064f);
-    const float a2 = a * a;
-    const float dd = NoH * NoH * (a2 - 1.f) + 1.f;
-    const float D = a2 / (M_PI * dd * dd);
-    const float vis = 0.5f / (NoL * sqrt(NoV * NoV * (1.f - a2) + a2) + NoV * sqrt(NoL * NoL * (1.f - a2) + a2));
-    const float3 F = p.specularReflectance + (f90 - p.specularReflectance) * pow(1.f - VoH, 5.f);
-    spec = F * (D * vis * NoL);
-}
-
-void evalLambertGGXAnisotropic(const BSDFProperties p, const float3 N, const float3 T, const float3 B, const float3 V, const float3 L, const float f90, const float2 alphas, out float3 diff, out float3 spec)
-{
-    diff = float3(0.f);
-    spec = float3(0.f);
-    const float NoL = dot(N, L);
-    const float NoV = dot(N, V);
-    if (NoL <= kMinCosTheta || NoV <= kMinCosTheta) return;
-    diff = p.diffuseReflectionAlbedo * (M_1_PI * NoL);
-    if (p.roughness <= 0.f) return;
-    const float3 H = normalize(V + L);
-    const float at = alphas.x, ab = alphas.y;
-    const float ToH = dot(T, H), BoH = dot(B, H), NoH = saturate(dot(N, H));
-    const float d = ToH * ToH / (at * at) + BoH * BoH / (ab * ab) + NoH * NoH;
-    const float D = 1.f / (M_PI * at * ab * d * d);
-    const float vis = 0.5f / (NoL * length(float3(at * dot(T, V), ab * dot(B, V), NoV)) + NoV * length(float3(at * dot(T, L), ab * dot(B, L), NoL)));
-    const float VoH = saturate(dot(V, H));
-    const float3 F = p.specularReflectance + (f90 - p.specularReflectance) * pow(1.f - VoH, 5.f);
-    spec = F * (D * vis * NoL);
-}
-
-float evalCoatGGX(const float3 N, const float3 V, const float3 L, const float roughness)
-{
-    const float NoL = dot(N, L);
-    const float NoV = dot(N, V);
-    if (NoL <= kMinCosTheta || NoV <= kMinCosTheta) return 0.f;
-    const float3 H = normalize(V + L);
-    const float NoH = saturate(dot(N, H));
-    const float VoH = saturate(dot(V, H));
-    const float a = max(roughness * roughness, 0.0064f);
-    const float a2 = a * a;
-    const float dd = NoH * NoH * (a2 - 1.f) + 1.f;
-    const float D = a2 / (M_PI * dd * dd);
-    const float vis = 0.5f / (NoL * sqrt(NoV * NoV * (1.f - a2) + a2) + NoV * sqrt(NoL * NoL * (1.f - a2) + a2));
-    const float F = gScene.materials.bsdfCoatFresnel(VoH);
-    return F * D * vis * NoL;
-}
-
 #if SKY_LIGHTING_MODE == 1
 float3 shIrradiance(float3 n)
 {
@@ -515,7 +458,6 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
     {
         const float3 geometricN = (!sd.frontFacing && sd.mtl.isDoubleSided()) ? -sd.frame.N : sd.frame.N;
         const float3 shadingN = props.guideNormal;
-        const float specularF90 = gScene.materials.getSpecularF90(sd.materialID, sd.uv, sd.uv1, lod);
 
         float coatWeight = 0.f, coatRoughness = 0.f;
         bool hasCoat = false;
@@ -548,13 +490,9 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
         const float3 projAnisoT = rawAnisoT - shadingN * dot(shadingN, rawAnisoT);
         const float3 anisotropyT = dot(projAnisoT, projAnisoT) > 1e-8f ? normalize(projAnisoT) : sd.frame.T;
         const float3 anisotropyB = normalize(cross(shadingN, anisotropyT));
-        const float anisoR2 = props.roughness * props.roughness;
-        const float anisoAspect = sqrt(1.f - 0.9f * anisotropyStrength);
-        const float2 anisotropyAlphas = max(float2(anisoR2 / anisoAspect, anisoR2 * anisoAspect), float2(0.0064f));
 
         PrincipledSheen sheen = gScene.materials.bsdfSheen(shadingN, sd.V, sheenRoughness);
         const float3 sheenWeight = hasSheen ? sheenTint * sheen.albedo : float3(0.f);
-        float3 coatSpecular = float3(0.f);
         float3 sheenLight = float3(0.f);
 
         float lobeMetallic = 0.f;
@@ -567,6 +505,12 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
             other += evalForwardTransmission(sd, props, lod, instanceID, lobeMetallic, lobeDielectricF0, forwardSpecularAlbedo);
 #endif
 
+        // A211 phase 3: direct analytic light is the material BSDF (StandardMaterialInstance.evalComponents: Principled v2 with
+        // coat, sheen, anisotropy as in the path tracer), accumulated apart from the env terms the layering below applies to.
+        float3 directDiffuse = float3(0.f), directSpecular = float3(0.f);
+        StandardMaterialInstance smi;
+        const bool stdMtl = gScene.materials.getStandardMaterialInstance(sd, lod, hints, smi);
+        SampleGenerator sg = SampleGenerator(uint2(pIn.posH.xy), 0);
 #if USE_ANALYTIC_LIGHTS
         const float3 orientedFaceN = sd.getOrientedFaceNormal();
         const uint lightCount = gScene.getLightCount();
@@ -578,14 +522,13 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
             if (dot(orientedFaceN, ls.dir) <= kMinCosTheta) continue;
             const float vis = light.shadowDisabled != 0u ? 1.f : evalVisibility(sd, ls, i, positionError, HitInfo(hit));
             if (vis <= 0.f) continue;
-            float3 fd, fs;
-            if (hasAnisotropy) evalLambertGGXAnisotropic(props, shadingN, anisotropyT, anisotropyB, sd.V, ls.dir, specularF90, anisotropyAlphas, fd, fs);
-            else evalLambertGGX(props, shadingN, sd.V, ls.dir, specularF90, fd, fs);
-            if (hasCoat) coatSpecular += evalCoatGGX(coatN, sd.V, ls.dir, coatRoughness) * ls.Li * vis;
-            if (hasSheen) sheenLight += sheenWeight * principledSheenEval(sheen, ls.dir) * ls.Li * vis;
-            const float diffuseWeight = shadowTerminatorDiffuseWeight(dot(shadingN, ls.dir), SHADOW_TERMINATOR_SHADING_OFFSET);
-            diffuse += fd * diffuseWeight * ls.Li * vis;
-            specular += fs * energy.multiscatter * ls.Li * vis;
+            if (stdMtl)
+            {
+                const BSDFComponents bc = smi.evalComponents(sd, ls.dir, sg);
+                directDiffuse += bc.diffuse * ls.Li * vis;
+                directSpecular += bc.specular * ls.Li * vis;
+            }
+            else directDiffuse += mi.eval(sd, ls.dir, sg) * ls.Li * vis;
         }
 #endif
 
@@ -651,7 +594,7 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
 #endif
             const float attenuation = 1.f - coatWeight * coatFresnel;
             diffuse *= attenuation;
-            specular = specular * attenuation + coatWeight * (coatSpecular + coatEnv);
+            specular = specular * attenuation + coatWeight * coatEnv;
         }
         if (hasSheen)
         {
@@ -659,6 +602,8 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
             diffuse = diffuse * sheenLayer + sheenLight;
             specular *= sheenLayer;
         }
+        diffuse += directDiffuse;
+        specular += directSpecular;
     }
 
     return float4(diffuse + specular + other, alpha);

@@ -69,28 +69,7 @@ RWTexture2D<float4> gDiffuse;      // optional: styled diffuse radiance (analyti
 RWTexture2D<float4> gSpecular;     // optional: styled specular radiance (analytic + env)
 
 // ---------------------------------------------------------------------------
-// Reference model (identical to DeferredLighting's BRDF_MODEL 1)
-
-void evalLambertGGX(const BSDFProperties p, const float3 N, const float3 V, const float3 L, out float3 diff, out float3 spec)
-{
-    diff = float3(0.f);
-    spec = float3(0.f);
-    const float NoL = dot(N, L);
-    const float NoV = dot(N, V);
-    if (NoL <= kMinCosTheta || NoV <= kMinCosTheta) return;
-    diff = p.diffuseReflectionAlbedo * (M_1_PI * NoL);
-    if (p.roughness <= 0.f) return;
-    const float3 H = normalize(V + L);
-    const float NoH = saturate(dot(N, H));
-    const float VoH = saturate(dot(V, H));
-    const float a = max(p.roughness * p.roughness, 0.0064f);
-    const float a2 = a * a;
-    const float dd = NoH * NoH * (a2 - 1.f) + 1.f;
-    const float D = a2 / (M_PI * dd * dd);
-    const float vis = 0.5f / (NoL * sqrt(NoV * NoV * (1.f - a2) + a2) + NoV * sqrt(NoL * NoL * (1.f - a2) + a2));
-    const float3 F = p.specularReflectance + (1.f - p.specularReflectance) * pow(1.f - VoH, 5.f);
-    spec = F * (D * vis * NoL);
-}
+// Reference model (identical to DeferredLighting's BRDF_MODEL 1: the material BSDF for direct light)
 
 float3 shIrradiance(float3 n)
 {
@@ -264,6 +243,9 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 #endif
 
 #if USE_ANALYTIC_LIGHTS
+        StandardMaterialInstance smi;
+        const bool stdMtl = gScene.materials.getStandardMaterialInstance(sd, lod, hints, smi);
+        SampleGenerator sg = SampleGenerator(pixel, 0);
         const uint lobeTypes = mi.getLobeTypes(sd);
         const bool hasReflection = (lobeTypes & uint(LobeType::Reflection)) != 0;
         const bool hasTransmission = (lobeTypes & uint(LobeType::Transmission)) != 0;
@@ -286,9 +268,14 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
             float3 fd = float3(0.f), fs = float3(0.f);
             if (!culled)
             {
-                evalLambertGGX(props, N, sd.V, ls.dir, fd, fs);
-                fd *= energy.diffuseWeight;
-                fs *= energy.multiscatter;
+                // A211 phase 3: the reference direct term is the material BSDF split into diffuse / specular (already layered).
+                if (stdMtl)
+                {
+                    const BSDFComponents bc = smi.evalComponents(sd, ls.dir, sg);
+                    fd = bc.diffuse;
+                    fs = bc.specular;
+                }
+                else fd = mi.eval(sd, ls.dir, sg);
                 diffuse += fd * ls.Li * vis;
                 specular += fs * ls.Li * vis;
             }

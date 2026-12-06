@@ -194,6 +194,22 @@ extension MaterialSystem
         return material.setupMaterialInstance(this, sd, lod, hints);
     }
 
+    /** WebFalcor (A211 phase 3): the concrete StandardMaterialInstance at the shading location, for raster passes that need the
+        BSDF's diffuse/specular split (StandardMaterialInstance.evalComponents; IMaterialInstance::eval only returns the sum).
+        \return true when the material is a Standard material (then `smi` is valid); false for every other type, whose callers
+                fall back to `getMaterialInstance(...).eval()` (the total).
+    */
+    bool getStandardMaterialInstance<L:ITextureSampler>(const ShadingData sd, L lod, const uint hints, out StandardMaterialInstance smi)
+    {
+#if WEBFALCOR_MTL_STANDARD
+        StandardMaterial material = reinterpret<StandardMaterial, MaterialDataBlob>(materialData[sd.materialID]);
+        smi = material.setupMaterialInstance(this, sd, lod, hints);
+        return getMaterialType(sd.materialID) == MaterialType::Standard;
+#else
+        return false; // no Standard materials in this scene: `smi` is never read
+#endif
+    }
+
     /** Prepares shading data at a hit point.
         \param[in] v Interpolated vertex data.
         \param[in] materialID Material ID at the hit.

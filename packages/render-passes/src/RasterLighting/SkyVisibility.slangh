@@ -145,29 +145,6 @@ float3 skyPathTransmittance(const float3 origin, const float3 direction, out boo
     return float3(0.f);
 }
 
-/** Lambert + GGX (height-correlated Smith, Schlick Fresnel to F90 1), times cos(theta_l): DeferredLighting's
-    evalLambertGGX, kept here so the header does not depend on the including pass's copy. */
-void skyEvalLambertGGX(const BSDFProperties p, const float3 N, const float3 V, const float3 L, out float3 diff, out float3 spec)
-{
-    diff = float3(0.f);
-    spec = float3(0.f);
-    const float NoL = dot(N, L);
-    const float NoV = dot(N, V);
-    if (NoL <= kMinCosTheta || NoV <= kMinCosTheta) return;
-    diff = p.diffuseReflectionAlbedo * (M_1_PI * NoL);
-    if (p.roughness <= 0.f) return;
-    const float3 H = normalize(V + L);
-    const float NoH = saturate(dot(N, H));
-    const float VoH = saturate(dot(V, H));
-    const float a = max(p.roughness * p.roughness, 0.0064f);
-    const float a2 = a * a;
-    const float dd = NoH * NoH * (a2 - 1.f) + 1.f;
-    const float D = a2 / (M_PI * dd * dd);
-    const float vis = 0.5f / (NoL * sqrt(NoV * NoV * (1.f - a2) + a2) + NoV * sqrt(NoL * NoL * (1.f - a2) + a2));
-    const float3 F = p.specularReflectance + (1.f - p.specularReflectance) * pow(1.f - VoH, 5.f);
-    spec = F * (D * vis * NoL);
-}
-
 /** Shadow test of a secondary shading point (fast 1-hit alpha-tested visibility; avoids nested 8-hit BLEND loops
     inside GlassRefraction's sky-ray bounce kernel, which exceeded the L40S watchdog on Scene 20 in NEMO 8979629). */
 float skySecondaryVisibility(const ShadingData sd, const AnalyticLightSample ls, const float3 positionError)
@@ -229,13 +206,17 @@ void shadeSecondaryHit(const TriangleHit hit, const float3 rayDir, const uint se
     gScene.materials.getPrincipledLobes(materialID, sh.uv, sh.uv1, lod, metallic, base, f0d);
     const PrincipledEnergy e = gScene.materials.bsdfEnergy(metallic, base, f0d, p.roughness, dot(N, sh.V));
     const float diffuseWeight = e.diffuseWeight;
-    const float3 multiscatter = e.multiscatter, specularAlbedo = e.specularAlbedo;
+    const float3 specularAlbedo = e.specularAlbedo;
 #else
     const float diffuseWeight = 1.f;
-    const float3 multiscatter = float3(1.f), specularAlbedo = p.specularReflectionAlbedo;
+    const float3 specularAlbedo = p.specularReflectionAlbedo;
 #endif
 #if USE_ANALYTIC_LIGHTS
     const float3 positionError = trianglePositionError(HitInfo(hit));
+    // A211 phase 3: direct light at the hit is the material BSDF (the path tracer's), not a separate LambertGGX model.
+    StandardMaterialInstance smi;
+    const bool stdMtl = gScene.materials.getStandardMaterialInstance(sh, lod, 0u, smi);
+    SampleGenerator sg = SampleGenerator(uint2(seed & 0xffffu, seed >> 16), 0);
     const uint lightCount = gScene.getLightCount();
     const bool all = lightCount <= kSkySecondaryAllLights;
     const uint first = all ? 0u : seed % lightCount;
@@ -249,9 +230,8 @@ void shadeSecondaryHit(const TriangleHit hit, const float3 rayDir, const uint se
         if (dot(faceN, ls.dir) <= kMinCosTheta) continue;
         const float vis = light.shadowDisabled == 0u ? skySecondaryVisibility(sh, ls, positionError) : 1.f;
         if (vis <= 0.f) continue;
-        float3 fd, fs;
-        skyEvalLambertGGX(p, N, sh.V, ls.dir, fd, fs);
-        directOut += (fd * diffuseWeight + fs * multiscatter) * ls.Li * (scale * vis);
+        const float3 f = stdMtl ? smi.eval(sh, ls.dir, sg) : mi.eval(sh, ls.dir, sg);
+        directOut += f * ls.Li * (scale * vis);
     }
 #endif
     skyOut = p.diffuseReflectionAlbedo * shIrradiance(N) * (M_1_PI * diffuseWeight)
@@ -384,6 +364,7 @@ float3 shadeHitLikePrimary<V : ISkyLightVisibility>(const TriangleHit hit, const
     }
 #endif
     float3 diffuse = float3(0.f), specular = float3(0.f), other = float3(0.f);
+    float3 directDiffuse = float3(0.f), directSpecular = float3(0.f); // BRDF_MODEL != 0 only
 #if USE_EMISSIVE
     other += p.emission;
 #endif
@@ -397,6 +378,11 @@ float3 shadeHitLikePrimary<V : ISkyLightVisibility>(const TriangleHit hit, const
 #endif
 #if USE_ANALYTIC_LIGHTS
     SampleGenerator sg = SampleGenerator(pixel, 0);
+#if BRDF_MODEL != 0
+    // A211 phase 3: the material BSDF, accumulated apart from the env terms that the Principled layering below applies to.
+    StandardMaterialInstance smi;
+    const bool stdMtl = gScene.materials.getStandardMaterialInstance(sd, lod, 0u, smi);
+#endif
     const uint lobeTypes = mi.getLobeTypes(sd);
     const bool hasReflection = (lobeTypes & uint(LobeType::Reflection)) != 0;
     const bool hasTransmission = (lobeTypes & uint(LobeType::Transmission)) != 0;
@@ -416,10 +402,13 @@ float3 shadeHitLikePrimary<V : ISkyLightVisibility>(const TriangleHit hit, const
 #if BRDF_MODEL == 0
         diffuse += mi.eval(sd, ls.dir, sg) * ls.Li;
 #else
-        float3 fd, fs;
-        skyEvalLambertGGX(p, N, sd.V, ls.dir, fd, fs);
-        diffuse += fd * ls.Li;
-        specular += fs * e.multiscatter * ls.Li;
+        if (stdMtl)
+        {
+            const BSDFComponents bc = smi.evalComponents(sd, ls.dir, sg);
+            directDiffuse += bc.diffuse * ls.Li;
+            directSpecular += bc.specular * ls.Li;
+        }
+        else directDiffuse += mi.eval(sd, ls.dir, sg) * ls.Li;
 #endif
     }
 #endif
@@ -441,7 +430,8 @@ float3 shadeHitLikePrimary<V : ISkyLightVisibility>(const TriangleHit hit, const
 #endif
 #endif
 #if BRDF_MODEL != 0
-    diffuse *= e.diffuseWeight;
+    diffuse = diffuse * e.diffuseWeight + directDiffuse;
+    specular += directSpecular;
 #endif
     return diffuse + specular + other;
 }
