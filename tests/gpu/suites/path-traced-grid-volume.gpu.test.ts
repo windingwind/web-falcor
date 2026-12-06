@@ -650,6 +650,13 @@ gpuTest("PathTracedGridVolume.a355MultiVolumeHeightFogAndRTXDI", async ({ device
     const measuredMulti = meanRed(multiImg, () => true).mean;
     console.error(`# A355 multi-GridVolume: mean ${measuredMulti.toFixed(4)} vs exp(-1.4/cos) ${expectedMulti.toFixed(4)}`);
     expectEq(Math.abs(measuredMulti - expectedMulti) < 0.015, true, `two-slab transmittance ${measuredMulti} vs ${expectedMulti}`);
+
+    // GridVolume + RTXDI must fail closed explicitly before pipeline creation (not hit 19 storage buffers).
+    let rtxdiGvErr = "";
+    try {
+        await renderPathTracer(device, multiScene, { maxSurfaceBounces: 0, useRTXDI: true, emissiveSampler: "Uniform" });
+    } catch (e) { rtxdiGvErr = String(e); }
+    expectEq(rtxdiGvErr.includes("useRTXDI") && rtxdiGvErr.includes("GridVolumes"), true, `GridVolume+RTXDI refused explicitly before pipeline creation (got: ${rtxdiGvErr})`);
     multiScene.destroy();
 
     // 2. Analytical exponential height fog (shared params with FroxelFog): camera at y=4 looking straight down at

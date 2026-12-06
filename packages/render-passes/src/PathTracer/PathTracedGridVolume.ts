@@ -9,8 +9,11 @@
  * Defines (`USE_GRID_VOLUMES`, `USE_HEIGHT_FOG`) are set only when active, so media-free scenes compile unchanged.
  */
 
-import type { PropertyValue } from "@web-falcor/falcor";
+import { RuntimeError, type PropertyValue } from "@web-falcor/falcor";
 import type { PropertyReader, Vector3 } from "../Utils/PropertyReader.js";
+
+/** Maximum number of GridVolumes tracked per scene (matches kMaxPathGridVolumes in PathTracedGridVolume.slang). */
+export const kMaxPathGridVolumes = 8;
 
 /** Shader define for multi-GridVolume transport. */
 export const kGridVolumeDefine = "USE_GRID_VOLUMES";
@@ -54,12 +57,14 @@ export interface GridVolumeSceneInfo {
 
 /** Why grid volumes are or are not traced for a scene. */
 export enum GridVolumeTracing {
-    /** All density-bearing grid volumes in the scene are traced (including with RTXDI). */
+    /** All density-bearing grid volumes in the scene are traced. */
     Active,
     /** The property is off: volumes stay invisible, as in native Falcor. */
     Disabled,
     /** The scene has no grid volume with a density grid, or its render settings turn grid volumes off. */
     NoVolume,
+    /** GridVolumes + RTXDI exceeds WebGPU's 16 storage-buffer-per-stage limit; refused before pipeline creation. */
+    IncompatibleWithRTXDI,
 }
 
 /** Reads `useGridVolumes` from a property update (absent keeps `current`; a non-boolean throws). */
@@ -134,13 +139,14 @@ export function heightFogDefines(fog: PathHeightFogSettings): Record<string, num
     return fog.density > 0 ? { [kHeightFogDefine]: 1 } : {};
 }
 
-/** Decides whether the kernels trace the scene's grid volumes (supports multiple volumes and RTXDI). */
-export function gridVolumeTracing(scene: GridVolumeSceneInfo, useGridVolumes: boolean, _useRTXDI = false): GridVolumeTracing {
+/** Decides whether the kernels trace the scene's grid volumes. */
+export function gridVolumeTracing(scene: GridVolumeSceneInfo, useGridVolumes: boolean, useRTXDI = false): GridVolumeTracing {
     const hasDensity = scene.gridVolumes.some((v) => v.densityGrid !== undefined && v.densityGrid !== null);
     if (!scene.useGridVolumes || !hasDensity) {
         return GridVolumeTracing.NoVolume;
     }
     if (!useGridVolumes) return GridVolumeTracing.Disabled;
+    if (useRTXDI) return GridVolumeTracing.IncompatibleWithRTXDI;
     return GridVolumeTracing.Active;
 }
 
@@ -149,5 +155,20 @@ export function gridVolumeDefines(tracing: GridVolumeTracing): Record<string, nu
     return tracing === GridVolumeTracing.Active ? { [kGridVolumeDefine]: 1 } : {};
 }
 
-/** No-op retained for callers: multi-volume and RTXDI media limits have been lifted in A355. */
-export function reportGridVolumeLimits(_scene: GridVolumeSceneInfo, _tracing: GridVolumeTracing): void {}
+/**
+ * Validates GridVolume configuration before pipeline creation (R6 fail-closed):
+ *  - Refuses GridVolumes + RTXDI explicitly (exceeds WebGPU maxStorageBuffersPerShaderStage = 16).
+ *  - Refuses scenes exceeding kMaxPathGridVolumes (8) rather than silently clamping in the shader.
+ */
+export function reportGridVolumeLimits(scene: GridVolumeSceneInfo, tracing: GridVolumeTracing): void {
+    if (tracing === GridVolumeTracing.IncompatibleWithRTXDI) {
+        throw new RuntimeError(
+            "PathTracer: useRTXDI cannot be combined with active GridVolumes (exceeds WebGPU maxStorageBuffersPerShaderStage=16); disable useGridVolumes or useRTXDI, or use height fog (fogDensity) with RTXDI.",
+        );
+    }
+    if (tracing === GridVolumeTracing.Active && scene.gridVolumes.length > kMaxPathGridVolumes) {
+        throw new RuntimeError(
+            `PathTracer: scene has ${scene.gridVolumes.length} GridVolumes, exceeding kMaxPathGridVolumes (${kMaxPathGridVolumes}); reduce GridVolumes or set useGridVolumes=false.`,
+        );
+    }
+}

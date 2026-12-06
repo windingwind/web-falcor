@@ -12,9 +12,11 @@ import {
     kDefaultUseGridVolumes,
     kGridVolumeDefine,
     kHeightFogDefine,
+    kMaxPathGridVolumes,
     pathHeightFogProperties,
     readPathHeightFog,
     readUseGridVolumes,
+    reportGridVolumeLimits,
     useGridVolumesProperties,
     type GridVolumeSceneInfo,
 } from "../src/PathTracer/PathTracedGridVolume.js";
@@ -48,14 +50,28 @@ describe("useGridVolumes property", () => {
 });
 
 describe("gridVolumeTracing", () => {
-    it("traces density-bearing grid volumes including with RTXDI and multiple volumes (A355)", () => {
+    it("traces density-bearing grid volumes (including after density-free entries) and refuses RTXDI+GridVolume or over-cap scenes explicitly (A355)", () => {
         expect(gridVolumeTracing(kSmokeScene, true, false)).toBe(GridVolumeTracing.Active);
-        expect(gridVolumeTracing(kSmokeScene, true, true)).toBe(GridVolumeTracing.Active);
+        expect(gridVolumeTracing(kSmokeScene, true, true)).toBe(GridVolumeTracing.IncompatibleWithRTXDI);
+        expect(() => reportGridVolumeLimits(kSmokeScene, GridVolumeTracing.IncompatibleWithRTXDI)).toThrow(/useRTXDI.*GridVolumes/);
+
+        // Density grid following density-free entries is active and accepted within kMaxPathGridVolumes.
         const secondHasDensity: GridVolumeSceneInfo = {
             gridVolumes: [{ densityGrid: undefined }, { densityGrid: kDensityGrid }],
             useGridVolumes: true,
         };
         expect(gridVolumeTracing(secondHasDensity, true, false)).toBe(GridVolumeTracing.Active);
+        expect(() => reportGridVolumeLimits(secondHasDensity, GridVolumeTracing.Active)).not.toThrow();
+
+        // Over-cap scene (> kMaxPathGridVolumes) throws explicitly before pipeline creation rather than silently clamping.
+        const overCap: GridVolumeSceneInfo = {
+            gridVolumes: Array.from({ length: kMaxPathGridVolumes + 1 }, () => ({ densityGrid: kDensityGrid })),
+            useGridVolumes: true,
+        };
+        expect(gridVolumeTracing(overCap, true, false)).toBe(GridVolumeTracing.Active);
+        expect(() => reportGridVolumeLimits(overCap, GridVolumeTracing.Active)).toThrow(/kMaxPathGridVolumes/);
+        // Disabling useGridVolumes allows over-cap scenes to render without volumes.
+        expect(() => reportGridVolumeLimits(overCap, GridVolumeTracing.Disabled)).not.toThrow();
     });
 
     it("stays off without a volume or when the scene or property disables it", () => {
@@ -67,7 +83,7 @@ describe("gridVolumeTracing", () => {
 
     it("adds the shader define only when active, so volume-free scenes keep their define list", () => {
         expect(gridVolumeDefines(GridVolumeTracing.Active)).toEqual({ [kGridVolumeDefine]: 1 });
-        for (const tracing of [GridVolumeTracing.NoVolume, GridVolumeTracing.Disabled]) {
+        for (const tracing of [GridVolumeTracing.NoVolume, GridVolumeTracing.Disabled, GridVolumeTracing.IncompatibleWithRTXDI]) {
             expect(gridVolumeDefines(tracing)).toEqual({});
         }
     });

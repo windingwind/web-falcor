@@ -998,6 +998,9 @@ export class PathTracer extends RenderPass {
             this.rtxdi.notifyLightsChanged();
         }
 
+        // Fail closed before RTXDI allocation or pipeline creation (R6 / A355).
+        reportGridVolumeLimits(this.scene, this.gridVolumeTracing);
+
         // Mirrors prepareRTXDI: create before the programs so USE_RTXDI + the
         // RTXDI defines land in the kernels.
         if (this.useRTXDI && !this.rtxdi) {
@@ -1013,7 +1016,6 @@ export class PathTracer extends RenderPass {
                 this.lightBVHSampler = new LightBVHSampler(this.device, this.scene.getEmissiveTriangles(), this.lightBVHOptions);
                 this.lightBVHVersion = this.scene.emissiveVersion;
             }
-            reportGridVolumeLimits(this.scene, this.gridVolumeTracing);
             const defines = this.getStaticDefines();
             if (!this.cameraShutter || !this.fixedSampleCount) {
                 this.generatePass = ComputePass.create(this.device, { path: kGeneratePathsFile, defines });
