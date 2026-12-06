@@ -977,13 +977,8 @@ class PbrtScene {
         if (med.type === "uniformgrid" || med.type === "nanovdb") {
             const prev = this.emittedGridBounds.get(med.name);
             if (prev) {
-                const tol = 1e-4 * Math.max(
-                    1,
-                    prev.max[0] - prev.min[0], prev.max[1] - prev.min[1], prev.max[2] - prev.min[2],
-                    maxP[0] - minP[0], maxP[1] - minP[1], maxP[2] - minP[2],
-                );
                 for (let a = 0; a < 3; a++) {
-                    if (Math.abs(minP[a]! - prev.min[a]!) > tol || Math.abs(maxP[a]! - prev.max[a]!) > tol) {
+                    if (minP[a] !== prev.min[a] || maxP[a] !== prev.max[a]) {
                         throw new RuntimeError(
                             `pbrt: ${med.type} medium '${med.name}' cannot be bound to multiple distinct bounding boxes ` +
                                 `([${prev.min.join(",")}]..[${prev.max.join(",")}] vs [${minP.join(",")}]..[${maxP.join(",")}])`,

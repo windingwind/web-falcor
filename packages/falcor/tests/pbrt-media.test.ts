@@ -247,6 +247,42 @@ describe("PbrtImporter participating media (A362)", () => {
         const dedup = await parsePbrtToBuilder(`WorldBegin ${uniformGridDecl} ${largeBox} ${largeBox}`, "");
         expect(dedup.gridVolumes).toHaveLength(1);
 
+        // 2e. Close distinct boxes within containment tolerance (0.00015 vs 0.00025): rejected in BOTH orders for uniformgrid & nanovdb.
+        const boxAt = (x0: number) => `
+            AttributeBegin
+                Material "interface"
+                MediumInterface "g" ""
+                Shape "trianglemesh"
+                    "integer indices" [
+                        0 1 2  0 2 3  4 6 5  4 7 6  0 4 5  0 5 1
+                        2 6 7  2 7 3  0 3 7  0 7 4  1 5 6  1 6 2
+                    ]
+                    "point3 P" [
+                        ${x0} 0 0  2 0 0  2 2 0  ${x0} 2 0
+                        ${x0} 0 2  2 0 2  2 2 2  ${x0} 2 2
+                    ]
+            AttributeEnd
+        `;
+        const closeGridDecl = `
+            MakeNamedMedium "g" "string type" [ "uniformgrid" ]
+                "integer nx" [ 2 ] "integer ny" [ 2 ] "integer nz" [ 2 ]
+                "float density" [ 1 1 1 1 1 1 1 1 ]
+                "point3 p0" [ 0.5 0.5 0.5 ] "point3 p1" [ 1.5 1.5 1.5 ]
+                "rgb sigma_a" [ 0.5 0.5 0.5 ] "rgb sigma_s" [ 0 0 0 ]
+        `;
+        await expect(parsePbrtToBuilder(`WorldBegin ${closeGridDecl} ${boxAt(0.00015)} ${boxAt(0.00025)}`, "")).rejects.toThrow(
+            /multiple distinct bounding boxes/,
+        );
+        await expect(parsePbrtToBuilder(`WorldBegin ${closeGridDecl} ${boxAt(0.00025)} ${boxAt(0.00015)}`, "")).rejects.toThrow(
+            /extends outside bounding box/,
+        );
+        await expect(parsePbrtToBuilder(`WorldBegin ${nanovdbDecl} ${boxAt(0.00015)} ${boxAt(0.00025)}`, "")).rejects.toThrow(
+            /multiple distinct bounding boxes/,
+        );
+        await expect(parsePbrtToBuilder(`WorldBegin ${nanovdbDecl} ${boxAt(0.00025)} ${boxAt(0.00015)}`, "")).rejects.toThrow(
+            /multiple distinct bounding boxes/,
+        );
+
         // 3. Medium transition with non-vacuum outside (additive GridVolumes cannot replace exterior medium)
         await expect(
             parsePbrtToBuilder(
