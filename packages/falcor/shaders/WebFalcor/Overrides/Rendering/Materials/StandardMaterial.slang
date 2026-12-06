@@ -286,7 +286,8 @@ struct StandardMaterial : MaterialBase, IMaterial
         ShadingFrame sf = sd.frame;
         if (isNormalMappingEnabled(hints))
         {
-            float3 encodedNormal = ms.sampleTextureSlot(data, 2 /* TextureSlot.Normal */, data.texNormalMap, s, sd.uv, sd.uv1, float4(0.f), lod).rgb;
+            const float4 _encodedNormal = no_diff ms.sampleTextureSlot(data, 2 /* TextureSlot.Normal */, data.texNormalMap, s, sd.uv, sd.uv1, float4(0.f), lod);
+            float3 encodedNormal = _encodedNormal.rgb;
             const float normalScale = no_diff ms.getNormalScale(data);
             if (data.getNormalMapType() != NormalMapType::None && normalScale != 1.f)
             {

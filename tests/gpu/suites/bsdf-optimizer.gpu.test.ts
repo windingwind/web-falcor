@@ -93,3 +93,76 @@ gpuTest("BSDFOptimizer.gradientsMatchFiniteDifferencesAndConverge", async ({ dev
     }
     console.error(`# bsdfopt: ${lines.join("; ")}`);
 });
+
+// A292 regression: StandardMaterial.setupDiffMaterialInstance must compile under Slang backward
+// autodiff without E41022 (no_diff on ms.sampleTextureSlot for normal maps) and produce finite-difference-matching
+// gradients on a self-contained inline StandardMaterial scene.
+const kInlineStandardScene = `
+initMat = StandardMaterial('initStd')
+initMat.baseColor = float4(0.3, 0.5, 0.7, 1.0)
+initMat.roughness = 0.45
+initMat.metallic = 0.2
+refMat = StandardMaterial('refStd')
+refMat.baseColor = float4(0.7, 0.25, 0.2, 1.0)
+refMat.roughness = 0.25
+refMat.metallic = 0.6
+quad = TriangleMesh.createQuad(float2(1.0, 1.0))
+m0 = sceneBuilder.addTriangleMesh(quad, initMat)
+m1 = sceneBuilder.addTriangleMesh(quad, refMat)
+n0 = sceneBuilder.addNode('q0', Transform())
+n1 = sceneBuilder.addNode('q1', Transform())
+sceneBuilder.addMeshInstance(n0, m0)
+sceneBuilder.addMeshInstance(n1, m1)
+`;
+
+gpuTest("BSDFOptimizer.standardMaterialDifferentiatesWithoutE41022", async ({ device }) => {
+    await initScripting("/node_modules/pyodide");
+    const ctx = device.renderContext;
+    const scene = await runSceneScript(device, kInlineStandardScene, "");
+    const graph = new RenderGraph(device, "BSDFOptimizerA292");
+    graph.addPass(createPass(device, "BSDFOptimizer", { initMaterialID: 0, refMaterialID: 1 }), "BSDFOptimizer");
+    graph.markOutput("BSDFOptimizer.output");
+    graph.onResize(w, h);
+    graph.setScene(scene);
+    await graph.init();
+    graph.execute(ctx);
+
+    const pass = graph.getPass("BSDFOptimizer") as BSDFOptimizer;
+    const extent = pass.bsdf_slice_resolution;
+    const offset = Math.floor((w - extent * 3) / 2) + extent;
+    const yOffset = Math.floor((h - extent) / 2);
+    const loss = async () => {
+        graph.execute(ctx);
+        const px = new Float32Array((await ctx.readTextureSubresource(graph.getOutput("BSDFOptimizer.output")!)).buffer);
+        let sum = 0;
+        for (let y = 0; y < extent; y++) for (let x = 0; x < extent; x++) for (let c = 0; c < 3; c++) sum += 0.5 * px[((y + yOffset) * w + x + offset) * 4 + c]! ** 2;
+        return sum;
+    };
+
+    const material = scene.getMaterial(0);
+    const base = serializeMaterialParams(material);
+    const setParams = (p: Float32Array) => {
+        deserializeMaterialParams(material, p);
+        scene.updateMaterial(0);
+        return serializeMaterialParams(material);
+    };
+
+    const grads = new Float32Array((await ctx.readBuffer(pass.compute_bsdf_grads())).buffer.slice(0, 80));
+    let worst = 0;
+    for (const i of [0, 1, 2, 3, 4] as const) {
+        const step = 4e-3;
+        const plus = base.slice();
+        plus[i] += step;
+        const minus = base.slice();
+        minus[i] -= step;
+        const p = setParams(plus);
+        const lp = await loss();
+        const m = setParams(minus);
+        const lm = await loss();
+        const fd = (lp - lm) / (p[i]! - m[i]!);
+        const rel = Math.abs(grads[i]! - fd) / Math.max(Math.abs(fd), 1e-2 * Math.max(...Array.from(grads, Math.abs)));
+        worst = Math.max(worst, rel);
+    }
+    setParams(base);
+    expectEq(worst < 0.05, true, `A292 StandardMaterial autodiff vs finite differences, worst relative error ${worst}`);
+});
