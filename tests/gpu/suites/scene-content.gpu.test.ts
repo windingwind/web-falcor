@@ -4,8 +4,9 @@
  * Floats compare with a small tolerance (native keeps material values as float16).
  */
 
-import { AlphaMode, AssetCategory, AssetResolver, MaterialType, ShadingModel, initScripting, runSceneScript } from "@web-falcor/falcor";
+import { AlphaMode, MaterialType, ShadingModel, Testbed, initScripting } from "@web-falcor/falcor";
 import { gpuTest, expectEq } from "../harness/registry.js";
+import { loadSceneParityCases } from "./scene-parity.js";
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 const kSlots: [string, string][] = [["BaseColor", "texBaseColor"], ["Specular", "texSpecular"], ["Emissive", "texEmissive"], ["Normal", "texNormalMap"], ["Transmission", "texTransmission"], ["Displacement", "texDisplacement"]];
@@ -36,16 +37,11 @@ function compare(path: string, web: Record<string, unknown>, nat: Record<string,
 /** Known residuals (none currently). */
 const kResiduals: RegExp[] = [];
 
-/** EXTRA_QUERY=bigScenes=1: the large production scenes (Bistro, EmeraldSquare, SunTemple, ZeroDay) instead. */
-const kBigScenes = new URLSearchParams(location.search).get("bigScenes") === "1";
+type SceneContents = { materials: Record<string, Json>[]; lights: Record<string, Json>[]; cameras: Record<string, Json>[] };
 
 gpuTest("Scene.contentMatchesNative", async ({ device }) => {
-    await initScripting("/node_modules/pyodide");
-    const native = (await (await fetch(`/tests/oracle/out-native/scene-content${kBigScenes ? "-big" : ""}.json`)).json()) as Record<string, { materials: Record<string, Json>[]; lights: Record<string, Json>[]; cameras: Record<string, Json>[] }>;
     const bad: string[] = [];
-    for (const [path, want] of Object.entries(native)) {
-        const url = await AssetResolver.getDefaultResolver().resolvePath(path, AssetCategory.Scene);
-        const scene = await runSceneScript(device, await (await fetch(url)).text(), url.slice(0, url.lastIndexOf("/")), { path: url });
+    for await (const { path, want, scene } of loadSceneParityCases<SceneContents>(device, "content")) {
         const out: string[] = [];
         const tm = (scene as unknown as { lcTextureManager: { getSource(id: number): { bitmap: { width: number; height: number }; compressed?: { width: number; height: number } } | undefined } }).lcTextureManager;
         const mats = scene.materials.map((_m, i) => scene.getMaterial(i) as unknown as Record<string, unknown> & { basic: Record<string, number | undefined> });
@@ -80,7 +76,19 @@ gpuTest("Scene.contentMatchesNative", async ({ device }) => {
         want.cameras.forEach((nat, i) => cams[i] && compare(`${path} camera[${i}]`, cams[i] as unknown as Record<string, unknown>, nat, out));
         for (const line of out) console.error(`# scene-content ${line}`);
         bad.push(...out.filter((l) => !kResiduals.some((r) => r.test(l))));
-        scene.destroy();
     }
     expectEq(bad.length, 0, `${bad.length} mismatches (first: ${bad.slice(0, 3).join("; ")})`);
+});
+
+gpuTest("Scene.bunnyMediaIncludesAuthoredFloor", async ({ device }) => {
+    const testbed = new Testbed(device, { width: 64, height: 64, showFPS: false });
+    await initScripting("/node_modules/pyodide");
+    try {
+        await testbed.loadScene("test_scenes/bunny.pyscene");
+        const scene = testbed.scene!;
+        expectEq(scene.materials.map(material => material.name).sort().join(","), "Box,Floor", "authored materials");
+        expectEq(scene.stats.meshInstanceCount, 2, "authored bunny and floor instances");
+    } finally {
+        testbed.scene?.destroy();
+    }
 });

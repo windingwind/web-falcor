@@ -5,8 +5,8 @@
  * here). Vertex counts are exact except the residuals below.
  */
 
-import { AssetCategory, AssetResolver, initScripting, runSceneScript } from "@web-falcor/falcor";
 import { gpuTest, expectEq } from "../harness/registry.js";
+import { loadSceneParityCases } from "./scene-parity.js";
 
 const kExact = [
     "meshCount", "meshInstanceCount", "meshInstanceOpaqueCount", "uniqueTriangleCount", "uniqueVertexCount", "instancedTriangleCount", "instancedVertexCount",
@@ -23,16 +23,9 @@ const kExact = [
  */
 const kVertexResiduals: Record<string, number> = { "inv_rendering_scenes/spheres_material_init.pyscene": 1e-3, "inv_rendering_scenes/spheres_material_ref.pyscene": 1e-3, "ZeroDay_v1/ZeroDay.pyscene": 1e-5 };
 
-/** EXTRA_QUERY=bigScenes=1: the large production scenes (Bistro, EmeraldSquare, SunTemple, ZeroDay) instead. */
-const kBigScenes = new URLSearchParams(location.search).get("bigScenes") === "1";
-
 gpuTest("Scene.statsMatchNative", async ({ device }) => {
-    await initScripting("/node_modules/pyodide");
-    const native = (await (await fetch(`/tests/oracle/out-native/scene-stats${kBigScenes ? "-big" : ""}.json`)).json()) as Record<string, Record<string, number>>;
     const bad: string[] = [];
-    for (const [path, want] of Object.entries(native)) {
-        const url = await AssetResolver.getDefaultResolver().resolvePath(path, AssetCategory.Scene);
-        const scene = await runSceneScript(device, await (await fetch(url)).text(), url.slice(0, url.lastIndexOf("/")), { path: url });
+    for await (const { path, want, scene, url } of loadSceneParityCases<Record<string, number>>(device, "stats")) {
         const got = scene.stats as unknown as Record<string, number>;
         for (const k of kExact) {
             if (got[k] === want[k]) continue;
@@ -46,7 +39,6 @@ gpuTest("Scene.statsMatchNative", async ({ device }) => {
         // Native prints the last import path (a pyscene's imported asset comes after the pyscene itself).
         const last = scene.importPaths.at(-1) ?? url;
         if (!(text.startsWith(`Path: ${last}`) && text.includes(`  Mesh count: ${want["meshCount"]}`))) bad.push(`${path}: stats text ${JSON.stringify(text.split("\n").slice(0, 2))}`);
-        scene.destroy();
     }
     for (const line of bad) console.error(`# scene-stats mismatch ${line}`);
     expectEq(bad.length, 0, `mismatches: ${bad.join("; ")}`);
