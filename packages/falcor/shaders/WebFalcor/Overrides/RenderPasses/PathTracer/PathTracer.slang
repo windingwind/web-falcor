@@ -60,12 +60,14 @@ import Rendering.RTXDI.RTXDI;
 ByteAddressBuffer gPathLightDistribution;
 #endif
 
-cbuffer PathSamplingControls
+/** WebFalcor: sample-clamp and Russian-roulette controls. A member of PathTracer and PathGenerator, not a global
+    cbuffer: a global cbuffer is its own bind group, and TracePass with RTXDI needs the group (WebGPU allows 4). */
+struct PathSamplingControlsData
 {
-    uint gRRStartBounce;
-    float gRRMaxSurvival;
-    float gSampleClampDirect;
-    float gSampleClampIndirect;
+    uint rrStartBounce;
+    float rrMaxSurvival;
+    float sampleClampDirect;
+    float sampleClampIndirect;
 };
 
 // Limits the mean absolute RGB contribution, preserving chromaticity.
@@ -99,6 +101,7 @@ interface IVisibilityQuery
 struct PathTracer
 {
     PathTracerParams params;                        ///< Runtime parameters.
+    PathSamplingControlsData samplingControls;      ///< WebFalcor: sample clamps and Russian roulette controls.
 
     // Samplers
     EnvMapSampler envMapSampler;                    ///< Environment map sampler. Only valid when kUseEnvLight == true.
@@ -411,7 +414,7 @@ struct PathTracer
     */
     float3 addToPathContribution(inout PathState path, const float3 radiance, const bool direct)
     {
-        const float3 contribution = clampPathContribution(path.thp * radiance, direct ? gSampleClampDirect : gSampleClampIndirect);
+        const float3 contribution = clampPathContribution(path.thp * radiance, direct ? samplingControls.sampleClampDirect : samplingControls.sampleClampIndirect);
         path.L += contribution;
         return contribution;
     }
@@ -842,7 +845,7 @@ struct PathTracer
     bool usesRouletteAtVertex(const PathState path)
     {
         // Vertex 1 is the first scattering event after the camera.
-        return kUseRussianRoulette && path.getVertexIndex() >= gRRStartBounce;
+        return kUseRussianRoulette && path.getVertexIndex() >= samplingControls.rrStartBounce;
     }
 
     /** Apply russian roulette to terminate paths early.
@@ -857,7 +860,7 @@ struct PathTracer
         // factors telescope along the nested medium stack, so use the current
         // index only for the survival decision and leave the estimator untouched.
         const float mediumIoR = path.interiorList.isEmpty() ? 1.f : gScene.materials.evalIoR(path.interiorList.getTopMaterialID());
-        const float continuation = min(gRRMaxSurvival, mediumIoR * sqrt(max(magnitude.x, max(magnitude.y, magnitude.z))));
+        const float continuation = min(samplingControls.rrMaxSurvival, mediumIoR * sqrt(max(magnitude.x, max(magnitude.y, magnitude.z))));
         if (!(u < continuation))
         {
             path.terminate();

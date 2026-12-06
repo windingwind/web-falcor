@@ -55,6 +55,7 @@ export class ComputePass {
         const version = this.program.getActiveVersion();
         const kernel = version.getKernel(this.entry);
         checkBindingLimits(this.label, kernel.bindings, this.device.limits);
+        checkBindGroupLimit(this.label, kernel.bindings, this.device.limits);
         const vars = new ParameterBlock(this.device, version.reflection, kernel.bindings);
         const groupIndices = vars.getGroupIndices();
         const maxGroup = groupIndices.length ? Math.max(...groupIndices) : -1;
@@ -147,4 +148,17 @@ function checkBindingLimits(label: string, bindings: readonly WgslBinding[], lim
         const max = limits[limit] as number;
         if (n > max) throw new RuntimeError(`${label} binds ${n} ${what}, but this GPU allows ${max} per shader stage (${limit}).`);
     }
+}
+
+/** Throws a readable error when a kernel uses more bind groups than the GPU allows (WebGPU reports it only as an invalid pipeline layout). */
+function checkBindGroupLimit(label: string, bindings: readonly WgslBinding[], limits: GPUSupportedLimits): void {
+    const groups = new Map<number, string[]>();
+    for (const b of bindings) groups.set(b.group, [...(groups.get(b.group) ?? []), b.name]);
+    const count = groups.size ? Math.max(...groups.keys()) + 1 : 0;
+    if (count <= limits.maxBindGroups) return;
+    const desc = [...groups.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([g, names]) => `group ${g}: ${names.length} bindings (${names.slice(0, 4).join(", ")}${names.length > 4 ? ", ..." : ""})`)
+        .join("; ");
+    throw new RuntimeError(`${label} uses ${count} bind groups, but this GPU allows ${limits.maxBindGroups} (maxBindGroups). ${desc}`);
 }

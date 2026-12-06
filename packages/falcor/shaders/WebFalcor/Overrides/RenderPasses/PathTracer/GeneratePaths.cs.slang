@@ -79,6 +79,7 @@ struct PathGenerator
 {
     // Resources
     PathTracerParams params;                        ///< Runtime parameters.
+    PathSamplingControlsData samplingControls;      ///< WebFalcor: sample clamps (same struct as PathTracer's).
 
     Texture2D<PackedHitInfo> vbuffer;               ///< Fullscreen V-buffer for the primary hits.
     Texture2D<float3> viewDir;                      ///< Optional view direction. Only valid when kUseViewDir == true.
@@ -240,7 +241,7 @@ struct PathGenerator
         float3 color = float3(0.f);
         if (kUseEnvLight)
         {
-            color = clampPathContribution(gScene.envMap.eval(dir), gSampleClampDirect);
+            color = clampPathContribution(gScene.envMap.eval(dir), samplingControls.sampleClampDirect);
         }
 
         // Write color and denoising guide data for all samples in pixel.
