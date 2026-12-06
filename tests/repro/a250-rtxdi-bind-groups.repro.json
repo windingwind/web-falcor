@@ -1,0 +1,23 @@
+{
+  "render": {},
+  "graph": {},
+  "testSet": [
+    "A186.GltfImport.fractionalConstantMetallicModulatesTransmissionOnce",
+    "A186.GltfImport.perTexelMetallicModulatesTransmissionInPathTracer",
+    "A186.GltfImport.volumeAbsorptionModeCyclesVsGltfSpec",
+    "A186.MinimalPathTracer.exactlyNTransmissionsAndNotNPlusOne",
+    "A186.MinimalPathTracer.stackedGlassAtZeroSurfaceBounces",
+    "A186.MinimalPathTracer.transmissionBouncesDecoupledFromMaxBounces",
+    "A186.PathTracer.exactlyNTransmissionsAndNotNPlusOne",
+    "A186.PathTracer.transmissionBouncesDecoupledFromSurfaceBounces",
+    "EmissiveUniformSampler.matchesNativeOracle",
+    "FullPathTracer.matchesNativeOracle",
+    "FullPathTracerEnv.matchesNativeOracle",
+    "FullPathTracerLightBVH.binnedSAHMatchesNativeOracle",
+    "FullPathTracerLightBVH.matchesNativeOracle",
+    "FullPathTracerLightBVH.optionsMatchNativeOracle",
+    "FullPathTracerPower.matchesNativeOracle",
+    "MinimalPathTracer.matchesNativeOracle",
+    "PTRTXDI.matchesNativeOracle"
+  ]
+}
