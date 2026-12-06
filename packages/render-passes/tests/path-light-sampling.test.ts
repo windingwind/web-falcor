@@ -20,14 +20,21 @@ describe("PathTracer sampling controls", () => {
         expect(() => pass.setProperties(new Properties({ rouletteMode: "falcor" }))).toThrow(/rouletteMode/);
         expect(pass.getProperties().toJSON()).toMatchObject({ rouletteMode: "native" });
     });
+    it("leaves both sample clamps off by default (A343) and still accepts an explicit indirect clamp", () => {
+        const device = deviceWithBufferLimits();
+        const pass = new PathTracer(device, new Properties({}));
+        expect(pass.getProperties().toJSON()).toMatchObject({ sampleClampDirect: 0, sampleClampIndirect: 0 });
+        pass.setProperties(new Properties({ sampleClampIndirect: 10 }));
+        expect(pass.getProperties().toJSON()).toMatchObject({ sampleClampDirect: 0, sampleClampIndirect: 10 });
+    });
     it("round-trips controls and rejects updates atomically", () => {
         const device = deviceWithBufferLimits();
         const pass = new PathTracer(device, new Properties({ rrStartBounce: 5, sampleClampDirect: 2 }));
-        pass.setProperties(new Properties({ rrMaxSurvival: 0.8, sampleClampIndirect: 0 }));
+        pass.setProperties(new Properties({ rrMaxSurvival: 0.8, sampleClampIndirect: 3 }));
         const properties = pass.getProperties();
         expect(properties.toJSON()).toMatchObject({
             useRussianRoulette: true, rrStartBounce: 5, rrMaxSurvival: 0.8,
-            sampleClampDirect: 2, sampleClampIndirect: 0,
+            sampleClampDirect: 2, sampleClampIndirect: 3,
         });
         expect(new PathTracer(device, properties).getProperties().toJSON()).toEqual(properties.toJSON());
         expect(() => pass.setProperties(new Properties({ rrStartBounce: 6, sampleClampIndrect: 2 }))).toThrow(/unknown property/);

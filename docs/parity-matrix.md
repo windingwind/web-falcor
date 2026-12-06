@@ -375,7 +375,7 @@ data. It uses a box shutter and holds lens parameters at their current values.
     (native has none) and `useRussianRoulette` defaults to `true` (native `false`). The native-dictionary test
     `PassProperties.matchNativeDictionaries` declares exactly these in its `kWebDeviations.PathTracer` entry: it drops the
     four extension keys before comparing key order and values, expects the declared roulette default, and pins the
-    extension defaults (3, 0.95, 0, 10). Any other extra key, missing key or value drift still fails.
+    extension defaults (3, 0.95, 0, 0). `sampleClampIndirect` defaults to 0 (off) since A343; A206 had 10, which clipped emitter radiance seen through glass (Bistro table view, glass energy ratio to the corrected Cycles reference 0.447 -> 0.808) and is the native behaviour (no clamp). Any other extra key, missing key or value drift still fails.
 22. **PathTracer `rouletteMode` ('throughput' default, 'native') (A310).** The default
    `throughput` rule is the A206 one: survival = min(`rrMaxSurvival`, sqrt(max|thp|)) from vertex
    `rrStartBounce`. Falcor's rule is survival = min(1, luminance(thp)) from vertex 0; `native`

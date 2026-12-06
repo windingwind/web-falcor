@@ -45,7 +45,7 @@ function compareRTAlphaBlendPolicy(web: Record<string, unknown>, props: Record<s
 }
 
 const kTAAExtensions: Record<string, number | boolean> = { tonemapBlend: true, velocityDilation: true, disocclusionThreshold: 0.05, reactiveStrength: 0.9, catmullRomHistory: true };
-const kPathTracerExtensions: Record<string, number | string> = { rrStartBounce: 3, rrMaxSurvival: 0.95, rouletteMode: "throughput", sampleClampDirect: 0, sampleClampIndirect: 10 };
+const kPathTracerExtensions: Record<string, number | string> = { rrStartBounce: 3, rrMaxSurvival: 0.95, rouletteMode: "throughput", sampleClampDirect: 0, sampleClampIndirect: 0 };
 const kWebDeviations: Record<string, (web: Record<string, unknown>, props: Record<string, unknown>, out: string[]) => void> = {
     ToneMapper: (web, props) => {
         delete web["exposureFormula"];

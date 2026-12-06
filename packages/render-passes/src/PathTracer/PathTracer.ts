@@ -301,7 +301,8 @@ export class PathTracer extends RenderPass {
     private rrMaxSurvival = 0.95;
     private rouletteMode = 0; // throughput
     private sampleClampDirect = 0;
-    private sampleClampIndirect = 10;
+    /** A343: 0 = off (native has no clamp). The A206 default of 10 clipped legitimate emitter light seen through glass (vertex >= 3) and biased the energy low. */
+    private sampleClampIndirect = 0;
     private useNEE = true;
     private useMIS = true;
     private misHeuristic = 0; // Balance
