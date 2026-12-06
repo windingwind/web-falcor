@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { deserializeScene, serializeScene, type CacheableScene } from "../src/Scene/SceneCache.js";
+import { deserializeScene, sceneCacheKey, serializeScene, type CacheableScene } from "../src/Scene/SceneCache.js";
 import { float2, float3, float4 } from "../src/Utils/Math/Vector.js";
 import { float4x4 } from "../src/Utils/Math/Matrix.js";
 import { quatf } from "../src/Utils/Math/Quaternion.js";
@@ -138,5 +138,19 @@ describe("SceneCache v5 serialization", () => {
         } finally {
             log.mockRestore();
         }
+    });
+
+    it("invalidates pre-A371 SceneCache keys and round-trips MaterialHeader.twoSidedShading", async () => {
+        const script = 'sceneBuilder.importScene("a359_littlest_tokyo.glb")\n#flags=0';
+        const preA371Digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`spot-falloff:1\n${script}`));
+        const preA371Key = [...new Uint8Array(preA371Digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+        const currentKey = await sceneCacheKey(script);
+        expect(currentKey).not.toBe(preA371Key);
+
+        const scene = makeScene();
+        scene.materials[0]!.header = { materialType: MaterialType.Standard, ior: 1.5, doubleSided: false, twoSidedShading: true };
+        const back = deserializeScene(serializeScene(scene));
+        expect(back.materials[0]!.header?.doubleSided).toBe(false);
+        expect(back.materials[0]!.header?.twoSidedShading).toBe(true);
     });
 });
