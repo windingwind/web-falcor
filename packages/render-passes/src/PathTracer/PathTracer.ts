@@ -1024,7 +1024,7 @@ export class PathTracer extends RenderPass {
             if (this.rtxdi) this.rtxdi.setShaderData(root, mvec);
             this.bindStats(root, frameDim);
             if (this.scene.useEnvLight) {
-                this.trySet((root["CB"]["gPathGenerator"] as ShaderVar)["samplingControls"] as ShaderVar, "sampleClampDirect", this.sampleClampDirect);
+                ((root["CB"]["gPathGenerator"] as ShaderVar)["samplingControls"] as ShaderVar)["sampleClampDirect"] = this.sampleClampDirect;
             }
             this.bindPathTracerData(root["CB"]["gPathGenerator"] as ShaderVar, vbuffer, color, frameDim);
             this.bindNRD(root, (root["CB"]["gPathGenerator"] as ShaderVar), "outputNRD", frameDim);
@@ -1046,8 +1046,8 @@ export class PathTracer extends RenderPass {
             if (lightDistribution) this.trySet(root, "gPathLightDistribution", lightDistribution);
             const controls = block["samplingControls"] as ShaderVar;
             if (this.useRussianRoulette) {
-                this.trySet(controls, "rrStartBounce", this.rrStartBounce);
-                this.trySet(controls, "rrMaxSurvival", this.rrMaxSurvival);
+                controls["rrStartBounce"] = this.rrStartBounce;
+                controls["rrMaxSurvival"] = this.rrMaxSurvival;
             }
             controls["sampleClampDirect"] = this.sampleClampDirect;
             controls["sampleClampIndirect"] = this.sampleClampIndirect;
