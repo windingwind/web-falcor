@@ -184,8 +184,10 @@ float4 main(float2 texC: TEXCOORD) : SV_TARGET0
     colorAvg /= 9.f;
     colorVar /= 9.f;
     const float3 sigma = sqrt(max(0.f, colorVar - colorAvg * colorAvg));
-    const float3 colorMin = colorAvg - gColorBoxSigma * sigma;
-    const float3 colorMax = colorAvg + gColorBoxSigma * sigma;
+    // The box always contains the current sample: an isolated steady feature (a 1-pixel highlight is an outlier of its own 3x3
+    // variance) must not be pulled down by its own history clip.
+    const float3 colorMin = min(colorAvg - gColorBoxSigma * sigma, color);
+    const float3 colorMax = max(colorAvg + gColorBoxSigma * sigma, color);
 
 #if TAA_CATMULL_ROM
     float3 historyRGB = bicubicSampleCatmullRom(gTexPrevColor, gSampler, prevUV * texDim, texDim);
