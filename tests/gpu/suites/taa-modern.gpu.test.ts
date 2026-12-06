@@ -72,6 +72,13 @@ gpuTest("TAA.frameAfterResetIsItsInput", async ({ device }) => {
     // Earlier frames blend (history is used after frame 0).
     let blended = 0;
     for (let i = 0; i < W * H * 4; i++) if (Math.abs(withReset[3]![i]! - frames[3]!.color[i]!) > 1e-4) blended++;
+    // Legacy resolve: the frame after a reset equals a fresh graph's first frame (empty history), whatever came before.
+    const legacyFrames = frames.slice(0, 6);
+    const legacyCut = await run(device, legacyFrames, { tonemapBlend: false }, { reset: [5] });
+    const legacyFresh = await run(device, [legacyFrames[5]!], { tonemapBlend: false });
+    let maxLegacy = 0;
+    for (let i = 0; i < W * H * 4; i++) maxLegacy = Math.max(maxLegacy, Math.abs(legacyCut[5]![i]! - legacyFresh[0]![i]!));
+    expectEq(maxLegacy, 0, "legacy resolve: the frame after resetHistory() equals a fresh graph's first frame");
     log(`TAA reset: max |cut - input| ${maxCut}, max |fresh - input| ${maxFresh}, ${blended} values blended before the cut`);
     expectEq(maxCut, 0, "the frame after resetHistory() is exactly its input");
     expectEq(maxFresh, 0, "the first frame of a fresh graph is exactly its input");

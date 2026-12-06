@@ -147,11 +147,16 @@ export class TAA extends RenderPass {
         const frame = this.history.begin(this.scene, `${colorOut.width}x${colorOut.height}:${colorOut.format}:${depth ? "d" : "-"}`);
         this.allocateHistory(colorOut, depth);
         if (frame.frameIndex === 0) {
-            // No valid history: the output is the input, and it seeds the history.
-            ctx.blit(colorIn, colorOut);
-            ctx.blit(colorOut, this.prevColor!);
-            if (depth) ctx.copyTexture(this.prevDepth!, depth);
-            return;
+            if (this.tonemapBlend) {
+                // No valid history: the output is the input, and it seeds the history.
+                ctx.blit(colorIn, colorOut);
+                ctx.blit(colorOut, this.prevColor!);
+                if (depth) ctx.copyTexture(this.prevDepth!, depth);
+                return;
+            }
+            // Legacy resolve (Falcor): the history starts empty (zero), as in the native pass; the neighbourhood clamp then pulls it into
+            // the current colour box. Still independent of earlier shots, because the history is cleared here.
+            ctx.clearTexture(this.prevColor!, [0, 0, 0, 0]);
         }
         this.fbo.attachColorTarget(colorOut, 0);
 
