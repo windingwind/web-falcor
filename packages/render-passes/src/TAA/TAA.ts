@@ -173,8 +173,9 @@ export class TAA extends RenderPass {
         cb["gAlpha"] = this.alpha;
         cb["gColorBoxSigma"] = this.colorBoxSigma;
         cb["gAntiFlicker"] = this.antiFlicker ? 1 : 0;
-        cb["gDisocclusionThreshold"] = this.disocclusionThreshold;
-        cb["gReactiveStrength"] = this.reactiveStrength;
+        // Members that the compiled variant does not read are removed from the constant buffer.
+        if (depth) cb["gDisocclusionThreshold"] = this.disocclusionThreshold;
+        if (reactive) cb["gReactiveStrength"] = this.reactiveStrength;
         root["gTexColor"] = colorIn;
         root["gTexMotionVec"] = motionVec;
         root["gTexPrevColor"] = this.prevColor!;
