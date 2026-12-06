@@ -79,6 +79,8 @@ export interface MaterialHeaderDesc {
     twoSidedEmission?: boolean;
     /** glTF alphaMode BLEND: excluded from opaque G-buffer/CSM, drawn in ForwardAlphaBlend, (1-alpha) ray transmittance. */
     alphaBlend?: boolean;
+    /** Two-sided opaque shading (A371): flips shading normal on already-accepted backfaces (matching Cycles) without disabling culling. */
+    twoSidedShading?: boolean;
     ior?: number;
     /** Packed TextureHandle sampled by the alpha test (native: the base color texture's handle). */
     alphaTextureHandle?: number;
@@ -106,6 +108,7 @@ export function packMaterialHeader(desc: MaterialHeaderDesc): Uint32Array {
     y |= (desc.unlit ? 1 : 0) << 27;
     y |= (desc.twoSidedEmission ? 1 : 0) << 28;
     y |= (desc.alphaBlend ? 1 : 0) << 29;
+    y |= (desc.twoSidedShading ? 1 : 0) << 30;
 
     // packedData.z: IoR f16[16]
     const z = f32tof16(desc.ior ?? 1.5);

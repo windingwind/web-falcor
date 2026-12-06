@@ -66,8 +66,32 @@ describe("KHR_materials_unlit (UnlitTest)", () => {
         expect(lit!.basic.baseColor!.y).toBeCloseTo(0.217637640824031, 6);
         expect(lit!.basic.emissive).toEqual(expect.objectContaining({ x: 0, y: 0, z: 0 }));
         expect(lit!.header?.unlit).toBeFalsy();
-        // A371: lit glTF PBR materials shade backfaces like Cycles (no backface culling in RT) instead of blacking out.
-        expect(lit!.header?.doubleSided).toBe(true);
+        // A371: preserves authored doubleSided=false for culling while enabling twoSidedShading on opaque PBR only.
+        expect(lit!.header?.doubleSided).toBe(false);
+        expect(lit!.header?.twoSidedShading).toBe(true);
+    });
+    it("restricts A371 twoSidedShading to single-sided opaque non-transmissive PBR materials", async () => {
+        const [opaque, mask, blend, trans, ds] = await build([
+            { pbrMetallicRoughness: { baseColorFactor: [0.5, 0.5, 0.5, 1] }, doubleSided: false },
+            { pbrMetallicRoughness: { baseColorFactor: [0.5, 0.5, 0.5, 1] }, alphaMode: "MASK", doubleSided: false },
+            { pbrMetallicRoughness: { baseColorFactor: [0.5, 0.5, 0.5, 0.5] }, alphaMode: "BLEND", doubleSided: false },
+            {
+                pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 1] },
+                doubleSided: false,
+                extensions: { KHR_materials_transmission: { transmissionFactor: 0.8 } },
+            },
+            { pbrMetallicRoughness: { baseColorFactor: [0.5, 0.5, 0.5, 1] }, doubleSided: true },
+        ] as GltfMaterialInput[]);
+        expect(opaque!.header?.doubleSided).toBe(false);
+        expect(opaque!.header?.twoSidedShading).toBe(true);
+        expect(mask!.header?.doubleSided).toBe(false);
+        expect(mask!.header?.twoSidedShading).toBeFalsy();
+        expect(blend!.header?.doubleSided).toBe(false);
+        expect(blend!.header?.twoSidedShading).toBeFalsy();
+        expect(trans!.header?.doubleSided).toBe(false);
+        expect(trans!.header?.twoSidedShading).toBeFalsy();
+        expect(ds!.header?.doubleSided).toBe(true);
+        expect(ds!.header?.twoSidedShading).toBeFalsy();
     });
     it("keeps texture alpha for coverage while blacking out its colour", () => {
         const coverage = convertGltfTexturePixels(new Uint8Array([200, 100, 50, 128]), GltfTextureRole.BaseColor, [0, 0, 0, 0.5], true);

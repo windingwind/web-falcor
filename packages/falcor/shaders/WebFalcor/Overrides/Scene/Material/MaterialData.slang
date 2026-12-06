@@ -79,8 +79,9 @@ struct MaterialHeader
     static constexpr uint kUnlitFlagOffset = kDeltaSpecularFlagOffset + 1; // WebFalcor: glTF KHR_materials_unlit
     static constexpr uint kTwoSidedEmissionFlagOffset = kUnlitFlagOffset + 1; // WebFalcor: glTF two-sided emission (Cycles)
     static constexpr uint kAlphaBlendFlagOffset = kTwoSidedEmissionFlagOffset + 1; // WebFalcor: glTF alphaMode BLEND
+    static constexpr uint kTwoSidedShadingFlagOffset = kAlphaBlendFlagOffset + 1; // WebFalcor (A371): opaque glTF backface shading (Cycles)
 
-    static constexpr uint kTotalHeaderBitsY = kAlphaBlendFlagOffset + 1;
+    static constexpr uint kTotalHeaderBitsY = kTwoSidedShadingFlagOffset + 1;
 
     // packedData.z bit layout
     static constexpr uint kIoROffset = 0;
@@ -212,6 +213,14 @@ struct MaterialHeader
     /** WebFalcor: true for a glTF alphaMode BLEND material (forward alpha-blended, (1 - alpha) ray transmittance).
     */
     bool isAlphaBlend() CONST_FUNCTION { return packedData.y & (1u << kAlphaBlendFlagOffset); }
+
+    /** WebFalcor (A371): set the two-sided opaque shading flag (flips shading normal on unculled backfaces without disabling culling).
+    */
+    SETTER_DECL void setTwoSidedShading(bool twoSided) { packedData.y = PACK_BITS(1, kTwoSidedShadingFlagOffset, packedData.y, twoSided ? 1 : 0); }
+
+    /** WebFalcor (A371): true when an already-accepted opaque backface flips its shading normal (as Cycles).
+    */
+    bool isTwoSidedShading() CONST_FUNCTION { return packedData.y & (1u << kTwoSidedShadingFlagOffset); }
 
     /// Set index of refraction.
     SETTER_DECL void setIoR(float16_t ior) { packedData.z = PACK_BITS_UNSAFE(kIoRBits, kIoROffset, packedData.z, f32tof16(float(ior))); }

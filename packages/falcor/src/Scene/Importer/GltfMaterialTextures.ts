@@ -517,6 +517,10 @@ export async function buildGltfMaterials(
                 : plan.extension;
         const isEmissive = emissive.some((value) => value > 0) && strength > 0;
         const texSpecularTransmission = transmission && (await texture(transmission.texture, GltfTextureRole.TransmissionWeight));
+        // A371: preserve authored doubleSided for culling (RaytracingInline / GBufferRasterCull), while letting
+        // already-accepted opaque non-transmissive backfaces flip their shading normal to match Cycles 4.4.3.
+        const opaqueTwoSidedShading =
+            (material.alphaMode ?? "OPAQUE") === "OPAQUE" && !effectiveAlphaBlend && !transmission && !(material.doubleSided ?? false);
         results.push({
             name: material.name,
             extension,
@@ -524,12 +528,10 @@ export async function buildGltfMaterials(
                 thinSurface: transmission?.thin,
                 ior: getGltfIor(material),
                 ...(nestedPriority !== undefined && { nestedPriority }),
-                // Blender Cycles 4.4.3 shades opaque glTF backfaces with flipped normals (use_backface_culling is
-                // EEVEE-only), and VBufferRT/PathTracer do not cull backfaces; keeping doubleSided=false turns
-                // inverted-hull backfaces (e.g. Littlest Tokyo's outline shell) into 0-radiance black bodies (A371).
-                doubleSided: true,
+                doubleSided: material.doubleSided ?? false,
                 emissive: isEmissive,
                 ...(isEmissive && { twoSidedEmission: true }),
+                ...(opaqueTwoSidedShading && { twoSidedShading: true }),
                 alphaMode: material.alphaMode === "MASK" ? AlphaMode.Mask : AlphaMode.Opaque,
                 ...(effectiveAlphaBlend && { alphaBlend: true }),
                 alphaThreshold: cutoff,

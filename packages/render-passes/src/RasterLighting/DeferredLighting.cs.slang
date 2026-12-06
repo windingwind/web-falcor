@@ -911,7 +911,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         // the normal on back faces of double-sided materials (so D90 on implies the A1c back-face flip). geometricN is
         // that flipped normal without the normal map: the clearcoat's normal when it has no clearcoatNormalTexture (glTF:
         // the coat ignores the base map).
-        const float3 geometricN = (!sd.frontFacing && sd.mtl.isDoubleSided()) ? -sd.frame.N : sd.frame.N;
+        const float3 geometricN = (!sd.frontFacing && (sd.mtl.isDoubleSided() || sd.mtl.isTwoSidedShading())) ? -sd.frame.N : sd.frame.N;
         const float3 shadingN = props.guideNormal;
 #else
         // A1c (always on since render-fix step 5; the backFaceShadingNormal switch is gone). glTF and the material's own
@@ -921,7 +921,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         // Q1/Q3, NEMO 8969738). The env lobes obey the view hemisphere for the same reason (below). The earlier COMPAT
         // regressions with A1c were the missing pieces it exposed (sky occlusion, bounce, rough specular occlusion; render-fix
         // ROOT_CAUSE_PLAN P3/P4), not the flip.
-        const float3 shadingN = (!sd.frontFacing && sd.mtl.isDoubleSided()) ? -sd.frame.N : sd.frame.N;
+        const float3 shadingN = (!sd.frontFacing && (sd.mtl.isDoubleSided() || sd.mtl.isTwoSidedShading())) ? -sd.frame.N : sd.frame.N;
 #endif
 #if BRDF_MODEL != 0
         // WebFalcor: glTF KHR_materials_specular F90 and KHR_materials_clearcoat for the LambertGGX model (the material

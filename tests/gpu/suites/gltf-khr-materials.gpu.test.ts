@@ -1,6 +1,6 @@
 /** Rendered behaviour of the glTF material-extension mappings (CPU tests cover the material descriptions). */
 import { encode } from "fast-png";
-import { EnvMap, LightType, Properties, Scene, TextureManager, float2, float3, float4, type Device, type SceneMaterialDesc } from "@web-falcor/falcor";
+import { EnvMap, LightType, Properties, RenderGraph, Scene, TextureManager, createPass, float2, float3, float4, type Device, type SceneMaterialDesc } from "@web-falcor/falcor";
 import { decodeGltfTextureImage } from "../../../packages/falcor/src/Scene/Importer/GltfTextureImage.js";
 import { buildGltfMaterials, type GltfMaterialInput } from "../../../packages/falcor/src/Scene/Importer/GltfMaterialTextures.js";
 import samples from "../../../packages/falcor/tests/fixtures/khronos/materials.json" with { type: "json" };
@@ -216,9 +216,10 @@ gpuTest("GltfKhrMaterials.doubleSidedBackFaceIsLitLikeFront", async ({ device })
 });
 
 gpuTest("GltfKhrMaterials.a371SingleSidedPbrBackFaceShadesLikeFront", async ({ device }) => {
-    // Regression (A371): Littlest Tokyo's inverted-hull outline mesh has doubleSided=false. Neither Cycles 4.4.3 nor
-    // WebFalcor VBufferRT/PathTracer culls backfaces, so an opaque glTF PBR backface must flip its shading normal and
-    // shade like the front face instead of evaluating to [0, 0, 0].
+    // Regression (A371): Littlest Tokyo's inverted-hull outline mesh has doubleSided=false.
+    // 1. Authored doubleSided=false is preserved for explicit backface culling (RaytracingInline.slang).
+    // 2. When backfaces are NOT culled (default VBufferRT/PathTracer/DeferredLighting, matching Cycles 4.4.3),
+    //    opaque glTF PBR sets twoSidedShading so already-accepted backfaces flip their shading normal instead of blacking out.
     const outlineMat: GltfMaterialInput = {
         name: "outline",
         doubleSided: false,
@@ -226,6 +227,9 @@ gpuTest("GltfKhrMaterials.a371SingleSidedPbrBackFaceShadesLikeFront", async ({ d
     };
     const manager = new TextureManager();
     const materials = await buildGltfMaterials([outlineMat], [], manager);
+    expectEq(materials[0]!.header?.doubleSided, false, "authored doubleSided=false is preserved");
+    expectEq(materials[0]!.header?.twoSidedShading, true, "opaque single-sided PBR sets twoSidedShading");
+
     const dlFront = await renderLitSide(device, materials, manager, false);
     const dlBack = await renderLitSide(device, materials, manager, true);
     expectEq(dlFront[0]! > 0.1, true, `DeferredLighting front ${dlFront} is lit`);
@@ -236,6 +240,33 @@ gpuTest("GltfKhrMaterials.a371SingleSidedPbrBackFaceShadesLikeFront", async ({ d
     expectEq(ptFront[0]! > 0.1, true, `PathTracer front ${ptFront} is lit`);
     expectEq(ptBack[0]! > 0.1, true, `PathTracer back ${ptBack} is not black`);
     expectEq(close(ptBack, ptFront, 0.05), true, `PathTracer back ${ptBack} shades like front ${ptFront}`);
+
+    // Explicit culling control: VBufferRT(forceCullMode=true, cull=Back) must still cull doubleSided=false backfaces
+    // (exposing the sky) while keeping doubleSided=true backfaces visible.
+    const renderCulledBack = async (doubleSided: boolean): Promise<number[]> => {
+        const m = new TextureManager();
+        const mats = await buildGltfMaterials([{ ...outlineMat, doubleSided }], [], m);
+        const scene = await sceneWith(device, [panel()], mats, [], m);
+        scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([0.2, 0.4, 0.8, 1]) } as never));
+        scene.camera.setPosition(new float3(0, 0, -2));
+        scene.camera.setTarget(new float3(0, 0, 0));
+        scene.camera.setAspectRatio(1);
+        const graph = new RenderGraph(device, `A371CullControl_${doubleSided}`);
+        graph.onResize(kSize, kSize);
+        graph.addPass(createPass(device, "VBufferRT", { forceCullMode: true, cull: "Back", useAlphaTest: false }), "V");
+        graph.addPass(createPass(device, "MinimalPathTracer", { maxBounces: 1 }), "PT");
+        graph.addEdge("V.vbuffer", "PT.vbuffer");
+        graph.addEdge("V.viewW", "PT.viewW");
+        graph.markOutput("PT.color");
+        graph.setScene(scene);
+        graph.execute(device.renderContext);
+        const color = await readOutput(device, graph, "PT.color");
+        return [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
+    };
+    const culledSingle = await renderCulledBack(false);
+    const unculledDouble = await renderCulledBack(true);
+    expectEq(close(culledSingle, [0.2, 0.4, 0.8], 2e-2), true, `explicit Back cull hides doubleSided=false backface (${culledSingle})`);
+    expectEq(unculledDouble[2]! < 0.4, true, `explicit Back cull keeps doubleSided=true backface visible (${unculledDouble})`);
 });
 
 gpuTest("GltfKhrMaterials.glassIsSeeThroughAsAGraphNode", async ({ device }) => {

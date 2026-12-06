@@ -45,6 +45,18 @@ bool emitsTowardViewer(const ShadingData sd)
     return sd.frontFacing || sd.mtl.isTwoSidedEmission() || (sd.mtl.isDoubleSided() && sd.mtl.getActiveLobes() == 0);
 }
 
+/** Flips the shading normal for backfacing hits on double-sided materials or opaque glTF materials carrying
+    twoSidedShading (A371: Cycles-matched shading on unculled backfaces without disabling explicit culling).
+*/
+[Differentiable]
+void flipStandardShadingNormal(const ShadingData sd, inout ShadingFrame sf)
+{
+    if (!sd.frontFacing && (sd.mtl.isDoubleSided() || sd.mtl.isTwoSidedShading()))
+    {
+        sf.N = -sf.N;
+    }
+}
+
 /** Implementation of Falcor's standard surface material.
 
     The material is a linear combination of six BSDF lobes handling
@@ -163,7 +175,7 @@ struct StandardMaterial : MaterialBase, IMaterial
             }
             sf = computeShadingFrameFromNormalMap(sd, data.getNormalMapType(), encodedNormal);
         }
-        flipShadingNormal(sd, sf);
+        flipStandardShadingNormal(sd, sf);
         if (isAdjustShadingNormalEnabled(hints))
         {
             adjustShadingNormal(sd, sf);
@@ -205,7 +217,7 @@ struct StandardMaterial : MaterialBase, IMaterial
         if (!hasCoat) { coatWeight = 0.f; coatRoughness = 0.f; coatHasNormal = false; }
         if (!hasSheen) { sheenColor = float3(0.f); sheenRoughness = 0.f; }
         ShadingFrame coatFrame = coatHasNormal ? computeShadingFrameFromNormalMap(sd, NormalMapType::RGB, coatEncodedNormal) : sd.frame;
-        flipShadingNormal(sd, coatFrame);
+        flipStandardShadingNormal(sd, coatFrame);
         const StandardEnergyTerms energy = evalEnergyTerms(ms, sd, sf, coatFrame, lobeMetallic, lobeBase, lobeDielectricF0, d.roughness, coatWeight, coatRoughness, sheenColor, sheenRoughness);
         return StandardMaterialInstance(sf, d, emission, specularScale, coatWeight, coatRoughness, coatFrame, sheenColor, sheenRoughness, anisotropyStrength, anisotropyDirection, energy);
     }
@@ -343,7 +355,7 @@ struct StandardMaterial : MaterialBase, IMaterial
             // We don't support it because differentiating normal maps is harder due to additional discontinuities.
             sf = no_diff computeShadingFrameFromNormalMap(sd, data.getNormalMapType(), encodedNormal);
         }
-        flipShadingNormal(sd, sf);
+        flipStandardShadingNormal(sd, sf);
         if (isAdjustShadingNormalEnabled(hints))
         {
             no_diff adjustShadingNormal(sd, sf);

@@ -388,7 +388,7 @@ float3 shadeHitLikePrimary<V : ISkyLightVisibility>(const TriangleHit hit, const
     other += p.emission;
 #endif
     if (sd.mtl.getActiveLobes() == 0) return other;
-    const float3 N = (!sd.frontFacing && sd.mtl.isDoubleSided()) ? -sd.frame.N : sd.frame.N; // A1c
+    const float3 N = (!sd.frontFacing && (sd.mtl.isDoubleSided() || sd.mtl.isTwoSidedShading())) ? -sd.frame.N : sd.frame.N; // A1c + A371
 #if BRDF_MODEL != 0
     float metallic = 0.f;
     float3 base = float3(0.f), f0d = p.specularReflectance;
