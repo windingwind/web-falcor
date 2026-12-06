@@ -214,6 +214,39 @@ describe("PbrtImporter participating media (A362)", () => {
             ),
         ).rejects.toThrow(/extends outside bounding box/);
 
+        // 2d. Order-independent rejection of a named uniformgrid/nanovdb bound to two distinct boxes (large-then-small and small-then-large)
+        const uniformGridDecl = `
+            MakeNamedMedium "g" "string type" [ "uniformgrid" ]
+                "integer nx" [ 2 ] "integer ny" [ 2 ] "integer nz" [ 2 ]
+                "float density" [ 1 1 1 1 1 1 1 1 ]
+                "point3 p0" [ -0.5 -0.5 -0.5 ] "point3 p1" [ 0.5 0.5 0.5 ]
+                "rgb sigma_a" [ 0.5 0.5 0.5 ] "rgb sigma_s" [ 0 0 0 ]
+        `;
+        const largeBox = `AttributeBegin Material "interface" MediumInterface "g" "" Scale 2 2 2 ${UNIT_BOX_SHAPE} AttributeEnd`;
+        const smallBox = `AttributeBegin Material "interface" MediumInterface "g" "" Scale 0.5 0.5 0.5 ${UNIT_BOX_SHAPE} AttributeEnd`;
+        await expect(parsePbrtToBuilder(`WorldBegin ${uniformGridDecl} ${largeBox} ${smallBox}`, "")).rejects.toThrow(
+            /multiple distinct bounding boxes/,
+        );
+        await expect(parsePbrtToBuilder(`WorldBegin ${uniformGridDecl} ${smallBox} ${largeBox}`, "")).rejects.toThrow(
+            /extends outside bounding box/,
+        );
+
+        const nanovdbDecl = `
+            MakeNamedMedium "g" "string type" [ "nanovdb" ]
+                "string filename" [ "volumes/smoke.nvdb" ]
+                "rgb sigma_a" [ 0.5 0.5 0.5 ] "rgb sigma_s" [ 0 0 0 ]
+        `;
+        const disjointBox = `AttributeBegin Material "interface" MediumInterface "g" "" Translate 5 0 0 ${UNIT_BOX_SHAPE} AttributeEnd`;
+        await expect(parsePbrtToBuilder(`WorldBegin ${nanovdbDecl} ${largeBox} ${disjointBox}`, "")).rejects.toThrow(
+            /multiple distinct bounding boxes/,
+        );
+        await expect(parsePbrtToBuilder(`WorldBegin ${nanovdbDecl} ${disjointBox} ${largeBox}`, "")).rejects.toThrow(
+            /multiple distinct bounding boxes/,
+        );
+        // Repeating the exact same bounding box deduplicates cleanly to 1 volume.
+        const dedup = await parsePbrtToBuilder(`WorldBegin ${uniformGridDecl} ${largeBox} ${largeBox}`, "");
+        expect(dedup.gridVolumes).toHaveLength(1);
+
         // 3. Medium transition with non-vacuum outside (additive GridVolumes cannot replace exterior medium)
         await expect(
             parsePbrtToBuilder(

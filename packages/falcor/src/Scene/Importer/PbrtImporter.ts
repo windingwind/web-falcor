@@ -629,7 +629,7 @@ class PbrtScene {
     private curveAggregates: CurveAggregate[] = [];
     private namedMaterials = new Map<string, MaterialDef>();
     private namedMedia = new Map<string, PbrtNamedMedium>();
-    private emittedMedia = new Set<string>();
+    private emittedGridBounds = new Map<string, { min: [number, number, number]; max: [number, number, number] }>();
     /** Named `Texture` declarations, referenced by material parameters. */
     private textures = new Map<string, TextureDef>();
     private matCache = new Map<MaterialDef, MaterialBridge>();
@@ -975,8 +975,23 @@ class PbrtScene {
 
     private emitMediumForBounds(med: PbrtNamedMedium, minP: [number, number, number], maxP: [number, number, number]): void {
         if (med.type === "uniformgrid" || med.type === "nanovdb") {
-            if (this.emittedMedia.has(med.name)) return;
-            this.emittedMedia.add(med.name);
+            const prev = this.emittedGridBounds.get(med.name);
+            if (prev) {
+                const tol = 1e-4 * Math.max(
+                    1,
+                    prev.max[0] - prev.min[0], prev.max[1] - prev.min[1], prev.max[2] - prev.min[2],
+                    maxP[0] - minP[0], maxP[1] - minP[1], maxP[2] - minP[2],
+                );
+                for (let a = 0; a < 3; a++) {
+                    if (Math.abs(minP[a]! - prev.min[a]!) > tol || Math.abs(maxP[a]! - prev.max[a]!) > tol) {
+                        throw new RuntimeError(
+                            `pbrt: ${med.type} medium '${med.name}' cannot be bound to multiple distinct bounding boxes ` +
+                                `([${prev.min.join(",")}]..[${prev.max.join(",")}] vs [${minP.join(",")}]..[${maxP.join(",")}])`,
+                        );
+                    }
+                }
+                return;
+            }
             const vol = new GridVolumeBridge(med.name);
             vol.densityScale = med.densityScale;
             vol.albedo = { x: med.albedo.x, y: med.albedo.y, z: med.albedo.z };
@@ -1029,6 +1044,7 @@ class PbrtScene {
                 const nodeID = this.builder.addNode(`medium:${med.name}`, med.ctm.clone());
                 this.builder.addGridVolume(vol, nodeID);
             }
+            this.emittedGridBounds.set(med.name, { min: [...minP], max: [...maxP] });
             return;
         }
 
@@ -1038,7 +1054,6 @@ class PbrtScene {
         const sy = maxP[1] - minP[1];
         const sz = maxP[2] - minP[2];
         if (!(sx > 1e-6 && sy > 1e-6 && sz > 1e-6)) return;
-        this.emittedMedia.add(med.name);
         const vol = new GridVolumeBridge(med.name);
         vol.densityScale = med.densityScale;
         vol.albedo = { x: med.albedo.x, y: med.albedo.y, z: med.albedo.z };
