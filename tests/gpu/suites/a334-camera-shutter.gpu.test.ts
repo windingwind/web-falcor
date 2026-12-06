@@ -1,5 +1,6 @@
 import {
-    MaterialType, RenderGraph, Scene, createPass, float2, float3, float4,
+    MaterialType, RenderGraph, ResourceBindFlags, ResourceFormat, ResourceType,
+    Scene, Texture, createPass, float2, float3, float4,
     type Device, type SceneMaterialDesc, type SceneMeshDesc,
 } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
@@ -75,6 +76,17 @@ gpuTest("A334.CameraShutter.integratesVisibilityAndReflections", async ({ device
     camera.resetHistory();
     const cut = await center(device, shutter);
 
+    const adaptive = pathGraph(device, direct, true);
+    const sampleCount = new Texture(device, {
+        type: ResourceType.Texture2D, width: extent, height: extent, format: ResourceFormat.R8Uint,
+        bindFlags: ResourceBindFlags.ShaderResource,
+    });
+    sampleCount.setSubresourceBlob(0, 0, new Uint8Array(extent * extent).fill(255));
+    adaptive.setInput("PT.sampleCount", sampleCount);
+    adaptive.execute(device.renderContext); // Publish the opening pose at x = -1.
+    translate(1);
+    const variable = await center(device, adaptive);
+
     const reflected = new Scene(device, [quad(-5, 0, 0, true), quad(0, 6, 1, false)], [
         { header: { materialType: MaterialType.Standard }, basic: {
             baseColor: new float4(1, 1, 1, 1), specular: new float4(1, 0, 1, 0),
@@ -92,12 +104,13 @@ gpuTest("A334.CameraShutter.integratesVisibilityAndReflections", async ({ device
     reflected.camera.setTarget(new float3(1, 0, 0));
     const blurredReflection = await center(device, mirror);
 
-    console.log(`# A334 direct=${full},${early},${closed},${sharp},${cut} mirror=${brightReflection},${darkReflection},${blurredReflection}`);
+    console.log(`# A334 direct=${full},${early},${closed},${sharp},${cut},${variable} mirror=${brightReflection},${darkReflection},${blurredReflection}`);
     expectClose(full, 0.5, 0.001, "half the shutter hits the emitter");
     expectClose(early, 0, 0.001, "early half of the shutter sees the background");
     expectClose(closed, 1, 0.001, "closed shutter uses the current pose");
     expectClose(sharp, closed, 0, "stationary center equals the default V-buffer path");
     expectClose(cut, 0, 0.001, "camera cut starts fresh at the current pose");
+    expectClose(variable, full, 0.001, "adaptive shutter clamps excess samples and stays in the pixel's sample range");
     expectClose(brightReflection, 1, 0.01, "mirror reflects the emitter at the close pose");
     expectClose(darkReflection, 0, 0.001, "mirror reflects the background at the open pose");
     expectClose(blurredReflection, brightReflection * 0.5, 0.01, "yaw exposes the reflected emitter for half the shutter");
