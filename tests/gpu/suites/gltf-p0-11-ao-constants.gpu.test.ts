@@ -135,6 +135,26 @@ gpuTest("GltfP011.occlusionModulatesIndirectOnly", async ({ device }) => {
     );
 });
 
+gpuTest("GltfP011.sharedOrmTextureKeepsOcclusionOnIndirectLight", async ({ device }) => {
+    const data = new Uint8Array(16 * 4);
+    for (let x = 0; x < 16; x++) data.set([x < 8 ? 0 : 255, 255, 0, 255], x * 4);
+    const orm = await pngTexture(16, 1, data);
+    const surface: GltfMaterialInput = {
+        pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 1], metallicRoughnessTexture: { index: 0 } },
+    };
+    const occluded = { ...surface, occlusionTexture: { index: 0 } };
+    const withoutAO = await renderPanel(device, surface, [orm], { env: 2 });
+    const withAO = await renderPanel(device, occluded, [orm], { env: 2 });
+    const direct = await renderPanel(device, occluded, [orm], { dirLight: 2 });
+
+    expectEq(withoutAO.left[0] > 0.3, true, "unoccluded material receives environment light");
+    expectEq(Math.abs(withoutAO.left[0] - withoutAO.right[0]) < 1e-3, true, "R does not change metallic or roughness");
+    expectEq(withAO.left[0] < withAO.right[0] * 0.05, true, "R attenuates only the occluded side");
+    expectEq(Math.abs(withAO.right[0] - withoutAO.right[0]) < 1e-3, true, "white occlusion preserves indirect light");
+    expectEq(direct.left[0] > 0.3, true, "direct light reaches the occluded side");
+    expectEq(Math.abs(direct.left[0] - direct.right[0]) < 1e-3, true, "direct light is independent of R");
+});
+
 gpuTest("GltfP011.shaderConstantPrecisionNo8BitBake", async ({ device }) => {
     const white = await pngTexture(1, 1, new Uint8Array([255, 255, 255, 255]));
 

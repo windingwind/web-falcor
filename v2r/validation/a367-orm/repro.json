@@ -1,0 +1,6 @@
+{
+  "testSet": [
+    "GltfP011.sharedOrmTextureKeepsOcclusionOnIndirectLight",
+    "GltfP011.occlusionModulatesIndirectOnly"
+  ]
+}

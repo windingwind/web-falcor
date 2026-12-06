@@ -6,6 +6,22 @@ dependency) and the Khronos glTF Sample Renderer (`source/Renderer/shaders/pbr.f
 importer matches that. CPU tests check the mapping on the material definitions of the Khronos sample
 models (`packages/falcor/tests/fixtures/khronos/`).
 
+## Packed ambient occlusion, roughness and metallic
+
+glTF uses the red channel for ambient occlusion, green for roughness and blue for metallic.
+An asset can reference the same image in both texture slots. WebFalcor applies authored occlusion
+to indirect light on the unwired raster lighting path. Direct lighting keeps its light visibility
+query. A connected SkyVisibility input supplies traced visibility, so the raster pass omits the
+additional baked occlusion there.
+[Khronos glTF 2.0 material textures](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#materials).
+
+The Blender 4.4.3 glTF importer retains the baked occlusion in a material settings group for
+export. The group's output does not participate in the rendered material. This explains the
+A367/A233 COMPAT difference at A199: a diagnostic bypass of the baked term changed the error
+from 0.5833 to 0.4377 stops against the frozen Cycles reference. The raster implementation
+continues to honor the glTF material contract.
+[Blender 4.4.3 glTF importer](https://github.com/blender/blender/blob/v4.4.3/scripts/addons_core/io_scene_gltf2/blender/imp/pbrMetallicRoughness.py#L802-L809).
+
 ## KHR_materials_unlit
 
 - three.js: `MeshBasicMaterial` with `color` and `opacity` from `baseColorFactor` and `map` from
