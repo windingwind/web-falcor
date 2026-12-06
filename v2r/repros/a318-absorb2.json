@@ -1,0 +1,3 @@
+{
+  "test": "absorb2.gpu.test.ts::Absorb2.matchesNativeOracle"
+}

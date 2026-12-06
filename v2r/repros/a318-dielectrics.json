@@ -1,0 +1,3 @@
+{
+  "test": "imgtest-dielectrics.gpu.test.ts::ImageTestDielectrics.matchesNativeOracle"
+}
