@@ -511,7 +511,10 @@ export class PathTracer extends RenderPass {
 
     override compile(_ctx: RenderContext, data: CompileData): void {
         if (this.cameraShutter) {
-            const [width, height] = calculateIOSize(this.outputSize, this.fixedOutputSize, data.defaultTexDims);
+            const [defaultWidth, defaultHeight] = data.defaultTexDims;
+            const [configuredWidth, configuredHeight] = calculateIOSize(this.outputSize, this.fixedOutputSize, data.defaultTexDims);
+            const width = configuredWidth || defaultWidth;
+            const height = configuredHeight || defaultHeight;
             if (width > 4096 || height > 4096) {
                 throw new Error("PathTracer: cameraShutter supports up to 4096 pixels per axis");
             }
@@ -520,8 +523,10 @@ export class PathTracer extends RenderPass {
                 throw new Error("PathTracer: cameraShutter traces its own primary rays; disconnect vbuffer, viewW, and mvec");
             }
             const samples = connected?.getField("sampleCount");
-            if (samples && (samples.type_ !== FieldType.Texture2D || samples.format_ !== ResourceFormat.R8Uint
-                || samples.width !== width || samples.height !== height || samples.arraySize !== 1 || samples.sampleCount !== 1)) {
+            if (samples && (samples.type_ !== FieldType.Texture2D
+                || (samples.format_ !== ResourceFormat.Unknown && samples.format_ !== ResourceFormat.R8Uint)
+                || (samples.width || defaultWidth) !== width || (samples.height || defaultHeight) !== height
+                || samples.arraySize !== 1 || samples.sampleCount !== 1)) {
                 throw new Error("PathTracer: cameraShutter sampleCount must be a single-sampled R8Uint texture matching the output size");
             }
         }
