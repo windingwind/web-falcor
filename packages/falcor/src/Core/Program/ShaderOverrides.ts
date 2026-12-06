@@ -167,4 +167,6 @@ export const kShaderOverrides: Readonly<Record<string, string>> = {
     "Utils/Math/MathConstants.slangh": "WebFalcor/Overrides/Utils/Math/MathConstants.slangh",
     // Preserve the discarded f32 bits for directed binary16 conversion on WebGPU.
     "Utils/Math/HalfUtils.slang": "WebFalcor/Overrides/Utils/Math/HalfUtils.slang",
+    // Orthographic primary ray generation when projMat[3][3] != 0 (glTF 2.0 camera.orthographic).
+    "Scene/Camera/Camera.slang": "WebFalcor/Overrides/Scene/Camera/Camera.slang",
 };

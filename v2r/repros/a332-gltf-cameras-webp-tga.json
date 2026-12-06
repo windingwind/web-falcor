@@ -1,0 +1,3 @@
+{
+  "test": "a332-gltf-cameras-webp-tga.gpu.test.ts::A332GltfCamerasWebpTga.gltfWebpTgaAndOrthoCamerasRenderOnGpu"
+}

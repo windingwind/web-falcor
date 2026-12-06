@@ -2037,7 +2037,16 @@ export class SceneBuilderBridge {
                     for (const ch of parsed.animations) animations.push({ ...ch, nodeID: ch.nodeID + nodeOffset });
                     for (const l of parsed.lights) importedLights.push({ ...l, nodeID: l.nodeID !== undefined ? l.nodeID + nodeOffset : undefined });
                     for (const wt of parsed.weightTracks) weightTracks.push({ ...wt, nodeID: wt.nodeID + nodeOffset });
-                    if (parsed.camera) this.importedCameras.push({ name: parsed.camera.name ?? "", pose: parsed.camera, nodeID: parsed.cameraNodeID !== undefined ? parsed.cameraNodeID + nodeOffset : undefined });
+                    if (parsed.cameras && parsed.cameras.length > 0) {
+                        for (const c of parsed.cameras) {
+                            this.importedCameras.push({
+                                ...c,
+                                nodeID: c.nodeID !== undefined ? c.nodeID + nodeOffset : undefined,
+                            });
+                        }
+                    } else if (parsed.camera) {
+                        this.importedCameras.push({ name: parsed.camera.name ?? "", pose: parsed.camera, nodeID: parsed.cameraNodeID !== undefined ? parsed.cameraNodeID + nodeOffset : undefined });
+                    }
                     for (const m of parsed.meshes)
                         meshes.push({
                             ...m,
@@ -2315,7 +2324,8 @@ export class SceneBuilderBridge {
             if (pose.apertureRadius !== undefined) cam.setApertureRadius(pose.apertureRadius);
             if (pose.frameWidth !== undefined) cam.setFrameWidth(pose.frameWidth);
             else if (pose.frameHeight !== undefined) cam.setFrameHeight(pose.frameHeight);
-            if (aspectRatio) cam.setAspectRatio(aspectRatio);
+            if (pose.orthographic) cam.setOrthographic(pose.orthographic.xmag, pose.orthographic.ymag);
+            else if (aspectRatio) cam.setAspectRatio(aspectRatio);
             cameraList.push(cam);
         }
         for (const c of this._cameras) {

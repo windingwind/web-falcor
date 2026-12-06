@@ -35,7 +35,7 @@ import type { BvhBuildResult } from "./SoftwareRT/Bvh.js";
 import { WorkerPool } from "../Utils/Threading/WorkerPool.js";
 
 const kMagic = 0x43534657; // 'WFSC'
-const kVersion = 11; // v4: + animation, skin/morph, SDF recipes, grid volumes; v5: camera list; v6: DDS textures, metadata; v7: keyframe animations; v8: triangle BVH; v9: packed vertices; v10: static BVH of animated scenes; v11: KTX2 texture flag (coordinate with A217 v11 -> v12 on rebase)
+const kVersion = 12; // v4: + animation, skin/morph, SDF recipes, grid volumes; v5: camera list; v6: DDS textures, metadata; v7: keyframe animations; v8: triangle BVH; v9: packed vertices; v10: static BVH of animated scenes; v11: KTX2 texture flag; v12: glTF all-cameras + orthographic + WebP/TGA
 const kFloatsPerVertex = 13; // pos3 + normal3 + tangent4 + texCrd2 + curveRadius
 
 export interface SceneCameraPose {
@@ -50,6 +50,7 @@ export interface SceneCameraPose {
     name?: string;
     depthRange?: [number, number];
     aspectRatio?: number;
+    orthographic?: [number, number];
 }
 
 export interface CacheableScene {
@@ -623,6 +624,7 @@ export async function buildSceneFromCache(device: Device, cached: CacheableScene
         if (pose.shutterSpeed !== undefined) cam.setShutterSpeed(pose.shutterSpeed);
         if (pose.ISOSpeed !== undefined) cam.setISOSpeed(pose.ISOSpeed);
         if (pose.depthRange) cam.setDepthRange(...pose.depthRange);
+        if (pose.orthographic) cam.setOrthographic(pose.orthographic[0], pose.orthographic[1]);
         if (pose.aspectRatio) cam.setAspectRatio(pose.aspectRatio);
         return cam;
     });
@@ -650,6 +652,7 @@ export function snapshotCameras(scene: Scene): Pick<CacheableScene, "cameras" | 
             ISOSpeed: c.getISOSpeed(),
             depthRange: [c.getNearPlane(), c.getFarPlane()],
             aspectRatio: c.getAspectRatio(),
+            ...(c.getOrthographic() ? { orthographic: [c.getOrthographic()!.xmag, c.getOrthographic()!.ymag] as [number, number] } : {}),
         };
     });
     return { cameras, selectedCamera: scene.getSelectedCameraIndex(), animatedCamera: scene.getAnimatedCameraIndex(), metadata: { ...scene.metadata }, cameraSpeed: scene.cameraSpeed };

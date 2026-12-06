@@ -30,7 +30,7 @@ import { decomposeTRS, type SceneNode, type AnimationChannel, type AnimationPath
 import { validateLightPropertyTrack, type LightPropertyAnimation, type LightPropertyTrack } from "../Animation/LightAnimation.js";
 import { parseAnimationPointer } from "./GltfAnimationPointer.js";
 import { TextureManager } from "../Material/TextureManager.js";
-import { fovYToFocalLength } from "../Camera/Camera.js";
+import { Camera, fovYToFocalLength } from "../Camera/Camera.js";
 
 interface GltfLight {
     name?: string;
@@ -76,12 +76,18 @@ interface GltfJson {
         source?: number;
         sampler?: number;
         extensions?: {
+            EXT_texture_webp?: { source?: number };
             MSFT_texture_dds?: { source?: number };
             KHR_texture_basisu?: { source?: number };
         };
     }[];
     images?: { uri?: string; bufferView?: number; mimeType?: string }[];
-    cameras?: { type?: string; perspective?: { yfov?: number; aspectRatio?: number; znear?: number } }[];
+    cameras?: {
+        name?: string;
+        type?: string;
+        perspective?: { yfov?: number; aspectRatio?: number; znear?: number; zfar?: number };
+        orthographic?: { xmag?: number; ymag?: number; znear?: number; zfar?: number };
+    }[];
 }
 
 /** Camera pose extracted from a glTF camera node (bind pose). */
@@ -97,7 +103,17 @@ export interface GltfCameraPose {
     apertureRadius?: number;
     frameWidth?: number;
     frameHeight?: number;
+    /** Orthographic half-extents in world units (glTF 2.0 `camera.orthographic`). */
+    orthographic?: { xmag: number; ymag: number };
     name?: string;
+}
+
+/** One imported glTF camera node (matches SceneBuilder's ImportedCamera shape). */
+export interface GltfImportedCamera {
+    name: string;
+    pose: GltfCameraPose;
+    aspectRatio?: number;
+    nodeID?: number;
 }
 
 interface GltfPrimitive {
@@ -159,6 +175,7 @@ export const kSupportedGltfExtensions = new Set<string>([
     "KHR_materials_anisotropy",
     "KHR_materials_transmission",
     "KHR_materials_volume",
+    "EXT_texture_webp",
     "MSFT_texture_dds",
 ]);
 
@@ -202,11 +219,25 @@ export class GltfImporter {
         }
         const scene = new Scene(device, parsed.meshes, parsed.materials, [...lights, ...parsed.lights], textureManager, [], parsed.nodes, parsed.animations, parsed.cameraNodeID, parsed.weightTracks);
         scene.importNotes = parsed.importNotes;
-        if (parsed.camera) {
-            scene.camera.setPosition(parsed.camera.position);
-            scene.camera.setTarget(parsed.camera.target);
-            scene.camera.setUpVector(parsed.camera.up);
-            scene.camera.setFocalLength(parsed.camera.focalLength);
+        const importedCameras = parsed.cameras && parsed.cameras.length > 0
+            ? parsed.cameras
+            : parsed.camera
+                ? [{ name: parsed.camera.name ?? "", pose: parsed.camera, nodeID: parsed.cameraNodeID }]
+                : [];
+        if (importedCameras.length > 0) {
+            const cameraList = importedCameras.map(({ name, pose, aspectRatio }) => {
+                const cam = new Camera(name);
+                cam.setPosition(pose.position);
+                cam.setTarget(pose.target);
+                cam.setUpVector(pose.up);
+                cam.setFocalLength(pose.focalLength);
+                if (pose.depthRange) cam.setDepthRange(...pose.depthRange);
+                if (pose.orthographic) cam.setOrthographic(pose.orthographic.xmag, pose.orthographic.ymag);
+                else if (aspectRatio) cam.setAspectRatio(aspectRatio);
+                return cam;
+            });
+            const animatedIndex = importedCameras.findIndex((c) => c.nodeID !== undefined);
+            scene.setCameraList(cameraList, 0, Math.max(animatedIndex, 0));
         }
         return scene;
     }
@@ -218,7 +249,7 @@ export class GltfImporter {
         baseUrl = "",
         textureManager = new TextureManager(),
         options: GltfImportOptions = {},
-    ): Promise<{ meshes: SceneMeshDesc[]; materials: SceneMaterialDesc[]; nodes: SceneNode[]; animations: AnimationChannel[]; lights: AnalyticLight[]; cameraNodeID?: number; camera?: GltfCameraPose; weightTracks: WeightTrack[]; importNotes: Record<string, number> }> {
+    ): Promise<{ meshes: SceneMeshDesc[]; materials: SceneMaterialDesc[]; nodes: SceneNode[]; animations: AnimationChannel[]; lights: AnalyticLight[]; cameraNodeID?: number; camera?: GltfCameraPose; cameras?: GltfImportedCamera[]; weightTracks: WeightTrack[]; importNotes: Record<string, number> }> {
         const rawOpts = options as Record<string, unknown>;
         if ("importSpecular" in rawOpts) {
             throw new Error("GltfImporter: 'importSpecular' was removed (KHR_materials_specular is always mapped). Remove this option.");
@@ -332,11 +363,14 @@ export class GltfImporter {
             const img = json.images![imgIndex]!;
             let blob: Blob;
             if (img.uri?.startsWith("data:")) {
-                const b64 = img.uri.slice(img.uri.indexOf(",") + 1);
+                const comma = img.uri.indexOf(",");
+                const header = img.uri.slice(5, comma);
+                const dataMime = header.split(";")[0]?.trim() || undefined;
+                const b64 = img.uri.slice(comma + 1);
                 const bin = atob(b64);
                 const bytesArr = new Uint8Array(bin.length);
                 for (let i = 0; i < bin.length; i++) bytesArr[i] = bin.charCodeAt(i);
-                blob = new Blob([bytesArr], { type: img.mimeType ?? "application/octet-stream" });
+                blob = new Blob([bytesArr], { type: img.mimeType ?? dataMime ?? "application/octet-stream" });
             } else if (img.bufferView !== undefined) {
                 const view = json.bufferViews![img.bufferView]!;
                 const buf = buffers[view.buffer]!;
@@ -359,12 +393,18 @@ export class GltfImporter {
             const tex = json.textures![t]!;
             const basisuSource = tex.extensions?.KHR_texture_basisu?.source;
             const ddsSource = tex.extensions?.MSFT_texture_dds?.source;
-            const candidates: { imgIndex: number; kind: "basisu" | "dds" | "core" }[] = [];
-            if (basisuSource !== undefined) candidates.push({ imgIndex: basisuSource, kind: "basisu" });
-            if (ddsSource !== undefined && ddsSource !== basisuSource) candidates.push({ imgIndex: ddsSource, kind: "dds" });
-            if (tex.source !== undefined && tex.source !== basisuSource && tex.source !== ddsSource) {
-                candidates.push({ imgIndex: tex.source, kind: "core" });
-            }
+            const webpSource = tex.extensions?.EXT_texture_webp?.source;
+            const candidates: { imgIndex: number; kind: "basisu" | "dds" | "webp" | "core" }[] = [];
+            const seen = new Set<number>();
+            const pushCandidate = (imgIndex: number | undefined, kind: "basisu" | "dds" | "webp" | "core") => {
+                if (imgIndex === undefined || seen.has(imgIndex)) return;
+                seen.add(imgIndex);
+                candidates.push({ imgIndex, kind });
+            };
+            pushCandidate(basisuSource, "basisu");
+            pushCandidate(ddsSource, "dds");
+            pushCandidate(webpSource, "webp");
+            pushCandidate(tex.source, "core");
             if (candidates.length === 0) return null;
 
             for (let i = 0; i < candidates.length; i++) {
@@ -385,6 +425,13 @@ export class GltfImporter {
                         importNotes.ddsFallback = (importNotes.ddsFallback ?? 0) + 1;
                         Logger.warning(
                             `GltfImporter: MSFT_texture_dds image '${label}' failed (${err instanceof Error ? err.message : String(err)}); falling back to image[${candidates[i + 1]!.imgIndex}]`,
+                        );
+                        continue;
+                    }
+                    if (kind === "webp" && hasFallback && !(json.extensionsRequired ?? []).includes("EXT_texture_webp")) {
+                        importNotes.webpFallback = (importNotes.webpFallback ?? 0) + 1;
+                        Logger.warning(
+                            `GltfImporter: EXT_texture_webp image '${label}' failed (${err instanceof Error ? err.message : String(err)}); falling back to image[${candidates[i + 1]!.imgIndex}]`,
                         );
                         continue;
                     }
@@ -493,8 +540,7 @@ export class GltfImporter {
         // per-node; placed by the node's world transform (glTF lights aim down -Z).
         const lightDefs = json.extensions?.KHR_lights_punctual?.lights ?? [];
         const lights: AnalyticLight[] = [];
-        let cameraNodeID: number | undefined;
-        let cameraPose: GltfCameraPose | undefined;
+        const cameras: GltfImportedCamera[] = [];
 
         // Async because Draco-compressed primitives decode through a wasm module.
         const visit = async (nodeIndex: number, parent: float4x4): Promise<void> => {
@@ -521,17 +567,46 @@ export class GltfImporter {
                     }
                 }
             }
-            if (node.camera !== undefined && cameraNodeID === undefined) {
-                cameraNodeID = nodeIndex;
+            if (node.camera !== undefined) {
+                const camDef = json.cameras?.[node.camera];
                 const pos = transformPoint(world, new float3(0, 0, 0));
                 const fwd = normalize3(transformVector(world, new float3(0, 0, -1)));
-                const yfov = json.cameras?.[node.camera]?.perspective?.yfov ?? Math.PI / 4;
-                cameraPose = {
-                    position: pos,
-                    target: new float3(pos.x + fwd.x, pos.y + fwd.y, pos.z + fwd.z),
-                    up: normalize3(transformVector(world, new float3(0, 1, 0))),
-                    focalLength: fovYToFocalLength(yfov, 24),
-                };
+                const up = normalize3(transformVector(world, new float3(0, 1, 0)));
+                const camName = camDef?.name ?? node.name ?? "";
+                const target = new float3(pos.x + fwd.x, pos.y + fwd.y, pos.z + fwd.z);
+                if (camDef?.type === "orthographic" && camDef.orthographic) {
+                    const xmag = camDef.orthographic.xmag !== undefined && camDef.orthographic.xmag > 0 ? camDef.orthographic.xmag : 1;
+                    const ymag = camDef.orthographic.ymag !== undefined && camDef.orthographic.ymag > 0 ? camDef.orthographic.ymag : 1;
+                    const znear = camDef.orthographic.znear ?? 0.1;
+                    const zfar = camDef.orthographic.zfar ?? Math.max(1000, znear * 10000);
+                    const pose: GltfCameraPose = {
+                        position: pos,
+                        target,
+                        up,
+                        focalLength: fovYToFocalLength(Math.PI / 4, 24),
+                        depthRange: [znear, zfar],
+                        orthographic: { xmag, ymag },
+                        ...(camName ? { name: camName } : {}),
+                    };
+                    cameras.push({ name: camName, pose, aspectRatio: xmag / ymag, nodeID: nodeIndex });
+                } else {
+                    const persp = camDef?.perspective;
+                    const yfov = persp?.yfov ?? Math.PI / 4;
+                    const depthRange: [number, number] | undefined =
+                        persp?.znear !== undefined
+                            ? [persp.znear, persp.zfar ?? Math.max(1000, persp.znear * 10000)]
+                            : undefined;
+                    const aspectRatio = persp?.aspectRatio !== undefined && persp.aspectRatio > 0 ? persp.aspectRatio : undefined;
+                    const pose: GltfCameraPose = {
+                        position: pos,
+                        target,
+                        up,
+                        focalLength: fovYToFocalLength(yfov, 24),
+                        ...(depthRange ? { depthRange } : {}),
+                        ...(camName ? { name: camName } : {}),
+                    };
+                    cameras.push({ name: camName, pose, ...(aspectRatio !== undefined ? { aspectRatio } : {}), nodeID: nodeIndex });
+                }
             }
             if (node.mesh !== undefined) {
                 for (const prim of json.meshes![node.mesh]!.primitives) {
@@ -634,7 +709,19 @@ export class GltfImporter {
         for (const rootNode of sceneDef?.nodes ?? []) await visit(rootNode, float4x4.identity());
         if (meshDescs.length === 0) throw new RuntimeError("GltfImporter: no triangle meshes found");
 
-        return { meshes: meshDescs, materials, nodes: sceneNodes, animations, lights, cameraNodeID, camera: cameraPose, weightTracks, importNotes };
+        const firstCamera = cameras[0];
+        return {
+            meshes: meshDescs,
+            materials,
+            nodes: sceneNodes,
+            animations,
+            lights,
+            cameraNodeID: firstCamera?.nodeID,
+            camera: firstCamera?.pose,
+            cameras,
+            weightTracks,
+            importNotes,
+        };
     }
 }
 
