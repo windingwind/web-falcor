@@ -348,9 +348,16 @@ gpuTest("GltfKhrMaterials.specularScalesDielectricF0", async ({ device }) => {
     const plain = await shade({ pbrMetallicRoughness: base });
     const tinted = await shade({ pbrMetallicRoughness: base, extensions: { KHR_materials_specular: { specularFactor: 0.5, specularColorFactor: [1, 0.5, 0.25] } } });
     const textured = await shade({ pbrMetallicRoughness: base, extensions: { KHR_materials_specular: { specularTexture: { index: 0 } } } }, [halfAlpha]);
-    expectEq(close(plain, [0.04, 0.04, 0.04], 2e-3), true, `no extension keeps F0 0.04: ${plain}`);
-    expectEq(close(tinted, [0.02, 0.01, 0.005], 1e-3), true, `factor 0.5, colour (1, 0.5, 0.25): ${tinted}`);
-    expectEq(close(textured, [0.04 * (128 / 255), 0.04 * (128 / 255), 0.04 * (128 / 255)], 1e-3), true, `specularTexture alpha 128: ${textured}`);
+    // The reflected sky is the layered BSDF's specular directional albedo (A211 phase 2: Cycles' Principled energy, the
+    // single-scatter loss and multiscatter compensation included), which is F0 plus a small roughness-dependent term. The
+    // expected values come from the table reference (principled-energy-ref.ts, as the shader) at the centre pixel (cos 1).
+    const albedo = (f0: number[]) => principledEnergy(0, [0, 0, 0], f0, 0.5, 1).specularAlbedo;
+    const t04 = 0.04 * (128 / 255);
+    expectEq(close(plain, albedo([0.04, 0.04, 0.04]), 2e-3), true, `no extension: specular albedo of F0 0.04 ${albedo([0.04, 0.04, 0.04])}: ${plain}`);
+    expectEq(close(tinted, albedo([0.02, 0.01, 0.005]), 1e-3), true, `factor 0.5, colour (1, 0.5, 0.25): ${tinted} vs ${albedo([0.02, 0.01, 0.005])}`);
+    expectEq(close(textured, albedo([t04, t04, t04]), 1e-3), true, `specularTexture alpha 128: ${textured} vs ${albedo([t04, t04, t04])}`);
+    // The scaling of F0 is monotone and proportional to first order: halving F0 roughly halves the reflected sky.
+    expectEq(textured[0]! < plain[0]! && tinted[0]! < plain[0]!, true, `F0 scaling lowers the reflection: ${plain} > ${tinted}, ${textured}`);
 });
 
 /** Centre pixel of a panel material in DeferredLighting under a sun and a uniform sky, camera at `eye`. */
