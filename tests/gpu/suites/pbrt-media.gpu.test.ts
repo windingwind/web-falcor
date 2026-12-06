@@ -1,7 +1,8 @@
 /**
  * End-to-end GPU verification for pbrt-v4 participating media import (A362 / D139 I5) onto the A355 PathTracer
  * multi-GridVolume path: loads pbrt-v4 scenes with MakeNamedMedium (homogeneous + uniformgrid) and MediumInterface
- * through runPbrtScene and checks Beer-Lambert transmittance against the analytical value.
+ * through runPbrtScene, checks Beer-Lambert transmittance against the analytical value, and verifies explicit
+ * fail-closed rejections for non-box boundaries, non-vacuum outside media, and chromatic sigma_t / Le.
  */
 
 import { RenderGraph, createPass, runPbrtScene, type Device, type Scene } from "@web-falcor/falcor";
@@ -12,6 +13,38 @@ import { readOut } from "./stylize-helpers.js";
 const W = 64;
 const H = 64;
 const FRAMES = 64;
+
+function boxMesh(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): string {
+    return `
+        Shape "trianglemesh"
+            "integer indices" [
+                0 1 2  0 2 3
+                4 6 5  4 7 6
+                0 4 5  0 5 1
+                2 6 7  2 7 3
+                0 3 7  0 7 4
+                1 5 6  1 6 2
+            ]
+            "point3 P" [
+                ${x0} ${y0} ${z0}  ${x1} ${y0} ${z0}  ${x1} ${y1} ${z0}  ${x0} ${y1} ${z0}
+                ${x0} ${y0} ${z1}  ${x1} ${y0} ${z1}  ${x1} ${y1} ${z1}  ${x0} ${y1} ${z1}
+            ]
+    `;
+}
+
+async function expectRejects(fn: () => Promise<unknown>, pattern: RegExp, label: string): Promise<void> {
+    let threw = false;
+    try {
+        await fn();
+    } catch (err) {
+        threw = true;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!pattern.test(msg)) {
+            throw new Error(`${label}: expected error matching ${pattern}, got: ${msg}`);
+        }
+    }
+    if (!threw) throw new Error(`${label}: expected rejection matching ${pattern}, but succeeded`);
+}
 
 async function renderLinearMeanCenter(device: Device, scene: Scene): Promise<[number, number, number]> {
     scene.camera.setAspectRatio(W / H);
@@ -100,16 +133,12 @@ gpuTest("PbrtMedia.a362HomogeneousAndUniformGridTransmittance", async ({ device 
         AttributeBegin
             Material "interface"
             MediumInterface "slabA" ""
-            Shape "trianglemesh"
-                "integer indices" [ 0 1 2 0 2 3 4 6 5 4 7 6 ]
-                "point3 P" [ -3 -3 -1  3 -3 -1  3 3 -1  -3 3 -1  -3 -3 0  3 -3 0  3 3 0  -3 3 0 ]
+            ${boxMesh(-3, -3, -1, 3, 3, 0)}
         AttributeEnd
         AttributeBegin
             Material "none"
             MediumInterface "slabB" ""
-            Shape "trianglemesh"
-                "integer indices" [ 0 1 2 0 2 3 4 6 5 4 7 6 ]
-                "point3 P" [ -3 -3 0.2  3 -3 0.2  3 3 0.2  -3 3 0.2  -3 -3 1.2  3 -3 1.2  3 3 1.2  -3 3 1.2 ]
+            ${boxMesh(-3, -3, 0.2, 3, 3, 1.2)}
         AttributeEnd
     `;
     const mediaScene = await runPbrtScene(device, mediaSrc, "http://localhost/");
@@ -121,4 +150,55 @@ gpuTest("PbrtMedia.a362HomogeneousAndUniformGridTransmittance", async ({ device 
             throw new Error(`media channel ${c}: expected ${expected.toFixed(4)} ± 0.025, got ${meas[c]!.toFixed(4)}`);
         }
     }
+
+    // 3. Negative controls: unrepresentable boundary (sphere), non-vacuum outside transition, chromatic sigma_t / Le.
+    await expectRejects(
+        () =>
+            runPbrtScene(
+                device,
+                `${CAMERA_AND_BACKDROP}
+                 MakeNamedMedium "fog" "string type" [ "homogeneous" ] "rgb sigma_a" [ 0.5 0.5 0.5 ] "rgb sigma_s" [ 0 0 0 ]
+                 Material "interface"
+                 MediumInterface "fog" ""
+                 Shape "sphere" "float radius" [ 1 ]`,
+                "http://localhost/",
+            ),
+        /non-box shape 'sphere'/,
+        "sphere boundary rejection",
+    );
+    await expectRejects(
+        () =>
+            runPbrtScene(
+                device,
+                `${CAMERA_AND_BACKDROP}
+                 MakeNamedMedium "inner" "string type" [ "homogeneous" ] "rgb sigma_a" [ 0.5 0.5 0.5 ] "rgb sigma_s" [ 0 0 0 ]
+                 MakeNamedMedium "outer" "string type" [ "homogeneous" ] "rgb sigma_a" [ 0.2 0.2 0.2 ] "rgb sigma_s" [ 0 0 0 ]
+                 MediumInterface "inner" "outer"`,
+                "http://localhost/",
+            ),
+        /non-vacuum outside medium/,
+        "non-vacuum outside transition rejection",
+    );
+    await expectRejects(
+        () =>
+            runPbrtScene(
+                device,
+                `${CAMERA_AND_BACKDROP}
+                 MakeNamedMedium "redAbs" "string type" [ "homogeneous" ] "rgb sigma_a" [ 1.0 0.2 0.1 ] "rgb sigma_s" [ 0 0 0 ]`,
+                "http://localhost/",
+            ),
+        /chromatic extinction/,
+        "chromatic absorption rejection",
+    );
+    await expectRejects(
+        () =>
+            runPbrtScene(
+                device,
+                `${CAMERA_AND_BACKDROP}
+                 MakeNamedMedium "orangeEmit" "string type" [ "homogeneous" ] "rgb sigma_a" [ 0.5 0.5 0.5 ] "rgb sigma_s" [ 0 0 0 ] "rgb Le" [ 1.0 0.3 0.1 ]`,
+                "http://localhost/",
+            ),
+        /chromatic emission/,
+        "chromatic emission rejection",
+    );
 });

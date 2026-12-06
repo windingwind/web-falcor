@@ -532,15 +532,63 @@ interface CurveAggregate {
     widths: number[];
 }
 
+/** Returns true when all three RGB channels are equal within relative tolerance 1e-4. */
+function isAchromatic(c: float3): boolean {
+    const spread = Math.max(Math.abs(c.x - c.y), Math.abs(c.y - c.z), Math.abs(c.x - c.z));
+    return spread <= 1e-4 * Math.max(1, Math.abs(c.x), Math.abs(c.y), Math.abs(c.z));
+}
+
+/**
+ * Checks whether `mesh` transformed by `ctm` is a closed world-space axis-aligned box (all 6 AABB face planes
+ * covered, every triangle coplanar with one of the 6 planes, and non-zero 3D extent). Returns `[min, max]` or null.
+ */
+function extractWorldBoxBounds(
+    mesh: TriangleMeshDesc,
+    ctm: float4x4,
+): { min: [number, number, number]; max: [number, number, number] } | null {
+    if (mesh.vertices.length < 8 || mesh.indices.length < 36 || mesh.indices.length % 3 !== 0) return null;
+    const worldPos: float3[] = new Array(mesh.vertices.length);
+    const min: [number, number, number] = [Infinity, Infinity, Infinity];
+    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < mesh.vertices.length; i++) {
+        const p = transformPoint(ctm, mesh.vertices[i]!.position);
+        worldPos[i] = p;
+        min[0] = Math.min(min[0], p.x); max[0] = Math.max(max[0], p.x);
+        min[1] = Math.min(min[1], p.y); max[1] = Math.max(max[1], p.y);
+        min[2] = Math.min(min[2], p.z); max[2] = Math.max(max[2], p.z);
+    }
+    const sx = max[0] - min[0], sy = max[1] - min[1], sz = max[2] - min[2];
+    if (!(sx > 1e-6 && sy > 1e-6 && sz > 1e-6)) return null;
+    const tol = 1e-4 * Math.max(sx, sy, sz);
+    let faceMask = 0;
+    for (let t = 0; t < mesh.indices.length; t += 3) {
+        const p0 = worldPos[mesh.indices[t]!]!;
+        const p1 = worldPos[mesh.indices[t + 1]!]!;
+        const p2 = worldPos[mesh.indices[t + 2]!]!;
+        const c0 = [p0.x, p0.y, p0.z], c1 = [p1.x, p1.y, p1.z], c2 = [p2.x, p2.y, p2.z];
+        let matchedFace = -1;
+        for (let a = 0; a < 3; a++) {
+            if (Math.abs(c0[a]! - min[a]!) <= tol && Math.abs(c1[a]! - min[a]!) <= tol && Math.abs(c2[a]! - min[a]!) <= tol) {
+                matchedFace = a * 2;
+                break;
+            }
+            if (Math.abs(c0[a]! - max[a]!) <= tol && Math.abs(c1[a]! - max[a]!) <= tol && Math.abs(c2[a]! - max[a]!) <= tol) {
+                matchedFace = a * 2 + 1;
+                break;
+            }
+        }
+        if (matchedFace < 0) return null;
+        faceMask |= 1 << matchedFace;
+    }
+    return faceMask === 0x3f ? { min, max } : null;
+}
+
 class PbrtScene {
     private builder: SceneBuilderBridge;
     private curveAggregates: CurveAggregate[] = [];
     private namedMaterials = new Map<string, MaterialDef>();
     private namedMedia = new Map<string, PbrtNamedMedium>();
     private emittedMedia = new Set<string>();
-    private referencedOutsideMedia = new Set<string>();
-    private sceneMin: [number, number, number] = [Infinity, Infinity, Infinity];
-    private sceneMax: [number, number, number] = [-Infinity, -Infinity, -Infinity];
     /** Named `Texture` declarations, referenced by material parameters. */
     private textures = new Map<string, TextureDef>();
     private matCache = new Map<MaterialDef, MaterialBridge>();
@@ -572,8 +620,6 @@ class PbrtScene {
         await this.run(tokenize(source));
         // Curves are aggregated while reading and emitted after all other shapes.
         this.emitCurveAggregates();
-        // Emit any referenced outside media that were not already bounded by a shape.
-        this.emitUnboundedMedia();
         // Apply the captured camera now that all transforms are known.
         if (this.cameraFromWorld && this.cameraParams) this.applyCamera(this.cameraFromWorld, this.cameraParams);
         return this.builder;
@@ -723,12 +769,17 @@ class PbrtScene {
                     if (inside && !this.namedMedia.has(inside)) {
                         throw new RuntimeError(`pbrt: MediumInterface references unknown inside medium '${inside}'`);
                     }
-                    if (outside && !this.namedMedia.has(outside)) {
-                        throw new RuntimeError(`pbrt: MediumInterface references unknown outside medium '${outside}'`);
+                    if (outside) {
+                        if (!this.namedMedia.has(outside)) {
+                            throw new RuntimeError(`pbrt: MediumInterface references unknown outside medium '${outside}'`);
+                        }
+                        throw new RuntimeError(
+                            `pbrt: MediumInterface '${inside}' / '${outside}' with non-vacuum outside medium is unsupported ` +
+                                "(additive GridVolumes cannot represent unbounded exterior media or medium-to-medium transitions)",
+                        );
                     }
                     this.state.mediumInside = inside;
-                    this.state.mediumOutside = outside;
-                    if (outside) this.referencedOutsideMedia.add(outside);
+                    this.state.mediumOutside = "";
                     break;
                 }
                 // --- Lights ---
@@ -806,7 +857,13 @@ class PbrtScene {
             }
         }
         const sigmaT = new float3(scale * (sigmaA.x + sigmaS.x), scale * (sigmaA.y + sigmaS.y), scale * (sigmaA.z + sigmaS.z));
-        const densityScale = (sigmaT.x + sigmaT.y + sigmaT.z) / 3;
+        if (!isAchromatic(sigmaT)) {
+            throw new RuntimeError(
+                `pbrt: medium '${name}' has chromatic extinction sigma_t=[${sigmaT.x}, ${sigmaT.y}, ${sigmaT.z}] ` +
+                    "which is unsupported by scalar-extinction GridVolume (sigma_a + sigma_s must be achromatic)",
+            );
+        }
+        const densityScale = sigmaT.x;
         const albedo = new float3(
             sigmaT.x > 1e-12 ? Math.min(1, Math.max(0, (scale * sigmaS.x) / sigmaT.x)) : 0,
             sigmaT.y > 1e-12 ? Math.min(1, Math.max(0, (scale * sigmaS.y) / sigmaT.y)) : 0,
@@ -820,7 +877,13 @@ class PbrtScene {
         if (!Number.isFinite(le.x) || !Number.isFinite(le.y) || !Number.isFinite(le.z) || le.x < 0 || le.y < 0 || le.z < 0) {
             throw new RuntimeError(`pbrt: medium '${name}' Le must be finite and >= 0`);
         }
-        const emissionScale = leScale * ((le.x + le.y + le.z) / 3);
+        if (leScale > 0 && !isAchromatic(le)) {
+            throw new RuntimeError(
+                `pbrt: medium '${name}' has chromatic emission Le=[${le.x}, ${le.y}, ${le.z}] ` +
+                    "which is unsupported by scalar-emission GridVolume",
+            );
+        }
+        const emissionScale = leScale * le.x;
 
         if (type === "uniformgrid") {
             const nx = P.ints(params, "nx")[0] ?? 0;
@@ -923,35 +986,6 @@ class PbrtScene {
         );
         const nodeID = this.builder.addNode(`medium:${med.name}`, boxTransform);
         this.builder.addGridVolume(vol, nodeID);
-    }
-
-    private emitUnboundedMedia(): void {
-        // Exterior homogeneous media span all scene shapes and the camera position (padded by 1.0).
-        const extMin: [number, number, number] = [...this.sceneMin];
-        const extMax: [number, number, number] = [...this.sceneMax];
-        if (this.cameraFromWorld) {
-            const camPos = transformPoint(mulMat(inverse(this.cameraFromWorld), kInvertZ), new float3(0, 0, 0));
-            const coords = [camPos.x, camPos.y, camPos.z];
-            for (let a = 0; a < 3; a++) {
-                extMin[a] = Math.min(extMin[a]!, coords[a]!);
-                extMax[a] = Math.max(extMax[a]!, coords[a]!);
-            }
-        }
-        for (const name of this.referencedOutsideMedia) {
-            if (this.emittedMedia.has(name)) continue;
-            const med = this.namedMedia.get(name);
-            if (!med) continue;
-            if (med.type === "uniformgrid" || med.type === "nanovdb") {
-                this.emitMediumForBounds(med, [0, 0, 0], [1, 1, 1]);
-            } else if (Number.isFinite(extMin[0])) {
-                const pad = 1.0;
-                this.emitMediumForBounds(
-                    med,
-                    [extMin[0] - pad, extMin[1] - pad, extMin[2] - pad],
-                    [extMax[0] + pad, extMax[1] + pad, extMax[2] + pad],
-                );
-            }
-        }
     }
 
     // ---- Camera ----
@@ -1135,24 +1169,18 @@ class PbrtScene {
         }
         if (!mesh) return;
 
-        // Track world-space bounds for all shapes (used for homogeneous medium boundaries and scene-bounded outside media).
-        const shapeMin: [number, number, number] = [Infinity, Infinity, Infinity];
-        const shapeMax: [number, number, number] = [-Infinity, -Infinity, -Infinity];
-        for (const v of mesh.vertices) {
-            const p = transformPoint(this.state.ctm, v.position);
-            shapeMin[0] = Math.min(shapeMin[0], p.x); shapeMin[1] = Math.min(shapeMin[1], p.y); shapeMin[2] = Math.min(shapeMin[2], p.z);
-            shapeMax[0] = Math.max(shapeMax[0], p.x); shapeMax[1] = Math.max(shapeMax[1], p.y); shapeMax[2] = Math.max(shapeMax[2], p.z);
-        }
-        if (Number.isFinite(shapeMin[0])) {
-            for (let a = 0; a < 3; a++) {
-                this.sceneMin[a] = Math.min(this.sceneMin[a]!, shapeMin[a]!);
-                this.sceneMax[a] = Math.max(this.sceneMax[a]!, shapeMax[a]!);
-            }
-        }
-
         if (this.state.mediumInside) {
             const med = this.namedMedia.get(this.state.mediumInside);
-            if (med) this.emitMediumForBounds(med, shapeMin, shapeMax);
+            if (med) {
+                const box = extractWorldBoxBounds(mesh, this.state.ctm);
+                if (!box) {
+                    throw new RuntimeError(
+                        `pbrt: medium '${med.name}' on non-box shape '${type}' is unsupported ` +
+                            "(GridVolume clips to a world axis-aligned box and cannot represent arbitrary boundary shapes without attenuating corner-miss rays)",
+                    );
+                }
+                this.emitMediumForBounds(med, box.min, box.max);
+            }
         }
 
         // Pure medium boundary (`Material "interface"` or `"none"` with no area light): do not emit an opaque surface mesh.

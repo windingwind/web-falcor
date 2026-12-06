@@ -5,12 +5,19 @@ import { parsedGridStats, parsedGridValue } from "../src/Scene/Volume/VDBLoader.
 
 const UNIT_BOX_SHAPE = `
     Shape "trianglemesh"
-        "integer indices" [ 0 1 2 0 2 3 4 6 5 4 7 6 ]
+        "integer indices" [
+            0 1 2  0 2 3
+            4 6 5  4 7 6
+            0 4 5  0 5 1
+            2 6 7  2 7 3
+            0 3 7  0 7 4
+            1 5 6  1 6 2
+        ]
         "point3 P" [ -1 -1 -1  1 -1 -1  1 1 -1  -1 1 -1  -1 -1 1  1 -1 1  1 1 1  -1 1 1 ]
 `;
 
 describe("PbrtImporter participating media (A362)", () => {
-    it("imports a homogeneous medium bounded by Material interface without emitting an opaque surface mesh", async () => {
+    it("imports a homogeneous medium with chromatic albedo (achromatic sigma_t) bounded by a Material interface box", async () => {
         const src = `
             WorldBegin
             MakeNamedMedium "fog"
@@ -111,23 +118,22 @@ describe("PbrtImporter participating media (A362)", () => {
         expect(vol.albedo.x).toBeCloseTo(0.9, 5);
     });
 
-    it("emits multiple GridVolumes, scopes MediumInterface across AttributeBegin/End, and emits exterior media", async () => {
+    it("emits multiple GridVolumes and scopes MediumInterface across AttributeBegin/End", async () => {
         const src = `
             LookAt 0 0 -5  0 0 0  0 1 0
             Camera "perspective" "float fov" [ 45 ]
             WorldBegin
             MakeNamedMedium "slabA" "string type" [ "homogeneous" ] "rgb sigma_a" [ 0.5 0.5 0.5 ] "rgb sigma_s" [ 0 0 0 ]
             MakeNamedMedium "slabB" "string type" [ "homogeneous" ] "rgb sigma_a" [ 1.0 1.0 1.0 ] "rgb sigma_s" [ 0 0 0 ]
-            MakeNamedMedium "air"   "string type" [ "homogeneous" ] "rgb sigma_a" [ 0.05 0.05 0.05 ] "rgb sigma_s" [ 0 0 0 ]
 
             AttributeBegin
                 Material "interface"
-                MediumInterface "slabA" "air"
+                MediumInterface "slabA" ""
                 Translate 0 0 -1
                 ${UNIT_BOX_SHAPE}
             AttributeEnd
 
-            # Outside AttributeBegin/End: MediumInterface must be reset to empty, so this shape emits no medium.
+            # Outside AttributeBegin/End: MediumInterface must be reset to empty, so this disk emits no medium.
             Material "diffuse" "rgb reflectance" [ 0.5 0.5 0.5 ]
             Shape "disk" "float radius" [ 1 ] "float height" [ 3 ]
 
@@ -139,10 +145,75 @@ describe("PbrtImporter participating media (A362)", () => {
             AttributeEnd
         `;
         const builder = await parsePbrtToBuilder(src, "");
-        expect(builder.gridVolumes.map((v) => v.name)).toEqual(["slabA", "slabB", "air"]);
+        expect(builder.gridVolumes.map((v) => v.name)).toEqual(["slabA", "slabB"]);
         expect(builder.getGridVolume("slabA")!.densityScale).toBeCloseTo(0.5, 5);
         expect(builder.getGridVolume("slabB")!.densityScale).toBeCloseTo(1.0, 5);
-        expect(builder.getGridVolume("air")!.densityScale).toBeCloseTo(0.05, 5);
+    });
+
+    it("fails explicitly for unrepresentable boundaries (sphere/rotated box), non-vacuum outside media, and chromatic sigma_t/Le", async () => {
+        // 1. Sphere boundary (would attenuate corner-miss rays if approximated by AABB)
+        await expect(
+            parsePbrtToBuilder(
+                `WorldBegin
+                 MakeNamedMedium "m" "string type" [ "homogeneous" ] "rgb sigma_a" [ 0.5 0.5 0.5 ] "rgb sigma_s" [ 0 0 0 ]
+                 Material "interface"
+                 MediumInterface "m" ""
+                 Shape "sphere" "float radius" [ 1 ]`,
+                "",
+            ),
+        ).rejects.toThrow(/non-box shape 'sphere'/);
+
+        // 2. Rotated box (world AABB is strictly larger than the rotated box)
+        await expect(
+            parsePbrtToBuilder(
+                `WorldBegin
+                 MakeNamedMedium "m" "string type" [ "homogeneous" ] "rgb sigma_a" [ 0.5 0.5 0.5 ] "rgb sigma_s" [ 0 0 0 ]
+                 Material "interface"
+                 MediumInterface "m" ""
+                 Rotate 45 0 0 1
+                 ${UNIT_BOX_SHAPE}`,
+                "",
+            ),
+        ).rejects.toThrow(/non-box shape/);
+
+        // 3. Medium transition with non-vacuum outside (additive GridVolumes cannot replace exterior medium)
+        await expect(
+            parsePbrtToBuilder(
+                `WorldBegin
+                 MakeNamedMedium "inner" "string type" [ "homogeneous" ] "rgb sigma_a" [ 0.5 0.5 0.5 ] "rgb sigma_s" [ 0 0 0 ]
+                 MakeNamedMedium "outer" "string type" [ "homogeneous" ] "rgb sigma_a" [ 0.2 0.2 0.2 ] "rgb sigma_s" [ 0 0 0 ]
+                 MediumInterface "inner" "outer"`,
+                "",
+            ),
+        ).rejects.toThrow(/non-vacuum outside medium/);
+
+        // 4. Unbounded exterior medium (MediumInterface "" "outer")
+        await expect(
+            parsePbrtToBuilder(
+                `WorldBegin
+                 MakeNamedMedium "outer" "string type" [ "homogeneous" ] "rgb sigma_a" [ 0.2 0.2 0.2 ] "rgb sigma_s" [ 0 0 0 ]
+                 MediumInterface "" "outer"`,
+                "",
+            ),
+        ).rejects.toThrow(/non-vacuum outside medium/);
+
+        // 5. Distinct RGB absorption (chromatic sigma_t)
+        await expect(
+            parsePbrtToBuilder(
+                `WorldBegin
+                 MakeNamedMedium "redAbs" "string type" [ "homogeneous" ] "rgb sigma_a" [ 1.0 0.2 0.1 ] "rgb sigma_s" [ 0 0 0 ]`,
+                "",
+            ),
+        ).rejects.toThrow(/chromatic extinction/);
+
+        // 6. Distinct RGB emission (chromatic Le)
+        await expect(
+            parsePbrtToBuilder(
+                `WorldBegin
+                 MakeNamedMedium "orangeEmit" "string type" [ "homogeneous" ] "rgb sigma_a" [ 0.5 0.5 0.5 ] "rgb sigma_s" [ 0 0 0 ] "rgb Le" [ 1.0 0.3 0.1 ]`,
+                "",
+            ),
+        ).rejects.toThrow(/chromatic emission/);
     });
 
     it("rejects invalid medium definitions and unknown MediumInterface names (R7)", async () => {
@@ -170,29 +241,31 @@ describe("PbrtImporter participating media (A362)", () => {
             parsePbrtToBuilder('WorldBegin\nMakeNamedMedium "m" "string type" [ "homogeneous" ] "rgb sigma_a" [ -0.1 0 0 ]\n', ""),
         ).rejects.toThrow(/sigma_a/);
 
+        const neutral = '"rgb sigma_a" [ 0.5 0.5 0.5 ] "rgb sigma_s" [ 0.5 0.5 0.5 ]';
+
         await expect(
             parsePbrtToBuilder(
-                'WorldBegin\nMakeNamedMedium "m" "string type" [ "uniformgrid" ] "integer nx" [ 2 ] "integer ny" [ 2 ] "integer nz" [ 2 ] "float density" [ 1 2 3 ]\n',
+                `WorldBegin\nMakeNamedMedium "m" "string type" [ "uniformgrid" ] ${neutral} "integer nx" [ 2 ] "integer ny" [ 2 ] "integer nz" [ 2 ] "float density" [ 1 2 3 ]\n`,
                 "",
             ),
         ).rejects.toThrow(/expects 8 density values, got 3/);
 
         await expect(
             parsePbrtToBuilder(
-                'WorldBegin\nMakeNamedMedium "m" "string type" [ "uniformgrid" ] "integer nx" [ 1 ] "integer ny" [ 1 ] "integer nz" [ 1 ] "float density" [ -0.5 ]\n',
+                `WorldBegin\nMakeNamedMedium "m" "string type" [ "uniformgrid" ] ${neutral} "integer nx" [ 1 ] "integer ny" [ 1 ] "integer nz" [ 1 ] "float density" [ -0.5 ]\n`,
                 "",
             ),
         ).rejects.toThrow(/density\[0\]/);
 
         await expect(
             parsePbrtToBuilder(
-                'WorldBegin\nMakeNamedMedium "m" "string type" [ "uniformgrid" ] "integer nx" [ 1 ] "integer ny" [ 1 ] "integer nz" [ 1 ] "float density" [ 1 ] "point3 p0" [ 1 0 0 ] "point3 p1" [ 0 1 1 ]\n',
+                `WorldBegin\nMakeNamedMedium "m" "string type" [ "uniformgrid" ] ${neutral} "integer nx" [ 1 ] "integer ny" [ 1 ] "integer nz" [ 1 ] "float density" [ 1 ] "point3 p0" [ 1 0 0 ] "point3 p1" [ 0 1 1 ]\n`,
                 "",
             ),
         ).rejects.toThrow(/p1 > p0/);
 
         await expect(
-            parsePbrtToBuilder('WorldBegin\nMakeNamedMedium "m" "string type" [ "nanovdb" ]\n', ""),
+            parsePbrtToBuilder(`WorldBegin\nMakeNamedMedium "m" "string type" [ "nanovdb" ] ${neutral}\n`, ""),
         ).rejects.toThrow(/filename/);
     });
 });
