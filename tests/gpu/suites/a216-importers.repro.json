@@ -1,0 +1,3 @@
+{
+  "test": "a216-gltf-dds-ktx2.gpu.test.ts::A216GltfDdsKtx2.gltfWithKtx2Bc1ContainerRendersOnGpu"
+}
