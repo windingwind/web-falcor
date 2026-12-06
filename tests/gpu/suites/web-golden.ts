@@ -5,8 +5,8 @@
  *     (so it keeps its sensitivity to infrastructure regressions: LightBVH, power sampling, env sampling, SAH builders);
  *  2. the comparison with the native Falcor render stays as a named, logged divergence ("# <label> native divergence");
  *  3. deterministic tests (BSDFIntegrator) carry the new expected values beside the native ones.
- * Goldens live in tests/oracle/out-web-golden/a211-p2/<name>.f32.gz: gzip of the Float32Array the test reads from the
- * graph output (RGBA32F, size x size, web row order). A missing golden is an error that prints the golden
+ * Goldens live in tests/oracle/out-web-golden/a211-p2/<name>.f32z: gzip of the Float32Array the test reads from the
+ * graph output (RGBA32F, size x size, web row order). The extension is .f32z, not .gz: Vite serves .gz as an encoded body. A missing golden is an error that prints the golden
  * (`# WEB_GOLDEN_B64 <name> <base64>`) so it can be produced on the reviewed pin and committed.
  */
 
@@ -20,7 +20,7 @@ async function gzip(bytes: Uint8Array): Promise<Uint8Array> {
 }
 
 async function loadGolden(name: string): Promise<Float32Array | null> {
-    const res = await fetch(`${kDir}/${name}.f32.gz`);
+    const res = await fetch(`${kDir}/${name}.f32z`);
     if (!res.ok) return null;
     const stream = res.body!.pipeThrough(new DecompressionStream("gzip"));
     return new Float32Array(await new Response(stream).arrayBuffer());
@@ -56,7 +56,7 @@ export async function requireGolden(name: string, web: Float32Array): Promise<Fl
     const golden = await loadGolden(name);
     if (golden) return golden;
     console.error(`# WEB_GOLDEN_B64 ${name} ${base64(await gzip(new Uint8Array(web.buffer, web.byteOffset, web.byteLength)))}`);
-    throw new Error(`web golden ${name} is missing (printed as WEB_GOLDEN_B64; commit it to tests/oracle/out-web-golden/a211-p2/${name}.f32.gz)`);
+    throw new Error(`web golden ${name} is missing (printed as WEB_GOLDEN_B64; commit it to tests/oracle/out-web-golden/a211-p2/${name}.f32z)`);
 }
 
 /**
