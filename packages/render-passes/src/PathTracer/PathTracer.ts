@@ -1088,16 +1088,23 @@ export class PathTracer extends RenderPass {
         // still needed for the adaptive sample offsets.
         if (this.generatePass) {
             const root = this.generatePass.getRootVar();
-            this.scene.bindShaderData(root);
-            // GeneratePaths shares PathTracer's module and can reflect this binding even when only trace samples it.
-            if (lightDistribution) this.trySet(root, "gPathLightDistribution", lightDistribution);
-            if (this.rtxdi) this.rtxdi.setShaderData(root, mvec);
-            this.bindStats(root, frameDim);
-            if (!this.cameraShutter && this.scene.useEnvLight) {
-                ((root["CB"]["gPathGenerator"] as ShaderVar)["samplingControls"] as ShaderVar)["sampleClampDirect"] = this.sampleClampDirect;
+            const generator = root["CB"]["gPathGenerator"] as ShaderVar;
+            if (this.cameraShutter) {
+                generator["params"]["frameDim"] = frameDim;
+                generator["sampleCount"] = this.sampleCountInput!;
+                generator["sampleOffset"] = this.sampleOffset!;
+            } else {
+                this.scene.bindShaderData(root);
+                // GeneratePaths can reflect this binding even when only trace samples it.
+                if (lightDistribution) this.trySet(root, "gPathLightDistribution", lightDistribution);
+                if (this.rtxdi) this.rtxdi.setShaderData(root, mvec);
+                this.bindStats(root, frameDim);
+                if (this.scene.useEnvLight) {
+                    generator["samplingControls"]["sampleClampDirect"] = this.sampleClampDirect;
+                }
+                this.bindPathTracerData(generator, vbuffer, color, frameDim);
+                this.bindNRD(root, generator, "outputNRD", frameDim);
             }
-            this.bindPathTracerData(root["CB"]["gPathGenerator"] as ShaderVar, vbuffer, color, frameDim);
-            this.bindNRD(root, (root["CB"]["gPathGenerator"] as ShaderVar), "outputNRD", frameDim);
             // One thread per pixel, padded to whole tiles (numthreads(256,1,1)).
             this.generatePass.execute(ctx, tiles[0]! * kScreenTileDim * kScreenTileDim, tiles[1]!);
         }
