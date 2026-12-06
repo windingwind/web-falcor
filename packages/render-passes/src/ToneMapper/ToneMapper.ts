@@ -20,8 +20,8 @@
  *    Apache-2.0 fit of the AgX sigmoid, not Blender-identical (vs Blender 4.4.3 AgX: greys within 8/255, PSNR > 33 dB
  *    over saturated colours); and PBRNeutral (Khronos PBR Neutral, matches Blender's view within 2.5/255).
  *  - Properties are validated (PropertyReader): out-of-range values and unknown names throw and leave the pass unchanged.
- *    'exposureValue' (log2(shutter * fNumber^2), which native's parser ignored) applies after fNumber / shutter, like the
- *    python setter.
+ *    'exposureValue' (log2(shutter * fNumber^2)) is validated but ignored in a property dictionary, like native's parser
+ *    (A309/A310: the Whitted image test passes it); only the python-style setter `exposureValue` / setExposureValue() applies it.
  *
  * Operators 0..5, the colour transform and the manual exposure match native (upstream image tests in graph-script).
  */
@@ -175,7 +175,9 @@ export class ToneMapper extends RenderPass {
         const shutter = reader.number("shutter", this.mShutter, kShutterMin, kShutterMax);
         const exposureMode = reader.enumeration("exposureMode", this.mExposureMode, ExposureMode);
         const exposureFormula = reader.enumeration("exposureFormula", this.mExposureFormula, ExposureFormula);
-        const exposureValue = reader.number("exposureValue", NaN, kExposureValueMin, kExposureValueMax);
+        // Native's parseProperties has no 'exposureValue' case, so a dictionary value never changes the exposure there (the
+        // upstream WhittedRayTracer graph passes 1.0 and its golden is rendered at the default shutter). Still validated, never applied.
+        reader.number("exposureValue", NaN, kExposureValueMin, kExposureValueMax);
         reader.rejectUnknown();
         if (useSceneMetadata && this.scene) sceneExposureOverrides(this.scene); // throws before any change
 
@@ -201,7 +203,6 @@ export class ToneMapper extends RenderPass {
         this.mShutter = shutter;
         this.mExposureMode = exposureMode;
         this.mExposureFormula = exposureFormula;
-        if (!Number.isNaN(exposureValue)) this.setExposureValue(exposureValue);
         this.updateWhiteBalanceTransform();
     }
 

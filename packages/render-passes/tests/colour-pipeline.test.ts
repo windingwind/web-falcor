@@ -102,10 +102,16 @@ describe("ToneMapper exposure sources", () => {
         expect(switching.scene).toBe(good);
     });
 
-    it("applies exposureValue after fNumber and shutter like the python setter", () => {
-        const aperture = createPass(kStubDevice, "ToneMapper", new Properties({ fNumber: 2, exposureValue: 4 }));
+    it("ignores a dictionary exposureValue like native parseProperties; the setter still applies it", () => {
+        const ignored = createPass(kStubDevice, "ToneMapper", new Properties({ fNumber: 2, exposureValue: 4 })) as ToneMapper;
+        expect(ignored.getProperties().toJSON()["shutter"]).toBeCloseTo(1, 12); // default shutter, not 2^4 / 2^2
+        expect(ignored.getProperties().toJSON()["fNumber"]).toBeCloseTo(2, 12);
+        expect(() => createPass(kStubDevice, "ToneMapper", new Properties({ exposureValue: 1e9 }))).toThrow(/exposureValue/);
+        const aperture = createPass(kStubDevice, "ToneMapper", new Properties({ fNumber: 2 })) as ToneMapper;
+        aperture.setExposureValue(4);
         expect(aperture.getProperties().toJSON()["shutter"]).toBeCloseTo(4, 12); // 2^4 / 2^2
-        const shutter = createPass(kStubDevice, "ToneMapper", new Properties({ exposureMode: "ShutterPriority", shutter: 4, exposureValue: 4 }));
+        const shutter = createPass(kStubDevice, "ToneMapper", new Properties({ exposureMode: "ShutterPriority", shutter: 4 })) as ToneMapper;
+        shutter.setExposureValue(4);
         expect(shutter.getProperties().toJSON()["fNumber"]).toBeCloseTo(2, 12); // sqrt(2^4 / 4)
     });
 
