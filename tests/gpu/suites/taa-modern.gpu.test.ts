@@ -143,17 +143,20 @@ gpuTest("TAA.reactiveMaskRemovesTheGhostOfAnUntrackedStreak", async ({ device })
         for (let x = 0; x < W; x++) reactive[row * W + x] = 1;
         frames.push({ color: c, reactive });
     }
-    const ghost = async (props: Record<string, unknown>, useMask: boolean) => {
-        const out = await run(device, useMask ? frames : frames.map((f) => ({ color: f.color })), props);
+    const measure = async (useMask: boolean) => {
+        const out = await run(device, useMask ? frames : frames.map((f) => ({ color: f.color })), {});
         const last = out[7]!;
-        const behind = last[(row * W + (3 + 7 - 1)) * 4]!; // the pixel the streak left one frame ago
-        return behind;
+        return {
+            streak: last[(row * W + (3 + 7)) * 4]!, // where the streak is now
+            ghost: last[(row * W + (3 + 7 - 1)) * 4]! - 0.05, // excess over the background one pixel behind it
+        };
     };
-    const plain = await ghost({}, false);
-    const masked = await ghost({}, true);
-    log(`TAA ghost one pixel behind a 10-radiance streak: without mask ${plain.toFixed(3)}, with reactiveMask ${masked.toFixed(3)} (background 0.05)`);
-    expectEq(masked < plain, true, "the reactive mask lowers the ghost");
-    expectEq(masked <= 0.1 * 10 + 0.05, true, "masked ghost is at most 10% of the streak radiance above the background");
+    const plain = await measure(false);
+    const masked = await measure(true);
+    log(`TAA untracked 10-radiance streak: without mask streak ${plain.streak.toFixed(3)} ghost ${plain.ghost.toFixed(3)}; with reactiveMask streak ${masked.streak.toFixed(3)} ghost ${masked.ghost.toFixed(3)}`);
+    expectEq(masked.streak >= 8, true, "with the mask the streak is shown at (almost) full radiance");
+    expectEq(masked.ghost <= 0.1 * masked.streak, true, "the trailing ghost is at most 10% of the streak radiance");
+    expectEq(plain.streak < masked.streak, true, "the plain resolve smears the streak (the mask test is not vacuous)");
 });
 
 gpuTest("TAA.depthStepIsADisocclusion", async ({ device }) => {
