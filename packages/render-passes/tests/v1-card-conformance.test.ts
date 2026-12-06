@@ -11,6 +11,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { readReplayPassProperties } from "../../../v2r/replay-recipe-reader.js";
+import { buildGraph } from "../../../v2r/physics-geometry.js";
 
 vi.mock("@web-falcor/falcor", async (importOriginal) => {
     const original = await importOriginal<typeof import("@web-falcor/falcor")>();
@@ -150,22 +152,23 @@ const make = (type: string, props: Record<string, PropertyValue> = {}) => create
 
 /** Run a case through the constructor and through setProperties on a default pass; return failure strings. */
 function run(type: string, testCase: Case): string[] {
+    const props = readReplayPassProperties(type, testCase.props, "v1");
     const defect = kCardDefects.get(`${type}.${testCase.param}`);
     if (defect?.labels.has(testCase.label)) return [];
     if (kStrictIntegerIds.has(`${type}.${testCase.param}`) && testCase.label.includes("(float for int)")) {
         const accepted: string[] = [];
-        try { make(type, testCase.props); accepted.push("createPass"); } catch { /* strict: expected */ }
-        try { make(type).setProperties(new Properties(testCase.props)); accepted.push("setProperties"); } catch { /* strict: expected */ }
+        try { make(type, props); accepted.push("createPass"); } catch { /* strict: expected */ }
+        try { make(type).setProperties(new Properties(props)); accepted.push("setProperties"); } catch { /* strict: expected */ }
         return accepted.length ? [`${type} | ${testCase.param} | ${testCase.label}=${fmt(testCase.props[testCase.param])} | strict id accepted a fractional value via ${accepted.join("+")}`] : [];
     }
     const errors: Record<string, string> = {};
     try {
-        make(type, testCase.props);
+        make(type, props);
     } catch (error) {
         errors.createPass = (error as Error).message;
     }
     try {
-        make(type).setProperties(new Properties(testCase.props));
+        make(type).setProperties(new Properties(props));
     } catch (error) {
         errors.setProperties = (error as Error).message;
     }
@@ -227,7 +230,7 @@ describe("v1 pass cards: examples, defaults, ranges, choices are accepted", () =
     for (const card of cards) {
         if (!registered.has(card.name) || unreachable.has(card.name) || kSupersededCards.has(card.name)) continue;
         it(`${card.name}: example params construct`, () => {
-            const params = card.example.passes[0].params ?? {};
+            const params = readReplayPassProperties(card.name, card.example.passes[0].params ?? {}, "v1");
             expect(card.example.passes[0].type).toBe(card.name);
             const failures: string[] = [];
             for (const attempt of ["createPass", "setProperties"] as const) {
@@ -246,6 +249,28 @@ describe("v1 pass cards: examples, defaults, ranges, choices are accepted", () =
             expectNoFailures(failures);
         });
     }
+
+    it("logs A227 migration only for a v1 PathTracer recipe and keeps the original descriptor", () => {
+        const frozen = Object.freeze({ colorFormat: "LogLuvHDR", samplesPerPixel: 4 });
+        const log = vi.spyOn(console, "info").mockImplementation(() => {});
+        try {
+            const graph = buildGraph(kStubDevice, {
+                recipeVersion: "v1", passes: [{ id: "legacy", type: "PathTracer", params: frozen }], edges: [], outputs: [],
+            }, "v1 replay", 16, 16);
+            expect(graph.getPass("legacy")!.getProperties().toJSON()).toMatchObject({ colorFormat: "RGBA32F", samplesPerPixel: 4 });
+            expect(frozen).toEqual({ colorFormat: "LogLuvHDR", samplesPerPixel: 4 });
+            expect(readReplayPassProperties("OtherPass", frozen, "v1")).toBe(frozen);
+            expect(readReplayPassProperties("PathTracer", frozen, undefined)).toBe(frozen);
+            expect(() => make("PathTracer", frozen)).toThrow(/colorFormat.*RGBA32F/);
+            expect(() => make("PathTracer").setProperties(new Properties(frozen))).toThrow(/colorFormat.*RGBA32F/);
+            expect(() => readReplayPassProperties("PathTracer", frozen, "v9")).toThrow(/Unsupported replay recipe version/);
+            const current = { colorFormat: "RGBA32F" };
+            expect(readReplayPassProperties("PathTracer", current, "v1")).toBe(current);
+            expect(log).toHaveBeenCalledExactlyOnceWith('A227 v1-pathtracer-rgba32f: pass "legacy" maps LogLuvHDR to RGBA32F.');
+        } finally {
+            log.mockRestore();
+        }
+    });
 
     it("superseded cards: the frozen MaskBlend card is the RPI contract and the core pass keeps rejecting its keys", () => {
         expect([...kSupersededCards.keys()]).toEqual(["MaskBlend"]);
@@ -319,10 +344,11 @@ describe("v1 pass catalogs: enumeration and acceptance", () => {
         if (!registered.has(entry.type) || unreachable.has(entry.type) || kSupersededCards.has(entry.type)) continue;
         it(`${entry.type}: catalog defaults, range endpoints and choices are accepted`, () => {
             const failures: string[] = [];
+            const defaults = readReplayPassProperties(entry.type, entry.params, "v1");
             for (const attempt of ["createPass", "setProperties"] as const) {
                 try {
-                    if (attempt === "createPass") make(entry.type, entry.params);
-                    else make(entry.type).setProperties(new Properties(entry.params));
+                    if (attempt === "createPass") make(entry.type, defaults);
+                    else make(entry.type).setProperties(new Properties(defaults));
                 } catch (error) {
                     failures.push(`${entry.type} | <all catalog defaults> | ${fmt(entry.params)} | ${attempt}: ${(error as Error).message}`);
                 }

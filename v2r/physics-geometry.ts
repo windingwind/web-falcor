@@ -12,14 +12,23 @@ import {
 } from "@web-falcor/falcor";
 import { physicsStepAtTime, validatePhysicsStep, type PhysicsStepPass } from "@web-falcor/render-passes";
 import { sampleFrame } from "./frame-controls.js";
+import { readReplayPassProperties, type ReplayRecipeVersion } from "./replay-recipe-reader.js";
 
 type PassSpec = { id: string; type: string; params?: Record<string, unknown> };
-export type GraphSpec = { passes: PassSpec[]; edges: (string | { src: string; dst: string })[]; outputs: string[] };
+export type GraphSpec = {
+    recipeVersion?: ReplayRecipeVersion;
+    passes: PassSpec[];
+    edges: (string | { src: string; dst: string })[];
+    outputs: string[];
+};
 
 export function buildGraph(device: Device, spec: GraphSpec, name: string, width: number, height: number): RenderGraph {
     const graph = new RenderGraph(device, name);
     graph.onResize(width, height);
-    for (const pass of spec.passes) graph.addPass(createPass(device, pass.type, pass.params ?? {}), pass.id);
+    for (const pass of spec.passes) {
+        const params = readReplayPassProperties(pass.type, pass.params ?? {}, spec.recipeVersion, pass.id);
+        graph.addPass(createPass(device, pass.type, params), pass.id);
+    }
     for (const edge of spec.edges) {
         const [src, dst] = typeof edge === "string" ? edge.split(/\s*(?:->|→)\s*/) : [edge.src, edge.dst];
         if (!src || !dst) throw new Error("Malformed graph edge.");
