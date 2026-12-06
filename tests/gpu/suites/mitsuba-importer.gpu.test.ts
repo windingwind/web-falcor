@@ -146,9 +146,9 @@ gpuTest("MitsubaImporter.upgradesLegacyScenesAndComposesTransforms", async ({ de
 });
 
 gpuTest("MitsubaImporter.rejectsTheTagsUpstreamLeavesUnimplemented", async ({ device }) => {
-    // Upstream's parser throws "not implemented" for these four, so scenes using
-    // them fail here in the same way rather than importing something different.
-    for (const tag of ["default", "include", "alias", "path"]) {
+    // A216 (816ced05) implemented <default> and <include> for Mitsuba 3 core (covered in mitsuba3-core.test.ts);
+    // <alias> and <path> remain unimplemented and must still throw.
+    for (const tag of ["alias", "path"]) {
         const source = `<scene version="3.0.0"><${tag} name="x" value="1"/></scene>`;
         let threw = "";
         try {
