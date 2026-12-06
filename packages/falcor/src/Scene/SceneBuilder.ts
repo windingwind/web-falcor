@@ -1236,6 +1236,8 @@ export class GridVolumeBridge {
     emissionMode = 0;
     /** The scene node placing the volume (addGridVolume's nodeID); undefined = no node, identity placement. */
     nodeID: number | undefined = undefined;
+    /** Optional world-space bounding box that loaded grids must be contained within (e.g. pbrt MediumInterface box). */
+    enclosingBounds?: { min: [number, number, number]; max: [number, number, number] };
 }
 
 interface EnvMapRef {
@@ -1785,6 +1787,12 @@ export class SceneBuilderBridge {
         copy.gridFrame = Number(v.gridFrame);
         copy.proceduralGrids = v.proceduralGrids.slice();
         copy.nodeID = placed ? Number(nodeID) : undefined;
+        if (v.enclosingBounds) {
+            copy.enclosingBounds = {
+                min: [...v.enclosingBounds.min],
+                max: [...v.enclosingBounds.max],
+            };
+        }
         this.gridVolumesList.push(copy);
     }
 
@@ -2418,6 +2426,19 @@ export class SceneBuilderBridge {
             }
             vol.gridFrame = v.gridFrame;
             if (v.nodeID !== undefined) vol.transform = this.staticVolumeNodeTransform(v);
+            if (v.enclosingBounds && vol.bounds) {
+                const eb = v.enclosingBounds;
+                const vb = vol.bounds;
+                const tol = 1e-4 * Math.max(1, eb.max[0] - eb.min[0], eb.max[1] - eb.min[1], eb.max[2] - eb.min[2]);
+                for (let a = 0; a < 3; a++) {
+                    if (vb.min[a]! < eb.min[a]! - tol || vb.max[a]! > eb.max[a]! + tol) {
+                        throw new RuntimeError(
+                            `GridVolume '${vol.name}': loaded grid bounds [${vb.min.join(",")}]..[${vb.max.join(",")}] ` +
+                                `extend outside enclosing boundary box [${eb.min.join(",")}]..[${eb.max.join(",")}]`,
+                        );
+                    }
+                }
+            }
             scene.gridVolumes.push(vol);
         }
         scene.finalizeGridVolumes();

@@ -67,8 +67,8 @@ describe("PbrtImporter participating media (A362)", () => {
                 "string type" [ "uniformgrid" ]
                 "integer nx" [ 2 ] "integer ny" [ 2 ] "integer nz" [ 2 ]
                 "float density" [ 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 ]
-                "point3 p0" [ -1 -2 -3 ]
-                "point3 p1" [ 1 2 3 ]
+                "point3 p0" [ -0.5 -0.5 -0.5 ]
+                "point3 p1" [ 0.5 0.5 0.5 ]
                 "rgb sigma_a" [ 0.5 0.5 0.5 ]
                 "rgb sigma_s" [ 0.5 0.5 0.5 ]
                 "float g" [ -0.25 ]
@@ -116,6 +116,7 @@ describe("PbrtImporter participating media (A362)", () => {
         const vol = builder.getGridVolume("plume")!;
         expect(vol.grids).toEqual([{ slot: "density", path: "volumes/smoke.nvdb", gridname: "density" }]);
         expect(vol.albedo.x).toBeCloseTo(0.9, 5);
+        expect(vol.enclosingBounds).toEqual({ min: [-1, -1, -1], max: [1, 1, 1] });
     });
 
     it("emits multiple GridVolumes and scopes MediumInterface across AttributeBegin/End", async () => {
@@ -175,6 +176,43 @@ describe("PbrtImporter participating media (A362)", () => {
                 "",
             ),
         ).rejects.toThrow(/non-box shape/);
+
+        // 2b. Cube with a hole + duplicate triangle on +z (hits all 6 planes & 36 indices, but not a closed box)
+        await expect(
+            parsePbrtToBuilder(
+                `WorldBegin
+                 MakeNamedMedium "m" "string type" [ "homogeneous" ] "rgb sigma_a" [ 0.5 0.5 0.5 ] "rgb sigma_s" [ 0 0 0 ]
+                 Material "interface"
+                 MediumInterface "m" ""
+                 Shape "trianglemesh"
+                     "integer indices" [
+                         0 1 2  0 2 3
+                         4 6 5  4 6 5
+                         0 4 5  0 5 1
+                         2 6 7  2 7 3
+                         0 3 7  0 7 4
+                         1 5 6  1 6 2
+                     ]
+                     "point3 P" [ -1 -1 -1  1 -1 -1  1 1 -1  -1 1 -1  -1 -1 1  1 -1 1  1 1 1  -1 1 1 ]`,
+                "",
+            ),
+        ).rejects.toThrow(/non-box shape/);
+
+        // 2c. Out-of-bound uniformgrid (effective support including 1-voxel halo extends outside the closed box)
+        await expect(
+            parsePbrtToBuilder(
+                `WorldBegin
+                 MakeNamedMedium "g" "string type" [ "uniformgrid" ]
+                     "integer nx" [ 2 ] "integer ny" [ 2 ] "integer nz" [ 2 ]
+                     "float density" [ 1 1 1 1 1 1 1 1 ]
+                     "point3 p0" [ -1 -1 -1 ] "point3 p1" [ 1 1 1 ]
+                     "rgb sigma_a" [ 0.5 0.5 0.5 ] "rgb sigma_s" [ 0 0 0 ]
+                 Material "interface"
+                 MediumInterface "g" ""
+                 ${UNIT_BOX_SHAPE}`,
+                "",
+            ),
+        ).rejects.toThrow(/extends outside bounding box/);
 
         // 3. Medium transition with non-vacuum outside (additive GridVolumes cannot replace exterior medium)
         await expect(

@@ -539,8 +539,10 @@ function isAchromatic(c: float3): boolean {
 }
 
 /**
- * Checks whether `mesh` transformed by `ctm` is a closed world-space axis-aligned box (all 6 AABB face planes
- * covered, every triangle coplanar with one of the 6 planes, and non-zero 3D extent). Returns `[min, max]` or null.
+ * Proves that `mesh` transformed by `ctm` is a complete, hole-free, duplicate-free closed world-space axis-aligned
+ * box: every triangle has positive area and lies on one of the 6 outer AABB planes, outward-oriented directed edges
+ * form a closed 2-manifold (`count(u->v) === 1` and `count(v->u) === 1` for every edge), and each face's positive
+ * area equals the exact face rectangle area. Returns `[min, max]` or null.
  */
 function extractWorldBoxBounds(
     mesh: TriangleMeshDesc,
@@ -559,8 +561,19 @@ function extractWorldBoxBounds(
     }
     const sx = max[0] - min[0], sy = max[1] - min[1], sz = max[2] - min[2];
     if (!(sx > 1e-6 && sy > 1e-6 && sz > 1e-6)) return null;
-    const tol = 1e-4 * Math.max(sx, sy, sz);
-    let faceMask = 0;
+    const maxExtent = Math.max(sx, sy, sz);
+    const tol = 1e-4 * maxExtent;
+    const vKey = (p: float3): string =>
+        `${Math.round((p.x - min[0]) / tol)},${Math.round((p.y - min[1]) / tol)},${Math.round((p.z - min[2]) / tol)}`;
+    const faceExpectedArea = [sy * sz, sy * sz, sx * sz, sx * sz, sx * sy, sx * sy];
+    const faceNormal: [number, number, number][] = [
+        [-1, 0, 0], [1, 0, 0],
+        [0, -1, 0], [0, 1, 0],
+        [0, 0, -1], [0, 0, 1],
+    ];
+    const faceArea = [0, 0, 0, 0, 0, 0];
+    const directedEdges = new Map<string, number>();
+
     for (let t = 0; t < mesh.indices.length; t += 3) {
         const p0 = worldPos[mesh.indices[t]!]!;
         const p1 = worldPos[mesh.indices[t + 1]!]!;
@@ -578,9 +591,37 @@ function extractWorldBoxBounds(
             }
         }
         if (matchedFace < 0) return null;
-        faceMask |= 1 << matchedFace;
+
+        const n = cross(sub3(p1, p0), sub3(p2, p0));
+        const fn = faceNormal[matchedFace]!;
+        const signedDoubleArea = n.x * fn[0] + n.y * fn[1] + n.z * fn[2];
+        const triArea = 0.5 * Math.abs(signedDoubleArea);
+        if (!(triArea > 1e-8 * faceExpectedArea[matchedFace]!)) return null;
+        faceArea[matchedFace]! += triArea;
+
+        const k0 = vKey(p0);
+        let k1 = vKey(p1);
+        let k2 = vKey(p2);
+        if (signedDoubleArea < 0) [k1, k2] = [k2, k1];
+        if (k0 === k1 || k1 === k2 || k2 === k0) return null;
+
+        for (const [u, v] of [[k0, k1], [k1, k2], [k2, k0]] as const) {
+            const ek = `${u}->${v}`;
+            const next = (directedEdges.get(ek) ?? 0) + 1;
+            if (next > 1) return null; // duplicate / overlapping triangle
+            directedEdges.set(ek, next);
+        }
     }
-    return faceMask === 0x3f ? { min, max } : null;
+
+    for (let f = 0; f < 6; f++) {
+        if (Math.abs(faceArea[f]! - faceExpectedArea[f]!) > 1e-4 * faceExpectedArea[f]!) return null;
+    }
+    for (const edgeKey of directedEdges.keys()) {
+        const sep = edgeKey.indexOf("->");
+        const revKey = `${edgeKey.slice(sep + 2)}->${edgeKey.slice(0, sep)}`;
+        if (directedEdges.get(revKey) !== 1) return null; // unclosed boundary edge / hole
+    }
+    return { min, max };
 }
 
 class PbrtScene {
@@ -944,20 +985,47 @@ class PbrtScene {
             if (med.type === "uniformgrid") {
                 const [nx, ny, nz] = med.gridDims!;
                 const d = med.gridDensity!;
-                // 1-voxel zero halo keeps stochastic trilinear boundary ramps inside grid bounds for exact optical depth.
-                const grid = buildPbrtFloatGrid([nx, ny, nz], (i, j, k) => d[i + nx * (j + ny * k)]!, 0, 1);
-                vol.densityGrid = { _proceduralGrid: grid };
-                if (med.emissionScale > 0) vol.emissionGrid = { _proceduralGrid: grid };
                 const p0 = med.p0!;
                 const p1 = med.p1!;
+                const kHalo = 1;
                 const localToBox = mulMat(
                     matrixFromTranslation(new float3(p0[0], p0[1], p0[2])),
                     matrixFromScaling(new float3((p1[0] - p0[0]) / nx, (p1[1] - p0[1]) / ny, (p1[2] - p0[2]) / nz)),
                 );
-                const nodeID = this.builder.addNode(`medium:${med.name}`, mulMat(med.ctm, localToBox));
+                const gridToWorld = mulMat(med.ctm, localToBox);
+                // Verify effective support (including 1-voxel halo) is provably contained in the closed boundary box.
+                const effMin: [number, number, number] = [Infinity, Infinity, Infinity];
+                const effMax: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+                for (const ix of [-kHalo, nx + kHalo]) {
+                    for (const iy of [-kHalo, ny + kHalo]) {
+                        for (const iz of [-kHalo, nz + kHalo]) {
+                            const wp = transformPoint(gridToWorld, new float3(ix, iy, iz));
+                            effMin[0] = Math.min(effMin[0], wp.x); effMax[0] = Math.max(effMax[0], wp.x);
+                            effMin[1] = Math.min(effMin[1], wp.y); effMax[1] = Math.max(effMax[1], wp.y);
+                            effMin[2] = Math.min(effMin[2], wp.z); effMax[2] = Math.max(effMax[2], wp.z);
+                        }
+                    }
+                }
+                const boundTol = 1e-4 * Math.max(1, maxP[0] - minP[0], maxP[1] - minP[1], maxP[2] - minP[2]);
+                for (let a = 0; a < 3; a++) {
+                    if (effMin[a]! < minP[a]! - boundTol || effMax[a]! > maxP[a]! + boundTol) {
+                        throw new RuntimeError(
+                            `pbrt: uniformgrid medium '${med.name}' effective support (including 1-voxel halo) ` +
+                                `[${effMin.join(",")}]..[${effMax.join(",")}] extends outside bounding box ` +
+                                `[${minP.join(",")}]..[${maxP.join(",")}]`,
+                        );
+                    }
+                }
+                // 1-voxel zero halo keeps stochastic trilinear boundary ramps inside grid bounds for exact optical depth.
+                const grid = buildPbrtFloatGrid([nx, ny, nz], (i, j, k) => d[i + nx * (j + ny * k)]!, 0, kHalo);
+                vol.densityGrid = { _proceduralGrid: grid };
+                if (med.emissionScale > 0) vol.emissionGrid = { _proceduralGrid: grid };
+                vol.enclosingBounds = { min: [...minP], max: [...maxP] };
+                const nodeID = this.builder.addNode(`medium:${med.name}`, gridToWorld);
                 this.builder.addGridVolume(vol, nodeID);
             } else {
                 vol.loadGrid("density", med.filename!, "density");
+                vol.enclosingBounds = { min: [...minP], max: [...maxP] };
                 const nodeID = this.builder.addNode(`medium:${med.name}`, med.ctm.clone());
                 this.builder.addGridVolume(vol, nodeID);
             }

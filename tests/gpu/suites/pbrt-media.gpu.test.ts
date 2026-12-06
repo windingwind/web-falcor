@@ -111,9 +111,11 @@ gpuTest("PbrtMedia.a362HomogeneousAndUniformGridTransmittance", async ({ device 
     }
 
     // 2. Two-medium pbrt-v4 scene:
-    //    - homogeneous slab z in [-1, 0], L=1.0, sigma_a=0.6, sigma_s=0 -> tau_A = 0.6
-    //    - uniformgrid slab z in [0.2, 1.2], L=1.0, density=0.5, sigma_a=0.8, sigma_s=0 -> tau_B = 0.4
+    //    - homogeneous slab z in [-1.5, -0.5], L=1.0, sigma_a=0.6, sigma_s=0 -> tau_A = 0.6
+    //    - uniformgrid slab z in [0.2, 1.2], 4x4x4 density=0.5, sigma_a=0.8, sigma_s=0 -> tau_B = 0.4
+    //      (voxel size [1, 1, 0.25], 1-voxel halo [-3,-3,-0.05]..[3,3,1.45] strictly contained in bounding box)
     //    Total optical depth tau = 1.0 -> analytical Beer-Lambert transmittance T = exp(-1.0) = 0.36788.
+    const density4x4x4 = new Array(64).fill("0.5").join(" ");
     const mediaSrc = `
         ${CAMERA_AND_BACKDROP}
         MakeNamedMedium "slabA"
@@ -123,22 +125,22 @@ gpuTest("PbrtMedia.a362HomogeneousAndUniformGridTransmittance", async ({ device 
             "float scale" [ 1.0 ]
         MakeNamedMedium "slabB"
             "string type" [ "uniformgrid" ]
-            "integer nx" [ 2 ] "integer ny" [ 2 ] "integer nz" [ 2 ]
-            "float density" [ 0.5 0.5 0.5 0.5 0.5 0.5 0.5 0.5 ]
-            "point3 p0" [ -3 -3 0.2 ]
-            "point3 p1" [ 3 3 1.2 ]
+            "integer nx" [ 4 ] "integer ny" [ 4 ] "integer nz" [ 4 ]
+            "float density" [ ${density4x4x4} ]
+            "point3 p0" [ -2 -2 0.2 ]
+            "point3 p1" [ 2 2 1.2 ]
             "rgb sigma_a" [ 0.8 0.8 0.8 ]
             "rgb sigma_s" [ 0 0 0 ]
             "float scale" [ 1.0 ]
         AttributeBegin
             Material "interface"
             MediumInterface "slabA" ""
-            ${boxMesh(-3, -3, -1, 3, 3, 0)}
+            ${boxMesh(-3, -3, -1.5, 3, 3, -0.5)}
         AttributeEnd
         AttributeBegin
             Material "none"
             MediumInterface "slabB" ""
-            ${boxMesh(-3, -3, 0.2, 3, 3, 1.2)}
+            ${boxMesh(-3, -3, -0.05, 3, 3, 1.45)}
         AttributeEnd
     `;
     const mediaScene = await runPbrtScene(device, mediaSrc, "http://localhost/");
@@ -151,7 +153,7 @@ gpuTest("PbrtMedia.a362HomogeneousAndUniformGridTransmittance", async ({ device 
         }
     }
 
-    // 3. Negative controls: unrepresentable boundary (sphere), non-vacuum outside transition, chromatic sigma_t / Le.
+    // 3. Negative controls: sphere, cube-with-hole+duplicate, out-of-bound uniformgrid, non-vacuum outside, chromatic.
     await expectRejects(
         () =>
             runPbrtScene(
@@ -165,6 +167,47 @@ gpuTest("PbrtMedia.a362HomogeneousAndUniformGridTransmittance", async ({ device 
             ),
         /non-box shape 'sphere'/,
         "sphere boundary rejection",
+    );
+    await expectRejects(
+        () =>
+            runPbrtScene(
+                device,
+                `${CAMERA_AND_BACKDROP}
+                 MakeNamedMedium "fog" "string type" [ "homogeneous" ] "rgb sigma_a" [ 0.5 0.5 0.5 ] "rgb sigma_s" [ 0 0 0 ]
+                 Material "interface"
+                 MediumInterface "fog" ""
+                 Shape "trianglemesh"
+                     "integer indices" [
+                         0 1 2  0 2 3
+                         4 6 5  4 6 5
+                         0 4 5  0 5 1
+                         2 6 7  2 7 3
+                         0 3 7  0 7 4
+                         1 5 6  1 6 2
+                     ]
+                     "point3 P" [ -1 -1 -1  1 -1 -1  1 1 -1  -1 1 -1  -1 -1 1  1 -1 1  1 1 1  -1 1 1 ]`,
+                "http://localhost/",
+            ),
+        /non-box shape/,
+        "holed/duplicated box rejection",
+    );
+    await expectRejects(
+        () =>
+            runPbrtScene(
+                device,
+                `${CAMERA_AND_BACKDROP}
+                 MakeNamedMedium "g" "string type" [ "uniformgrid" ]
+                     "integer nx" [ 2 ] "integer ny" [ 2 ] "integer nz" [ 2 ]
+                     "float density" [ 1 1 1 1 1 1 1 1 ]
+                     "point3 p0" [ -2 -2 -2 ] "point3 p1" [ 2 2 2 ]
+                     "rgb sigma_a" [ 0.5 0.5 0.5 ] "rgb sigma_s" [ 0 0 0 ]
+                 Material "interface"
+                 MediumInterface "g" ""
+                 ${boxMesh(-1, -1, -1, 1, 1, 1)}`,
+                "http://localhost/",
+            ),
+        /extends outside bounding box/,
+        "out-of-bound uniformgrid rejection",
     );
     await expectRejects(
         () =>
