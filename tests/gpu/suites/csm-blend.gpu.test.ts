@@ -19,7 +19,7 @@ async function render(device: Device, scene: Scene, blendFraction: number) {
     const g = new RenderGraph(device, `CsmBlend${++graphCount}`);
     g.onResize(kSize, kSize);
     g.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
-    const csm = createPass(device, "CascadedShadowMap", { cascadeCount: 2, mapSize: 512, blendFraction }) as CascadedShadowMap;
+    const csm = createPass(device, "CascadedShadowMap", { cascadeCount: 2, mapSize: 512, splitLambda: 0, blendFraction }) as CascadedShadowMap;
     g.addPass(csm, "CSM");
     g.addPass(createPass(device, "VisibilityQuery", { mode: "ShadowMap" }), "V");
     g.addEdge("G.vbuffer", "V.vbuffer");
