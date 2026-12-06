@@ -622,13 +622,17 @@ float3 evalPrefilteredSharpReflection(const ShadingData sd, const float3 R, cons
             gScene.materials.getPrincipledLobes(materialID, sh.uv, sh.uv1, lod, metallic, base, f0d);
             const PrincipledEnergy e = gScene.materials.bsdfEnergy(metallic, base, f0d, p.roughness, dot(hitN, sh.V));
             const float diffuseWeight = e.diffuseWeight;
-            const float3 multiscatter = e.multiscatter, specularAlbedo = e.specularAlbedo;
+            const float3 specularAlbedo = e.specularAlbedo;
 #else
             const float diffuseWeight = 1.f;
-            const float3 multiscatter = float3(1.f), specularAlbedo = p.specularReflectionAlbedo;
+            const float3 specularAlbedo = p.specularReflectionAlbedo;
 #endif
 #if USE_ANALYTIC_LIGHTS
             const float3 hitPositionError = trianglePositionError(HitInfo(hit));
+            // A211 phase 3: direct light at the mirror hit is the material BSDF (as SkyVisibility's secondary hits).
+            StandardMaterialInstance smi;
+            const bool stdMtl = gScene.materials.getStandardMaterialInstance(sh, lod, 0u, smi);
+            SampleGenerator sg = SampleGenerator(uint2(seed & 0xffffu, seed >> 16), 0);
             const uint lightCount = gScene.getLightCount();
             const bool allLights = lightCount <= kSkySecondaryAllLights;
             const uint first = allLights ? 0u : seed % lightCount;
@@ -642,9 +646,8 @@ float3 evalPrefilteredSharpReflection(const ShadingData sd, const float3 R, cons
                 if (dot(hitFaceN, ls.dir) <= kMinCosTheta) continue;
                 const float lvis = light.shadowDisabled == 0u ? skySecondaryVisibility(sh, ls, hitPositionError) : 1.f;
                 if (lvis <= 0.f) continue;
-                float3 fd, fs;
-                skyEvalLambertGGX(p, hitN, sh.V, ls.dir, fd, fs);
-                hd += (fd * diffuseWeight + fs * multiscatter) * ls.Li * (scale * lvis);
+                const float3 f = stdMtl ? smi.eval(sh, ls.dir, sg) : mi.eval(sh, ls.dir, sg);
+                hd += f * ls.Li * (scale * lvis);
             }
 #endif
             const float3 hitSpecDir = envSpecularDominantDirection(hitN, reflect(-sh.V, hitN), p.roughness);
