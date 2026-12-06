@@ -114,6 +114,7 @@ export const kShaderOverrides: Readonly<Record<string, string>> = {
     "RenderPasses/Utils/GaussianBlur/GaussianBlur.ps.slang": "WebFalcor/Overrides/RenderPasses/Utils/GaussianBlur/GaussianBlur.ps.slang",
     // Write-only gDst + gDstPrev ping-pong, uint gInPlace, border sampling emulated (no border mode in WebGPU).
     "RenderPasses/SimplePostFX/SimplePostFX.cs.slang": "WebFalcor/Overrides/RenderPasses/SimplePostFX/SimplePostFX.cs.slang",
+    "RenderPasses/TAA/TAA.ps.slang": "WebFalcor/Overrides/RenderPasses/TAA/TAA.ps.slang",
     // Aggregate init of a struct with an explicit __init is rejected by Slang 2026.12.2 -> member-wise.
     "Rendering/Materials/PBRT/PBRTCoatedConductorMaterialInstance.slang":
         "WebFalcor/Overrides/Rendering/Materials/PBRT/PBRTCoatedConductorMaterialInstance.slang",
