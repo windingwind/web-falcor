@@ -118,12 +118,21 @@ gpuTest("TAA.tonemappedClipTamesHighlightAndStaysFinite", async ({ device }) => 
     for (const img of out.slice(1)) for (let i = 0; i < img.length; i++) if (!Number.isFinite(img[i]!) || img[i]! < 0) bad++;
     expectEq(bad, 0, "NaN/Inf/negative taps never reach the output of a frame with history");
 
-    // A steady highlight keeps its energy (the clip box must not dim it).
+    // A steady isolated highlight is an outlier of its 3x3 neighbourhood: with colorBoxSigma 1 the clip box excludes it and the history is pulled
+    // down (variance clipping of Salvi/Filament, same for the Falcor kernel); a wide box (colorBoxSigma 3) keeps its energy.
     const steady: Frame[] = [];
     for (let k = 0; k < 16; k++) {
         const c = grey(0.05);
         c.set([100, 100, 100, 1], (8 * W + 8) * 4);
         steady.push({ color: c });
+    }
+    const e0 = patchSum(steady[15]!.color);
+    const narrow = patchSum((await run(device, steady, { tonemapBlend: true }))[15]!);
+    const wide = patchSum((await run(device, steady, { tonemapBlend: true, colorBoxSigma: 3 }))[15]!);
+    const legacySteady = patchSum((await run(device, steady, { tonemapBlend: false }))[15]!);
+    log(`TAA steady highlight patch sum: input ${e0.toFixed(2)}, modern sigma 1 ${narrow.toFixed(2)}, modern sigma 3 ${wide.toFixed(2)}, legacy sigma 1 ${legacySteady.toFixed(2)}`);
+    expectEq(Math.abs(wide - e0) <= 0.15 * e0, true, "with a wide clip box a steady highlight keeps its energy within 15%");
+});
     }
     const steadyOut = await run(device, steady, { tonemapBlend: true });
     const e0 = patchSum(steady[15]!.color), e1 = patchSum(steadyOut[15]!);
