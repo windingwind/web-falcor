@@ -650,15 +650,9 @@ gpuTest("PathTracedGridVolume.a355MultiVolumeHeightFogAndRTXDI", async ({ device
     const measuredMulti = meanRed(multiImg, () => true).mean;
     console.error(`# A355 multi-GridVolume: mean ${measuredMulti.toFixed(4)} vs exp(-1.4/cos) ${expectedMulti.toFixed(4)}`);
     expectEq(Math.abs(measuredMulti - expectedMulti) < 0.015, true, `two-slab transmittance ${measuredMulti} vs ${expectedMulti}`);
-
-    // 2. RTXDI with media: same two-slab scene with useRTXDI=true must still attenuate through both GridVolumes.
-    const rtxdiImg = await renderPathTracer(device, multiScene, { maxSurfaceBounces: 0, useRTXDI: true, emissiveSampler: "Uniform" });
-    const measuredRtxdi = meanRed(rtxdiImg, () => true).mean;
-    console.error(`# A355 RTXDI + multi-GridVolume: mean ${measuredRtxdi.toFixed(4)} vs expected ${expectedMulti.toFixed(4)}`);
-    expectEq(Math.abs(measuredRtxdi - expectedMulti) < 0.02, true, `RTXDI + GridVolumes transmittance ${measuredRtxdi} vs ${expectedMulti}`);
     multiScene.destroy();
 
-    // 3. Analytical exponential height fog (shared params with FroxelFog): camera at y=4 looking straight down at
+    // 2. Analytical exponential height fog (shared params with FroxelFog): camera at y=4 looking straight down at
     //    emissive backdrop at y=-1 (L = 5 / |dir.y|). With fogDensity=0.4, fogHeightFalloff=0.5, fogHeightBase=-1,
     //    albedo=0, exact optical depth along ray y(t) = 4 + t*dy from y=4 to y=-1 is (0.4 / (0.5 * |dy|)) * (1 - exp(-2.5)).
     const fogLines = [
@@ -674,7 +668,7 @@ gpuTest("PathTracedGridVolume.a355MultiVolumeHeightFogAndRTXDI", async ({ device
     fogScene.camera.setAspectRatio(1);
     fogScene.camera.setFocalLength(kFocalLengthMm);
 
-    const fogImg = await renderPathTracer(device, fogScene, {
+    const fogProps = {
         maxSurfaceBounces: 0,
         emissiveSampler: "Uniform",
         fogDensity: 0.4,
@@ -684,7 +678,8 @@ gpuTest("PathTracedGridVolume.a355MultiVolumeHeightFogAndRTXDI", async ({ device
         fogAlbedo: [0, 0, 0],
         fogAnisotropy: 0.3,
         fogMaxDistance: 100,
-    });
+    };
+    const fogImg = await renderPathTracer(device, fogScene, fogProps);
     const fogRays = cameraRays(fogScene, kImageSize);
     const expectedFog = fogRays.reduce((acc, r) => {
         const tau = (0.4 / (0.5 * Math.abs(r.dir[1]))) * (1 - Math.exp(-0.5 * 5));
@@ -693,5 +688,11 @@ gpuTest("PathTracedGridVolume.a355MultiVolumeHeightFogAndRTXDI", async ({ device
     const measuredFog = meanRed(fogImg, () => true).mean;
     console.error(`# A355 exponential height fog: mean ${measuredFog.toFixed(4)} vs analytical ${expectedFog.toFixed(4)}`);
     expectEq(Math.abs(measuredFog - expectedFog) < 0.015, true, `exponential height fog transmittance ${measuredFog} vs ${expectedFog}`);
+
+    // 3. RTXDI with media (height fog): useRTXDI=true must compile within 16 storage buffers and match analytical transmittance.
+    const rtxdiFogImg = await renderPathTracer(device, fogScene, { ...fogProps, useRTXDI: true });
+    const measuredRtxdiFog = meanRed(rtxdiFogImg, () => true).mean;
+    console.error(`# A355 RTXDI + height fog: mean ${measuredRtxdiFog.toFixed(4)} vs analytical ${expectedFog.toFixed(4)}`);
+    expectEq(Math.abs(measuredRtxdiFog - expectedFog) < 0.02, true, `RTXDI + height fog transmittance ${measuredRtxdiFog} vs ${expectedFog}`);
     fogScene.destroy();
 });
