@@ -145,14 +145,13 @@ gpuTest("DeferredLighting.rayTracedMatchesMinimalPathTracerDirect", async ({ dev
     expectEq(maxDiff < 1e-4, true, `DeferredLighting(RT) vs MinimalPathTracer max abs ${maxDiff}`);
 });
 
-// A211 (P0-4 phase 2): the path tracer's StandardMaterial BSDF and the raster production model (LambertGGX) share the
-// energy model, so one directional light's direct term matches MinimalPathTracer pixel for pixel on metals. Dielectrics
-// are logged only: the path tracer's dielectric lobe has Cycles' real-Fresnel shape while LambertGGX's direct term still
-// uses Schlick; phase 3 moves the raster passes onto the material BSDF and makes every case strict.
+// A211 (P0-4 phase 3): the raster production model (LambertGGX) takes its direct light from the material BSDF
+// (StandardMaterialInstance.evalComponents), so one directional light's direct term matches MinimalPathTracer pixel for
+// pixel on metals and dielectrics alike (phase 2 logged the dielectrics: Schlick direct Fresnel vs Cycles' real Fresnel).
 gpuTest("DeferredLighting.lambertGgxMatchesPathTracerBsdf", async ({ device }) => {
     const cases = [
-        { label: "dielectric r0.5", roughness: 0.5, strict: false, ground: { baseColor: [0.8, 0.8, 0.8], metallic: 0 } },
-        { label: "dielectric r0.9", roughness: 0.9, strict: false, ground: { baseColor: [0.2, 0.5, 0.8], metallic: 0 } },
+        { label: "dielectric r0.5", roughness: 0.5, strict: true, ground: { baseColor: [0.8, 0.8, 0.8], metallic: 0 } },
+        { label: "dielectric r0.9", roughness: 0.9, strict: true, ground: { baseColor: [0.2, 0.5, 0.8], metallic: 0 } },
         { label: "metal r0.3", roughness: 0.3, strict: true, ground: { baseColor: [0.9, 0.6, 0.3], metallic: 1 } },
         { label: "metal r1.0", roughness: 1.0, strict: true, ground: { baseColor: [0.95, 0.95, 0.95], metallic: 1 } },
     ];
