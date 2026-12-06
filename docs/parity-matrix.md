@@ -259,6 +259,10 @@ Earlier notes: `.vdb` parsed in-browser → NanoVDB, verified vs native. All Ope
 
 ## 9. Known behavioral divergences (accepted, documented)
 
+[PathTracer camera shutter](path-tracer-camera-shutter.md) integrates two
+rigid camera poses against the current frame's geometry, lights, and volume
+data. It uses a box shutter and holds lens parameters at their current values.
+
 **A219 PathTracer sampling extension.** Sobol (`sampleGenerator: 2`) is web-only and opt-in. The Sobol default is deferred until its frame-time cost is resolved.
 
 | Pass / Property | Falcor native default | Web-Falcor default | Reason |
