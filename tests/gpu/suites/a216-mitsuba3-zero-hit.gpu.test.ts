@@ -46,8 +46,9 @@ async function countHits(device: Device, scene: Scene): Promise<{ rasterHits: nu
         const rtPosW = await readOutput(device, g, "RT.posW");
         let rasterHits = 0;
         let rtHits = 0;
+        const maskStride = Math.max(1, Math.round(rasterMask.length / (kSize * kSize)));
         for (let i = 0; i < kSize * kSize; i++) {
-            if (rasterMask[i * 4]! > 0.5) rasterHits++;
+            if (rasterMask[i * maskStride]! > 0.5) rasterHits++;
             if (rtPosW[i * 4 + 3]! > 0.5) rtHits++;
         }
         return { rasterHits, rtHits };
