@@ -214,9 +214,6 @@ void shadeSecondaryHit(const TriangleHit hit, const float3 rayDir, const uint se
 #endif
 #if USE_ANALYTIC_LIGHTS
     const float3 positionError = trianglePositionError(HitInfo(hit));
-    // A211 phase 3: direct light at the hit is the material BSDF (the path tracer's), not a separate LambertGGX model.
-    StandardMaterialInstance smi;
-    const bool stdMtl = gScene.materials.getStandardMaterialInstance(sh, lod, 0u, smi);
     // A211 phase 3: direct light at the hit is the material BSDF (the path tracer's; IMaterialInstance::eval is its total),
     // not a separate LambertGGX model. No concrete StandardMaterialInstance here: a second instance setup per secondary hit
     // lost the device inside GlassRefraction's bounce kernel.
