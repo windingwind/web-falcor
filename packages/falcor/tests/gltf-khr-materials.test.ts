@@ -66,6 +66,8 @@ describe("KHR_materials_unlit (UnlitTest)", () => {
         expect(lit!.basic.baseColor!.y).toBeCloseTo(0.217637640824031, 6);
         expect(lit!.basic.emissive).toEqual(expect.objectContaining({ x: 0, y: 0, z: 0 }));
         expect(lit!.header?.unlit).toBeFalsy();
+        // A371: lit glTF PBR materials shade backfaces like Cycles (no backface culling in RT) instead of blacking out.
+        expect(lit!.header?.doubleSided).toBe(true);
     });
     it("keeps texture alpha for coverage while blacking out its colour", () => {
         const coverage = convertGltfTexturePixels(new Uint8Array([200, 100, 50, 128]), GltfTextureRole.BaseColor, [0, 0, 0, 0.5], true);

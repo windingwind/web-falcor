@@ -524,7 +524,10 @@ export async function buildGltfMaterials(
                 thinSurface: transmission?.thin,
                 ior: getGltfIor(material),
                 ...(nestedPriority !== undefined && { nestedPriority }),
-                doubleSided: material.doubleSided ?? false,
+                // Blender Cycles 4.4.3 shades opaque glTF backfaces with flipped normals (use_backface_culling is
+                // EEVEE-only), and VBufferRT/PathTracer do not cull backfaces; keeping doubleSided=false turns
+                // inverted-hull backfaces (e.g. Littlest Tokyo's outline shell) into 0-radiance black bodies (A371).
+                doubleSided: true,
                 emissive: isEmissive,
                 ...(isEmissive && { twoSidedEmission: true }),
                 alphaMode: material.alphaMode === "MASK" ? AlphaMode.Mask : AlphaMode.Opaque,

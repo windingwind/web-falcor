@@ -215,6 +215,29 @@ gpuTest("GltfKhrMaterials.doubleSidedBackFaceIsLitLikeFront", async ({ device })
     }
 });
 
+gpuTest("GltfKhrMaterials.a371SingleSidedPbrBackFaceShadesLikeFront", async ({ device }) => {
+    // Regression (A371): Littlest Tokyo's inverted-hull outline mesh has doubleSided=false. Neither Cycles 4.4.3 nor
+    // WebFalcor VBufferRT/PathTracer culls backfaces, so an opaque glTF PBR backface must flip its shading normal and
+    // shade like the front face instead of evaluating to [0, 0, 0].
+    const outlineMat: GltfMaterialInput = {
+        name: "outline",
+        doubleSided: false,
+        pbrMetallicRoughness: { baseColorFactor: [0.4, 0.3, 0.2, 1], metallicFactor: 0, roughnessFactor: 1 },
+    };
+    const manager = new TextureManager();
+    const materials = await buildGltfMaterials([outlineMat], [], manager);
+    const dlFront = await renderLitSide(device, materials, manager, false);
+    const dlBack = await renderLitSide(device, materials, manager, true);
+    expectEq(dlFront[0]! > 0.1, true, `DeferredLighting front ${dlFront} is lit`);
+    expectEq(close(dlBack, dlFront, 1e-3 + 1e-3 * Math.max(...dlFront)), true, `DeferredLighting back ${dlBack} shades like front ${dlFront}`);
+
+    const ptFront = await renderCenter(device, materials, manager, { sun: 0, sky: 1.0, behind: false, graph: "PathTracer" });
+    const ptBack = await renderCenter(device, materials, manager, { sun: 0, sky: 1.0, behind: true, graph: "PathTracer" });
+    expectEq(ptFront[0]! > 0.1, true, `PathTracer front ${ptFront} is lit`);
+    expectEq(ptBack[0]! > 0.1, true, `PathTracer back ${ptBack} is not black`);
+    expectEq(close(ptBack, ptFront, 0.05), true, `PathTracer back ${ptBack} shades like front ${ptFront}`);
+});
+
 gpuTest("GltfKhrMaterials.glassIsSeeThroughAsAGraphNode", async ({ device }) => {
     // render-fix step 8 (conductor rule 12-01: no pass inside a pass): KHR_materials_transmission is always imported and
     // the glass is shown by a GlassRefraction node after DeferredLighting (the production graph's node contract:
