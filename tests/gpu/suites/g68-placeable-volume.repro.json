@@ -1,0 +1,3 @@
+{
+  "test": "placeable-volume.gpu.test.ts::PlaceableVolume.jitterSceneShadowsMultiScatterAndFieldEdge"
+}

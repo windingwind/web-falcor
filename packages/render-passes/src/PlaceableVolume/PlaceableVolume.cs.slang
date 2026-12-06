@@ -17,6 +17,15 @@
  * (Pharr, Jakob and Humphreys, Physically Based Rendering, 4th ed., ch. 11).
  */
 
+#ifndef VIS_MODE
+#define VIS_MODE 0
+#endif
+
+#if VIS_MODE != 0
+#include "Scene/SceneDefines.slangh"
+#include "RenderPasses/RasterLighting/Visibility.slangh"
+#endif
+
 #if PHYSICS_GRID
 import Rendering.Lights.LightHelpers;
 import Scene.Lights.LightData;
@@ -42,6 +51,10 @@ cbuffer CB
     uint gLightType;
     float3 gAmbient;
     float gEmissionStrength;
+    uint gMultiScatterOctaves;
+    uint gJitter;
+    uint gSeed;
+    uint _gPad0;
 #if PHYSICS_GRID
     uint gPhysicsCellCount;
     uint gVolumeLightCount;
@@ -190,36 +203,75 @@ float henyeyGreenstein(float cosTheta, float g)
     return kInvFourPi * (1.f - g * g) / (denominator * sqrt(denominator));
 }
 
-/** Transmittance from a point inside the volume towards the light, up to the cube's face or the point light. */
-float shadowTransmittance(float3 position, float3 towardsLight, float lightDistance)
+/** Deterministic spatial interleaved gradient noise (Jimenez 2014) in [0, 1) for anti-banding march jitter. */
+float interleavedGradientNoise(uint2 pixel, uint seed)
 {
-    if (gShadowSteps == 0u) return 1.f;
+    const float2 p = float2(pixel) + float2(float(seed & 1023u) * 5.588238f, float((seed >> 10u) & 1023u) * 3.171573f);
+    return frac(52.9829189f * frac(dot(p, float2(0.06711056f, 0.00583715f))));
+}
+
+/** Self-shadowing optical depth from a point inside the volume towards the light, up to the cube's face or the point light. */
+float shadowOpticalDepth(float3 position, float3 towardsLight, float lightDistance)
+{
+    if (gShadowSteps == 0u) return 0.f;
     const float3 origin = toField(position, 1.f);
     const float3 direction = toField(towardsLight, 0.f);
     const float segmentLength = min(intersectUnitCube(origin, direction).y, lightDistance);
-    if (!(segmentLength > 0.f)) return 1.f;
+    if (!(segmentLength > 0.f)) return 0.f;
     const float dt = segmentLength / float(gShadowSteps);
     float opticalDepth = 0.f;
     for (uint step = 0u; step < gShadowSteps; step++)
     {
         opticalDepth += sampleField(origin + (float(step) + 0.5f) * dt * direction).x;
 #if PHYSICS_GRID
-        if (gUseFine != 0u && opticalDepth * gSigmaScale * dt > 9.f) return 0.f;
+        if (gUseFine != 0u && opticalDepth * gSigmaScale * dt > 18.f) return 18.f;
 #endif
     }
-    return exp(-opticalDepth * gSigmaScale * dt);
+    return opticalDepth * gSigmaScale * dt;
+}
+
+/** Wrenninge (2013) / Hillaire (2015) multi-scattering octave sum over HG phase and self-shadowing optical depth:
+    sum_{n=0}^{N-1} (a * albedoScale)^n * HG(cosTheta, g * c^n) * exp(-b^n * opticalDepth), a = b = c = 0.5.
+    Reduces identically to henyeyGreenstein(cosTheta, g) * exp(-opticalDepth) when octaves == 1.
+*/
+float multiScatterFactor(float cosTheta, float g, float albedoScale, float opticalDepth, uint octaves)
+{
+    const uint nOct = clamp(octaves, 1u, 4u);
+    float sum = henyeyGreenstein(cosTheta, g) * exp(-opticalDepth);
+    float atten = 1.f;
+    float ext = 1.f;
+    float ecc = g;
+    const float a = 0.5f * saturate(albedoScale);
+    for (uint n = 1u; n < nOct; n++)
+    {
+        atten *= a;
+        ext *= 0.5f;
+        ecc *= 0.5f;
+        sum += atten * henyeyGreenstein(cosTheta, ecc) * exp(-ext * opticalDepth);
+    }
+    return sum;
+}
+
+float sceneVisibility(float3 position, float3 towardsLight, float lightDistance)
+{
+#if VIS_MODE != 0
+    return visibility(position, float3(0.f), towardsLight, lightDistance);
+#else
+    return 1.f;
+#endif
 }
 
 #if PHYSICS_GRID
 float3 scatterSceneLight(float3 position, float3 direction, LightData desc)
 {
+    const float albedoScale = max(gAlbedo.x, max(gAlbedo.y, gAlbedo.z));
     AnalyticLightSample light;
     if (evalLightApproximate(position, desc, light) ||
         (desc.type == LightType::Distant && sampleDirectionalLight(position, desc, light)))
     {
-        const float phase = henyeyGreenstein(dot(light.dir, direction), gAnisotropy);
-        const float transmittance = desc.shadowDisabled != 0u ? 1.f : shadowTransmittance(position, light.dir, light.distance);
-        return light.Li * phase * transmittance;
+        const float tau = desc.shadowDisabled != 0u ? 0.f : shadowOpticalDepth(position, light.dir, light.distance);
+        const float vis = desc.shadowDisabled != 0u ? 1.f : sceneVisibility(position, light.dir, light.distance);
+        return light.Li * vis * multiScatterFactor(dot(light.dir, direction), gAnisotropy, albedoScale, tau, gMultiScatterOctaves);
     }
 
     // Four fixed samples keep area lights independent of presentation order and frame history.
@@ -242,9 +294,9 @@ float3 scatterSceneLight(float3 position, float3 direction, LightData desc)
         }
         if (valid)
         {
-            const float phase = henyeyGreenstein(dot(light.dir, direction), gAnisotropy);
-            const float transmittance = desc.shadowDisabled != 0u ? 1.f : shadowTransmittance(position, light.dir, light.distance);
-            result += light.Li * phase * transmittance;
+            const float tau = desc.shadowDisabled != 0u ? 0.f : shadowOpticalDepth(position, light.dir, light.distance);
+            const float vis = desc.shadowDisabled != 0u ? 1.f : sceneVisibility(position, light.dir, light.distance);
+            result += light.Li * vis * multiScatterFactor(dot(light.dir, direction), gAnisotropy, albedoScale, tau, gMultiScatterOctaves);
         }
     }
     return 0.25f * result;
@@ -301,11 +353,13 @@ void main(uint3 threadId: SV_DispatchThreadID)
     }
 
     const float dt = (tFar - tNear) / float(gSteps);
+    const float stepOffset = gJitter != 0u ? interleavedGradientNoise(pixel, gSeed) : 0.5f;
+    const float albedoScale = max(gAlbedo.x, max(gAlbedo.y, gAlbedo.z));
     float transmittance = 1.f;
     float3 radiance = float3(0.f);
     for (uint step = 0u; step < gSteps; step++)
     {
-        const float t = tNear + (float(step) + 0.5f) * dt;
+        const float t = tNear + (float(step) + stepOffset) * dt;
         const VolumeSample voxel = sampleField(fieldOrigin + t * fieldDirection);
         const float extinction = voxel.x * gSigmaScale;
 #if PHYSICS_GRID
@@ -357,8 +411,10 @@ void main(uint3 threadId: SV_DispatchThreadID)
                     incident = gLightRadiance;
                 }
                 // cos between the light's travel direction (-towardsLight) and the scattered one (-direction).
-                const float phase = henyeyGreenstein(dot(towardsLight, direction), gAnisotropy);
-                const float3 inScattered = phase * incident * shadowTransmittance(position, towardsLight, lightDistance) + gAmbient;
+                const float tau = shadowOpticalDepth(position, towardsLight, lightDistance);
+                const float vis = sceneVisibility(position, towardsLight, lightDistance);
+                const float scatter = multiScatterFactor(dot(towardsLight, direction), gAnisotropy, albedoScale, tau, gMultiScatterOctaves);
+                const float3 inScattered = scatter * vis * incident + gAmbient;
                 source += extinction * gAlbedo * inScattered;
             }
         }

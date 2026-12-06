@@ -29,11 +29,14 @@ import {
     BlackbodySpectrum,
     ComputePass,
     FieldFlags,
+    FieldType,
     Properties,
     RenderPass,
     RenderPassReflection,
     ResourceBindFlags,
     ResourceFormat,
+    ResourceType,
+    RuntimeError,
     spectrumToRGB,
     spectrumToXYZ,
     float3,
@@ -59,6 +62,7 @@ import {
     type Texture,
 } from "@web-falcor/falcor";
 import { kSmokeCellBytes, kSmokeDomainBytes } from "../Physics/SmokeFireGrid.js";
+import { VisibilityService, kDefaultVisibilityParams, type VisibilityMode } from "../RasterLighting/VisibilityService.js";
 import { addColorOutput, addTexInput } from "../Stylize/StyleCommon.js";
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 import { gridVolumeToField, gridVolumeWorldToField, packVolumeField, validateVolumeField, type VolumeField } from "./VolumeField.js";
@@ -152,6 +156,9 @@ interface PlaceableVolumeSettings {
     readonly densityScale: number;
     readonly albedo: Vector3;
     readonly anisotropy: number;
+    readonly multiScatterOctaves: number;
+    readonly jitter: boolean;
+    readonly visMode: VisibilityMode;
     readonly lightType: VolumeLightType;
     readonly lightDirection: Vector3;
     readonly lightPosition: Vector3;
@@ -181,6 +188,9 @@ export const kDefaultPlaceableVolumeSettings: Readonly<PlaceableVolumeSettings> 
     albedo: [0.9, 0.9, 0.9],
     // Mild forward scattering, typical of smoke particles.
     anisotropy: 0.2,
+    multiScatterOctaves: 2,
+    jitter: false,
+    visMode: "None",
     lightType: VolumeLightType.Directional,
     lightDirection: [0.4, -1, 0.3],
     lightPosition: [0, 3, 0],
@@ -225,8 +235,7 @@ export class PlaceableVolume extends RenderPass {
     /** Voxels set by setField() (VolumeSource.Field), validated. */
     private mUserField: VolumeField | null = null;
 
-    private mMarchPass: ComputePass | null = null;
-    private mPhysicsMarchPass: ComputePass | null = null;
+    private mMarchPasses = new Map<string, ComputePass>();
     private mFieldPass: ComputePass | null = null;
     /** The procedural field texture, reused while the resolution stays. */
     private mProceduralTexture: Texture | null = null;
@@ -257,6 +266,12 @@ export class PlaceableVolume extends RenderPass {
             densityScale: reader.number("densityScale", current.densityScale, 0, kMaximumDensityScale),
             albedo: reader.vector3("albedo", current.albedo, 0, 1),
             anisotropy: reader.number("anisotropy", current.anisotropy, -kMaximumAnisotropy, kMaximumAnisotropy),
+            multiScatterOctaves: reader.integer("multiScatterOctaves", current.multiScatterOctaves, 1, 4),
+            jitter: reader.boolean("jitter", current.jitter),
+            visMode: reader.structured<VisibilityMode>("visMode", current.visMode, (v) => {
+                if (typeof v !== "string") throw new Error(`must be a string, got ${JSON.stringify(v)}`);
+                return VisibilityService.parseMode(kPassName, v);
+            }),
             lightType: reader.enumeration("lightType", current.lightType, VolumeLightType),
             lightDirection: reader.vector3("lightDirection", current.lightDirection, -kMaximumCoordinate, kMaximumCoordinate),
             lightPosition: reader.vector3("lightPosition", current.lightPosition, -kMaximumCoordinate, kMaximumCoordinate),
@@ -298,6 +313,9 @@ export class PlaceableVolume extends RenderPass {
             densityScale: s.densityScale,
             albedo: [...s.albedo],
             anisotropy: s.anisotropy,
+            multiScatterOctaves: s.multiScatterOctaves,
+            jitter: s.jitter,
+            visMode: s.visMode,
             lightType: VolumeLightType[s.lightType]!,
             lightDirection: [...s.lightDirection],
             lightPosition: [...s.lightPosition],
@@ -344,10 +362,20 @@ export class PlaceableVolume extends RenderPass {
         this.mUploadedFrom = null;
     }
 
+    override setScene(scene: typeof this.scene): void {
+        super.setScene(scene);
+        this.mMarchPasses.clear();
+    }
+
     override reflect(compileData: CompileData): RenderPassReflection {
         const reflection = new RenderPassReflection();
         addTexInput(reflection, "color", "Linear HDR color");
         addTexInput(reflection, "posW", "World position (GBufferRaster posW; w = 0 without geometry)");
+        reflection.addInput("field", "Optional 3D voxel field (Texture3D RGBA32Float/RGBA16Float: r=density, g=temperature) for source=Field")
+            .texture3D(0, 0, 0)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
+        VisibilityService.addInputs(reflection);
         if (this.mSettings.source === VolumeSource.Physics) {
             const bytes = compileData.connectedResources?.getField("cells")?.width ?? kSmokeCellBytes;
             reflection.addInput("cells", "SmokeFireGrid cell state").rawBuffer(bytes).bindFlags(ResourceBindFlags.ShaderResource);
@@ -363,6 +391,24 @@ export class PlaceableVolume extends RenderPass {
         return reflection;
     }
 
+    override compile(_context: RenderContext, compileData: CompileData): void {
+        const connField = compileData.connectedResources?.getField("field");
+        if (connField) {
+            if (connField.type_ !== FieldType.Texture3D) {
+                throw new RuntimeError(`${kPassName}: input 'field' must be a Texture3D, got ${FieldType[connField.type_]}.`);
+            }
+            if (connField.format_ !== ResourceFormat.RGBA32Float && connField.format_ !== ResourceFormat.RGBA16Float) {
+                const fmt = ResourceFormat[connField.format_] ?? String(connField.format_);
+                throw new RuntimeError(`${kPassName}: input 'field' must have format RGBA32Float or RGBA16Float, got ${fmt}.`);
+            }
+        }
+        if (this.mSettings.visMode === "ShadowMap" && !compileData.connectedResources?.getField("shadowMap")) {
+            throw new RuntimeError(
+                `${kPassName}: visMode 'ShadowMap' requires a connected 'shadowMap' edge (from CascadedShadowMap).`,
+            );
+        }
+    }
+
     override execute(context: RenderContext, renderData: RenderData): void {
         const color = renderData.getTexture("color");
         const position = renderData.getTexture("posW");
@@ -372,18 +418,28 @@ export class PlaceableVolume extends RenderPass {
 
         const scene = this.scene;
         const physics = scene && this.mSettings.source === VolumeSource.Physics ? this.physicsField(renderData) : null;
-        const field = scene && !physics ? this.prepareField(context, scene) : null;
-        this.march(context, color, position, destination, scene, field, physics);
+        const field = scene && !physics ? this.prepareField(context, scene, renderData) : null;
+        this.march(context, color, position, destination, scene, field, physics, renderData);
     }
 
     /** The field of the source in effect, or null when there is nothing to march (no field, no grid volume). */
-    private prepareField(context: RenderContext, scene: Scene): PreparedField | null {
+    private prepareField(context: RenderContext, scene: Scene, renderData: RenderData): PreparedField | null {
         const s = this.mSettings;
         switch (s.source) {
             case VolumeSource.Physics: return null;
             case VolumeSource.Procedural:
                 return { texture: this.buildProceduralField(context), worldToField: boxWorldToField(s), densityScale: 1 };
             case VolumeSource.Field: {
+                const edgeField = renderData.getTexture("field");
+                if (edgeField) {
+                    if (edgeField.type !== ResourceType.Texture3D ||
+                        (edgeField.format !== ResourceFormat.RGBA32Float && edgeField.format !== ResourceFormat.RGBA16Float)) {
+                        throw new RuntimeError(
+                            `${kPassName}: input 'field' must be a Texture3D (RGBA32Float or RGBA16Float), got ${ResourceType[edgeField.type]} ${ResourceFormat[edgeField.format]}.`,
+                        );
+                    }
+                    return { texture: edgeField, worldToField: boxWorldToField(s), densityScale: 1 };
+                }
                 if (!this.mUserField) return null;
                 const texture = this.uploadField(context, this.mUserField, this.mUserField);
                 return { texture, worldToField: boxWorldToField(s), densityScale: 1 };
@@ -490,20 +546,28 @@ export class PlaceableVolume extends RenderPass {
         scene: Scene | null,
         field: PreparedField | null,
         physics: PhysicsField | null,
+        renderData: RenderData,
     ): void {
-        let pass: ComputePass;
-        if (physics && scene) {
-            this.mPhysicsMarchPass ??= ComputePass.create(this.device, {
-                path: kMarchShader,
-                defines: { PHYSICS_GRID: 1 },
-            });
-            pass = this.mPhysicsMarchPass;
-        } else {
-            this.mMarchPass ??= ComputePass.create(this.device, { path: kMarchShader });
-            pass = this.mMarchPass;
-        }
         const s = this.mSettings;
+        const useVis = Boolean(scene && (field || physics) && s.visMode !== "None");
+        const vis = useVis ? VisibilityService.resolve(s.visMode, renderData, scene!, -1) : null;
+        const defines = useVis ? scene!.getSceneDefines().addAll(vis!.defines) : undefined;
+        let passKey = physics && scene ? "phys" : "vol";
+        if (defines) {
+            if (physics && scene) defines.add("PHYSICS_GRID", 1);
+            passKey = `${passKey}:${defines.key()}`;
+        }
+        let pass = this.mMarchPasses.get(passKey);
+        if (!pass) {
+            const passDefines = defines ?? (physics && scene ? { PHYSICS_GRID: 1 } : undefined);
+            pass = ComputePass.create(this.device, { path: kMarchShader, defines: passDefines });
+            this.mMarchPasses.set(passKey, pass);
+        }
         const root = pass.getRootVar();
+        if (useVis) {
+            scene!.bindShaderData(root);
+            vis!.bind(root, kDefaultVisibilityParams);
+        }
         const constants = root["CB"];
         const bypass = !scene || (!field && !physics);
         constants["gFrameDim"] = [destination.width, destination.height];
@@ -545,6 +609,10 @@ export class PlaceableVolume extends RenderPass {
         constants["gLightType"] = s.lightType;
         constants["gAmbient"] = [...s.ambient];
         constants["gEmissionStrength"] = s.emissionStrength;
+        constants["gMultiScatterOctaves"] = s.multiScatterOctaves;
+        constants["gJitter"] = s.jitter ? 1 : 0;
+        constants["gSeed"] = s.seed >>> 0;
+        constants["_gPad0"] = 0;
         root["gColor"] = color;
         root["gPosition"] = position;
         root["gOutput"] = destination;

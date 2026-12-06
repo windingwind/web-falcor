@@ -26,12 +26,17 @@ function applyToPoint(matrix: ReturnType<typeof boxWorldToField>, point: readonl
 
 describe("PlaceableVolume properties", () => {
     it("reports every property, enums by name, and accepts its own output unchanged", () => {
-        const pass = new PlaceableVolume(kNoDevice, new Properties({ medium: "Fire", center: [1, 0, -2], seed: 7, time: 2.5 }));
+        const pass = new PlaceableVolume(kNoDevice, new Properties({
+            medium: "Fire", center: [1, 0, -2], seed: 7, time: 2.5, jitter: true, multiScatterOctaves: 3, visMode: "RayTraced",
+        }));
         const properties = pass.getProperties();
         expect(properties.get("medium")).toBe("Fire");
         expect(properties.get("source")).toBe("Procedural");
         expect(properties.get("lightType")).toBe("Directional");
         expect(properties.get("center")).toEqual([1, 0, -2]);
+        expect(properties.get("jitter")).toBe(true);
+        expect(properties.get("multiScatterOctaves")).toBe(3);
+        expect(properties.get("visMode")).toBe("RayTraced");
         pass.setProperties(properties);
         expect(pass.getProperties().toJSON()).toEqual(properties.toJSON());
     });
@@ -51,6 +56,10 @@ describe("PlaceableVolume properties", () => {
             { densityScale: 3, seed: 1.5 },
             { densityScale: 3, center: [0, 0] },
             { densityScale: 3, colour: [1, 0, 0] },
+            { densityScale: 3, multiScatterOctaves: 0 },
+            { densityScale: 3, multiScatterOctaves: 5 },
+            { densityScale: 3, jitter: 1 },
+            { densityScale: 3, visMode: "Invalid" },
         ];
         for (const update of invalid) {
             expect(() => pass.setProperties(new Properties(update as never))).toThrow(/PlaceableVolume/);

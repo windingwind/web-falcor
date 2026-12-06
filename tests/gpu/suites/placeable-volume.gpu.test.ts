@@ -18,7 +18,7 @@ import {
     type Scene,
     type Texture,
 } from "@web-falcor/falcor";
-import { PlaceableVolume, boxWorldToField, fireEmission, type VolumeField } from "@web-falcor/render-passes";
+import { PlaceableVolume, boxWorldToField, fireEmission, packVolumeField, type VolumeField } from "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { buildGraph, coldVsConsecutive } from "./fx-helpers.js";
 import { bitwiseEqual, kSize, log, makeScene, read, type V3 } from "./stylize-helpers.js";
@@ -468,5 +468,125 @@ sceneBuilder.addGridVolume(v, node)
     // About 0.6 m of density up to 1 (thinner in the 0.15 m fog band) at densityScale 2: T between exp(-1.2) and 1.
     expectEq(centre > Math.exp(-1.2) - 1e-3 && centre < 0.9, true, "the centre is attenuated by the grid's density");
     fixture.dispose();
+    scene.destroy();
+});
+
+gpuTest("PlaceableVolume.jitterSceneShadowsMultiScatterAndFieldEdge", async ({ device }) => {
+    const scene = makeScene(device);
+
+    // 1. Multi-scattering octaves (1 -> 2 -> 4) on a dense self-shadowed backlit smoke box:
+    //    strictly increasing radiance with geometric convergence.
+    const camScene = cameraScene(device);
+    const octaveMeans: number[] = [];
+    for (const oct of [1, 2, 4]) {
+        const fixture = new VolumeFixture(
+            device,
+            camScene,
+            {
+                source: "Field",
+                medium: "Smoke",
+                center: kBoxCenter,
+                size: kBoxSize,
+                densityScale: 4,
+                albedo: [0.9, 0.9, 0.9],
+                anisotropy: 0.6,
+                ambient: [0, 0, 0],
+                lightType: "Directional",
+                lightDirection: [0.2, -0.3, 1.0], // backlit: light travels +z toward camera
+                lightIntensity: [4, 4, 4],
+                steps: 32,
+                shadowSteps: 16,
+                multiScatterOctaves: oct,
+            },
+            constantField(1),
+        );
+        const out = await fixture.render(makeFrame(camScene, [0, 0, 0]));
+        let sum = 0;
+        for (let i = 0; i < out.length; i += 4) sum += out[i]!;
+        octaveMeans.push(sum / (kWidth * kHeight));
+        fixture.dispose();
+    }
+    log(`PlaceableVolume multiScatterOctaves 1/2/4 mean R: ${octaveMeans.map((x) => x.toFixed(5)).join(" / ")}`);
+    expectEq(octaveMeans[1]! > octaveMeans[0]! * 1.1 && octaveMeans[2]! > octaveMeans[1]!, true, "multi-scatter octaves 1 < 2 < 4");
+    expectEq(octaveMeans[2]! - octaveMeans[1]! < octaveMeans[1]! - octaveMeans[0]!, true, "multi-scatter octaves converge geometrically");
+
+    // 2. Ray-march jitter: deterministic across fresh graphs and distinct from fixed midpoint on coarse steps.
+    const jitProps = { ...kSceneFire, steps: 8, jitter: true };
+    const j1 = await renderOnce(device, scene, jitProps);
+    const j2 = await renderOnce(device, scene, jitProps);
+    const noJit = await renderOnce(device, scene, { ...kSceneFire, steps: 8, jitter: false });
+    let jitDiff = 0;
+    for (let i = 0; i < j1.length; i += 4) if (j1[i] !== noJit[i]) jitDiff++;
+    log(`PlaceableVolume jitter: fresh repeat bitwise=${bitwiseEqual(j1, j2)}, differs from unjittered=${jitDiff} px`);
+    expectEq(bitwiseEqual(j1, j2), true, "jittered march is deterministic across fresh graphs");
+    expectEq(jitDiff > 50, true, "jitter changes coarse-step samples to break banding");
+
+    // 3. Scene shadows (visMode: "RayTraced" vs "None"): smoke box placed behind kBoxA in the stylize scene
+    //    is darkened by kBoxA's shadow when visMode="RayTraced".
+    const shadowProps = {
+        source: "Procedural",
+        medium: "Smoke",
+        center: [-0.6, 0.5, -0.4],
+        size: [2.2, 1.2, 2.2],
+        resolution: 24,
+        densityScale: 3,
+        albedo: [0.9, 0.9, 0.9],
+        ambient: [0, 0, 0],
+        lightType: "Directional",
+        lightDirection: [-0.5, -0.7, -0.5],
+        lightIntensity: [4, 4, 4],
+        steps: 32,
+        shadowSteps: 8,
+    };
+    const unshadowed = await renderOnce(device, scene, { ...shadowProps, visMode: "None" });
+    const shadowed = await renderOnce(device, scene, { ...shadowProps, visMode: "RayTraced" });
+    let sumNone = 0, sumRT = 0, darkerPx = 0;
+    for (let i = 0; i < unshadowed.length; i += 4) {
+        sumNone += unshadowed[i]!;
+        sumRT += shadowed[i]!;
+        if (shadowed[i]! < unshadowed[i]! - 1e-3) darkerPx++;
+    }
+    log(`PlaceableVolume scene shadows: mean None=${(sumNone / (kSize * kSize)).toFixed(4)} vs RayTraced=${(sumRT / (kSize * kSize)).toFixed(4)}, darkerPx=${darkerPx}`);
+    expectEq(sumRT < sumNone && darkerPx > 50, true, "scene geometry casts shadows into PlaceableVolume under visMode=RayTraced");
+
+    // 4. Explicit `field` Texture3D graph edge matches imperative setField() bit-for-bit, and rejects malformed inputs.
+    const vf = constantField(1);
+    const tex3d = device.createTexture3D(vf.width, vf.height, vf.depth, ResourceFormat.RGBA32Float, 1, ResourceBindFlags.ShaderResource);
+    tex3d.setSubresourceBlob(0, 0, packVolumeField(vf));
+    const edgeProps = { source: "Field", medium: "Smoke", center: kBoxCenter, size: kBoxSize, densityScale: 2, albedo: [0.8, 0.8, 0.8], steps: 32, shadowSteps: 8 };
+    const fixImp = new VolumeFixture(device, camScene, edgeProps, vf);
+    const outImp = await fixImp.render(makeFrame(camScene, kBackground));
+    const fixEdge = new VolumeFixture(device, camScene, edgeProps);
+    fixEdge.graph.setInput("V.field", tex3d);
+    const outEdge = await fixEdge.render(makeFrame(camScene, kBackground));
+    expectEq(bitwiseEqual(outImp, outEdge), true, "explicit field Texture3D edge matches setField() bit-for-bit");
+    fixImp.dispose();
+    fixEdge.dispose();
+    tex3d.destroy();
+
+    // Compile-time validation: visMode="ShadowMap" without shadowMap edge throws; 2D texture on field edge throws.
+    let threwSM = false;
+    try {
+        const gBadSM = sceneGraph(device, scene, { ...shadowProps, visMode: "ShadowMap" });
+        gBadSM.execute(device.renderContext);
+    } catch { threwSM = true; }
+    expectEq(threwSM, true, "visMode=ShadowMap without shadowMap edge throws at compile()");
+
+    let threwField2D = false;
+    try {
+        const gBadField = buildGraph(
+            device,
+            scene,
+            [["PlaceableVolume", "V", { source: "Field" }]],
+            [["G.diffuseOpacity", "V.color"], ["G.posW", "V.posW"], ["G.posW", "V.field"]],
+            ["V.dst"],
+            kSize,
+            kSize,
+        );
+        gBadField.execute(device.renderContext);
+    } catch { threwField2D = true; }
+    expectEq(threwField2D, true, "non-Texture3D on field edge throws at compile()");
+
+    camScene.destroy();
     scene.destroy();
 });
