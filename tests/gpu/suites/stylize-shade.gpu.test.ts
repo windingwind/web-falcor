@@ -3,7 +3,8 @@
  * Scene: floor (material 0) + UV sphere (material 1), one directional light, constant sky.
  *  1. Identity: styleMix 0, and the default record at styleMix 1, give DeferredLighting's LambertGGX colour (to fp32 rounding)
  *     (shadow map visibility passed through, and without shadows); hardSpec leaves the diffuse output unchanged.
- *  2. CPU parity of every diffuse/specular model, the hemisphere/flat mixes and a per-material override fed by
+ *  2. CPU parity (A211 phase 3: the reference's Lambert/GGX direct terms are the material BSDF's parts, read from
+ *     DeferredLighting's diffuse/specular AOVs; the other diffuse/specular models stay analytic) of every diffuse/specular model, the hemisphere/flat mixes and a per-material override fed by
  *     StyleAovs.materialId, from the G-buffer readbacks (max abs error < 1e-4 away from the culling boundary).
  *  3. Ramp/band properties are rejected.
  */
@@ -12,7 +13,6 @@ import { EnvMap, LightType, Scene, createPass, float2, float3, float4, type Devi
 import "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { kSize, log, norm3, readAll, runGraph, type V3 } from "./stylize-helpers.js";
-import { principledEnergy } from "./principled-energy-ref.js";
 
 const kLightDirW: V3 = [0.3, -1, 0.2];
 /** shadeScene's material base colours (floor, sphere). */
@@ -144,33 +144,21 @@ const sstep = (e0: number, e1: number, x: number) => { const t = Math.min(Math.m
 const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
 
 /** CPU StyleShade for one pixel (no env light, no shadows, one directional light). Returns rgb and a "near a threshold" flag. */
-function cpuPixel(r: Rec, N: V3, V: V3, faceN: V3, albedo: V3, F0: V3, rough: number): { rgb: V3; edge: boolean } {
+function cpuPixel(r: Rec, N: V3, V: V3, faceN: V3, albedo: V3, F0: V3, rough: number, refD: V3, refS: V3): { rgb: V3; edge: boolean } {
     const L = norm3(kLightDirW.map((x) => -x));
     const NoL = dot(N, L), NoV = dot(N, V);
     const fN = dot(faceN, V) >= 0 ? faceN : (faceN.map((x) => -x) as V3);
     const culled = dot(fN, L) <= kMinCos;
     const edge = Math.abs(NoL) < 1e-3 || Math.abs(NoV) < 1e-3 || Math.abs(dot(fN, L)) < 1e-3;
-    // reference GGX
-    let ggx: V3 = [0, 0, 0];
-    let lam = 0;
-    if (!culled && NoL > kMinCos && NoV > kMinCos) {
-        lam = NoL / Math.PI;
-        const H = norm3([V[0] + L[0], V[1] + L[1], V[2] + L[2]]);
-        const NoH = Math.min(Math.max(dot(N, H), 0), 1), VoH = Math.min(Math.max(dot(V, H), 0), 1);
-        const a = Math.max(rough * rough, 0.0064), a2 = a * a;
-        const dd = NoH * NoH * (a2 - 1) + 1, D = a2 / (Math.PI * dd * dd);
-        const vis = 0.5 / (NoL * Math.sqrt(NoV * NoV * (1 - a2) + a2) + NoV * Math.sqrt(NoL * NoL * (1 - a2) + a2));
-        // render-fix P1: the reference model's direct GGX carries the multiscatter scale and its Lambert term the
-        // dielectric layering (dielectric materials here: metallic 0, F0 = the specular reflectance).
-        const e = principledEnergy(0, [0, 0, 0], F0, rough, NoV);
-        lam *= e.diffuseWeight;
-        if (rough > 0) ggx = F0.map((f, c) => (f + (1 - f) * Math.pow(1 - VoH, 5)) * D * vis * NoL * e.multiscatter[c]!) as V3;
-    }
-    let dfac = lam;
+    // Reference direct terms (A211 phase 3): the material BSDF's diffuse and specular parts per unit light, taken from
+    // DeferredLighting's diffuse/specular AOVs of the same pixel (env off, one light, no shadow; DeferredLighting is
+    // validated against the path tracer BSDF by DeferredLighting.lambertGgxMatchesPathTracerBsdf).
+    const lam = culled ? 0 : 1;
+    let dfac = culled ? 0 : NoL > kMinCos && NoV > kMinCos ? NoL / Math.PI : 0;
     if (r.diffuseModel === "wrap") dfac = NoV > kMinCos ? Math.max((NoL + r.wrap) / (1 + r.wrap), 0) / Math.PI : 0;
     else if (r.diffuseModel === "halfLambert") dfac = NoV > kMinCos ? Math.pow(0.5 * NoL + 0.5, 2) / Math.PI : 0;
     else if (r.diffuseModel === "minnaert") dfac = NoV > kMinCos && NoL > 0 ? (Math.pow(NoL, r.minnaertK) * Math.pow(Math.max(NoV, 1e-4), r.minnaertK - 1)) / Math.PI : 0;
-    let spec: V3 = ggx;
+    let spec: V3 = lam ? refS : [0, 0, 0];
     let near = false;
     if (r.specModel !== "ggx") {
         spec = [0, 0, 0];
@@ -189,7 +177,7 @@ function cpuPixel(r: Rec, N: V3, V: V3, faceN: V3, albedo: V3, F0: V3, rough: nu
     }
     const t = 0.5 * N[1] + 0.5;
     const rgb = [0, 1, 2].map((c) => {
-        const direct = albedo[c]! * dfac * kLi;
+        const direct = r.diffuseModel === "lambert" ? refD[c]! * kLi : albedo[c]! * dfac * kLi;
         const hemi = albedo[c]! * (r.groundColor[c]! + (r.skyColor[c]! - r.groundColor[c]!) * t);
         const d = direct + hemi * r.hemiMix; // ambient (env) is off here
         const dd = d + (albedo[c]! - d) * r.flatMix;
@@ -213,9 +201,9 @@ gpuTest("StyleShade.matchesCpuReference", async ({ device }) => {
     let worstAll = 0;
     for (const cs of cases) {
         const props: Record<string, unknown> = { ...cs.rec, envLighting: false, envBackground: false };
-        const passes: [string, string, Record<string, unknown>][] = [["StyleShade", "S", props]];
-        const edges: [string, string][] = [["G.vbuffer", "S.vbuffer"], ["G.viewW", "S.viewW"]];
-        const outs = ["S.color", ...kGOut];
+        const passes: [string, string, Record<string, unknown>][] = [["StyleShade", "S", props], ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None", envLighting: false, envBackground: false }]];
+        const edges: [string, string][] = [["G.vbuffer", "S.vbuffer"], ["G.viewW", "S.viewW"], ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"]];
+        const outs = ["S.color", ...kGOut, "L.diffuse", "L.specular"];
         if (cs.sphere) {
             props["materials"] = [{ materialId: 1, ...cs.sphere }];
             passes.unshift(["StyleAovs", "A", {}]);
@@ -223,7 +211,7 @@ gpuTest("StyleShade.matchesCpuReference", async ({ device }) => {
             outs.push("A.materialId");
         }
         const g = await runGraph(device, scene, passes, edges, outs);
-        const [col, nrm, view, face, dif, spr, pos, mid] = await readAll(device, g, outs);
+        const [col, nrm, view, face, dif, spr, pos, refDiffuse, refSpecular, mid] = await readAll(device, g, outs);
         let maxErr = 0, n = 0, skipped = 0, sphereN = 0;
         for (let i = 0; i < kSize * kSize; i++) {
             if (pos![i * 4 + 3] === 0) continue;
@@ -235,7 +223,7 @@ gpuTest("StyleShade.matchesCpuReference", async ({ device }) => {
             // constant materials (grey floor, blue sphere; the layer weight keeps the hue).
             const d = v3(dif!);
             const plainAlbedo = (Math.abs(d[0] - d[2]) < 0.05 ? kFloorBase : kSphereBase) as V3;
-            const r = cpuPixel(rec, norm3(v3(nrm!)), norm3(v3(view!)), norm3(v3(face!)), plainAlbedo, v3(spr!), spr![i * 4 + 3]!);
+            const r = cpuPixel(rec, norm3(v3(nrm!)), norm3(v3(view!)), norm3(v3(face!)), plainAlbedo, v3(spr!), spr![i * 4 + 3]!, v3(refDiffuse!).map((x) => x / kLi) as V3, v3(refSpecular!).map((x) => x / kLi) as V3);
             if (r.edge) { skipped++; continue; }
             n++;
             for (let c = 0; c < 3; c++) maxErr = Math.max(maxErr, Math.abs(col![i * 4 + c]! - r.rgb[c]!));
