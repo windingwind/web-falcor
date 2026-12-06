@@ -132,8 +132,8 @@ StructuredBuffer<float4> gCascadeData; // 20 x float4 packed by CascadedShadowMa
 #ifdef SKY_INDIRECT_INPUT
 Texture2D<float4> gSkyIndirect;    // SkyVisibility.skyIndirect (.rgb = irradianceVisible + bounce, .a = visibility)
 #endif
-#ifdef SKY_BENT_NORMAL_INPUT
-Texture2D<float4> gBentNormal;     // SkyVisibility.bentNormal (.xyz = unit bent normal)
+#if defined(SKY_BENT_NORMAL_INPUT) || defined(AO_BENT_NORMAL_INPUT)
+Texture2D<float4> gBentNormal;     // Open-sky bent normal (.xyz = unit bent normal; SkyVisibility.bentNormal or SSAO.bentNormal)
 #endif
 #ifdef ENV_PREFILTERED_INPUT
 TextureCube<float4> gEnvPrefiltered;
@@ -1084,13 +1084,21 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         const float materialAO = gScene.materials.getOcclusion(sd.materialID, sd.uv, sd.uv1, lod);
 #ifdef AO_INPUT
         const float diffuseAO = min(materialAO, saturate(gAO[pixel].r));
+#ifdef AO_BENT_NORMAL_INPUT
+        const float3 rawAoBent = gBentNormal[pixel].xyz;
+        const float aoBentLen2 = dot(rawAoBent, rawAoBent);
+        const float3 aoDiffuseN = aoBentLen2 > 1e-6f ? rawAoBent * rsqrt(aoBentLen2) : N;
+#else
+        const float3 aoDiffuseN = N;
+#endif
 #else
         const float diffuseAO = materialAO;
+        const float3 aoDiffuseN = N;
 #endif
         const float materialSpecAO = gScene.materials.computeMaterialSpecularAO(NoV, diffuseAO, props.roughness);
-        diffuse += props.diffuseReflectionAlbedo * shIrradiance(N) * M_1_PI * diffuseAO;
+        diffuse += props.diffuseReflectionAlbedo * shIrradiance(aoDiffuseN) * M_1_PI * diffuseAO;
 #if BRDF_MODEL != 0
-        if (hasSheen) sheenLight += sheenWeight * shIrradiance(N) * M_1_PI * diffuseAO;
+        if (hasSheen) sheenLight += sheenWeight * shIrradiance(aoDiffuseN) * M_1_PI * diffuseAO;
 #endif
 #endif
         // Bent-normal env reflection for KHR_materials_anisotropy (three.js / Khronos glTF-Sample-Renderer): bend N

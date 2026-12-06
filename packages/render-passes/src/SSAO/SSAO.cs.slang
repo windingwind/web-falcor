@@ -32,9 +32,14 @@ Texture2D<float4> gPosW;
 Texture2D<float4> gNormW;
 Texture2D<float4> gRaw;
 RWTexture2D<float4> gOut;
+#ifdef OUTPUT_BENT_NORMAL
+Texture2D<float4> gRawBent;
+RWTexture2D<float4> gBentOut;
+#endif
 
 float3 toView(float3 p) { float4 q = float4(p, 1.f); return float3(dot(gViewRow0, q), dot(gViewRow1, q), dot(gViewRow2, q)); }
 float3 dirToView(float3 d) { float4 q = float4(d, 0.f); return float3(dot(gViewRow0, q), dot(gViewRow1, q), dot(gViewRow2, q)); }
+float3 dirToWorld(float3 d) { return gViewRow0.xyz * d.x + gViewRow1.xyz * d.y + gViewRow2.xyz * d.z; }
 
 /** Interleaved gradient noise (Jimenez 2014). */
 float ign(float2 p) { return frac(52.9829189f * frac(dot(p, float2(0.06711056f, 0.00583715f)))); }
@@ -51,7 +56,14 @@ void aoMain(uint3 tid: SV_DispatchThreadID)
     const uint2 pix = tid.xy;
     if (any(pix >= gFrameDim)) return;
     const float4 pw = gPosW[pix];
-    if (pw.w == 0.f) { gOut[pix] = float4(1.f); return; }
+    if (pw.w == 0.f)
+    {
+        gOut[pix] = float4(1.f);
+#ifdef OUTPUT_BENT_NORMAL
+        gBentOut[pix] = float4(0.f);
+#endif
+        return;
+    }
 
     const float3 P = toView(pw.xyz);
     const float3 V = normalize(-P);
@@ -60,7 +72,14 @@ void aoMain(uint3 tid: SV_DispatchThreadID)
 
     const float depth = max(-P.z, 1e-4f);
     const float rPx = min(gRadius * gFocalPx / depth, gMaxPixelRadius);
-    if (rPx < 1.f) { gOut[pix] = float4(1.f); return; }
+    if (rPx < 1.f)
+    {
+        gOut[pix] = float4(1.f);
+#ifdef OUTPUT_BENT_NORMAL
+        gBentOut[pix] = float4(normalize(dirToWorld(N)), 1.f);
+#endif
+        return;
+    }
     const float falloffRange = max(gFalloff * gRadius, 1e-4f);
     const float falloffFrom = gRadius - falloffRange;
 
@@ -69,6 +88,9 @@ void aoMain(uint3 tid: SV_DispatchThreadID)
     const float noiseStep = gNoise != 0 ? ign(center + float2(5.588238f, 2.0f)) : 0.5f;
 
     float vis = 0.f;
+#ifdef OUTPUT_BENT_NORMAL
+    float3 bentView = float3(0.f);
+#endif
     for (uint s = 0; s < gSliceCount; s++)
     {
         const float phi = (float(s) + noiseSlice) / float(gSliceCount) * kPi;
@@ -130,10 +152,27 @@ void aoMain(uint3 tid: SV_DispatchThreadID)
         const float arc0 = (cosN + 2.f * h0 * sinN - cos(2.f * h0 - n)) * 0.25f;
         const float arc1 = (cosN + 2.f * h1 * sinN - cos(2.f * h1 - n)) * 0.25f;
         vis += projNLen * (arc0 + arc1);
+#ifdef OUTPUT_BENT_NORMAL
+        // Cosine-weighted integral of w(theta) = cos(theta)*V + sin(theta)*orthoDirN over [h0, h1] (Jimenez et al. 2016 §3.2).
+        const float orthoLen = length(orthoDir);
+        if (orthoLen > 1e-5f)
+        {
+            const float3 orthoDirN = orthoDir / orthoLen;
+            const float dh = h1 - h0;
+            const float bentV = 0.5f * (dh * cosN + 0.5f * (sin(2.f * h1 - n) - sin(2.f * h0 - n)));
+            const float bentT = 0.5f * (dh * sinN - 0.5f * (cos(2.f * h1 - n) - cos(2.f * h0 - n)));
+            bentView += projNLen * (bentV * V + bentT * orthoDirN);
+        }
+#endif
     }
     vis = saturate(vis / float(gSliceCount));
     vis = pow(vis, gPower);
     gOut[pix] = float4(vis, vis, vis, 1.f);
+#ifdef OUTPUT_BENT_NORMAL
+    const float bentLen = length(bentView);
+    const float3 bentVDir = bentLen > 1e-5f ? (bentView / bentLen) : N;
+    gBentOut[pix] = float4(normalize(dirToWorld(bentVDir)), 1.f);
+#endif
 }
 
 [numthreads(16, 16, 1)]
@@ -142,10 +181,20 @@ void blurMain(uint3 tid: SV_DispatchThreadID)
     const uint2 pix = tid.xy;
     if (any(pix >= gFrameDim)) return;
     const float4 pw = gPosW[pix];
-    if (pw.w == 0.f) { gOut[pix] = float4(1.f); return; }
+    if (pw.w == 0.f)
+    {
+        gOut[pix] = float4(1.f);
+#ifdef OUTPUT_BENT_NORMAL
+        gBentOut[pix] = float4(0.f);
+#endif
+        return;
+    }
     const float z0 = -toView(pw.xyz).z;
     const float3 n0 = gNormW[pix].xyz;
     float sum = 0.f, wsum = 0.f;
+#ifdef OUTPUT_BENT_NORMAL
+    float3 bentSum = float3(0.f);
+#endif
     for (int dy = -2; dy <= 2; dy++)
     {
         for (int dx = -2; dx <= 2; dx++)
@@ -159,9 +208,17 @@ void blurMain(uint3 tid: SV_DispatchThreadID)
             const float wn = pow(saturate(dot(gNormW[uint2(q)].xyz, n0)), 8.f);
             const float w = wz * wn;
             sum += w * gRaw[uint2(q)].x;
+#ifdef OUTPUT_BENT_NORMAL
+            bentSum += w * gRawBent[uint2(q)].xyz;
+#endif
             wsum += w;
         }
     }
     const float v = wsum > 0.f ? sum / wsum : gRaw[pix].x;
     gOut[pix] = float4(v, v, v, 1.f);
+#ifdef OUTPUT_BENT_NORMAL
+    const float bentLen = length(bentSum);
+    const float3 bentW = bentLen > 1e-5f ? (bentSum / bentLen) : normalize(n0);
+    gBentOut[pix] = float4(bentW, 1.f);
+#endif
 }

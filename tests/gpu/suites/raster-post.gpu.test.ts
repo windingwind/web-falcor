@@ -11,15 +11,17 @@
  */
 
 import {
+    EnvMap,
     RenderGraph,
+    ResourceFormat,
     Scene,
+    Texture,
     createPass,
     float2,
     float3,
     float4,
     fovYToFocalLength,
     type Device,
-    type Texture,
 } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import { createPhysicalSkyEnvMap, evalPhysicalSky, kDefaultPhysicalSky } from "@web-falcor/render-passes";
@@ -123,6 +125,95 @@ gpuTest("SSAO.cornerMatchesAnalytic", async ({ device }) => {
     expectEq(err / n < 0.03, true, `SSAO corner MAE ${err / n}`);
     expectEq(flat / Math.max(flatN, 1) < 1e-2, true, "unoccluded plane AO = 1");
     expectEq(bg, 0, "background AO = 1");
+});
+
+gpuTest("SSAO.bentNormalAndDeferredLightingAoEdge", async ({ device }) => {
+    // Floor y = 0 (normal +y) and wall z = -1 (normal +z). Near the wall, the -z sky is occluded, so the GTAO bent
+    // normal tilts toward +z (open sky). Under a +z red / -z blue gradient env map, wiring SSAO.bentNormal alongside
+    // SSAO.ao into DeferredLighting shifts corner diffuse sky lighting toward red (+z) while leaving open floor unchanged.
+    const scene = new Scene(device, [floor(20, 0), quad([[-20, 0, -1], [20, 0, -1], [20, 20, -1], [-20, 20, -1]], [0, 0, 1], 0)], [mat(0.8, 0.8, 0.8)]);
+    const ew = 64, eh = 32;
+    const envData = new Float32Array(ew * eh * 4);
+    for (let y = 0; y < eh; y++) {
+        const theta = ((y + 0.5) / eh) * Math.PI;
+        const sinT = Math.sin(theta);
+        for (let x = 0; x < ew; x++) {
+            const phi = ((x + 0.5) / ew) * 2 * Math.PI;
+            const dz = sinT * Math.sin(phi);
+            const t = 0.5 * (dz + 1);
+            const idx = (y * ew + x) * 4;
+            envData[idx] = 0.1 + 1.8 * t;
+            envData[idx + 1] = 0.2;
+            envData[idx + 2] = 0.1 + 1.8 * (1 - t);
+            envData[idx + 3] = 1;
+        }
+    }
+    const envTex = Texture.create2D(device, ew, eh, ResourceFormat.RGBA32Float, 1, 1, envData);
+    scene.setEnvMap(new EnvMap(device, envTex));
+    setCam(scene, [0.3, 1.6, 2.6], [0, 0.3, -1], 50);
+
+    const R = 1.0, size = 128;
+    const ssaoProps = { radius: R, falloff: 0.02, sliceCount: 16, stepsPerSlice: 24, maxPixelRadius: 256, noise: false, blur: true };
+    const dlProps = { brdf: "LambertGGX", shadowMode: "None", envLighting: true, analyticLights: false, envSpecularOcclusion: "Off" };
+
+    const gNoBent = graphOf(device, scene, size,
+        [["GBufferRaster", "G"], ["SSAO", "AO", ssaoProps], ["DeferredLighting", "L", dlProps]],
+        [["G.posW", "AO.posW"], ["G.normW", "AO.normW"], ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["AO.ao", "L.ao"]],
+        ["L.color", "AO.ao", "G.posW"]);
+    gNoBent.execute(device.renderContext);
+    const colNoBent = await read(device, gNoBent.getOutput("L.color")!);
+    const pos = await read(device, gNoBent.getOutput("G.posW")!);
+
+    const gWithBent = graphOf(device, scene, size,
+        [["GBufferRaster", "G"], ["SSAO", "AO", ssaoProps], ["DeferredLighting", "L", dlProps]],
+        [["G.posW", "AO.posW"], ["G.normW", "AO.normW"], ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["AO.ao", "L.ao"], ["AO.bentNormal", "L.bentNormal"]],
+        ["L.color", "AO.bentNormal"]);
+    gWithBent.execute(device.renderContext);
+    const colBent = await read(device, gWithBent.getOutput("L.color")!);
+    const bent = await read(device, gWithBent.getOutput("AO.bentNormal")!);
+
+    let cornerN = 0, flatN = 0, unitBad = 0, bgBad = 0;
+    let cornerBentZ = 0, flatBentY = 0;
+    let cornerDiffR = 0, cornerDiffB = 0, flatDiff = 0;
+    for (let i = 0; i < size * size; i++) {
+        const x = i % size, y = Math.floor(i / size);
+        const bx = bent[i * 4]!, by = bent[i * 4 + 1]!, bz = bent[i * 4 + 2]!, bw = bent[i * 4 + 3]!;
+        if (pos[i * 4 + 3] === 0) {
+            if (Math.abs(bx) + Math.abs(by) + Math.abs(bz) + Math.abs(bw) > 1e-5) bgBad++;
+            continue;
+        }
+        const len = Math.hypot(bx, by, bz);
+        if (Math.abs(len - 1) > 1e-3 || Math.abs(bw - 1) > 1e-3) unitBad++;
+        if (x < 4 || y < 4 || x >= size - 4 || y >= size - 4) continue;
+        const py = pos[i * 4 + 1]!, pz = pos[i * 4 + 2]!;
+        if (Math.abs(py) < 1e-3) {
+            const d = pz + 1;
+            const dR = colBent[i * 4]! - colNoBent[i * 4]!;
+            const dB = colBent[i * 4 + 2]! - colNoBent[i * 4 + 2]!;
+            if (d > 0.05 && d < 0.6) {
+                cornerN++;
+                cornerBentZ += bz;
+                cornerDiffR += dR;
+                cornerDiffB += dB;
+            } else if (d > 1.3 * R) {
+                flatN++;
+                flatBentY += by;
+                flatDiff += Math.abs(dR) + Math.abs(dB);
+            }
+        }
+    }
+    const meanCornerBentZ = cornerBentZ / Math.max(cornerN, 1);
+    const meanFlatBentY = flatBentY / Math.max(flatN, 1);
+    const meanShift = (cornerDiffR - cornerDiffB) / Math.max(cornerN, 1);
+    const meanFlatDiff = flatDiff / Math.max(flatN, 1);
+    console.error(`# SSAO bentNormal: cornerN=${cornerN} meanBentZ=${meanCornerBentZ.toFixed(3)} flatN=${flatN} meanFlatBentY=${meanFlatBentY.toFixed(4)} cornerColorShift(dR-dB)=${meanShift.toFixed(4)} flatDiff=${meanFlatDiff.toExponential(2)} unitBad=${unitBad} bgBad=${bgBad}`);
+    expectEq(unitBad, 0, "all foreground bent normals are unit-length with w=1");
+    expectEq(bgBad, 0, "all background bent normals are zero");
+    expectEq(cornerN > 100 && flatN > 100, true, "enough corner and open-floor pixels");
+    expectEq(meanCornerBentZ > 0.15, true, `corner bentNormal tilts away from wall (+z): ${meanCornerBentZ}`);
+    expectEq(meanFlatBentY > 0.99, true, `open-floor bentNormal stays aligned with +y: ${meanFlatBentY}`);
+    expectEq(Math.abs(meanShift) > 0.02, true, `bentNormal visibly shifts SH diffuse sky color in corner: ${meanShift}`);
+    expectEq(meanFlatDiff < 0.01, true, `open-floor SH diffuse color unchanged by bentNormal: ${meanFlatDiff}`);
 });
 
 gpuTest("PhysicalSky.matchesCpuModelAndLightsScene", async ({ device }) => {

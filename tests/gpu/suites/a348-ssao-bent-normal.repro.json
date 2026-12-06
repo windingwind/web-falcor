@@ -1,0 +1,3 @@
+{
+  "test": "raster-post.gpu.test.ts::SSAO.bentNormalAndDeferredLightingAoEdge"
+}

@@ -16,6 +16,7 @@
 
 import {
     ComputePass,
+    FieldFlags,
     Properties,
     RenderData,
     RenderPass,
@@ -39,7 +40,9 @@ export class SSAO extends RenderPass {
     private p = { radius: 1.0, falloff: 0.4, sliceCount: 4, stepsPerSlice: 8, maxPixelRadius: 128, power: 1.0, noise: true, blur: true };
     private aoPass: ComputePass | null = null;
     private blurPass: ComputePass | null = null;
+    private passWithBent: boolean | null = null;
     private tmp: Texture | null = null;
+    private tmpBent: Texture | null = null;
     private frame = 0;
 
     constructor(device: Device, props: Properties) {
@@ -86,6 +89,11 @@ export class SSAO extends RenderPass {
             .texture2D(w, h)
             .format(ResourceFormat.RGBA32Float)
             .bindFlags(ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource);
+        r.addOutput("bentNormal", "World-space bent normal (.xyz = unit unoccluded direction, .w = 1; background = 0)")
+            .texture2D(w, h)
+            .format(ResourceFormat.RGBA32Float)
+            .bindFlags(ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         return r;
     }
 
@@ -95,6 +103,8 @@ export class SSAO extends RenderPass {
         const ao = rd.getTexture("ao");
         if (!posW || !normW || !ao) return;
         if (!this.scene) throw new RuntimeError("SSAO: requires a scene (camera)");
+        const bentNormal = rd.getTexture("bentNormal");
+        const wantBent = bentNormal !== undefined;
         const W = ao.width, H = ao.height;
         if (!this.tmp || this.tmp.width !== W || this.tmp.height !== H) {
             this.tmp = new Texture(this.device, {
@@ -102,9 +112,17 @@ export class SSAO extends RenderPass {
                 bindFlags: ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource, name: "SSAO::raw",
             });
         }
-        if (!this.aoPass) {
-            this.aoPass = ComputePass.create(this.device, { path: kShaderFile, csEntry: "aoMain" });
-            this.blurPass = ComputePass.create(this.device, { path: kShaderFile, csEntry: "blurMain" });
+        if (wantBent && this.p.blur && (!this.tmpBent || this.tmpBent.width !== W || this.tmpBent.height !== H)) {
+            this.tmpBent = new Texture(this.device, {
+                type: ResourceType.Texture2D, width: W, height: H, format: ResourceFormat.RGBA32Float,
+                bindFlags: ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource, name: "SSAO::rawBent",
+            });
+        }
+        if (!this.aoPass || this.passWithBent !== wantBent) {
+            const defines = wantBent ? { OUTPUT_BENT_NORMAL: 1 } : undefined;
+            this.aoPass = ComputePass.create(this.device, { path: kShaderFile, csEntry: "aoMain", defines });
+            this.blurPass = ComputePass.create(this.device, { path: kShaderFile, csEntry: "blurMain", defines });
+            this.passWithBent = wantBent;
         }
         const cam = this.scene.camera;
         const v = cam.getViewMatrix();
@@ -132,6 +150,10 @@ export class SSAO extends RenderPass {
         a["gNormW"] = normW;
         a["gOut"] = out;
         a["gRaw"] = posW; // unused by aoMain; bound so the shared layout is complete
+        if (wantBent) {
+            a["gBentOut"] = this.p.blur ? this.tmpBent! : bentNormal!;
+            a["gRawBent"] = posW;
+        }
         this.aoPass.execute(ctx, W, H);
         if (this.p.blur) {
             const b = this.blurPass!.getRootVar();
@@ -139,6 +161,10 @@ export class SSAO extends RenderPass {
             b["gNormW"] = normW;
             b["gRaw"] = this.tmp;
             b["gOut"] = ao;
+            if (wantBent) {
+                b["gRawBent"] = this.tmpBent!;
+                b["gBentOut"] = bentNormal!;
+            }
             this.blurPass!.execute(ctx, W, H);
         }
         this.frame++;

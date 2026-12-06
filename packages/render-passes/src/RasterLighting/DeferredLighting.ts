@@ -303,7 +303,7 @@ export class DeferredLighting extends RenderPass {
             .format(skyFmt)
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
-        r.addInput("bentNormal", "SkyVisibility.bentNormal (.xyz = unit open-sky bent normal)")
+        r.addInput("bentNormal", "Open-sky bent normal (.xyz = unit world-space bent normal, from SkyVisibility.bentNormal or SSAO.bentNormal)")
             .format(bentFmt)
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
@@ -554,8 +554,11 @@ export class DeferredLighting extends RenderPass {
         // cascaded shadow map get ray-traced visibility when a BVH is present.
         const rtLights = this.shadowMode === "ShadowMap" && !!shadowMap && scene.worldBounds !== null && this.analyticLights && scene.useAnalyticLights;
         if (rtLights) defines.add("RT_LIGHT_VISIBILITY", 1);
-        const useBentNormal = useSkySpecOcc && bentNormalTex !== undefined;
-        if (useBentNormal) defines.add("SKY_BENT_NORMAL_INPUT", 1);
+        const useSkyBentNormal = useSkySpecOcc && bentNormalTex !== undefined;
+        const useAoBentNormal = !useSkyIndirect && useEnv && ao !== undefined && bentNormalTex !== undefined;
+        const useBentNormal = useSkyBentNormal || useAoBentNormal;
+        if (useSkyBentNormal) defines.add("SKY_BENT_NORMAL_INPUT", 1);
+        if (useAoBentNormal) defines.add("AO_BENT_NORMAL_INPUT", 1);
         const clipBuffer = renderData.getBuffer(kClipBuffer);
         const clipCount = clipBuffer ? Math.floor(clipBuffer.size / kClipStride) : 0;
         const clip = clipBuffer !== undefined && clipCount > 0 && (shadowMode === 2 || rtLights || legacyEnvSpecOcc || useSkySpecOcc);
