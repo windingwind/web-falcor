@@ -80,7 +80,7 @@ export interface CacheableScene {
     animations: AnimationChannel[];
     weightTracks: WeightTrack[];
     /** SDF grids as recipes (rebuilt deterministically) + instances (v4). */
-    sdfGrids: { recipes: SDFGridRecipe[]; instances: { gridIndex: number; materialID: number; transform?: float4x4 }[] };
+    sdfGrids: { recipes: SDFGridRecipe[]; instances: { gridIndex: number; materialID: number; instanceMask?: number; transform?: float4x4 }[] };
     /** Grid volumes with their NanoVDB buffers (v4). */
     gridVolumes: CachedGridVolume[];
     /** SceneBuilder::addCustomPrimitive entries (user ID + AABB). */
@@ -155,6 +155,7 @@ export async function sceneCacheKey(source: string): Promise<string> {
 
 interface MeshMeta {
     materialID: number;
+    instanceMask?: number;
     nodeID?: number;
     transform?: { __m4: number[] };
     vertexCount: number;
@@ -242,6 +243,7 @@ function byteBlobs(cached: CacheableScene): Uint8Array[] {
 export function serializeScene(cached: CacheableScene): Uint8Array {
     const meshMeta: MeshMeta[] = cached.meshes.map((m) => ({
         materialID: m.materialID,
+        instanceMask: m.instanceMask,
         nodeID: m.nodeID,
         transform: m.transform ? { __m4: Array.from(m.transform.data) } : undefined,
         vertexCount: m.vertices.length,
@@ -269,6 +271,7 @@ export function serializeScene(cached: CacheableScene): Uint8Array {
             texCrdCount: c.texCrds?.length ?? 0,
             indexCount: c.indices.length,
             materialID: c.materialID,
+            instanceMask: c.instanceMask,
             transform: c.transform ? { __m4: Array.from(c.transform.data) } : undefined,
         })),
         envMap: cached.envMap
@@ -290,7 +293,7 @@ export function serializeScene(cached: CacheableScene): Uint8Array {
                 ...r,
                 ops: r.ops.map((op) => (op.kind === "values" ? { kind: op.kind, gridWidth: op.gridWidth, valueCount: op.values.length } : op)),
             })),
-            instances: cached.sdfGrids.instances.map((i) => ({ gridIndex: i.gridIndex, materialID: i.materialID, transform: i.transform ? { __m4: Array.from(i.transform.data) } : undefined })),
+            instances: cached.sdfGrids.instances.map((i) => ({ gridIndex: i.gridIndex, materialID: i.materialID, instanceMask: i.instanceMask, transform: i.transform ? { __m4: Array.from(i.transform.data) } : undefined })),
         },
         gridVolumes: cached.gridVolumes.map((v) => ({ ...v, grids: v.grids.map((g) => ({ slot: g.slot, byteLength: g.bytes.byteLength })) })),
         customPrimitives: cached.customPrimitives ?? [],
@@ -342,11 +345,11 @@ export function deserializeScene(bytes: Uint8Array): CacheableScene {
         metadata?: SceneMetadata;
         cameraSpeed?: number;
         textures: { srgb: boolean; byteLength: number; dds?: boolean; ktx2?: boolean }[];
-        curves: { floatCount: number; texCrdCount: number; indexCount: number; materialID: number; transform?: { __m4: number[] } }[];
+        curves: { floatCount: number; texCrdCount: number; indexCount: number; materialID: number; instanceMask?: number; transform?: { __m4: number[] } }[];
         envMap?: { byteLength: number; isExr: boolean; intensity: number; tint: [number, number, number]; rotationDeg: [number, number, number]; equalAreaOctahedral?: boolean };
         animations: TrackMeta[];
         weightTracks: TrackMeta[];
-        sdfGrids: { recipes: RecipeMeta[]; instances: { gridIndex: number; materialID: number; transform?: { __m4: number[] } }[] };
+        sdfGrids: { recipes: RecipeMeta[]; instances: { gridIndex: number; materialID: number; instanceMask?: number; transform?: { __m4: number[] } }[] };
         gridVolumes: (Omit<CachedGridVolume, "grids"> & { grids: { slot: GridSlot; byteLength: number }[] })[];
         customPrimitives?: CacheableScene["customPrimitives"];
         bvh?: { nodeFloats: number; triFloats: number; orderCount: number; nodeCount: number; buildArea: number };
@@ -406,14 +409,14 @@ export function deserializeScene(bytes: Uint8Array): CacheableScene {
                 }),
             };
         }
-        return { vertices, indices, materialID: meta.materialID, nodeID: meta.nodeID, transform: mat4(meta.transform), skin, morph };
+        return { vertices, indices, materialID: meta.materialID, instanceMask: meta.instanceMask, nodeID: meta.nodeID, transform: mat4(meta.transform), skin, morph };
     });
 
     const curves: SceneCurveDesc[] = header.curves.map((meta) => {
         const positionsRadii = takeF32(meta.floatCount);
         const texCrds = meta.texCrdCount > 0 ? takeF32(meta.texCrdCount) : null;
         const indices = takeU32(meta.indexCount);
-        return { positionsRadii, texCrds, indices, materialID: meta.materialID, transform: mat4(meta.transform) };
+        return { positionsRadii, texCrds, indices, materialID: meta.materialID, instanceMask: meta.instanceMask, transform: mat4(meta.transform) };
     });
 
     const animations: AnimationChannel[] = header.animations.map((meta) => ({
@@ -472,7 +475,7 @@ export function deserializeScene(bytes: Uint8Array): CacheableScene {
         envMap,
         animations,
         weightTracks,
-        sdfGrids: { recipes: sdfRecipes, instances: header.sdfGrids.instances.map((i) => ({ gridIndex: i.gridIndex, materialID: i.materialID, transform: mat4(i.transform) })) },
+        sdfGrids: { recipes: sdfRecipes, instances: header.sdfGrids.instances.map((i) => ({ gridIndex: i.gridIndex, materialID: i.materialID, instanceMask: i.instanceMask, transform: mat4(i.transform) })) },
         gridVolumes,
         customPrimitives: header.customPrimitives ?? [],
         bvh,
@@ -603,7 +606,7 @@ export async function buildSceneFromCache(device: Device, cached: CacheableScene
     const textureManager = await decodeTextureSources(cached.textures);
     // SDF grids are rebuilt from their recipes (deterministic generators), shared across instances.
     const builtGrids = cached.sdfGrids.recipes.map(buildSDFGridFromRecipe);
-    const sdfGrids: SceneSDFGridDesc[] = cached.sdfGrids.instances.map((i) => ({ grid: builtGrids[i.gridIndex]!, materialID: i.materialID, transform: i.transform }));
+    const sdfGrids: SceneSDFGridDesc[] = cached.sdfGrids.instances.map((i) => ({ grid: builtGrids[i.gridIndex]!, materialID: i.materialID, instanceMask: i.instanceMask, transform: i.transform }));
     const { scene } = await Scene.createWithBvh(cached.bvh, device, cached.meshes, cached.materials, cached.lights, textureManager, sdfGrids, cached.nodes, cached.animations, cached.cameraNodeID, cached.weightTracks, cached.curves);
     for (const c of cached.customPrimitives ?? []) scene.addCustomPrimitive(c.userID, c.aabb);
     for (const v of cached.gridVolumes) {

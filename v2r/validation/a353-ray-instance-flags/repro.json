@@ -1,0 +1,7 @@
+{
+  "testSet": [
+    "Scene.rayQueryUsesInstanceMaskAndDoubleSidedness",
+    "VBufferRT.forceCullModeRayFlags",
+    "A217.BlendEndpoint.skipsOnlySampledEmitterAndAdvancesOneUlp"
+  ]
+}

@@ -24,6 +24,7 @@ function makeScene(): CacheableScene {
                 vertices: [vert(0), vert(1), vert(2)],
                 indices: new Uint32Array([0, 1, 2]),
                 materialID: 0,
+                instanceMask: 0,
                 nodeID: 1,
                 skin: { boneNodeIDs: [1, 2], inverseBind, boneIDs: new Uint32Array([0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]), weights: new Float32Array([0.5, 0.5, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]) },
                 morph: { nodeID: 1, baseWeights: [0.25, 0.75], targets: [{ position: new Float32Array(9).fill(0.125), normal: new Float32Array(9).fill(-1) }, { position: new Float32Array(9).fill(2) }] },
@@ -45,7 +46,7 @@ function makeScene(): CacheableScene {
         selectedCamera: 1,
         animatedCamera: 0,
         textures: [{ png: new Uint8Array([1, 2, 3, 4, 5]), srgb: true }],
-        curves: [{ positionsRadii: new Float32Array([0, 0, 0, 0.1, 1, 0, 0, 0.2]), texCrds: null, indices: new Uint32Array([0]), materialID: 0 }],
+        curves: [{ positionsRadii: new Float32Array([0, 0, 0, 0.1, 1, 0, 0, 0.2]), texCrds: null, indices: new Uint32Array([0]), materialID: 0, instanceMask: 0x80 }],
         envMap: { bytes: new Uint8Array([9, 8, 7]), isExr: false, intensity: 1.5, tint: [1, 0.5, 0.25], rotationDeg: [0, 90, 0] },
         animations: [
             { nodeID: 1, path: "rotation", times: new Float32Array([0, 1, 2]), values: new Float32Array(12).map((_, i) => i / 12), interp: "LINEAR", clip: 0, preInfinity: AnimationBehavior.Cycle, postInfinity: AnimationBehavior.Oscillate },
@@ -58,7 +59,7 @@ function makeScene(): CacheableScene {
                 // A grid loaded from a `.sdfg` file carries its corner values.
                 { type: "svs", narrowBandThickness: 1, brickWidth: 4, ops: [{ kind: "values", gridWidth: 2, values: new Float32Array(27).map((_v, i) => i / 27) }] },
             ],
-            instances: [{ gridIndex: 0, materialID: 0, transform: float4x4.identity() }, { gridIndex: 0, materialID: 0 }],
+            instances: [{ gridIndex: 0, materialID: 0, instanceMask: 0x21, transform: float4x4.identity() }, { gridIndex: 0, materialID: 0 }],
         },
         customPrimitives: [{ userID: 3, aabb: { min: [0, 0, 0], max: [1, 2, 3] } }],
         gridVolumes: [{ name: "smoke", densityScale: 0.5, emissionScale: 1, albedo: [0.5, 0.5, 0.5], anisotropy: 0.1, emissionTemperature: 0, grids: [{ slot: "density", bytes: new Uint8Array([7, 7, 7, 7, 7, 7, 7]) }] }],
@@ -94,6 +95,7 @@ describe("SceneCache v5 serialization", () => {
         expect(json(back.gridVolumes)).toBe(json(scene.gridVolumes));
         expect(json(back.customPrimitives)).toBe(json(scene.customPrimitives));
         expect(back.meshes.length).toBe(2);
+        expect(back.meshes.map((mesh) => mesh.instanceMask)).toEqual([0, undefined]);
         expect(json(back.meshes[0]!.vertices)).toBe(json(scene.meshes[0]!.vertices));
         expect(Array.from(back.meshes[1]!.indices)).toEqual([2, 1, 0]);
         expect(json(back.meshes[0]!.skin)).toBe(json(scene.meshes[0]!.skin));

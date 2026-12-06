@@ -10,8 +10,8 @@
  * SDFGridIntersector (NDSDF/SVO whole-grid; SBS/SVS over a per-primitive
  * AABB BVH — upstream intersection code, WebFalcor traversal).
  * RAY_FLAG_ACCEPT_FIRST_HIT honored via traceVisibilityRay, the triangle face-culling flags per triangle;
- * instanceInclusionMask ignored (all scenes use 0xff so far -- divergence
- * recorded in the parity matrix).
+ * Ray inclusion uses the lower eight bits of the query and instance masks.
+ * Double-sided materials keep both triangle faces eligible.
  */
 #include "Scene/SceneDefines.slangh"
 #include "Utils/Math/MathConstants.slangh"
@@ -129,10 +129,20 @@ bool traverseBvh(const Ray ray, const bool anyHit, const bool useAlphaTest,
 // Ray queries without an emissive triangle payload must keep all candidate identities eligible.
 static const uint2 kNoEmissiveVisibilityEndpoint = uint2(0xffffffffu);
 
+bool rayInstanceMatches(const uint instance, const uint inclusionMask)
+{
+#ifdef WEBFALCOR_HAS_INSTANCE_MASKS
+    return (gScene.geometryInstances[instance].getRayInstanceMask() & inclusionMask) != 0u;
+#else
+    return (inclusionMask & 0xffu) != 0u;
+#endif
+}
+
 /** Software BVH traversal with a caller-supplied candidate filter. */
 bool traverseBvhFiltered<F : ITriangleHitFilter>(const Ray ray, const bool anyHit, F filter,
                  out uint hitInstance, out uint hitPrimitive, out float2 hitBarycentrics, out float hitT,
-                 const uint rayFlags = RAY_FLAG_NONE, const uint2 endpoint = kNoEmissiveVisibilityEndpoint)
+                 const uint rayFlags = RAY_FLAG_NONE, const uint2 endpoint = kNoEmissiveVisibilityEndpoint,
+                 const uint instanceInclusionMask = 0xffu)
 {
     const uint cullFlags = rayFlags & (RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_CULL_FRONT_FACING_TRIANGLES);
     hitInstance = 0;
@@ -171,26 +181,29 @@ bool traverseBvhFiltered<F : ITriangleHitFilter>(const Ray ray, const bool anyHi
                     const float4 t0 = gScene.webfalcorBvhNodes[gScene.webfalcorBvhTrisOffset + tri * 3];
                     const float4 t1 = gScene.webfalcorBvhNodes[gScene.webfalcorBvhTrisOffset + tri * 3 + 1];
                     const float4 t2 = gScene.webfalcorBvhNodes[gScene.webfalcorBvhTrisOffset + tri * 3 + 2];
+                    const uint instance = asuint(t0.w);
+                    const uint primitive = asuint(t1.w);
+                    if (!rayInstanceMatches(instance, instanceInclusionMask)) continue;
                     // The sampled triangle's plane is the terminal surface, so it cannot block its own sample.
-                    if (all(uint2(asuint(t0.w), asuint(t1.w)) == endpoint)) continue;
+                    if (all(uint2(instance, primitive) == endpoint)) continue;
                     float t;
                     float2 uv;
                     if (intersectTriangle(ray.origin, triangleRay, ray.tMin, hitT, t0.xyz, t1.xyz, t2.xyz, t, uv))
                     {
                         // DXR facing: counter-clockwise from the ray in BLAS space is front; t2.w bit 0 marks
                         // instanced triangles whose transform flips the winding into world space.
-                        if (cullFlags != 0)
+                        if (cullFlags != 0 && !gScene.materials.getMaterialHeader(gScene.geometryInstances[instance].materialID).isDoubleSided())
                         {
                             const float3 e1 = t1.xyz - t0.xyz;
                             const float3 e2 = t2.xyz - t0.xyz;
                             const bool frontFacing = (dot(e1, cross(ray.dir, e2)) > 0.f) != ((asuint(t2.w) & 1u) != 0);
                             if (frontFacing ? (cullFlags & RAY_FLAG_CULL_FRONT_FACING_TRIANGLES) != 0 : (cullFlags & RAY_FLAG_CULL_BACK_FACING_TRIANGLES) != 0) continue;
                         }
-                        if (filter.accept(asuint(t0.w), asuint(t1.w), uv, t))
+                        if (filter.accept(instance, primitive, uv, t))
                         {
                             hitT = t;
-                            hitInstance = asuint(t0.w);
-                            hitPrimitive = asuint(t1.w);
+                            hitInstance = instance;
+                            hitPrimitive = primitive;
                             hitBarycentrics = uv;
                             found = true;
                             if (anyHit) return true;
@@ -335,7 +348,8 @@ bool intersectSdfInstanceBvhAny(const Ray ray, const GeometryInstanceID instance
 #endif
 
 /** Closest SDF grid instance hit (see the primitive-BVH note above). */
-bool intersectSdfGrids(const Ray ray, const float tMaxIn, out uint outInstance, out SDFGridHitData outHitData, out float outT)
+bool intersectSdfGrids(const Ray ray, const float tMaxIn, out uint outInstance, out SDFGridHitData outHitData, out float outT,
+                       const uint instanceInclusionMask)
 {
     outInstance = 0;
     outHitData = {};
@@ -345,6 +359,7 @@ bool intersectSdfGrids(const Ray ray, const float tMaxIn, out uint outInstance, 
     {
         GeometryInstanceID instanceID;
         instanceID.index = gScene.webfalcorSdfInstanceFirst + i;
+        if (!rayInstanceMatches(instanceID.index, instanceInclusionMask)) continue;
 #if WEBFALCOR_SDF_USE_PRIMITIVE_BVH
         intersectSdfInstanceBvh(ray, instanceID, outT, outHitData, outInstance, found);
 #else
@@ -366,12 +381,13 @@ bool intersectSdfGrids(const Ray ray, const float tMaxIn, out uint outInstance, 
 }
 
 /** Any-hit over SDF grid instances (visibility rays). */
-bool intersectSdfGridsAny(const Ray ray)
+bool intersectSdfGridsAny(const Ray ray, const uint instanceInclusionMask)
 {
     for (uint i = 0; i < gScene.webfalcorSdfInstanceCount; i++)
     {
         GeometryInstanceID instanceID;
         instanceID.index = gScene.webfalcorSdfInstanceFirst + i;
+        if (!rayInstanceMatches(instanceID.index, instanceInclusionMask)) continue;
 #if WEBFALCOR_SDF_USE_PRIMITIVE_BVH
         if (intersectSdfInstanceBvhAny(ray, instanceID)) return true;
 #else
@@ -394,7 +410,8 @@ uint webfalcorCurvePrimEntry(uint i)
     return asuint(packed[i & 3]);
 }
 
-bool intersectCurves(const Ray ray, const float tMaxIn, out uint outInstance, out uint outSegment, out float2 outUV, out float outT)
+bool intersectCurves(const Ray ray, const float tMaxIn, out uint outInstance, out uint outSegment, out float2 outUV, out float outT,
+                     const uint instanceInclusionMask)
 {
     outInstance = 0;
     outSegment = 0;
@@ -422,6 +439,7 @@ bool intersectCurves(const Ray ray, const float tMaxIn, out uint outInstance, ou
                     const uint entry = webfalcorCurvePrimEntry(leftFirst + i);
                     GeometryInstanceID instanceID;
                     instanceID.index = gScene.webfalcorCurveInstanceFirst + (entry >> 24);
+                    if (!rayInstanceMatches(instanceID.index, instanceInclusionMask)) continue;
                     const uint segment = entry & 0xffffff;
                     Ray clipped = ray;
                     clipped.tMax = outT;
@@ -451,13 +469,13 @@ bool intersectCurves(const Ray ray, const float tMaxIn, out uint outInstance, ou
     return found;
 }
 
-bool intersectCurvesAny(const Ray ray)
+bool intersectCurvesAny(const Ray ray, const uint instanceInclusionMask)
 {
     uint instance;
     uint segment;
     float2 uv;
     float t;
-    return intersectCurves(ray, ray.tMax, instance, segment, uv, t);
+    return intersectCurves(ray, ray.tMax, instance, segment, uv, t, instanceInclusionMask);
 }
 #endif
 
@@ -470,7 +488,9 @@ uint webfalcorDisplacedPrimEntry(uint i)
 }
 
 /** Closest displaced-triangle hit over the displaced AABB region. */
-bool intersectDisplaced(const Ray ray, const float tMaxIn, out uint outInstance, out uint outTriangle, out DisplacedTriangleMeshIntersector::Attribs outAttribs, out float outT)
+bool intersectDisplaced(const Ray ray, const float tMaxIn, out uint outInstance, out uint outTriangle,
+                        out DisplacedTriangleMeshIntersector::Attribs outAttribs, out float outT,
+                        const uint instanceInclusionMask)
 {
     outInstance = 0;
     outTriangle = 0;
@@ -498,6 +518,7 @@ bool intersectDisplaced(const Ray ray, const float tMaxIn, out uint outInstance,
                     const uint entry = webfalcorDisplacedPrimEntry(leftFirst + i);
                     GeometryInstanceID instanceID;
                     instanceID.index = entry >> 24;
+                    if (!rayInstanceMatches(instanceID.index, instanceInclusionMask)) continue;
                     const uint tri = entry & 0xffffff;
                     Ray clipped = ray;
                     clipped.tMax = outT;
@@ -559,19 +580,19 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
     HitInfo traceRay(const Ray ray, out float hitT, uint rayFlags = RAY_FLAG_NONE, uint instanceInclusionMask = 0xff)
     {
         AlphaTestHitFilter filter = { UseAlphaTest != 0 };
-        return traceRayFiltered(ray, filter, hitT, rayFlags);
+        return traceRayFiltered(ray, filter, hitT, rayFlags, kNoEmissiveVisibilityEndpoint, instanceInclusionMask);
     }
 
     /** Apply a custom material filter to triangle candidates, preserving other geometry queries. */
     HitInfo traceRayFiltered<F : ITriangleHitFilter>(const Ray ray, F filter, out float hitT, uint rayFlags = RAY_FLAG_NONE,
-                                                    const uint2 endpoint = kNoEmissiveVisibilityEndpoint)
+                                                    const uint2 endpoint = kNoEmissiveVisibilityEndpoint, const uint instanceInclusionMask = 0xffu)
     {
         uint instance, primitive;
         float2 barycentrics;
         float t;
         HitInfo hit = {};
         hitT = 0.f;
-        if (traverseBvhFiltered(ray, false, filter, instance, primitive, barycentrics, t, rayFlags, endpoint))
+        if (traverseBvhFiltered(ray, false, filter, instance, primitive, barycentrics, t, rayFlags, endpoint, instanceInclusionMask))
         {
             TriangleHit triangleHit;
             triangleHit.instanceID.index = instance;
@@ -587,7 +608,7 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
             uint sdfInstance;
             SDFGridHitData sdfHitData;
             float sdfT;
-            if (intersectSdfGrids(ray, sdfTMax, sdfInstance, sdfHitData, sdfT))
+            if (intersectSdfGrids(ray, sdfTMax, sdfInstance, sdfHitData, sdfT, instanceInclusionMask))
             {
                 SDFGridHit sdfGridHit;
                 sdfGridHit.instanceID.index = sdfInstance;
@@ -605,7 +626,7 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
             uint curveSegment;
             float2 curveUV;
             float curveT;
-            if (intersectCurves(ray, curveTMax, curveInstance, curveSegment, curveUV, curveT))
+            if (intersectCurves(ray, curveTMax, curveInstance, curveSegment, curveUV, curveT, instanceInclusionMask))
             {
                 CurveHit curveHit;
                 curveHit.instanceID.index = curveInstance;
@@ -624,7 +645,7 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
             uint dispTriangle;
             DisplacedTriangleMeshIntersector::Attribs dispAttribs;
             float dispT;
-            if (intersectDisplaced(ray, dispTMax, dispInstance, dispTriangle, dispAttribs, dispT))
+            if (intersectDisplaced(ray, dispTMax, dispInstance, dispTriangle, dispAttribs, dispT, instanceInclusionMask))
             {
                 DisplacedTriangleHit displacedHit;
                 displacedHit.instanceID.index = dispInstance;
@@ -641,21 +662,22 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
 
     bool traceVisibilityRay(const Ray ray, uint rayFlags = RAY_FLAG_NONE, uint instanceInclusionMask = 0xff)
     {
-        return traceVisibilityRayTo(ray, kNoEmissiveVisibilityEndpoint, rayFlags);
+        return traceVisibilityRayTo(ray, kNoEmissiveVisibilityEndpoint, rayFlags, instanceInclusionMask);
     }
 
-    bool traceVisibilityRayTo(const Ray ray, const uint2 endpoint, uint rayFlags = RAY_FLAG_NONE)
+    bool traceVisibilityRayTo(const Ray ray, const uint2 endpoint, uint rayFlags = RAY_FLAG_NONE,
+                              const uint instanceInclusionMask = 0xffu)
     {
         uint instance, primitive;
         float2 barycentrics;
         float t;
         AlphaTestHitFilter filter = { UseAlphaTest != 0 };
-        if (traverseBvhFiltered(ray, true, filter, instance, primitive, barycentrics, t, rayFlags, endpoint)) return false;
+        if (traverseBvhFiltered(ray, true, filter, instance, primitive, barycentrics, t, rayFlags, endpoint, instanceInclusionMask)) return false;
 #if SCENE_SDF_GRID_COUNT > 0
-        if (intersectSdfGridsAny(ray)) return false;
+        if (intersectSdfGridsAny(ray, instanceInclusionMask)) return false;
 #endif
 #if SCENE_HAS_GEOMETRY_TYPE(GEOMETRY_TYPE_CURVE)
-        if (intersectCurvesAny(ray)) return false;
+        if (intersectCurvesAny(ray, instanceInclusionMask)) return false;
 #endif
 #if SCENE_HAS_GEOMETRY_TYPE(GEOMETRY_TYPE_DISPLACED_TRIANGLE_MESH)
         {
@@ -663,7 +685,7 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
             uint tri;
             DisplacedTriangleMeshIntersector::Attribs attribs;
             float t;
-            if (intersectDisplaced(ray, ray.tMax, instance, tri, attribs, t)) return false;
+            if (intersectDisplaced(ray, ray.tMax, instance, tri, attribs, t, instanceInclusionMask)) return false;
         }
 #endif
         return true;

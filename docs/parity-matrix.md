@@ -416,6 +416,23 @@ data. It uses a box shutter and holds lens parameters at their current values.
    [Falcor options](https://github.com/NVIDIAGameWorks/Falcor/blob/eb540f6748774680ce0039aaf3ac9279266ec521/Source/RenderPasses/PathTracer/PathTracer.h)
    · [Falcor sample representations](https://github.com/NVIDIAGameWorks/Falcor/blob/eb540f6748774680ce0039aaf3ac9279266ec521/Source/RenderPasses/PathTracer/ColorType.slang)
 
+### Software ray instance masks and culling (A353)
+
+Closest-hit and visibility queries include an instance when the lower eight
+bits of the query mask overlap its instance mask. Scene mesh, displaced mesh,
+curve and SDF instance descriptors default to `0xff` and preserve an explicit
+mask, including zero, through the scene cache. The mask only affects ray
+queries. Native Falcor builds TLAS instances with `0xff`.
+[Native instance construction](https://github.com/NVIDIAGameWorks/Falcor/blob/eb540f6748774680ce0039aaf3ac9279266ec521/Source/Falcor/Scene/Scene.cpp#L3502-L3539)
+
+For regular triangles, WebFalcor uses the current material's double-sided
+flag to disable face culling, following the DXR cull-disable rule. Single-sided
+instances retain object-space winding under mirrored transforms. Native
+Falcor's scene builder does not derive the DXR instance flag from the material;
+this material-derived policy is a WebFalcor difference. Procedural geometry
+uses the instance mask and retains its existing facing behavior.
+[DXR instance flags](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_raytracing_instance_flags)
+
 ### Finite visibility to emissive triangles (A209)
 
 PathTracer's direct emissive NEE carries the sampled triangle's scene instance

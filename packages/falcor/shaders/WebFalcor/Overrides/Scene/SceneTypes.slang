@@ -143,6 +143,11 @@ struct GeometryInstanceData
         return (flags & (uint)GeometryInstanceFlags::IsDynamic) != 0;
     }
 
+    uint getRayInstanceMask() CONST_FUNCTION
+    {
+        return (flags >> 8u) & 0xffu;
+    }
+
     bool isWorldFrontFaceCW() CONST_FUNCTION
     {
         return (flags & (uint)GeometryInstanceFlags::IsWorldFrontFaceCW) != 0;

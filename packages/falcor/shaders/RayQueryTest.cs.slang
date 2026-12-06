@@ -47,3 +47,19 @@ void main(uint3 tid: SV_DispatchThreadID)
     }
     gVisibility[idx] = float4(vis, hitT, 0.f, 0.f);
 }
+
+// Same closest-hit and any-hit query entry points as the production passes.
+[numthreads(8, 1, 1)]
+void instanceFlags(uint3 tid: SV_DispatchThreadID)
+{
+    const uint masks[8] = { 1u, 2u, 1u, 2u, 0u, 0x100u, 0x101u, 0xffu };
+    const uint flags[8] = { RAY_FLAG_NONE, RAY_FLAG_NONE,
+        RAY_FLAG_CULL_BACK_FACING_TRIANGLES, RAY_FLAG_CULL_FRONT_FACING_TRIANGLES,
+        RAY_FLAG_NONE, RAY_FLAG_NONE, RAY_FLAG_NONE, RAY_FLAG_NONE };
+    const Ray ray = Ray(float3(0.25f, 0.25f, 3.f), float3(0.f, 0.f, -1.f), 0.f, 10.f);
+    SceneRayQuery<0> query;
+    float t;
+    const HitInfo hit = query.traceRay(ray, t, flags[tid.x], masks[tid.x]);
+    const bool open = query.traceVisibilityRay(ray, flags[tid.x], masks[tid.x]);
+    gVisibility[tid.x] = float4(hit.isValid() ? t : -1.f, open ? 1.f : 0.f, 0.f, 0.f);
+}

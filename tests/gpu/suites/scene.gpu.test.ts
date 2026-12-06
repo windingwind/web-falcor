@@ -149,3 +149,49 @@ gpuTest("VBufferRT.forceCullModeRayFlags", async ({ device }) => {
     expectEq(await count({ forceCullMode: true, cull: "Back" }), none, "cull Back keeps the front face");
     expectEq(await count({ forceCullMode: true, cull: "Front" }), 0, "cull Front removes it");
 });
+
+gpuTest("Scene.rayQueryUsesInstanceMaskAndDoubleSidedness", async ({ device }) => {
+    const triangle = (z: number, materialID: number, instanceMask: number, reverse = false) => ({
+        vertices: [
+            new float3(0, 0, z), new float3(1, 0, z), new float3(0, 1, z),
+        ].map(position => ({
+            position, normal: new float3(0, 0, 1),
+            tangent: new float4(1, 0, 0, 1), texCrd: new float2(0, 0),
+        })),
+        indices: new Uint32Array(reverse ? [0, 2, 1] : [0, 1, 2]),
+        materialID, instanceMask,
+    });
+    const scene = new Scene(device, [
+        triangle(2, 0, 0),
+        triangle(1, 1, 1, true),
+        triangle(0, 0, 2),
+    ], [
+        { basic: {} },
+        { header: { doubleSided: true }, basic: {} },
+    ]);
+    const pass = ComputePass.create(device, {
+        path: "RayQueryTest.cs.slang", csEntry: "instanceFlags", defines: scene.getSceneDefines(),
+    });
+    const out = device.createStructuredBuffer(16, 8, ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource);
+    try {
+        const root = pass.getRootVar();
+        scene.bindShaderData(root);
+        root["gVisibility"] = out;
+        pass.execute(device.renderContext, 8);
+        const actual = new Float32Array((await out.getBlob()).buffer);
+        const expected = [2, 3, 2, -1, -1, -1, 2, 2];
+        for (const [i, t] of expected.entries()) {
+            expectEq(actual[4 * i], t, `closest hit, query ${i}`);
+            expectEq(actual[4 * i + 1], t === -1 ? 1 : 0, `visibility, query ${i}`);
+        }
+        scene.getMaterial(1).doubleSided = false;
+        scene.updateMaterial(1);
+        pass.execute(device.renderContext, 8);
+        const edited = new Float32Array((await out.getBlob()).buffer);
+        expectEq(edited[8], -1, "back-facing hit is culled after a one-sided material edit");
+        expectEq(edited[9], 1, "any-hit follows the edited material");
+    } finally {
+        out.destroy();
+        scene.destroy();
+    }
+});

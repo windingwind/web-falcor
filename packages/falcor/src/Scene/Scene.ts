@@ -102,6 +102,8 @@ export enum SDFGridGradientEvaluationMethod {
 export interface SceneSDFGridDesc {
     grid: NDSDFGrid | SDFSBS | SDFSVS | SDFSVO;
     materialID: number;
+    /** Software ray-query mask, an unsigned byte. Defaults to Falcor's 0xff. */
+    instanceMask?: number;
     transform?: float4x4;
 }
 
@@ -305,6 +307,8 @@ export interface SceneMeshDesc {
     vertices: StaticVertex[];
     indices: Uint32Array;
     materialID: number;
+    /** Software ray-query mask, an unsigned byte. Defaults to Falcor's 0xff. */
+    instanceMask?: number;
     /** World transform (row-major float4x4); identity if omitted. */
     transform?: float4x4;
     /** Animated scenes: index into the node graph whose global matrix drives this
@@ -333,6 +337,8 @@ export interface SceneCurveDesc {
     /** Segment-start indices (local to this curve's vertices). */
     indices: Uint32Array;
     materialID: number;
+    /** Software ray-query mask, an unsigned byte. Defaults to Falcor's 0xff. */
+    instanceMask?: number;
     /** World transform; identity if omitted. */
     transform?: float4x4;
     /** Curve vertex cache (CachedCurve): per-sample positions (xyz per vertex), times in seconds. */
@@ -1100,6 +1106,7 @@ export class Scene {
     private lastBaseWorldVerts = new Map<number, StaticVertex[]>();
     /** Geometry instances as built; deformed meshes upload them with the dynamic flag added. */
     private geometryInstanceList: GeometryInstance[] = [];
+    private hasCustomInstanceMasks = false;
     /** Node whose animated global drives the camera (glTF camera); undefined if none. */
     private cameraNodeID?: number;
     /** True once any analytic light or the camera is bound to an animated node. */
@@ -1374,6 +1381,7 @@ export class Scene {
                 type: displaced ? GeometryType.DisplacedTriangleMesh : GeometryType.TriangleMesh,
                 globalMatrixID: meshID,
                 materialID: mesh.materialID,
+                instanceMask: mesh.instanceMask,
                 geometryID: meshID,
                 vbOffset,
                 ibOffset,
@@ -1404,6 +1412,7 @@ export class Scene {
                 type: GeometryType.SDFGrid,
                 globalMatrixID: meshes.length + i,
                 materialID: desc.materialID,
+                instanceMask: desc.instanceMask,
                 geometryID: i,
                 vbOffset: 0,
                 ibOffset: 0,
@@ -1422,6 +1431,7 @@ export class Scene {
                 type: GeometryType.Curve,
                 globalMatrixID: meshes.length + sdfGrids.length + i,
                 materialID: curve.materialID,
+                instanceMask: curve.instanceMask,
                 geometryID: i,
                 vbOffset: curveVbOffset,
                 ibOffset: curveIbOffset,
@@ -1489,6 +1499,7 @@ export class Scene {
         make("meshes", packMeshDescs(meshDescs), 32);
         make("geometryInstances", packGeometryInstances(instances), 32);
         this.geometryInstanceList = instances;
+        this.hasCustomInstanceMasks = instances.some((instance) => (instance.instanceMask ?? 0xff) !== 0xff);
 
         // Node transforms: one node per mesh, then one per SDF grid instance
         // (globalMatrixID indexes this order). One merged buffer
@@ -3557,6 +3568,7 @@ export class Scene {
             SCENE_HAS_UV1: this.hasUv1 ? 1 : 0,
             ...(this.materialDescs.some((m) => m.header?.twoSidedEmission) && { SCENE_HAS_TWO_SIDED_EMISSION: 1 }),
             ...(this.hasAlphaBlend() && { SCENE_HAS_ALPHA_BLEND: 1 }),
+            ...(this.hasCustomInstanceMasks && { WEBFALCOR_HAS_INSTANCE_MASKS: 1 }),
             ...(this.materialDescs.some((m) => m.extension?.anisotropy !== undefined) && { SCENE_HAS_ANISOTROPY: 1 }),
             WEBFALCOR_MTL_PBRT_DIFFUSE_TRANSMISSION: this.materialTypes.has(MaterialType.PBRTDiffuseTransmission) ? 1 : 0,
             WEBFALCOR_MTL_PBRT_CONDUCTOR: this.materialTypes.has(MaterialType.PBRTConductor) ? 1 : 0,

@@ -3,6 +3,7 @@
  * transcribed from upstream).
  */
 
+import { RuntimeError } from "../Core/Error.js";
 import { float2, float3, float4, length3 } from "../Utils/Math/Vector.js";
 import { float4x4, inverse, matrixFromRotationAxisAngle, transformPoint, transformVector, transpose } from "../Utils/Math/Matrix.js";
 import { f32tof16 } from "./Material/MaterialData.js";
@@ -172,14 +173,18 @@ export interface GeometryInstance {
     instanceIndex: number;
     geometryIndex: number;
     flags?: number;
+    instanceMask?: number;
 }
 
 export function packGeometryInstances(instances: GeometryInstance[]): Uint32Array {
     const out = new Uint32Array(instances.length * 8);
     for (let i = 0; i < instances.length; i++) {
         const inst = instances[i]!;
-        // Upper 3 bits of flags store the geometry type (kTypeOffset = 29).
-        out[i * 8 + 0] = (((inst.type & 0x7) << 29) | ((inst.flags ?? 0) & 0x1fffffff)) >>> 0;
+        const mask = inst.instanceMask ?? 0xff;
+        if (!Number.isInteger(mask) || mask < 0 || mask > 0xff)
+            throw new RuntimeError(`Scene instance ${i} has an invalid 8-bit ray mask: ${mask}`);
+        // The type occupies bits 29–31; the software ray instance mask occupies bits 8–15.
+        out[i * 8 + 0] = (((inst.type & 0x7) << 29) | ((inst.flags ?? 0) & 0x1fff00ff) | (mask << 8)) >>> 0;
         out[i * 8 + 1] = inst.globalMatrixID;
         out[i * 8 + 2] = inst.materialID;
         out[i * 8 + 3] = inst.geometryID;
