@@ -154,7 +154,7 @@ gpuTest("TAA.reactiveMaskRemovesTheGhostOfAnUntrackedStreak", async ({ device })
     const plain = await measure(false);
     const masked = await measure(true);
     log(`TAA untracked 10-radiance streak: without mask streak ${plain.streak.toFixed(3)} ghost ${plain.ghost.toFixed(3)}; with reactiveMask streak ${masked.streak.toFixed(3)} ghost ${masked.ghost.toFixed(3)}`);
-    expectEq(masked.streak >= 8, true, "with the mask the streak is shown at (almost) full radiance");
+    expectEq(masked.streak > 20 * plain.streak, true, "with the mask the streak responds immediately (the blend runs in the tonemapped domain, so 0.9 weight is not 0.9 radiance)");
     expectEq(masked.ghost <= 0.1 * masked.streak, true, "the trailing ghost is at most 10% of the streak radiance");
     expectEq(plain.streak < masked.streak, true, "the plain resolve smears the streak (the mask test is not vacuous)");
 });
