@@ -195,3 +195,66 @@ gpuTest("Scene.rayQueryUsesInstanceMaskAndDoubleSidedness", async ({ device }) =
         scene.destroy();
     }
 });
+
+gpuTest("GBuffer.forcedCullPreservesDoubleSidedRasterAndRayCoverage", async ({ device }) => {
+    const triangle = (x: number, materialID: number) => ({
+        vertices: [
+            new float3(x - 0.6, -0.55, 0), new float3(x + 0.6, -0.55, 0), new float3(x, 0.55, 0),
+        ].map(position => ({
+            position, normal: new float3(0, 0, 1),
+            tangent: new float4(1, 0, 0, 1), texCrd: new float2(0, 0),
+        })),
+        indices: new Uint32Array([0, 1, 2]),
+        materialID,
+    });
+    const scene = new Scene(device, [triangle(-0.75, 0), triangle(0.75, 1)], [
+        { basic: {} },
+        { header: { doubleSided: true }, basic: {} },
+    ]);
+    scene.camera.setPosition(new float3(0, 0, 3));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    const width = 64, height = 32;
+    scene.camera.setAspectRatio(width / height);
+
+    try {
+        for (const [type, output] of [
+            ["GBufferRaster", "mask"], ["GBufferRaster", "vbuffer"], ["GBufferRT", "mask"],
+            ["VBufferRaster", "vbuffer"], ["VBufferRT", "vbuffer"],
+        ] as const) {
+            const pass = createPass(device, type);
+            const graph = new RenderGraph(device, type);
+            graph.addPass(pass, "Buffer");
+            graph.markOutput(`Buffer.${output}`);
+            await graph.init();
+            graph.onResize(width, height);
+            graph.setScene(scene);
+
+            const count = async (cull: "None" | "Front" | "Back") => {
+                pass.setProperties(new Properties({ forceCullMode: cull !== "None", cull }));
+                graph.execute(device.renderContext);
+                const raw = await device.renderContext.readTextureSubresource(graph.getOutput(`Buffer.${output}`)!);
+                const pixels = new Uint32Array(raw.buffer);
+                const hits = [0, 0];
+                const stride = output === "mask" ? 1 : 4;
+                for (let i = 0; i < width * height; i++) {
+                    if (pixels.subarray(i * stride, (i + 1) * stride).some(word => word !== 0))
+                        hits[i % width < width / 2 ? 0 : 1]!++;
+                }
+                return hits;
+            };
+
+            const label = `${type}.${output}`;
+            const both = await count("None");
+            expectEq(both.every(n => n > 20), true, `${label}: both sides of the image have coverage`);
+            expectArrayClose(await count("Front"), [0, both[1]!], 0, `${label}: only double-sided survives front cull`);
+            expectArrayClose(await count("Back"), both, 0, `${label}: all front faces survive back cull`);
+            scene.getMaterial(1).doubleSided = false;
+            scene.updateMaterial(1);
+            expectArrayClose(await count("Front"), [0, 0], 0, `${label}: a material edit enables culling`);
+            scene.getMaterial(1).doubleSided = true;
+            scene.updateMaterial(1);
+        }
+    } finally {
+        scene.destroy();
+    }
+});

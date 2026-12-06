@@ -5,6 +5,7 @@
  * optional mvec/mask channels are extra render targets (no ROVs on WebGPU).
  */
 
+import { bindGBufferCullMode } from "./GBufferRasterCull.js";
 import { setVBufferNormalPolicy } from "./GBufferNormalPolicy.js";
 import {
     DepthStencilState,
@@ -13,8 +14,6 @@ import {
     FieldFlags,
     GraphicsState,
     CullMode,
-    RasterizerState,
-    RasterizerStateDesc,
     ParameterBlock,
     Properties,
     RenderData,
@@ -254,7 +253,6 @@ export class VBufferRaster extends RenderPass {
 
         this.state = new GraphicsState(this.device).setKernels(vs, ps);
         this.state.setVao(vao);
-        this.state.setRasterizerState(RasterizerState.create(new RasterizerStateDesc().setCullMode(this.forceCullMode ? this.cullMode : CullMode.None)));
         this.state.setDepthStencilState(DepthStencilState.create(new DepthStencilStateDesc()));
 
         const groupIndices = this.vars.getGroupIndices();
@@ -309,7 +307,6 @@ export class VBufferRaster extends RenderPass {
 
         const state = this.state!;
         state.setFbo(fbo);
-        const gso = state.getGSO(this.pipelineLayout!);
         const vao = state.getVao()!;
         const vars = this.vars!;
         const bindGroups = vars.getGroupIndices().map((g) => ({ index: g, group: vars.getBindGroup(g) }));
@@ -318,7 +315,8 @@ export class VBufferRaster extends RenderPass {
         const tw = this.device.profilerHook?.passTimestampWrites();
         if (tw) desc.timestampWrites = tw;
         const pass = ctx.getEncoder().beginRenderPass(desc);
-        pass.setPipeline(gso.gpuPipeline);
+        const bindDrawCull = bindGBufferCullMode(pass, state, this.pipelineLayout!, this.scene,
+            this.forceCullMode ? this.cullMode : CullMode.None);
         pass.setViewport(0, 0, fbo.width, fbo.height, 0, 1);
         for (const { index, group } of bindGroups) pass.setBindGroup(index, group);
         vao.vertexBuffers.forEach((vb, i) => pass.setVertexBuffer(i, vb.gpuBuffer));
@@ -326,6 +324,7 @@ export class VBufferRaster extends RenderPass {
         for (const draw of this.scene.getMeshDrawData().draws) {
             if (this.alphaBlendPolicy === "Exclude" && this.scene.isAlphaBlendInstance(draw.firstInstance)) continue;
             if (this.transmissionPolicy === "Exclude" && this.scene.isSpecularTransmissionInstance(draw.firstInstance)) continue;
+            bindDrawCull?.(draw.firstInstance);
             pass.draw(draw.indexCount, 1, 0, draw.firstInstance);
         }
         pass.end();

@@ -19,6 +19,7 @@
  * and `clipEdge` (if connected) is cleared to 0. Clipping keeps no history.
  */
 
+import { bindGBufferCullMode } from "./GBufferRasterCull.js";
 import { setVBufferNormalPolicy } from "./GBufferNormalPolicy.js";
 import {
     DepthStencilState,
@@ -27,8 +28,6 @@ import {
     FieldFlags,
     GraphicsState,
     CullMode,
-    RasterizerState,
-    RasterizerStateDesc,
     ParameterBlock,
     Properties,
     RenderData,
@@ -329,8 +328,6 @@ export class GBufferRaster extends RenderPass {
 
         const state = new GraphicsState(this.device).setKernels(vs, ps);
         state.setVao(pulling ? this.getPullVao() : this.getVao());
-        // Web default = no culling so raster coverage equals the software-RT passes (native default: Back); forceCullMode overrides.
-        state.setRasterizerState(RasterizerState.create(new RasterizerStateDesc().setCullMode(this.forceCullMode ? this.cullMode : CullMode.None)));
         state.setDepthStencilState(DepthStencilState.create(new DepthStencilStateDesc()));
 
         const groupIndices = vars.getGroupIndices();
@@ -462,7 +459,6 @@ export class GBufferRaster extends RenderPass {
 
             const state = variant.state;
             state.setFbo(fbo);
-            const gso = state.getGSO(variant.pipelineLayout);
             const vao = state.getVao()!;
             const bindGroups = variant.vars.getGroupIndices().map((g) => ({ index: g, group: variant.vars.getBindGroup(g) }));
 
@@ -470,16 +466,21 @@ export class GBufferRaster extends RenderPass {
             const tw = this.device.profilerHook?.passTimestampWrites();
             if (tw) desc.timestampWrites = tw;
             const pass = ctx.getEncoder().beginRenderPass(desc);
-            pass.setPipeline(gso.gpuPipeline);
+            const bindDrawCull = bindGBufferCullMode(pass, state, variant.pipelineLayout, this.scene,
+                this.forceCullMode ? this.cullMode : CullMode.None);
             pass.setViewport(0, 0, fbo.width, fbo.height, 0, 1);
             for (const { index, group } of bindGroups) pass.setBindGroup(index, group);
             vao.vertexBuffers.forEach((vb, i) => pass.setVertexBuffer(i, vb.gpuBuffer));
             if (pulling) {
                 // Non-indexed: vertexID counts 0..3*triCount per draw (vertex pulling).
-                for (const draw of this.getDraws()) pass.draw(draw.indexCount, 1, 0, draw.firstInstance);
+                for (const draw of this.getDraws()) {
+                    bindDrawCull?.(draw.firstInstance);
+                    pass.draw(draw.indexCount, 1, 0, draw.firstInstance);
+                }
             } else {
                 pass.setIndexBuffer(vao.indexBuffer!.gpuBuffer, vao.getGpuIndexFormat());
                 for (const draw of this.getDraws()) {
+                    bindDrawCull?.(draw.firstInstance);
                     pass.drawIndexed(draw.indexCount, 1, draw.firstIndex, draw.baseVertex, draw.firstInstance);
                 }
             }

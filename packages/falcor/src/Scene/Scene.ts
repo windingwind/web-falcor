@@ -1020,6 +1020,12 @@ export class Scene {
         const materialID = this.meshMaterialIDs[instanceID];
         return materialID !== undefined && this.materialDescs[materialID]?.header?.alphaBlend === true;
     }
+    /** Uses the same effective double-sided flag as the packed shader material header. */
+    isDoubleSidedInstance(instanceID: number): boolean {
+        const materialID = this.meshMaterialIDs[instanceID];
+        const material = materialID === undefined ? undefined : this.materialDescs[materialID];
+        return material !== undefined && isEffectivelyDoubleSided(material.header ?? {}, material.basic);
+    }
     /** A mesh that needs forward specular transmission, even when some of its texels are opaque. */
     isSpecularTransmissionInstance(instanceID: number): boolean {
         const materialID = this.meshMaterialIDs[instanceID];

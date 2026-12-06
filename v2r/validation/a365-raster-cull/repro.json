@@ -1,0 +1,7 @@
+{
+  "testSet": [
+    "GBuffer.forcedCullPreservesDoubleSidedRasterAndRayCoverage",
+    "VBufferRT.forceCullModeRayFlags",
+    "Scene.rayQueryUsesInstanceMaskAndDoubleSidedness"
+  ]
+}
