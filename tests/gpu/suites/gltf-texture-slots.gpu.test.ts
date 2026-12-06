@@ -173,7 +173,7 @@ gpuTest("GltfTextureSlots.maskCutoutFollowsSlotTransform", async ({ device }) =>
         ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
         ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap" }],
     ];
-    const edges: [string, string][] = [...kLightingEdges, ["CSM.shadowMap", "Light.shadowMap"]];
+    const edges: [string, string][] = [...kLightingEdges, ["CSM.shadowMap", "Light.shadowMap"], ["CSM.cascadeData", "Light.cascadeData"]];
     const [posA, colorA] = await render(device, await load(device, quadGltf(baked, [holes, white], 1), sun, 0.3), 3, shadowed, edges, ["G.posW", "Light.color"]);
     const [posB, colorB] = await render(device, await load(device, quadGltf(mapped, [holes, white], 1), sun, 0.3), 3, shadowed, edges, ["G.posW", "Light.color"]);
     let mismatched = 0,

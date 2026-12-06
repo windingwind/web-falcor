@@ -32,7 +32,7 @@ const graph = {
         "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
         "G.vbuffer -> Light.vbuffer",
         "G.viewW -> Light.viewW",
-        "Shadow.shadowMap -> Light.shadowMap",
+        "Shadow.shadowMap -> Light.shadowMap", "Shadow.cascadeData -> Light.cascadeData",
         "Translucency.dst -> Tone.src",
         "Tone.dst -> Display.src",
     ],

@@ -83,6 +83,7 @@ export * from "./Stylize/StyleShade.js";
 export * from "./Utils/History.js";
 export * from "./Utils/HistoryTextureRing.js";
 export * from "./Utils/PropertyReader.js";
+export * from "./Utils/V1GraphMigration.js";
 export * from "./Deformation/WorldBend.js";
 export * from "./Utils/TemporalBlend.js";
 export * from "./Utils/MaskBlend.js";

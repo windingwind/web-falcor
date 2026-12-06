@@ -113,7 +113,7 @@ gpuTest("LightCookie.defaultHash", async ({ device }) => {
         const edges = [...lightingEdges];
         if (props["shadowMode"] === "ShadowMap") {
             passes.push(["CascadedShadowMap", "CSM", { cascadeCount: 2, mapSize: 1024 }]);
-            edges.push(["CSM.shadowMap", "L.shadowMap"]);
+            edges.push(["CSM.shadowMap", "L.shadowMap"], ["CSM.cascadeData", "L.cascadeData"]);
         }
         const r = await run(device, scene, passes, edges, ["L.color", "L.visibility", "L.diffuse", "L.specular"]);
         log(`defaultHash DeferredLighting ${JSON.stringify(props)} color=${fnv(r["L.color"]!)} visibility=${fnv(r["L.visibility"]!)} diffuse=${fnv(r["L.diffuse"]!)} specular=${fnv(r["L.specular"]!)}`);

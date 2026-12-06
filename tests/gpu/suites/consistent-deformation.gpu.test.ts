@@ -72,6 +72,7 @@ function shadowGraph(device: Device, scene: Scene): RenderGraph {
         ["G.vbuffer", "L.vbuffer"],
         ["G.viewW", "L.viewW"],
         ["CSM.shadowMap", "L.shadowMap"],
+        ["CSM.cascadeData", "L.cascadeData"],
     ];
     return buildGraph(device, scene, passes, edges, kShadowOutputs, kSize, kSize);
 }

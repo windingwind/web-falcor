@@ -5,8 +5,8 @@
  * Cascades split the camera's view range (clipped to the scene bounds) with the
  * practical split scheme; each cascade is a texel-snapped orthographic box around
  * the bounding sphere of its frustum slice, deep enough to hold every caster in the scene.
- * The per-cascade matrices go to the graph dictionary (kCascadedShadowMapData) where
- * DeferredLighting picks them up together with the "shadowMap" output.
+ * The per-cascade matrices and header go over the `cascadeData` structured-buffer edge
+ * (320 B = 20 x float4), paired with execution-scoped `CascadedShadowMapSourceInfo` metadata.
  *
  * Optional input `clipBuffer`: GBufferRaster's per-instance clip entries (float4 threshold, noise mode, edge width,
  * noise scale per geometry instance). While it is connected the casters are clipped the same way (INSTANCE_CLIP,
@@ -66,8 +66,6 @@ export const kCascadeDataField = "cascadeData";
 export const kCascadeDataFloat4s = 4 + kMaxCascades * 4;
 /** Byte size of the packed cascadeData structured buffer (320 B). */
 export const kCascadeDataBytes = kCascadeDataFloat4s * 16;
-/** Legacy dictionary key (used only by graphs that do not connect the `cascadeData` buffer edge). */
-export const kCascadedShadowMapData = "CascadedShadowMap.data";
 
 /** Per-execution metadata paired with a `cascadeData` buffer edge (same R2 pattern as `EnvPrefilterSourceInfo`). */
 export interface CascadedShadowMapSourceInfo {
@@ -107,7 +105,7 @@ export interface CascadedShadowMapData {
     /**
      * Cascade blend band as a fraction of each cascade's far view depth (0 = hard seams; the pass default is kDefaultBlendFraction). Inside the band
      * [split*(1-f), split] the shader mixes this cascade's visibility with the next one's (Filament-style blending).
-     * Carried only by the `cascadeData` buffer edge (header w); the legacy dictionary channel always uses hard seams.
+     * Carried by the `cascadeData` buffer edge (header w).
      */
     blendFraction?: number;
 }
@@ -448,7 +446,6 @@ export class CascadedShadowMap extends RenderPass {
         const atlas = renderData.getTexture("shadowMap")!;
         const cascadeBuf = renderData.getBuffer(kCascadeDataField);
         ctx.clearTexture(atlas, [1, 1, 1, 1]);
-        renderData.dictionary.delete(kCascadedShadowMapData);
         if (!this.scene) {
             if (cascadeBuf) {
                 ctx.updateBuffer(cascadeBuf, packCascadeData(null));
@@ -478,7 +475,6 @@ export class CascadedShadowMap extends RenderPass {
                 shadowMap: atlas,
             });
         }
-        renderData.dictionary.set(kCascadedShadowMapData, data);
 
         const clipBuffer = renderData.getBuffer(kClipBuffer);
         const clipCount = clipBuffer ? Math.floor(clipBuffer.size / kClipStride) : 0;

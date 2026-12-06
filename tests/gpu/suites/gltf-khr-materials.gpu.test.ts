@@ -61,7 +61,7 @@ async function renderCenter(
             ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto" }],
             ["ToneMapper", "T", { ...kProductionToneMapper, exposureCompensation: o.exposure ?? 0 }],
         ];
-        edges.push(["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["CSM.shadowMap", "Light.shadowMap"], ["Light.color", "T.src"]);
+        edges.push(["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["CSM.shadowMap", "Light.shadowMap"], ["CSM.cascadeData", "Light.cascadeData"], ["Light.color", "T.src"]);
         output = "T.dst";
     } else if (o.graph === "PathTracer") passes = [["MinimalPathTracer", "Light", { maxBounces: 2 }]];
     else {
@@ -180,6 +180,7 @@ async function renderLitSide(device: Device, materials: SceneMaterialDesc[], man
             ["G.vbuffer", "Light.vbuffer"],
             ["G.viewW", "Light.viewW"],
             ["CSM.shadowMap", "Light.shadowMap"],
+            ["CSM.cascadeData", "Light.cascadeData"],
         ],
         ["Light.color"],
         kSize,
@@ -242,6 +243,7 @@ gpuTest("GltfKhrMaterials.glassIsSeeThroughAsAGraphNode", async ({ device }) => 
             ["G.vbuffer", "Light.vbuffer"],
             ["G.viewW", "Light.viewW"],
             ["CSM.shadowMap", "Light.shadowMap"],
+            ["CSM.cascadeData", "Light.cascadeData"],
             ["G.vbuffer", "Glass.vbuffer"],
             ["Light.color", "Glass.color"],
         ],
@@ -279,6 +281,7 @@ async function renderPanelPoints(device: Device, materials: SceneMaterialDesc[],
             ["G.vbuffer", "Light.vbuffer"],
             ["G.viewW", "Light.viewW"],
             ["CSM.shadowMap", "Light.shadowMap"],
+            ["CSM.cascadeData", "Light.cascadeData"],
         ],
         ["Light.color"],
         kSize,

@@ -12,7 +12,7 @@ import {
 } from "@web-falcor/falcor";
 import { physicsStepAtTime, validatePhysicsStep, type PhysicsStepPass } from "@web-falcor/render-passes";
 import { sampleFrame } from "./frame-controls.js";
-import { readReplayPassProperties, type ReplayRecipeVersion } from "./replay-recipe-reader.js";
+import { readReplayGraph, type ReplayRecipeVersion } from "./replay-recipe-reader.js";
 
 type PassSpec = { id: string; type: string; params?: Record<string, unknown> };
 export type GraphSpec = {
@@ -23,18 +23,18 @@ export type GraphSpec = {
 };
 
 export function buildGraph(device: Device, spec: GraphSpec, name: string, width: number, height: number): RenderGraph {
+    const resolved = readReplayGraph(spec);
     const graph = new RenderGraph(device, name);
     graph.onResize(width, height);
-    for (const pass of spec.passes) {
-        const params = readReplayPassProperties(pass.type, pass.params ?? {}, spec.recipeVersion, pass.id);
-        graph.addPass(createPass(device, pass.type, params), pass.id);
+    for (const pass of resolved.passes) {
+        graph.addPass(createPass(device, pass.type, pass.params ?? {}), pass.id);
     }
-    for (const edge of spec.edges) {
+    for (const edge of resolved.edges) {
         const [src, dst] = typeof edge === "string" ? edge.split(/\s*(?:->|→)\s*/) : [edge.src, edge.dst];
         if (!src || !dst) throw new Error("Malformed graph edge.");
         graph.addEdge(src, dst);
     }
-    for (const output of spec.outputs) graph.markOutput(output);
+    for (const output of resolved.outputs) graph.markOutput(output);
     return graph;
 }
 

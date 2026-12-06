@@ -99,7 +99,7 @@ function dustGraph(device: Device, scene: Scene, properties: Readonly<Record<str
     ];
     if (shadowMap) {
         passes.unshift(["CascadedShadowMap", "CSM", { cascadeCount: 2, mapSize: 1024 }]);
-        edges.push(["CSM.shadowMap", "D.shadowMap"]);
+        edges.push(["CSM.shadowMap", "D.shadowMap"], ["CSM.cascadeData", "D.cascadeData"]);
     }
     return buildGraph(device, scene, passes, edges, [...kLayerOutputs, "C.dst", "G.diffuseOpacity"], kSize, kSize);
 }

@@ -59,6 +59,7 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { HistoryTracker } from "../Utils/History.js";
+import { kCascadeDataBytes, kCascadeDataField } from "../RasterLighting/CascadedShadowMap.js";
 import { kEnvIrradianceSHBytes } from "../RasterLighting/EnvPrefilterPass.js";
 import { VisibilityService, kDefaultVisibilityParams, kVisibilityModes, type VisibilityMode } from "../RasterLighting/VisibilityService.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
@@ -277,6 +278,19 @@ export class FroxelFog extends RenderPass {
     }
 
     override compile(_ctx: RenderContext, compileData: CompileData): void {
+        if (this.p.visMode === "ShadowMap") {
+            if (!compileData.connectedResources?.getField("shadowMap")) {
+                throw new RuntimeError(
+                    "FroxelFog: visMode 'ShadowMap' requires a connected 'shadowMap' edge (from CascadedShadowMap); connect CSM.shadowMap and CSM.cascadeData, or set visMode to 'RayTraced' or 'None'.",
+                );
+            }
+            const connCascade = compileData.connectedResources?.getField(kCascadeDataField);
+            if (!connCascade || connCascade.type_ !== FieldType.RawBuffer || connCascade.width < kCascadeDataBytes) {
+                throw new RuntimeError(
+                    `FroxelFog: visMode 'ShadowMap' requires a connected '${kCascadeDataField}' RawBuffer (>= ${kCascadeDataBytes} B from CascadedShadowMap).`,
+                );
+            }
+        }
         const connSH = compileData.connectedResources?.getField("envIrradianceSH");
         if (connSH) {
             if (connSH.type_ !== FieldType.RawBuffer || connSH.width < kEnvIrradianceSHBytes) {
@@ -368,6 +382,11 @@ export class FroxelFog extends RenderPass {
         const ul = len(up) || 1;
         const lc = v3(this.p.lightColor, [1, 1, 1]).map((x) => x * this.p.lightIntensity);
         const vis = VisibilityService.resolve(this.p.visMode as VisibilityMode, rd, this.scene, this.p.lightIndex);
+        if (this.p.visMode === "ShadowMap" && vis.mode !== "ShadowMap") {
+            throw new RuntimeError(
+                `FroxelFog: visMode 'ShadowMap' requires connected 'shadowMap' and '${kCascadeDataField}' (>= ${kCascadeDataBytes} B from CascadedShadowMap).`,
+            );
+        }
         const vols: number[][] = [];
         for (const v of this.p.volumes) {
             const he = v3(v.halfExtent, [1, 1, 1]).map((x) => Math.max(Math.abs(x), 1e-6));

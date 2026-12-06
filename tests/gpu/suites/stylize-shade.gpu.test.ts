@@ -76,7 +76,7 @@ async function identityCase(device: Device, scene: Scene, shadows: boolean, ssPr
     const edges: [string, string][] = [...kDlEdges, ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"], ["Sky.skyIndirect", "S.skyIndirect"]];
     if (shadows) {
         passes.push(["CascadedShadowMap", "CSM", { cascadeCount: 2, mapSize: 1024 }]);
-        edges.push(["CSM.shadowMap", "L.shadowMap"], ["L.visibility", "S.visibility"]);
+        edges.push(["CSM.shadowMap", "L.shadowMap"], ["CSM.cascadeData", "L.cascadeData"], ["CSM.cascadeData", "S.cascadeData"], ["L.visibility", "S.visibility"]);
     }
     passes.push(["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: shadows ? "ShadowMap" : "None" }], ["StyleShade", "S", ssProps]);
     const outs = ["L.color", "S.color", "L.diffuse", "S.diffuse", "L.specular", "S.specular", "L.visibility"];

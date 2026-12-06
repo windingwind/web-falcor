@@ -58,6 +58,7 @@ async function render(device: Device, materials: SceneMaterialDesc[], manager: T
             ["G.vbuffer", "Light.vbuffer"],
             ["G.viewW", "Light.viewW"],
             ["CSM.shadowMap", "Light.shadowMap"],
+            ["CSM.cascadeData", "Light.cascadeData"],
         ],
         ["Light.color"],
         kSize,

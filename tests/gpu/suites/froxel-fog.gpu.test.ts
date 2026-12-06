@@ -34,8 +34,8 @@ function fogGraph(device: Device, scene: Scene, props: Record<string, unknown>, 
     ];
     const edges: [string, string][] = [
         ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"],
-        ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["CSM.shadowMap", "L.shadowMap"],
-        ["L.color", "F.color"], ["G.posW", "F.posW"], ["CSM.shadowMap", "F.shadowMap"],
+        ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["CSM.shadowMap", "L.shadowMap"], ["CSM.cascadeData", "L.cascadeData"],
+        ["L.color", "F.color"], ["G.posW", "F.posW"], ["CSM.shadowMap", "F.shadowMap"], ["CSM.cascadeData", "F.cascadeData"],
     ];
     return buildGraph(device, scene, passes, edges, outputs, kSize, kSize);
 }
@@ -436,7 +436,7 @@ gpuTest("FroxelFog.envSHAmbientAndMultiScatter", async ({ device }) => {
         ];
         const edges: [string, string][] = [
             ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"],
-            ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["CSM.shadowMap", "L.shadowMap"],
+            ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["CSM.shadowMap", "L.shadowMap"], ["CSM.cascadeData", "L.cascadeData"],
             ["Env.envPrefiltered", "L.envPrefiltered"], ["Env.envIrradianceSH", "L.envIrradianceSH"],
             ["L.color", "F.color"], ["G.posW", "F.posW"], ["Env.envIrradianceSH", "F.envIrradianceSH"],
         ];

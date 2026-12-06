@@ -49,7 +49,7 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
-import { kCascadeDataBytes, kCascadeDataField, kCascadedShadowMapData, type CascadedShadowMapData } from "../RasterLighting/CascadedShadowMap.js";
+import { getCascadedShadowMapSourceInfo, kCascadeDataBytes, kCascadeDataField } from "../RasterLighting/CascadedShadowMap.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 import { dummyTexture, parseColour } from "./StyleCommon.js";
 
@@ -319,7 +319,7 @@ export class StyleShade extends RenderPass {
         const vbuffer = rd.getTexture("vbuffer")!;
         const diff = rd.getTexture("diffuse"), spec = rd.getTexture("specular");
         const cascadeBuf = rd.getBuffer(kCascadeDataField);
-        const useCsmBuffer = this.shadowLight < 0 && !!cascadeBuf;
+        const useCsmBuffer = this.shadowLight < 0 && !!cascadeBuf && cascadeBuf.size >= kCascadeDataBytes;
         const defines = scene.getSceneDefines().addAll({
             USE_ANALYTIC_LIGHTS: this.analyticLights && scene.useAnalyticLights ? 1 : 0,
             USE_ENV_LIGHT: useEnv ? 1 : 0,
@@ -350,12 +350,8 @@ export class StyleShade extends RenderPass {
         let shadowLight = this.shadowLight;
         if (shadowLight < 0) {
             const fallback = scene.activeLights.findIndex((l) => l.type === LightType.Directional);
-            if (useCsmBuffer) {
-                shadowLight = fallback;
-            } else {
-                const csm = rd.dictionary.get(kCascadedShadowMapData) as CascadedShadowMapData | undefined;
-                shadowLight = csm ? csm.lightIndex : fallback;
-            }
+            const csmInfo = useCsmBuffer ? getCascadedShadowMapSourceInfo(rd, cascadeBuf!) : undefined;
+            shadowLight = csmInfo?.active && csmInfo.lightIndex >= 0 ? csmInfo.lightIndex : fallback;
         }
 
         const root = this.pass.getRootVar();

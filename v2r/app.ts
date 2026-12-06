@@ -30,7 +30,7 @@ import { renderShutterSubSamples, type ItemShutterRequest } from "./shutter-fram
 import { clearItemDeformation, installItemDeformation, type ItemDeformation } from "./deformation-hook.js";
 
 import { buildGraph, checkPhysicsGraph, PhysicsGeometry, scheduleAction, type GraphSpec, type PhysicsCheck, type PhysicsGeometrySpec } from "./physics-geometry.js";
-import { readReplayPassProperties } from "./replay-recipe-reader.js";
+import { readReplayGraph } from "./replay-recipe-reader.js";
 
 import { setItemAreaLights, type ItemAreaLight } from "./area-light-controls.js";
 
@@ -555,11 +555,11 @@ const V2R = {
             if (scene && o.withScene !== false) res.posed = poseScene(scene, o.time ?? 0, true);
             lighting?.refreshAnimatedLights();
             g.onResize(o.width, o.height);
-            for (const pass of ir.passes) {
-                const params = readReplayPassProperties(pass.type, pass.params ?? {}, ir.recipeVersion, pass.id);
-                g.addPass(createPass(device, pass.type, params), pass.id);
+            const graphSpec = readReplayGraph(ir);
+            for (const pass of graphSpec.passes) {
+                g.addPass(createPass(device, pass.type, pass.params ?? {}), pass.id);
             }
-            for (const e of ir.edges) { const [a, b] = parseEdge(e); g.addEdge(a, b); }
+            for (const e of graphSpec.edges) { const [a, b] = parseEdge(e); g.addEdge(a, b); }
             const outs = [...new Set([...ir.outputs, ...(o.readback ?? [])])];
             for (const n of outs) g.markOutput(n);
             if (scene && o.withScene !== false) g.setScene(scene);

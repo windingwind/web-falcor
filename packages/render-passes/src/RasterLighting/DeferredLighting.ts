@@ -41,7 +41,6 @@ import {
     Sampler,
     TextureAddressingMode,
     TextureFilteringMode,
-    float4x4,
     type Texture,
     registerRenderPass,
     type CompileData,
@@ -50,7 +49,7 @@ import {
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
-import { kCascadeDataBytes, kCascadeDataField, kCascadedShadowMapData, kMaxCascades, type CascadedShadowMapData } from "./CascadedShadowMap.js";
+import { kCascadeDataBytes, kCascadeDataField } from "./CascadedShadowMap.js";
 import {
     defaultEnvTextureFormat,
     getEnvPrefilterSourceInfo,
@@ -364,11 +363,19 @@ export class DeferredLighting extends RenderPass {
                 throw new RuntimeError("DeferredLighting: 'ao' requires SH sky lighting. Enable sky lighting or disconnect 'ao'.");
             }
         }
-        // Explicit shadow mode (P9 / arch conformance): ShadowMap requires a connected shadowMap edge; never silently fall back.
-        if (this.shadowMode === "ShadowMap" && !compileData.connectedResources?.getField("shadowMap")) {
-            throw new Error(
-                "DeferredLighting: shadowMode 'ShadowMap' requires a connected 'shadowMap' edge (from CascadedShadowMap); connect CSM.shadowMap (and CSM.cascadeData) or set shadowMode to 'RayTraced' or 'None'.",
-            );
+        // Explicit shadow mode (P9 / A345): ShadowMap requires both shadowMap and cascadeData edges; never silently fall back.
+        if (this.shadowMode === "ShadowMap") {
+            if (!compileData.connectedResources?.getField("shadowMap")) {
+                throw new Error(
+                    "DeferredLighting: shadowMode 'ShadowMap' requires a connected 'shadowMap' edge (from CascadedShadowMap); connect CSM.shadowMap and CSM.cascadeData, or set shadowMode to 'RayTraced' or 'None'.",
+                );
+            }
+            const connCascade = compileData.connectedResources?.getField(kCascadeDataField);
+            if (!connCascade || connCascade.type_ !== FieldType.RawBuffer || connCascade.width < kCascadeDataBytes) {
+                throw new RuntimeError(
+                    `DeferredLighting: shadowMode 'ShadowMap' requires a connected '${kCascadeDataField}' RawBuffer (>= ${kCascadeDataBytes} B from CascadedShadowMap).`,
+                );
+            }
         }
         const connPrefilter = compileData.connectedResources?.getField("envPrefiltered");
         const connSH = compileData.connectedResources?.getField("envIrradianceSH");
@@ -424,10 +431,14 @@ export class DeferredLighting extends RenderPass {
         }
         const scene = this.scene;
         const cascadeBuf = renderData.getBuffer(kCascadeDataField);
-        const csm = cascadeBuf ? undefined : (renderData.dictionary.get(kCascadedShadowMapData) as CascadedShadowMapData | undefined);
         const shadowMap = renderData.getTexture("shadowMap");
-        const useShadowMap = this.shadowMode === "ShadowMap" && !!shadowMap && (!!cascadeBuf || !!csm);
-        const useCsmBuffer = useShadowMap && !!cascadeBuf;
+        if (this.shadowMode === "ShadowMap" && (!shadowMap || !cascadeBuf || cascadeBuf.size < kCascadeDataBytes)) {
+            throw new RuntimeError(
+                `DeferredLighting: shadowMode 'ShadowMap' requires connected 'shadowMap' and '${kCascadeDataField}' (>= ${kCascadeDataBytes} B from CascadedShadowMap).`,
+            );
+        }
+        const useShadowMap = this.shadowMode === "ShadowMap";
+        const useCsmBuffer = useShadowMap;
         const shadowMode = this.shadowMode === "RayTraced" ? 2 : useShadowMap ? 1 : 0;
 
         const envPrefiltered = renderData.getTexture("envPrefiltered");
@@ -569,20 +580,7 @@ export class DeferredLighting extends RenderPass {
             cb["gEnvSpecOcclusionFade"] = this.envSpecularOcclusionFade ? 1 : 0;
         }
         if (useShadowMap) {
-            if (useCsmBuffer) {
-                root["gCascadeData"] = cascadeBuf!;
-            } else {
-                const mats: float4x4[] = [];
-                for (let c = 0; c < kMaxCascades; c++) mats.push(csm!.viewProj[Math.min(c, csm!.cascadeCount - 1)]!);
-                const pad = (a: number[]) => [0, 1, 2, 3].map((i) => a[Math.min(i, a.length - 1)]!);
-                cb["gShadowLightIndex"] = csm!.lightIndex;
-                cb["gCascadeCount"] = csm!.cascadeCount;
-                cb["gCascadeViewProj"] = mats;
-                cb["gCascadeSplits"] = pad(csm!.splits);
-                cb["gCascadeTexelWorld"] = pad(csm!.texelWorld);
-                cb["gCascadeDepthScale"] = pad(csm!.depthRange.map((r) => 1 / r));
-                cb["gCascadeSize"] = csm!.size;
-            }
+            root["gCascadeData"] = cascadeBuf!;
             cb["gDepthBias"] = this.depthBias;
             cb["gNormalBias"] = this.normalBias;
             cb["gPcfRadius"] = this.pcfRadius;

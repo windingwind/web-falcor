@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { readReplayPassProperties } from "../../../v2r/replay-recipe-reader.js";
+import { readReplayGraph, readReplayPassProperties } from "../../../v2r/replay-recipe-reader.js";
 import { buildGraph } from "../../../v2r/physics-geometry.js";
 
 vi.mock("@web-falcor/falcor", async (importOriginal) => {
@@ -29,10 +29,16 @@ vi.mock("@web-falcor/falcor", async (importOriginal) => {
     };
 });
 
-const { ComputePass, Properties, createPass, getRegisteredRenderPasses } = await import("@web-falcor/falcor");
+const { ComputePass, Properties, RenderPassReflection, createPass, getRegisteredRenderPasses } = await import("@web-falcor/falcor");
 type Device = import("@web-falcor/falcor").Device;
 type PropertyValue = import("@web-falcor/falcor").PropertyValue;
-await import("../src/index.js");
+const {
+    kCascadeDataField,
+    kCsmShadowMapConsumers,
+    kV1CsmCascadeDataMigrationId,
+    kV1RecipeVersion,
+    migrateV1Graph,
+} = await import("../src/index.js");
 
 const kStubDevice = { createSampler: () => ({}) } as unknown as Device;
 const fixtures = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "fixtures/v1-agent-contract");
@@ -367,3 +373,187 @@ describe("v1 pass catalogs: enumeration and acceptance", () => {
 
 const EXPECTED_CATALOG_PARAMS = 393;
 const EXPECTED_CATALOG_CASES = 589;
+
+describe("v1 graph-reader CSM edge migration (A345)", () => {
+    function compileWithConnectedEdges(
+        pass: ReturnType<typeof make>,
+        passId: string,
+        edges: readonly (string | { readonly src: string; readonly dst: string })[],
+        sourceReflections: Record<string, InstanceType<typeof RenderPassReflection>>,
+    ): void {
+        const connectedResources = new RenderPassReflection();
+        for (const edge of edges) {
+            const parts = typeof edge === "string" ? edge.split(/\s*(?:->|→)\s*/) : [edge.src, edge.dst];
+            const [lhs, rhs] = parts;
+            if (!lhs || !rhs) continue;
+            const [srcNode, srcPort] = lhs.trim().split(".");
+            const [dstNode, dstPort] = rhs.trim().split(".");
+            if (dstNode !== passId || !srcNode || !srcPort || !dstPort) continue;
+            const srcField = sourceReflections[srcNode]?.getField(srcPort);
+            if (!srcField) continue;
+            const field = connectedResources.addInput(dstPort, srcField.desc_);
+            field.type_ = srcField.type_;
+            field.width = srcField.width;
+            field.height = srcField.height;
+            field.format_ = srcField.format_;
+        }
+        pass.compile({} as never, { defaultTexDims: [64, 64], connectedResources });
+    }
+
+    it("migrates the frozen v1 DeferredLighting card example through buildGraph and readReplayGraph", () => {
+        const card = cards.find((c) => c.name === "DeferredLighting");
+        expect(card).toBeDefined();
+        expect(card.example.passes[0].params.shadowMode).toBe("ShadowMap");
+        expect(card.example.edges).toContain("CSM.shadowMap -> P.shadowMap");
+        expect(card.example.edges.some((e: string) => e.includes(kCascadeDataField))).toBe(false);
+
+        const compileData = { defaultTexDims: [64, 64] as [number, number] };
+        const sources = {
+            GBuffer: make("GBufferRaster").reflect(compileData),
+            CSM: make("CascadedShadowMap").reflect(compileData),
+        };
+        const pass = make("DeferredLighting", card.example.passes[0].params);
+
+        const fullSpec = {
+            passes: [
+                { id: "GBuffer", type: "GBufferRaster" },
+                { id: "CSM", type: "CascadedShadowMap" },
+                { id: "P", type: "DeferredLighting", params: card.example.passes[0].params },
+            ],
+            edges: [...card.example.edges],
+            outputs: [...card.example.outputs],
+        };
+
+        // Unversioned copy: strict pass-through (zero logs), compile() fails naming cascadeData.
+        const unvLog = vi.spyOn(console, "info").mockImplementation(() => {});
+        try {
+            const unv = readReplayGraph(fullSpec);
+            expect(unv).toBe(fullSpec);
+            expect(unvLog).not.toHaveBeenCalled();
+            expect(() => compileWithConnectedEdges(pass, "P", unv.edges, sources)).toThrow(/cascadeData/);
+        } finally {
+            unvLog.mockRestore();
+        }
+
+        // Versioned v1 copy: real buildGraph + readReplayGraph emits exactly one named log and compiles.
+        const v1Spec = { recipeVersion: kV1RecipeVersion as "v1", ...fullSpec, edges: [...fullSpec.edges] };
+        const origEdges = [...v1Spec.edges];
+        const infoLog = vi.spyOn(console, "info").mockImplementation(() => {});
+        try {
+            const built = buildGraph(kStubDevice, v1Spec, "v1-csm-card", 64, 64);
+            expect(built.getPass("P")).toBeDefined();
+            expect(infoLog).toHaveBeenCalledTimes(1);
+            expect(infoLog).toHaveBeenCalledWith(`A345 ${kV1CsmCascadeDataMigrationId}: "CSM" -> "P"`);
+            expect(v1Spec.edges).toEqual(origEdges);
+            expect(card.example.edges.some((e: string) => e.includes(kCascadeDataField))).toBe(false);
+
+            const migrated = readReplayGraph(v1Spec, { log: () => {} });
+            expect(migrated.edges).toContain("CSM.cascadeData -> P.cascadeData");
+            expect(() => compileWithConnectedEdges(pass, "P", migrated.edges, sources)).not.toThrow();
+
+            // Already wired cascadeData edge is not duplicated.
+            infoLog.mockClear();
+            const again = readReplayGraph(migrated);
+            expect(again.edges).toEqual(migrated.edges);
+            expect(infoLog).not.toHaveBeenCalled();
+
+            // Unicode arrow `→` (accepted by buildGraph) is also recognized by the v1 reader.
+            const arrowSpec = {
+                ...v1Spec,
+                edges: v1Spec.edges.map((e) => e.replace("->", "→")),
+            };
+            const arrowMigrated = readReplayGraph(arrowSpec, { log: () => {} });
+            expect(arrowMigrated.edges).toContain("CSM.cascadeData -> P.cascadeData");
+        } finally {
+            infoLog.mockRestore();
+        }
+    });
+
+    it("composes A227 pass-param and A345 CSM-edge migrations in one v1 reader and rejects unsupported versions", () => {
+        const ptParams = Object.freeze({ colorFormat: "LogLuvHDR", samplesPerPixel: 2 });
+        const dlParams = Object.freeze({ brdf: "Material", shadowMode: "ShadowMap" });
+        const combined = {
+            recipeVersion: "v1" as const,
+            passes: [
+                { id: "GB", type: "GBufferRaster" },
+                { id: "CSM", type: "CascadedShadowMap" },
+                { id: "PT", type: "PathTracer", params: ptParams },
+                { id: "DL", type: "DeferredLighting", params: dlParams },
+            ],
+            edges: ["GB.vbuffer -> DL.vbuffer", "GB.viewW -> DL.viewW", "CSM.shadowMap -> DL.shadowMap"],
+            outputs: ["PT.color", "DL.color"],
+        };
+        const origEdges = [...combined.edges];
+        const infoLog = vi.spyOn(console, "info").mockImplementation(() => {});
+        try {
+            const migrated = readReplayGraph(combined);
+            expect(migrated.passes.find((p) => p.id === "PT")!.params).toMatchObject({ colorFormat: "RGBA32F", samplesPerPixel: 2 });
+            expect(migrated.edges).toContain("CSM.cascadeData -> DL.cascadeData");
+            expect(ptParams).toEqual({ colorFormat: "LogLuvHDR", samplesPerPixel: 2 });
+            expect(combined.edges).toEqual(origEdges);
+            expect(infoLog).toHaveBeenCalledTimes(2);
+            expect(infoLog).toHaveBeenNthCalledWith(1, 'A227 v1-pathtracer-rgba32f: pass "PT" maps LogLuvHDR to RGBA32F.');
+            expect(infoLog).toHaveBeenNthCalledWith(2, `A345 ${kV1CsmCascadeDataMigrationId}: "CSM" -> "DL"`);
+        } finally {
+            infoLog.mockRestore();
+        }
+
+        // Unsupported recipeVersion throws in both readReplayGraph and migrateV1Graph.
+        const badVersion = { ...combined, recipeVersion: "v9" };
+        expect(() => readReplayGraph(badVersion)).toThrow(/Unsupported replay recipe version/);
+        expect(() => migrateV1Graph(badVersion)).toThrow(/Unsupported replay recipe version/);
+    });
+
+    it("FroxelFog visMode ShadowMap throws a named error without cascadeData and compiles after v1 migration", () => {
+        const compileData = { defaultTexDims: [64, 64] as [number, number] };
+        const sources = {
+            GB: make("GBufferRaster").reflect(compileData),
+            CSM: make("CascadedShadowMap").reflect(compileData),
+            L: make("DeferredLighting").reflect(compileData),
+        };
+        const v1FogGraph = {
+            recipeVersion: kV1RecipeVersion as "v1",
+            passes: [
+                { id: "GB", type: "GBufferRaster" },
+                { id: "CSM", type: "CascadedShadowMap" },
+                { id: "L", type: "DeferredLighting", params: { shadowMode: "ShadowMap" } },
+                { id: "F", type: "FroxelFog", params: { visMode: "ShadowMap" } },
+            ],
+            edges: [
+                "GB.vbuffer -> L.vbuffer",
+                "GB.viewW -> L.viewW",
+                "CSM.shadowMap -> L.shadowMap",
+                "L.color -> F.color",
+                "GB.posW -> F.posW",
+                "CSM.shadowMap -> F.shadowMap",
+            ],
+        };
+        const fog = make("FroxelFog", { visMode: "ShadowMap" });
+        expect(() => compileWithConnectedEdges(fog, "F", v1FogGraph.edges, sources)).toThrow(/FroxelFog.*cascadeData/);
+
+        const logLines: string[] = [];
+        const migrated = migrateV1Graph(v1FogGraph, { log: (msg) => logLines.push(msg) });
+        expect(migrated.applied.map((a) => a.addedEdge)).toEqual([
+            "CSM.cascadeData -> L.cascadeData",
+            "CSM.cascadeData -> F.cascadeData",
+        ]);
+        expect(logLines).toEqual([
+            `A345 ${kV1CsmCascadeDataMigrationId}: "CSM" -> "L"`,
+            `A345 ${kV1CsmCascadeDataMigrationId}: "CSM" -> "F"`,
+        ]);
+        expect(() => compileWithConnectedEdges(fog, "F", migrated.graph.edges, sources)).not.toThrow();
+    });
+
+    it("kCsmShadowMapConsumers matches every registered pass declaring both shadowMap and cascadeData inputs (N5)", () => {
+        const compileData = { defaultTexDims: [64, 64] as [number, number] };
+        const reflectedConsumers: string[] = [];
+        for (const type of [...registered].sort()) {
+            if (unreachable.has(type)) continue;
+            const refl = make(type).reflect(compileData);
+            const sm = refl.getField("shadowMap");
+            const cd = refl.getField(kCascadeDataField);
+            if (sm?.isInput() && cd?.isInput()) reflectedConsumers.push(type);
+        }
+        expect(reflectedConsumers).toEqual([...kCsmShadowMapConsumers].sort());
+    });
+});

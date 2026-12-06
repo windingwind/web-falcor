@@ -38,7 +38,7 @@ function graph(device: Device, scene: Scene, mode: ShadowMode): RenderGraph {
     const outs = ["L.color", "L.visibility"];
     if (mode === "ShadowMap") {
         passes.unshift(["CascadedShadowMap", "CSM", { mapSize: 1024 }]);
-        edges.push(["CSM.shadowMap", "L.shadowMap"]);
+        edges.push(["CSM.shadowMap", "L.shadowMap"], ["CSM.cascadeData", "L.cascadeData"]);
         outs.push("CSM.shadowMap");
     }
     return buildGraph(device, scene, passes, edges, outs, kSize, kSize);

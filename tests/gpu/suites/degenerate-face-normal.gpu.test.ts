@@ -166,6 +166,7 @@ function buildGraph(device: Device, scene: Scene, mode: ShadowMode | null, pulli
         if (mode === "ShadowMap") {
             g.addPass(createPass(device, "CascadedShadowMap", { mapSize: 1024 }), "CSM");
             g.addEdge("CSM.shadowMap", "L.shadowMap");
+            g.addEdge("CSM.cascadeData", "L.cascadeData");
         }
     }
     for (const o of outputs) g.markOutput(o);

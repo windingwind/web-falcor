@@ -12,7 +12,7 @@
  */
 
 import { FieldFlags, ResourceBindFlags, type RenderData, type RenderPassReflection, type Scene, type ShaderVar } from "@web-falcor/falcor";
-import { kCascadeDataBytes, kCascadeDataField, kCascadedShadowMapData, kMaxCascades, type CascadedShadowMapData } from "./CascadedShadowMap.js";
+import { getCascadedShadowMapSourceInfo, kCascadeDataBytes, kCascadeDataField } from "./CascadedShadowMap.js";
 
 export const kVisibilityModes = ["None", "ShadowMap", "RayTraced"] as const;
 export type VisibilityMode = (typeof kVisibilityModes)[number];
@@ -56,18 +56,23 @@ export class VisibilityService {
 
     static resolve(mode: VisibilityMode, renderData: RenderData, scene: Scene | null, lightIndex = -1, inputName = "shadowMap", cascadeName = kCascadeDataField): ResolvedVisibility {
         const cascadeBuf = renderData.getBuffer(cascadeName);
-        const csm = cascadeBuf ? undefined : (renderData.dictionary.get(kCascadedShadowMapData) as CascadedShadowMapData | undefined);
         const shadowMap = renderData.getTexture(inputName);
         const lights = scene?.activeLights ?? [];
         const firstDirectional = lights.findIndex((l) => l.type === 1);
-        const used: VisibilityMode = mode === "ShadowMap" ? (shadowMap && (cascadeBuf || csm) && scene ? "ShadowMap" : "None") : mode === "RayTraced" && !scene ? "None" : mode;
-        const useCsmBuffer = used === "ShadowMap" && !!cascadeBuf;
-        const light = used === "ShadowMap" && csm ? csm.lightIndex : lightIndex >= 0 ? lightIndex : firstDirectional;
+        const hasValidCsm = !!shadowMap && !!cascadeBuf && cascadeBuf.size >= kCascadeDataBytes && !!scene;
+        const used: VisibilityMode = mode === "ShadowMap" ? (hasValidCsm ? "ShadowMap" : "None") : mode === "RayTraced" && !scene ? "None" : mode;
+        const csmInfo = used === "ShadowMap" ? getCascadedShadowMapSourceInfo(renderData, cascadeBuf!) : undefined;
+        const light =
+            used === "ShadowMap" && csmInfo?.active && csmInfo.lightIndex >= 0
+                ? csmInfo.lightIndex
+                : lightIndex >= 0
+                    ? lightIndex
+                    : firstDirectional;
         return {
             mode: used,
             defines: {
                 VIS_MODE: used === "ShadowMap" ? 1 : used === "RayTraced" ? 2 : 0,
-                ...(useCsmBuffer && { USE_CSM_BUFFER: 1 }),
+                ...(used === "ShadowMap" && { USE_CSM_BUFFER: 1 }),
             },
             lightIndex: light,
             bind(root: ShaderVar, params: Partial<VisibilityParams> = {}): void {
@@ -78,17 +83,7 @@ export class VisibilityService {
                 const fwd = [tgt.x - pos.x, tgt.y - pos.y, tgt.z - pos.z];
                 const len = Math.hypot(fwd[0]!, fwd[1]!, fwd[2]!);
                 const cb = root["VisibilityCB"]!;
-                if (useCsmBuffer) {
-                    root["gVisCascadeData"] = cascadeBuf!;
-                } else {
-                    const pad = (a: number[]) => [0, 1, 2, 3].map((i) => a[Math.min(i, a.length - 1)]!);
-                    cb["gVisCascadeCount"] = csm!.cascadeCount;
-                    cb["gVisCascadeSize"] = csm!.size;
-                    cb["gVisCascadeViewProj"] = Array.from({ length: kMaxCascades }, (_v, c) => csm!.viewProj[Math.min(c, csm!.cascadeCount - 1)]!);
-                    cb["gVisCascadeSplits"] = pad(csm!.splits);
-                    cb["gVisCascadeTexelWorld"] = pad(csm!.texelWorld);
-                    cb["gVisCascadeDepthScale"] = pad(csm!.depthRange.map((r) => 1 / r));
-                }
+                root["gVisCascadeData"] = cascadeBuf!;
                 cb["gVisPcfRadius"] = p.pcfRadius;
                 cb["gVisDepthBias"] = p.depthBias;
                 cb["gVisCamForward"] = fwd.map((x) => x / len);

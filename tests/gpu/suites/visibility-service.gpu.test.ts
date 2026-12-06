@@ -6,7 +6,7 @@
  */
 
 import { RenderGraph, createPass, type Device, type Scene } from "@web-falcor/falcor";
-import "@web-falcor/render-passes";
+import { kV1CsmCascadeDataMigrationId, migrateV1Graph } from "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { kBoxA, kBoxB, kL, kSize, makeScene, read, log, bitwiseEqual, type V3 } from "./stylize-helpers.js";
 
@@ -21,12 +21,14 @@ async function render(device: Device, scene: Scene, mode: string, dlShadow: stri
     g.addPass(createPass(device, "VisibilityQuery", { mode, ...extra }), "V");
     g.addEdge("G.vbuffer", "V.vbuffer");
     g.addEdge("CSM.shadowMap", "V.shadowMap");
+    g.addEdge("CSM.cascadeData", "V.cascadeData");
     g.markOutput("V.visibility");
     g.markOutput("G.posW");
     if (dlShadow) {
         g.addPass(createPass(device, "DeferredLighting", { brdf: "Material", shadowMode: dlShadow, envLighting: false, ...extra }), "DL");
         g.addEdge("G.vbuffer", "DL.vbuffer");
         g.addEdge("CSM.shadowMap", "DL.shadowMap");
+        g.addEdge("CSM.cascadeData", "DL.cascadeData");
         g.markOutput("DL.visibility");
     }
     g.setScene(scene);
@@ -102,4 +104,102 @@ gpuTest("Visibility.rayTracedMatchesCpuAndShadowMap", async ({ device }) => {
     expectEq(cpuBad <= 0.01 * n, true, "ray-traced visibility = CPU shadow test (edge pixels aside)");
     expectEq(smBad <= 0.03 * n, true, "shadow map = ray traced except along shadow edges");
     expectEq(noneBad, 0, "mode None is all ones");
+
+    // A345: DeferredLighting shadowMode="ShadowMap" with shadowMap alone (no cascadeData edge) must fail at compile().
+    let dlThrew = false;
+    try {
+        const gBad = new RenderGraph(device, "VisibilityNoCascadeData");
+        gBad.onResize(kSize, kSize);
+        gBad.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
+        gBad.addPass(createPass(device, "CascadedShadowMap", { cascadeCount: 2, mapSize: 512 }), "CSM");
+        gBad.addPass(createPass(device, "DeferredLighting", { brdf: "Material", shadowMode: "ShadowMap", envLighting: false }), "DL");
+        gBad.addEdge("G.vbuffer", "DL.vbuffer");
+        gBad.addEdge("CSM.shadowMap", "DL.shadowMap");
+        gBad.markOutput("DL.color");
+        gBad.setScene(scene);
+        gBad.execute(device.renderContext);
+    } catch { dlThrew = true; }
+    expectEq(dlThrew, true, "DeferredLighting ShadowMap rejects missing cascadeData edge");
+});
+
+gpuTest("Visibility.v1MigrationAndFroxelFogFailClosed", async ({ device }) => {
+    const scene = makeScene(device);
+
+    // 1. Frozen v1 DeferredLighting card example (pass_cards.json:836-857) + FroxelFog ShadowMap without cascadeData.
+    const v1Graph = {
+        recipeVersion: "v1",
+        passes: [
+            { id: "GBuffer", type: "GBufferRaster", params: { samplePattern: "Center" } },
+            { id: "CSM", type: "CascadedShadowMap", params: { cascadeCount: 2, mapSize: 1024 } },
+            { id: "P", type: "DeferredLighting", params: { brdf: "Material", shadowMode: "ShadowMap", envLighting: true, analyticLights: true } },
+            { id: "F", type: "FroxelFog", params: { visMode: "ShadowMap", density: 0.2, far: 8, temporal: false, gridX: 32, gridY: 32, gridZ: 24 } },
+        ],
+        edges: [
+            "GBuffer.vbuffer -> P.vbuffer",
+            "GBuffer.viewW -> P.viewW",
+            "CSM.shadowMap -> P.shadowMap",
+            "P.color -> F.color",
+            "GBuffer.posW -> F.posW",
+            "CSM.shadowMap -> F.shadowMap",
+        ],
+        outputs: ["P.visibility", "F.fog"],
+    };
+
+    const buildFromSpec = (spec: { passes: readonly { id: string; type: string; params?: Record<string, unknown> }[]; edges: readonly string[]; outputs: readonly string[] }, name: string) => {
+        const g = new RenderGraph(device, name);
+        g.onResize(kSize, kSize);
+        for (const p of spec.passes) g.addPass(createPass(device, p.type, p.params ?? {}), p.id);
+        for (const e of spec.edges) {
+            const [a, b] = e.split("->").map((s) => s.trim());
+            g.addEdge(a!, b!);
+        }
+        for (const o of spec.outputs) g.markOutput(o);
+        g.setScene(scene);
+        return g;
+    };
+
+    // Unmigrated FroxelFog ShadowMap (even when DeferredLighting is RayTraced) must throw a named error, not silently resolve to None.
+    let fogErr = "";
+    try {
+        const gFogBad = buildFromSpec({
+            ...v1Graph,
+            passes: v1Graph.passes.map((p) => (p.id === "P" ? { ...p, params: { ...p.params, shadowMode: "RayTraced" } } : p)),
+            edges: v1Graph.edges.filter((e) => !e.includes("-> P.shadowMap")),
+        }, "FroxelFogNoCascadeData");
+        gFogBad.execute(device.renderContext);
+    } catch (e) { fogErr = String(e); }
+    expectEq(fogErr.includes("FroxelFog") && fogErr.includes("cascadeData"), true, `FroxelFog ShadowMap fails closed with named error (got: ${fogErr})`);
+
+    // Unversioned copy stays strict: migrateV1Graph does not touch it and compile() fails naming cascadeData.
+    const { recipeVersion: _omit, ...unversionedSpec } = v1Graph;
+    const unvRes = migrateV1Graph(unversionedSpec);
+    expectEq(unvRes.applied.length, 0, "unversioned graph is not migrated");
+
+    // Explicit recipeVersion: "v1" graph-reader migration adds CSM.cascadeData edges and logs by name.
+    const origEdgesLen = v1Graph.edges.length;
+    const migrationLogs: string[] = [];
+    const migrated = migrateV1Graph(v1Graph, { log: (m) => migrationLogs.push(m) });
+    expectEq(migrated.applied.length, 2, "v1 migration adds cascadeData for both DeferredLighting and FroxelFog");
+    expectEq(v1Graph.edges.length, origEdgesLen, "original v1Graph spec is unmutated");
+    expectEq(migrationLogs[0], `A345 ${kV1CsmCascadeDataMigrationId}: "CSM" -> "P"`, "named log for DeferredLighting");
+    expectEq(migrationLogs[1], `A345 ${kV1CsmCascadeDataMigrationId}: "CSM" -> "F"`, "named log for FroxelFog");
+    // Already wired cascadeData edges are not duplicated on re-migration.
+    const second = migrateV1Graph(migrated.graph, { log: () => { throw new Error("unexpected duplicate log"); } });
+    expectEq(second.applied.length, 0, "already wired cascadeData edges are not duplicated");
+
+    const gOk = buildFromSpec(migrated.graph, "V1MigratedCsmGraph");
+    await gOk.init();
+    gOk.execute(device.renderContext);
+    const vis = await read(device, gOk.getOutput("P.visibility")!);
+    const fog = await read(device, gOk.getOutput("F.fog")!);
+    let shadowedPx = 0, litPx = 0, finiteFog = 0;
+    for (let i = 0; i < kSize * kSize; i++) {
+        const v = vis[i * 4]!;
+        if (v < 0.2) shadowedPx++;
+        else if (v > 0.8) litPx++;
+        if (Number.isFinite(fog[i * 4]!)) finiteFog++;
+    }
+    log(`A345 v1 migration GPU: shadowedPx=${shadowedPx} litPx=${litPx} finiteFog=${finiteFog}/${kSize * kSize}`);
+    expectEq(shadowedPx > 0 && litPx > 0, true, "migrated frozen v1 DeferredLighting card renders real shadows on GPU");
+    expectEq(finiteFog, kSize * kSize, "migrated FroxelFog ShadowMap renders finite fog on GPU");
 });
