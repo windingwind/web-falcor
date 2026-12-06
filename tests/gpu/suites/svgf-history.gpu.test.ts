@@ -48,9 +48,15 @@ async function run(device: Device, seeds: number[], resetBefore: number[] = []):
     g.markOutput("SVGF.Filtered image");
     g.onResize(W, H);
     const out: Float32Array[] = [];
+    // Bind the input textures once and upload each shot's data into them: a new resource per frame would recompile the graph (which clears history).
+    const inputs: Record<string, Texture> = {};
+    for (const [name, data] of Object.entries(frameInputs(seeds[0]!))) {
+        inputs[name] = tex(device, data);
+        g.setInput(`SVGF.${name}`, inputs[name]);
+    }
     for (let k = 0; k < seeds.length; k++) {
         if (resetBefore.includes(k)) svgf.resetHistory();
-        for (const [name, data] of Object.entries(frameInputs(seeds[k]!))) g.setInput(`SVGF.${name}`, tex(device, data));
+        if (k > 0) for (const [name, data] of Object.entries(frameInputs(seeds[k]!))) inputs[name]!.setSubresourceBlob(0, 0, data);
         g.execute(device.renderContext);
         out.push(await read(device, g.getOutput("SVGF.Filtered image")!));
     }
