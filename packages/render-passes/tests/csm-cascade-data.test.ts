@@ -16,7 +16,11 @@ import {
     type CascadedShadowMapData,
 } from "../src/RasterLighting/CascadedShadowMap.js";
 import { DeferredLighting } from "../src/RasterLighting/DeferredLighting.js";
+import { FroxelFog } from "../src/FroxelFog/FroxelFog.js";
+import { LitDustMotes } from "../src/Particles/LitDustMotes.js";
+import { PlaceableVolume } from "../src/PlaceableVolume/PlaceableVolume.js";
 import { StyleShade } from "../src/Stylize/StyleShade.js";
+import { VisibilityQuery } from "../src/RasterLighting/VisibilityQuery.js";
 import { VisibilityService } from "../src/RasterLighting/VisibilityService.js";
 
 const fakeDevice = {} as Device;
@@ -114,5 +118,40 @@ describe("CascadedShadowMap cascadeData structured buffer", () => {
             expect(() => pass.setProperties(new Properties({ blendFraction: bad as number }))).toThrow(/blendFraction/);
         }
         expect(pass.getProperties().toJSON()).toMatchObject({ blendFraction: 0.3 });
+    });
+
+    it("fails closed with named errors (R6) when ShadowMap consumers lack shadowMap or cascadeData edges (A346)", () => {
+        const makeConnected = (withMap: boolean, cascadeBytes?: number) => {
+            const connectedResources = new RenderPassReflection();
+            if (withMap) connectedResources.addInput("shadowMap", "CSM.shadowMap").texture2D(512, 512);
+            if (cascadeBytes !== undefined) connectedResources.addInput(kCascadeDataField, "CSM.cascadeData").rawBuffer(cascadeBytes);
+            return { defaultTexDims: [64, 64] as [number, number], connectedResources };
+        };
+
+        const consumers = [
+            { name: "VisibilityQuery", pass: new VisibilityQuery(fakeDevice, new Properties({ mode: "ShadowMap" })) },
+            { name: "LitDustMotes", pass: new LitDustMotes(fakeDevice, new Properties({ visibility: "ShadowMap" })) },
+            { name: "PlaceableVolume", pass: new PlaceableVolume(fakeDevice, new Properties({ visMode: "ShadowMap" })) },
+            { name: "FroxelFog", pass: new FroxelFog(fakeDevice, new Properties({ visMode: "ShadowMap" })) },
+        ];
+
+        for (const { name, pass } of consumers) {
+            expect(() => pass.compile({} as never, makeConnected(false, kCascadeDataBytes))).toThrow(new RegExp(`${name}.*shadowMap`));
+            expect(() => pass.compile({} as never, makeConnected(true, undefined))).toThrow(new RegExp(`${name}.*${kCascadeDataField}`));
+            expect(() => pass.compile({} as never, makeConnected(true, kCascadeDataBytes - 16))).toThrow(new RegExp(`${name}.*${kCascadeDataField}`));
+            expect(() => pass.compile({} as never, makeConnected(true, kCascadeDataBytes))).not.toThrow();
+        }
+
+        // VisibilityService.resolve() itself fails closed for ShadowMap without edges (never silently returns None).
+        const emptyRenderData = { getBuffer: () => undefined, getTexture: () => undefined } as never;
+        const fakeScene = { activeLights: [] } as never;
+        expect(() => VisibilityService.resolve("ShadowMap", emptyRenderData, fakeScene, -1, "shadowMap", kCascadeDataField, "LitDustMotes")).toThrow(/LitDustMotes.*cascadeData/);
+        expect(() => VisibilityService.resolve("ShadowMap", emptyRenderData, null, -1, "shadowMap", kCascadeDataField, "VisibilityQuery")).toThrow(/VisibilityQuery.*scene/);
+
+        // StyleShade rejects undersized/malformed cascadeData at compile() and accepts valid 320 B RawBuffer.
+        const styleShade = new StyleShade(fakeDevice, new Properties());
+        expect(() => styleShade.compile({} as never, makeConnected(false, kCascadeDataBytes - 16))).toThrow(/StyleShade.*cascadeData/);
+        expect(() => styleShade.compile({} as never, makeConnected(false, kCascadeDataBytes))).not.toThrow();
+        expect(() => styleShade.compile({} as never, makeConnected(false, undefined))).not.toThrow();
     });
 });

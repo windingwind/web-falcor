@@ -7,11 +7,11 @@
  *   execute():  const vis = VisibilityService.resolve(mode, renderData, scene, lightIndex);
  *               defines.addAll(vis.defines)  ->  create the ComputePass  ->  vis.bind(rootVar, params)
  *   shader:     #include "RenderPasses/RasterLighting/Visibility.slangh"  ...  visibility(posW, faceN, L, dist)
- * Modes: "None", "ShadowMap" (needs the CascadedShadowMap output and its per-frame data; falls back to "None" without them,
- * like DeferredLighting), "RayTraced" (software BVH, needs a scene).
+ * Modes: "None", "ShadowMap" (requires connected CascadedShadowMap.{shadowMap,cascadeData}; throws a named RuntimeError
+ * without them per R6 — never silently falls back to "None"), "RayTraced" (software BVH, needs a scene).
  */
 
-import { FieldFlags, ResourceBindFlags, type RenderData, type RenderPassReflection, type Scene, type ShaderVar } from "@web-falcor/falcor";
+import { FieldFlags, FieldType, ResourceBindFlags, RuntimeError, type CompileData, type RenderData, type RenderPassReflection, type Scene, type ShaderVar } from "@web-falcor/falcor";
 import { getCascadedShadowMapSourceInfo, kCascadeDataBytes, kCascadeDataField } from "./CascadedShadowMap.js";
 
 export const kVisibilityModes = ["None", "ShadowMap", "RayTraced"] as const;
@@ -54,13 +54,53 @@ export class VisibilityService {
         return v as VisibilityMode;
     }
 
-    static resolve(mode: VisibilityMode, renderData: RenderData, scene: Scene | null, lightIndex = -1, inputName = "shadowMap", cascadeName = kCascadeDataField): ResolvedVisibility {
+    /** Validates at compile() that ShadowMap mode has connected shadowMap (Texture2D) and cascadeData (>= 320 B RawBuffer). */
+    static validateCompile(
+        passName: string,
+        mode: VisibilityMode,
+        compileData: CompileData,
+        inputName = "shadowMap",
+        cascadeName = kCascadeDataField,
+    ): void {
+        if (mode !== "ShadowMap") return;
+        const connMap = compileData.connectedResources?.getField(inputName);
+        if (!connMap || connMap.type_ !== FieldType.Texture2D) {
+            throw new RuntimeError(
+                `${passName}: visibility mode 'ShadowMap' requires a connected Texture2D '${inputName}' edge (from CascadedShadowMap); connect CSM.${inputName} and CSM.${cascadeName}, or set mode to 'RayTraced' or 'None'.`,
+            );
+        }
+        const connCascade = compileData.connectedResources?.getField(cascadeName);
+        if (!connCascade || connCascade.type_ !== FieldType.RawBuffer || connCascade.width < kCascadeDataBytes) {
+            throw new RuntimeError(
+                `${passName}: visibility mode 'ShadowMap' requires a connected '${cascadeName}' RawBuffer (>= ${kCascadeDataBytes} B from CascadedShadowMap).`,
+            );
+        }
+    }
+
+    static resolve(
+        mode: VisibilityMode,
+        renderData: RenderData,
+        scene: Scene | null,
+        lightIndex = -1,
+        inputName = "shadowMap",
+        cascadeName = kCascadeDataField,
+        passName = "VisibilityService",
+    ): ResolvedVisibility {
         const cascadeBuf = renderData.getBuffer(cascadeName);
         const shadowMap = renderData.getTexture(inputName);
+        if (mode === "ShadowMap") {
+            if (!scene) {
+                throw new RuntimeError(`${passName}: visibility mode 'ShadowMap' requires a scene.`);
+            }
+            if (!shadowMap || !cascadeBuf || cascadeBuf.size < kCascadeDataBytes) {
+                throw new RuntimeError(
+                    `${passName}: visibility mode 'ShadowMap' requires connected '${inputName}' and '${cascadeName}' (>= ${kCascadeDataBytes} B from CascadedShadowMap).`,
+                );
+            }
+        }
         const lights = scene?.activeLights ?? [];
         const firstDirectional = lights.findIndex((l) => l.type === 1);
-        const hasValidCsm = !!shadowMap && !!cascadeBuf && cascadeBuf.size >= kCascadeDataBytes && !!scene;
-        const used: VisibilityMode = mode === "ShadowMap" ? (hasValidCsm ? "ShadowMap" : "None") : mode === "RayTraced" && !scene ? "None" : mode;
+        const used: VisibilityMode = mode === "RayTraced" && !scene ? "None" : mode;
         const csmInfo = used === "ShadowMap" ? getCascadedShadowMapSourceInfo(renderData, cascadeBuf!) : undefined;
         const light =
             used === "ShadowMap" && csmInfo?.active && csmInfo.lightIndex >= 0

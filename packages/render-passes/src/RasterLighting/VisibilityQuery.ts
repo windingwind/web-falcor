@@ -25,6 +25,7 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
+import { kCascadeDataField } from "./CascadedShadowMap.js";
 import { VisibilityService, kDefaultVisibilityParams, kVisibilityModes, type VisibilityMode } from "./VisibilityService.js";
 
 const kShaderFile = "RenderPasses/RasterLighting/VisibilityQuery.cs.slang";
@@ -85,6 +86,10 @@ export class VisibilityQuery extends RenderPass {
         return r;
     }
 
+    override compile(_ctx: RenderContext, compileData: CompileData): void {
+        VisibilityService.validateCompile("VisibilityQuery", this.mode, compileData);
+    }
+
     override setScene(scene: typeof this.scene): void {
         super.setScene(scene);
         this.pass = null;
@@ -97,7 +102,7 @@ export class VisibilityQuery extends RenderPass {
             ctx.clearTexture(out, [1, 0, 0, 0]);
             return;
         }
-        const vis = VisibilityService.resolve(this.mode, renderData, this.scene, this.p.lightIndex);
+        const vis = VisibilityService.resolve(this.mode, renderData, this.scene, this.p.lightIndex, "shadowMap", kCascadeDataField, "VisibilityQuery");
         const defines = this.scene.getSceneDefines().addAll(vis.defines);
         const key = defines.key();
         if (!this.pass || key !== this.passKey) {

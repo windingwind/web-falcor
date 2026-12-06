@@ -1,0 +1,3 @@
+{
+  "test": "visibility-service.gpu.test.ts::Visibility.allConsumersFailClosedWithoutCsmEdges"
+}

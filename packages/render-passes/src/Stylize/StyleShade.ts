@@ -34,6 +34,7 @@ import {
     Buffer,
     ComputePass,
     FieldFlags,
+    FieldType,
     LightType,
     MemoryType,
     Properties,
@@ -42,6 +43,7 @@ import {
     RenderPassReflection,
     ResourceBindFlags,
     ResourceFormat,
+    RuntimeError,
     registerRenderPass,
     type CompileData,
     type Device,
@@ -267,6 +269,15 @@ export class StyleShade extends RenderPass {
         return r;
     }
 
+    override compile(_ctx: RenderContext, compileData: CompileData): void {
+        const connCascade = compileData.connectedResources?.getField(kCascadeDataField);
+        if (connCascade && (connCascade.type_ !== FieldType.RawBuffer || connCascade.width < kCascadeDataBytes)) {
+            throw new RuntimeError(
+                `StyleShade: input '${kCascadeDataField}' must be a RawBuffer (>= ${kCascadeDataBytes} B from CascadedShadowMap), got ${FieldType[connCascade.type_]} (${connCascade.width} B).`,
+            );
+        }
+    }
+
     override setScene(scene: typeof this.scene): void {
         super.setScene(scene);
         this.pass = null;
@@ -319,7 +330,12 @@ export class StyleShade extends RenderPass {
         const vbuffer = rd.getTexture("vbuffer")!;
         const diff = rd.getTexture("diffuse"), spec = rd.getTexture("specular");
         const cascadeBuf = rd.getBuffer(kCascadeDataField);
-        const useCsmBuffer = this.shadowLight < 0 && !!cascadeBuf && cascadeBuf.size >= kCascadeDataBytes;
+        if (cascadeBuf && cascadeBuf.size < kCascadeDataBytes) {
+            throw new RuntimeError(
+                `StyleShade: input '${kCascadeDataField}' must be at least ${kCascadeDataBytes} bytes, got ${cascadeBuf.size}.`,
+            );
+        }
+        const useCsmBuffer = this.shadowLight < 0 && !!cascadeBuf;
         const defines = scene.getSceneDefines().addAll({
             USE_ANALYTIC_LIGHTS: this.analyticLights && scene.useAnalyticLights ? 1 : 0,
             USE_ENV_LIGHT: useEnv ? 1 : 0,

@@ -38,6 +38,7 @@ import {
     type ShaderVar,
     type Texture,
 } from "@web-falcor/falcor";
+import { kCascadeDataField } from "../RasterLighting/CascadedShadowMap.js";
 import { VisibilityService, type ResolvedVisibility, type VisibilityMode } from "../RasterLighting/VisibilityService.js";
 import { addColorOutput, addTexInput, dummyTexture } from "../Stylize/StyleCommon.js";
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
@@ -181,6 +182,10 @@ export class LitDustMotes extends RenderPass {
         return reflection;
     }
 
+    override compile(_context: RenderContext, compileData: CompileData): void {
+        VisibilityService.validateCompile(kPassName, visibilityMode(this.mLighting.visibility), compileData);
+    }
+
     override execute(context: RenderContext, renderData: RenderData): void {
         const color = renderData.getTexture("color");
         if (!color) return;
@@ -209,6 +214,9 @@ export class LitDustMotes extends RenderPass {
                 renderData,
                 this.scene,
                 this.mLighting.lightIndex,
+                "shadowMap",
+                kCascadeDataField,
+                kPassName,
             );
             const lit: KernelBindings = { ...bindings, lightIndex: visibility.lightIndex >= 0 ? visibility.lightIndex : kNoLight };
             this.lightMotes(context, this.scene, visibility, lit);

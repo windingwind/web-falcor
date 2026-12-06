@@ -30,7 +30,7 @@ import { type PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 export enum DustVisibility {
     /** Always lit (no shadows). */
     None = 0,
-    /** The CascadedShadowMap of the visibility light (connect its shadowMap output); None without it. */
+    /** The CascadedShadowMap of the visibility light (requires connected shadowMap and cascadeData edges). */
     ShadowMap = 1,
     /** A visibility ray through the scene BVH per mote. */
     RayTraced = 2,

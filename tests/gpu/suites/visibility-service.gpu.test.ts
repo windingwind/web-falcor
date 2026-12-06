@@ -203,3 +203,69 @@ gpuTest("Visibility.v1MigrationAndFroxelFogFailClosed", async ({ device }) => {
     expectEq(shadowedPx > 0 && litPx > 0, true, "migrated frozen v1 DeferredLighting card renders real shadows on GPU");
     expectEq(finiteFog, kSize * kSize, "migrated FroxelFog ShadowMap renders finite fog on GPU");
 });
+
+gpuTest("Visibility.allConsumersFailClosedWithoutCsmEdges", async ({ device }) => {
+    const scene = makeScene(device);
+
+    const expectNamedCompileError = (label: string, passName: string, setup: (g: RenderGraph) => void) => {
+        let err = "";
+        try {
+            const g = new RenderGraph(device, `A346_${label}`);
+            g.onResize(kSize, kSize);
+            g.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
+            g.addPass(createPass(device, "CascadedShadowMap", { cascadeCount: 2, mapSize: 512 }), "CSM");
+            setup(g);
+            g.setScene(scene);
+            g.execute(device.renderContext);
+        } catch (e) { err = String(e); }
+        expectEq(err.includes(passName) && err.includes("cascadeData"), true, `${label} throws named ${passName}/cascadeData error (got: ${err})`);
+    };
+
+    // VisibilityQuery ShadowMap with shadowMap alone (missing cascadeData).
+    expectNamedCompileError("VisibilityQuery", "VisibilityQuery", (g) => {
+        g.addPass(createPass(device, "VisibilityQuery", { mode: "ShadowMap" }), "V");
+        g.addEdge("G.vbuffer", "V.vbuffer");
+        g.addEdge("CSM.shadowMap", "V.shadowMap");
+        g.markOutput("V.visibility");
+    });
+
+    // LitDustMotes ShadowMap with shadowMap alone (missing cascadeData).
+    expectNamedCompileError("LitDustMotes", "LitDustMotes", (g) => {
+        g.addPass(createPass(device, "LitDustMotes", { visibility: "ShadowMap" }), "D");
+        g.addEdge("G.posW", "D.posW");
+        g.addEdge("CSM.shadowMap", "D.shadowMap");
+        g.markOutput("D.color");
+    });
+
+    // PlaceableVolume ShadowMap with shadowMap alone (missing cascadeData).
+    expectNamedCompileError("PlaceableVolume", "PlaceableVolume", (g) => {
+        g.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", shadowMode: "RayTraced" }), "L");
+        g.addPass(createPass(device, "PlaceableVolume", { visMode: "ShadowMap" }), "PV");
+        g.addEdge("G.vbuffer", "L.vbuffer");
+        g.addEdge("G.viewW", "L.viewW");
+        g.addEdge("L.color", "PV.color");
+        g.addEdge("G.posW", "PV.posW");
+        g.addEdge("CSM.shadowMap", "PV.shadowMap");
+        g.markOutput("PV.dst");
+    });
+
+    // FroxelFog ShadowMap with shadowMap alone (missing cascadeData).
+    expectNamedCompileError("FroxelFog", "FroxelFog", (g) => {
+        g.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", shadowMode: "RayTraced" }), "L");
+        g.addPass(createPass(device, "FroxelFog", { visMode: "ShadowMap" }), "F");
+        g.addEdge("G.vbuffer", "L.vbuffer");
+        g.addEdge("G.viewW", "L.viewW");
+        g.addEdge("L.color", "F.color");
+        g.addEdge("G.posW", "F.posW");
+        g.addEdge("CSM.shadowMap", "F.shadowMap");
+        g.markOutput("F.dst");
+    });
+
+    // StyleShade with malformed (non-RawBuffer Texture2D) cascadeData edge fails closed.
+    expectNamedCompileError("StyleShade", "StyleShade", (g) => {
+        g.addPass(createPass(device, "StyleShade", {}), "S");
+        g.addEdge("G.vbuffer", "S.vbuffer");
+        g.addEdge("CSM.shadowMap", "S.cascadeData");
+        g.markOutput("S.color");
+    });
+});

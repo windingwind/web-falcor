@@ -409,20 +409,7 @@ export class PlaceableVolume extends RenderPass {
                 throw new RuntimeError(`${kPassName}: input 'field' must have format RGBA32Float or RGBA16Float, got ${fmt}.`);
             }
         }
-        if (this.mSettings.visMode === "ShadowMap") {
-            const connMap = compileData.connectedResources?.getField("shadowMap");
-            const connCascade = compileData.connectedResources?.getField(kCascadeDataField);
-            if (!connMap || connMap.type_ !== FieldType.Texture2D) {
-                throw new RuntimeError(
-                    `${kPassName}: visMode 'ShadowMap' requires a connected Texture2D 'shadowMap' edge (from CascadedShadowMap).`,
-                );
-            }
-            if (!connCascade || connCascade.type_ !== FieldType.RawBuffer || connCascade.width < kCascadeDataBytes) {
-                throw new RuntimeError(
-                    `${kPassName}: visMode 'ShadowMap' requires a connected '${kCascadeDataField}' RawBuffer (>= ${kCascadeDataBytes} B from CascadedShadowMap).`,
-                );
-            }
-        }
+        VisibilityService.validateCompile(kPassName, this.mSettings.visMode, compileData);
     }
 
     override execute(context: RenderContext, renderData: RenderData): void {
@@ -570,7 +557,7 @@ export class PlaceableVolume extends RenderPass {
         const cascadeBuf = useVis && s.visMode === "ShadowMap" ? renderData.getBuffer(kCascadeDataField) : undefined;
         const csmInfo = cascadeBuf ? getCascadedShadowMapSourceInfo(renderData, cascadeBuf) : undefined;
         const requestedLightIndex = csmInfo ? csmInfo.lightIndex : -1;
-        const vis = useVis ? VisibilityService.resolve(s.visMode, renderData, scene!, requestedLightIndex) : null;
+        const vis = useVis ? VisibilityService.resolve(s.visMode, renderData, scene!, requestedLightIndex, "shadowMap", kCascadeDataField, kPassName) : null;
         let shadowMapLightIndex = 0xffffffff;
         if (useVis && s.visMode === "ShadowMap") {
             if (!vis || vis.mode !== "ShadowMap" || !shadowMapTex || !cascadeBuf || cascadeBuf.size < kCascadeDataBytes) {
