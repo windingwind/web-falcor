@@ -1,0 +1,3 @@
+{
+  "test": "a216-mitsuba3-zero-hit.gpu.test.ts::A216.Mitsuba3.maskZeroAndNullBsdfZeroHits"
+}
