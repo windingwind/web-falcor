@@ -1,0 +1,3 @@
+{
+  "test": "native-image-tests.gpu.test.ts::NativeImageCompare.scene_USDPreviewSurface"
+}

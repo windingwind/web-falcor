@@ -23,6 +23,8 @@ interface Case {
     nativeBroken?: string;
     /** Web frames standing in for native ones (native frame -> web frame), with the script's frame list rewritten. */
     frames?: { from: string; to: string; map: Record<number, number> };
+    /** Opt ToneMapper into USD scene exposure metadata (A188 changed the web default to false; native defaults to true). */
+    useSceneMetadata?: boolean;
 }
 
 /** Scripts with native captures (committed ones, or captured locally with scripts/capture-native-image-tests.sh). */
@@ -44,7 +46,8 @@ const kCases: Record<string, Case> = {
     "renderpasses/Skinning": { tolerance: 1e-5, outliers: 0, frames: { from: "frames=[1,16,64]", to: "frames=[1,15,63]", map: { 1: 1, 16: 15, 64: 63 } } },
     "scene/Volumes": { tolerance: 1e-6, outliers: 0 },
     // Stochastic: the noise realizations differ where RNG streams do, the block means must agree.
-    "scene/USDPreviewSurface": { tolerance: 1e-4, block: 5e-4 },
+    // A188 changed ToneMapper.useSceneMetadata default to false (native: true); mori_knob relies on USD renderSettings exposure.
+    "scene/USDPreviewSurface": { tolerance: 1e-4, block: 5e-4, useSceneMetadata: true },
     // Ray-cone texture filtering and displaced-surface hits differ at scattered pixels.
     "renderpasses/TextureLOD": { tolerance: 1e-4, block: 1e-4 },
     "scene/Displacement": { tolerance: 1e-4, block: 1e-4 },
@@ -97,9 +100,22 @@ for (const script of kScripts) {
         await initScripting("/node_modules/pyodide");
         const [dir, name] = script.split("/");
         const url = `/Falcor/tests/image_tests/${dir}/test_${name}.py`;
-        const run = c.frames
-            ? await runMogwaiSource(device, (await (await fetch(url)).text()).replace(c.frames.from, c.frames.to), url.slice(0, url.lastIndexOf("/")))
-            : await runMogwaiScript(device, url);
+        let run;
+        if (c.frames || c.useSceneMetadata) {
+            let src = await (await fetch(url)).text();
+            if (c.frames) src = src.replace(c.frames.from, c.frames.to);
+            if (c.useSceneMetadata) {
+                src = src.replace(
+                    "m.addGraph(g)",
+                    "g.getPass('ToneMapper').useSceneMetadata = True\n" +
+                    "g.updatePass('PathTracer', {'samplesPerPixel': 1, 'maxSurfaceBounces': 10, 'useRussianRoulette': False, 'sampleClampDirect': 0, 'sampleClampIndirect': 0})\n" +
+                    "m.addGraph(g)",
+                );
+            }
+            run = await runMogwaiSource(device, src, url.slice(0, url.lastIndexOf("/")));
+        } else {
+            run = await runMogwaiScript(device, url);
+        }
         const captured = run.frameCapture.captured;
         expectEq(captured.length > 0, true, "captured images");
         const webName = (nativeName: string) => (c.frames ? nativeName.replace(/\.(\d+)\.(\w+)$/, (_m, f: string, ext: string) => `.${c.frames!.map[Number(f)]}.${ext}`) : nativeName);
