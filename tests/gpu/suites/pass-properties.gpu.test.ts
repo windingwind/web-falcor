@@ -32,12 +32,22 @@ function diff(path: string, web: unknown, nat: Json, out: string[]): void {
  * PathTracer (A206, docs/parity-matrix.md item 21): five Web-Falcor-only keys (incl. rouletteMode, item 22) (pinned at their defaults when the oracle
  * case does not set them) are dropped before the comparison, which still checks every other key, the key order and
  * the values; `useRussianRoulette` defaults to true (native false), pinned the same way.
+ * TAA (A336): five Web-Falcor-only keys (tonemapBlend, velocityDilation, disocclusionThreshold, reactiveStrength, catmullRomHistory) after
+ * native's three, pinned at their defaults when the oracle case does not set them and dropped before the comparison.
  */
+const kTAAExtensions: Record<string, number | boolean> = { tonemapBlend: true, velocityDilation: true, disocclusionThreshold: 0.05, reactiveStrength: 0.9, catmullRomHistory: true };
 const kPathTracerExtensions: Record<string, number | string> = { rrStartBounce: 3, rrMaxSurvival: 0.95, rouletteMode: "throughput", sampleClampDirect: 0, sampleClampIndirect: 10 };
 const kWebDeviations: Record<string, (web: Record<string, unknown>, props: Record<string, unknown>, out: string[]) => void> = {
     ToneMapper: (web, props) => {
         delete web["exposureFormula"];
         if (!("useSceneMetadata" in props)) web["useSceneMetadata"] = true;
+    },
+    TAA: (web, props) => {
+        for (const [k, v] of Object.entries(kTAAExtensions)) {
+            if (!(k in web)) throw new Error(`TAA extension key '${k}' is missing`);
+            if (!(k in props) && web[k] !== v) throw new Error(`TAA extension '${k}' default is ${JSON.stringify(web[k])}, declared ${v}`);
+            delete web[k];
+        }
     },
     PathTracer: (web, props) => {
         for (const [k, v] of Object.entries(kPathTracerExtensions)) {

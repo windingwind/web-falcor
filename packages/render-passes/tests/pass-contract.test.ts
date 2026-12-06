@@ -258,6 +258,11 @@ const kContractCases: readonly PassContractCase[] = [
             alpha: 0.2,
             colorBoxSigma: 1.5,
             antiFlicker: false,
+            tonemapBlend: false,
+            velocityDilation: false,
+            disocclusionThreshold: 0.2,
+            reactiveStrength: 0.5,
+            catmullRomHistory: false,
         },
     },
     {

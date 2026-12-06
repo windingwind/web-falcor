@@ -392,6 +392,7 @@
     "WebFalcor/Overrides/RenderPasses/SceneDebugger/SceneDebugger.cs.slang",
     "WebFalcor/Overrides/RenderPasses/Shared/Denoising/NRDBuffers.slang",
     "WebFalcor/Overrides/RenderPasses/SimplePostFX/SimplePostFX.cs.slang",
+    "WebFalcor/Overrides/RenderPasses/TAA/TAA.ps.slang",
     "WebFalcor/Overrides/RenderPasses/TestPasses/TestRtProgram.rt.slang",
     "WebFalcor/Overrides/RenderPasses/Utils/GaussianBlur/GaussianBlur.ps.slang",
     "WebFalcor/Overrides/RenderPasses/WARDiffPathTracer/PTUtils.slang",

@@ -18,7 +18,7 @@
  *   Falcor/build/linux-gcc/bin/Debug/Mogwai --script tests/oracle/render-native-feature-taa.py --headless
  */
 
-import { initScripting, runGraphScript, runSceneScript } from "@web-falcor/falcor";
+import { Properties, initScripting, runGraphScript, runSceneScript } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
 
@@ -33,6 +33,8 @@ gpuTest("FeatureTAA.matchesNativeOracle", async ({ device }) => {
     const scene = await runSceneScript(device, sceneSource, "/Falcor/media/test_scenes");
     scene.camera.setAspectRatio(1.0);
 
+    // The oracle is Falcor's kernel: pin the legacy resolve (the modern one is the default, A336).
+    graph!.getPass("TAA")!.setProperties(new Properties({ tonemapBlend: false }));
     graph!.onResize(size, size);
     graph!.setScene(scene);
     const ctx = device.renderContext;
