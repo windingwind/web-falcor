@@ -399,3 +399,15 @@ Earlier notes: `.vdb` parsed in-browser → NanoVDB, verified vs native. All Ope
    coincident-hit limitation as item 23. The scatter and shadow queries sample
    the opacity texture at explicit LOD 0. MASK continues to use the ordinary
    intersection alpha test.
+26. **PathTracer uses fixed RGBA32F radiance samples (A227).** Native Falcor
+   defaults to LogLuvHDR and supports both packed and float4 sample storage.
+   Repeated LogLuv encoding in the WebFalcor multisample path biased the
+   constant white furnace by about +0.64%. WebFalcor always uses Falcor's float4
+   variant and keeps `colorFormat` in the dictionary as a validated RGBA32F
+   assertion (name or enum 0). Direct construction and edits reject LogLuvHDR.
+   Current still and sequence replay may declare `recipeVersion: "v1"` on the
+   graph, enabling the named `A227 v1-pathtracer-rgba32f` migration for the exact
+   legacy PathTracer string. It logs the pass ID and leaves the input unchanged.
+   Frozen v1 scoring still uses the frozen engine, cards and targets.
+   [Falcor options](https://github.com/NVIDIAGameWorks/Falcor/blob/eb540f6748774680ce0039aaf3ac9279266ec521/Source/RenderPasses/PathTracer/PathTracer.h)
+   · [Falcor sample representations](https://github.com/NVIDIAGameWorks/Falcor/blob/eb540f6748774680ce0039aaf3ac9279266ec521/Source/RenderPasses/PathTracer/ColorType.slang)
