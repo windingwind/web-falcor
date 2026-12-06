@@ -3,6 +3,7 @@
  *  - blendFraction 0 is the hard-seam path; any other value changes the visibility only inside the blend band
  *    [split*(1-f), split] of the first cascade and leaves every other pixel bit-identical;
  *  - blended values stay inside [0, 1] and the band is actually used (at least one pixel changes);
+ *  - DeferredLighting (its own copy of the lookup) reproduces the VisibilityQuery visibility bit for bit with blending on;
  *  - repeated execution is bitwise equal.
  */
 
@@ -25,17 +26,23 @@ async function render(device: Device, scene: Scene, blendFraction: number) {
     g.addEdge("G.vbuffer", "V.vbuffer");
     g.addEdge("CSM.shadowMap", "V.shadowMap");
     g.addEdge("CSM.cascadeData", "V.cascadeData");
+    g.addPass(createPass(device, "DeferredLighting", { brdf: "Material", shadowMode: "ShadowMap", envLighting: false }), "DL");
+    g.addEdge("G.vbuffer", "DL.vbuffer");
+    g.addEdge("CSM.shadowMap", "DL.shadowMap");
+    g.addEdge("CSM.cascadeData", "DL.cascadeData");
     g.markOutput("V.visibility");
+    g.markOutput("DL.visibility");
     g.markOutput("G.posW");
     g.setScene(scene);
     g.execute(device.renderContext);
     g.execute(device.renderContext);
     const vis = await read(device, g.getOutput("V.visibility")!);
     const pos = await read(device, g.getOutput("G.posW")!);
+    const dl = await read(device, g.getOutput("DL.visibility")!);
     g.execute(device.renderContext);
     const again = await read(device, g.getOutput("V.visibility")!);
     const splits = csm.computeCascades(kL).splits;
-    return { vis, pos, again, splits };
+    return { vis, pos, again, splits, dl };
 }
 
 gpuTest("CascadedShadowMap.blendFractionChangesOnlyTheBlendBand", async ({ device }) => {
@@ -66,6 +73,12 @@ gpuTest("CascadedShadowMap.blendFractionChangesOnlyTheBlendBand", async ({ devic
     expectEq(outsideChanged, 0, "pixels outside the blend band are bit-identical to the hard-seam result");
     expectEq(outOfRange, 0, "blended visibility stays in [0, 1]");
     expectEq(changed > 0, true, "blending changes at least one pixel inside the band");
+    let dlBad = 0;
+    for (let i = 0; i < kSize * kSize; i++) {
+        if (soft.vis[i * 4 + 3] === 0 || !(soft.vis[i * 4 + 1]! > 1e-6)) continue; // DeferredLighting reports 1 for back-facing light
+        if (soft.vis[i * 4] !== soft.dl[i]) dlBad++;
+    }
+    expectEq(dlBad, 0, "DeferredLighting blends exactly like the shared visibility code");
     expectEq(bitwiseEqual(soft.vis, soft.again), true, "repeated execution is bitwise equal");
     expectEq(bitwiseEqual(hard.vis, hard.again), true, "hard-seam repeat is bitwise equal");
 });
