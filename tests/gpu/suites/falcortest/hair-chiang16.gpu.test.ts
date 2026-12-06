@@ -10,6 +10,23 @@ import { Expect } from "../../harness/expect.js";
 
 const kShaderFile = "Tests/Scene/Material/HairChiang16Tests.cs.slang";
 const fr = Math.fround;
+const kHairIntegrationSampleCount = 300000;
+// Split 300k serial HairChiang16 BCSDF samples per thread into 10k-sample submissions (~180 ms each on A6000)
+// so single Vulkan dispatches never exceed the Linux NVIDIA ~4.5 s RmCtxSwTimeout (NVRM Xid 109).
+const kSamplesPerDispatch = 10000;
+
+async function runChunkedHairProgram(ctx: GPUUnitTestContext, testCount: number, sampleCount: number): Promise<void> {
+    ctx.allocateStructuredBuffer("gChunkState", testCount);
+    ctx.vars()["TestCB"]["resultSize"] = testCount;
+    ctx.vars()["TestCB"]["sampleCount"] = sampleCount;
+    for (let offset = 0; offset < sampleCount; offset += kSamplesPerDispatch) {
+        const count = Math.min(kSamplesPerDispatch, sampleCount - offset);
+        ctx.vars()["TestCB"]["chunkOffset"] = offset;
+        ctx.vars()["TestCB"]["chunkCount"] = count;
+        ctx.runProgram(testCount);
+        await ctx.getRenderContext().submitAndWait();
+    }
+}
 
 /** Native's betaM/betaN grid: float loops from 0.1 in steps of 0.2 below 1. */
 function roughnessGrid(): Float32Array {
@@ -67,9 +84,7 @@ async function testWhiteFurnace(device: Device, entry: string, threshold: number
     const ctx = program(device, entry);
     ctx.allocateStructuredBuffer("roughness", testCount, roughness);
     ctx.allocateStructuredBuffer("result", testCount);
-    ctx.vars()["TestCB"]["resultSize"] = testCount;
-    ctx.vars()["TestCB"]["sampleCount"] = 300000;
-    ctx.runProgram(testCount);
+    await runChunkedHairProgram(ctx, testCount, kHairIntegrationSampleCount);
     const result = await ctx.readBuffer("result", Float32Array);
     const e = new Expect();
     for (let i = 0; i < testCount; i++) e.check(Math.abs(result[i]! - 1) <= threshold, () => `WhiteFurnaceTestCase${i}: expected 1, got ${result[i]}`);
@@ -109,9 +124,7 @@ gpuTest("FalcorTest.HairChiang16_SamplingConsistency", async ({ device }) => {
     const ctx = program(device, "testSamplingConsistency");
     ctx.allocateStructuredBuffer("roughness", testCount, roughness);
     ctx.allocateStructuredBuffer("result", testCount);
-    ctx.vars()["TestCB"]["resultSize"] = testCount;
-    ctx.vars()["TestCB"]["sampleCount"] = 300000;
-    ctx.runProgram(testCount);
+    await runChunkedHairProgram(ctx, testCount, kHairIntegrationSampleCount);
     const result = await ctx.readBuffer("result", Float32Array);
     const e = new Expect();
     for (let i = 0; i < testCount; i++) e.check(result[i]! <= 0.05, () => `SamplingConsistencyTestCase${i}: expected 0, got ${result[i]}`);

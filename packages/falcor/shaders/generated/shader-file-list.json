@@ -451,6 +451,7 @@
     "WebFalcor/Overrides/Tests/Rendering/Materials/MicrofacetTests.cs.slang",
     "WebFalcor/Overrides/Tests/Sampling/PseudorandomTests.cs.slang",
     "WebFalcor/Overrides/Tests/Scene/Material/BSDFTests.cs.slang",
+    "WebFalcor/Overrides/Tests/Scene/Material/HairChiang16Tests.cs.slang",
     "WebFalcor/Overrides/Tests/Slang/Atomics.cs.slang",
     "WebFalcor/Overrides/Tests/Slang/SlangTests.cs.slang",
     "WebFalcor/Overrides/Tests/Slang/WaveOps.cs.slang",

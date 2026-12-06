@@ -1,0 +1,4 @@
+{
+  "test": "falcortest/hair-chiang16.gpu.test.ts::FalcorTest.HairChiang16_SamplingConsistency",
+  "testAllowMulti": true
+}

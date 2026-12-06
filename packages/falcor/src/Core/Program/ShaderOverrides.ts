@@ -94,6 +94,8 @@ export const kShaderOverrides: Readonly<Record<string, string>> = {
     "Tests/Slang/WaveOps.cs.slang": "WebFalcor/Overrides/Tests/Slang/WaveOps.cs.slang",
     "Tests/Rendering/Materials/MicrofacetTests.cs.slang": "WebFalcor/Overrides/Tests/Rendering/Materials/MicrofacetTests.cs.slang",
     "Tests/Scene/Material/BSDFTests.cs.slang": "WebFalcor/Overrides/Tests/Scene/Material/BSDFTests.cs.slang",
+    // Chunk 300k-sample HairChiang16 test loops into <=10k-sample submissions to stay under Linux NVIDIA RmCtxSwTimeout (Xid 109).
+    "Tests/Scene/Material/HairChiang16Tests.cs.slang": "WebFalcor/Overrides/Tests/Scene/Material/HairChiang16Tests.cs.slang",
     "Tests/Core/BufferTests.cs.slang": "WebFalcor/Overrides/Tests/Core/BufferTests.cs.slang",
     // Sample apps: SV_PrimitiveID has no core-WGSL equivalent.
     "Samples/MultiSampling/MultiSampling.3d.slang": "WebFalcor/Overrides/Samples/MultiSampling/MultiSampling.3d.slang",
