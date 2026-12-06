@@ -630,8 +630,6 @@ float3 evalPrefilteredSharpReflection(const ShadingData sd, const float3 R, cons
 #if USE_ANALYTIC_LIGHTS
             const float3 hitPositionError = trianglePositionError(HitInfo(hit));
             // A211 phase 3: direct light at the mirror hit is the material BSDF (as SkyVisibility's secondary hits).
-            StandardMaterialInstance smi;
-            const bool stdMtl = gScene.materials.getStandardMaterialInstance(sh, lod, 0u, smi);
             SampleGenerator sg = SampleGenerator(uint2(seed & 0xffffu, seed >> 16), 0);
             const uint lightCount = gScene.getLightCount();
             const bool allLights = lightCount <= kSkySecondaryAllLights;
@@ -646,8 +644,7 @@ float3 evalPrefilteredSharpReflection(const ShadingData sd, const float3 R, cons
                 if (dot(hitFaceN, ls.dir) <= kMinCosTheta) continue;
                 const float lvis = light.shadowDisabled == 0u ? skySecondaryVisibility(sh, ls, hitPositionError) : 1.f;
                 if (lvis <= 0.f) continue;
-                const float3 f = stdMtl ? smi.eval(sh, ls.dir, sg) : mi.eval(sh, ls.dir, sg);
-                hd += f * ls.Li * (scale * lvis);
+                hd += mi.eval(sh, ls.dir, sg) * ls.Li * (scale * lvis);
             }
 #endif
             const float3 hitSpecDir = envSpecularDominantDirection(hitN, reflect(-sh.V, hitN), p.roughness);
