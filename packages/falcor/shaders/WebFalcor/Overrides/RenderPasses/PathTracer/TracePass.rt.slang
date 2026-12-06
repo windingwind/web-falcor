@@ -200,7 +200,10 @@ struct Scheduler
     {
         PathState path = PathPayload::unpack(payload);
         path.setHit(hit);
-        path.sceneLength += float16_t(hitT);
+#if PT_CAMERA_SHUTTER
+        if (path.getVertexIndex() > 1)
+#endif
+            path.sceneLength += float16_t(hitT);
 
         gPathTracer.setupPathLogging(path);
 
@@ -342,7 +345,7 @@ struct Scheduler
         \param[in,out] lightSamplePos Preserved un-offset receiver position (sd.posW) for reverse area-light MIS.
     */
     void nextHit(inout PathState path, inout float3 lightSamplePos,
-                 float tMin = 0.f, bool advanceVertex = true)
+                 float tMin = 0.f, bool advanceVertex = true, float tMax = kRayTMax)
     {
         if (advanceVertex) path.incrementVertexIndex();
 
@@ -350,6 +353,12 @@ struct Scheduler
         logTraceRay(PixelStatsRayType::ClosestHit);
         Ray ray = path.getScatterRay();
         ray.tMin = max(ray.tMin, tMin);
+#if PT_CAMERA_SHUTTER
+        ray.tMax = tMax;
+        const bool hasPreviousScatter = advanceVertex && path.getVertexIndex() > 1;
+#else
+        const bool hasPreviousScatter = advanceVertex;
+#endif
         SceneRayQuery<kUseAlphaTest> sceneRayQuery;
         HitInfo hit;
         float hitT;
@@ -361,7 +370,7 @@ struct Scheduler
         {
             hit = sceneRayQuery.traceRay(ray, hitT);
             if (traceGridVolumeSegment(path, segmentStart, hit.isValid() ? hitT : ray.tMax,
-                                       lightSamplePos, advanceVertex)) return;
+                                       lightSamplePos, hasPreviousScatter)) return;
             if (!hit.isValid() || !sampleAlphaBlendPassThrough(hit, path.sg)) break;
             if (path.getBounces(kTransparentBounceType) >= limit)
             {
@@ -378,9 +387,9 @@ struct Scheduler
         const float segmentMaxT = hit.isValid() ? hitT : ray.tMax;
 #if TRACE_GRID_VOLUMES
         const float segmentMinT = advanceVertex ? ray.tMin : 0.f;
-        if (traceGridVolumeSegment(path, segmentMinT, segmentMaxT, lightSamplePos, advanceVertex)) return;
+        if (traceGridVolumeSegment(path, segmentMinT, segmentMaxT, lightSamplePos, hasPreviousScatter)) return;
 #elif !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)
-        if (advanceVertex) gPathTracer.accumulateAnalyticAreaLights(path, lightSamplePos, ray.origin, ray.dir, ray.tMin, segmentMaxT);
+        if (hasPreviousScatter) gPathTracer.accumulateAnalyticAreaLights(path, lightSamplePos, ray.origin, ray.dir, ray.tMin, segmentMaxT);
 #endif
         if (!reachedHit)
         {
@@ -399,7 +408,7 @@ struct Scheduler
     /** Traces a path and write result to output.
         \param[in] pathID Path ID.
     */
-    void tracePath(uint pathID)
+    void tracePath(uint pathID, uint pixelSpp)
     {
         PathState path; // WebFalcor: '= {}' rejected by newer Slang
         float3 lightSamplePos = float3(0.f);
@@ -407,6 +416,13 @@ struct Scheduler
         gPathTracer.generatePath(pathID, path);
         gPathTracer.setupPathLogging(path);
 
+#if PT_CAMERA_SHUTTER
+        const Ray primaryRay = gPathTracer.sampleShutterRay(path, pixelSpp);
+        path.origin = primaryRay.origin;
+        path.dir = primaryRay.dir;
+        // The primary segment uses the sampled camera's near/far clipping.
+        nextHit(path, lightSamplePos, primaryRay.tMin, true, primaryRay.tMax);
+#else
 #if TRACE_GRID_VOLUMES && defined(SCENE_HAS_ALPHA_BLEND)
         if (PathTracedGridVolume::meetsVolume(path.origin, path.dir, 0.f, kRayTMax))
         {
@@ -467,6 +483,7 @@ struct Scheduler
             // the path tracer runs first. Abort execution here to avoid double work.
             return;
         }
+#endif
 
         // Trace path.
         while (path.isActive())
@@ -491,12 +508,17 @@ struct Scheduler
             samplesRemaining = gPathTracer.sampleCount[pixel];
         }
 
+#if PT_CAMERA_SHUTTER
+        samplesRemaining = min(samplesRemaining, kMaxSamplesPerPixel);
+#endif
+        const uint pixelSpp = samplesRemaining;
+
         // Loop over samples.
         while (samplesRemaining > 0)
         {
             samplesRemaining -= 1;
             uint pathID = pixel.x | (pixel.y << 12) | (samplesRemaining << 24);
-            tracePath(pathID);
+            tracePath(pathID, pixelSpp);
         }
     }
 }

@@ -68,6 +68,32 @@ struct PathSamplingControlsData
     float sampleClampIndirect;
 };
 
+#if PT_CAMERA_SHUTTER
+struct CameraShutterData
+{
+    float2 interval; // Fractions of the previous-to-current frame span.
+    float3 previousOffset;
+    float4 previousRotation; // Rotate a current world ray into the previous pose.
+    uint isMoving;
+};
+
+float4 interpolateShutterRotation(float4 previousRotation, float time)
+{
+    // Shortest-arc slerp from previous orientation to the current (identity).
+    float4 previous = previousRotation.w < 0.f ? -previousRotation : previousRotation;
+    const float4 current = float4(0.f, 0.f, 0.f, 1.f);
+    if (previous.w > 0.9995f) return normalize(lerp(previous, current, time));
+    const float angle = acos(previous.w);
+    return (sin((1.f - time) * angle) * previous + sin(time * angle) * current) / sin(angle);
+}
+
+float3 rotateShutterVector(float4 rotation, float3 direction)
+{
+    const float3 crossTerm = 2.f * cross(rotation.xyz, direction);
+    return direction + rotation.w * crossTerm + cross(rotation.xyz, crossTerm);
+}
+#endif
+
 // Limits the mean absolute RGB contribution, preserving chromaticity.
 float3 clampPathContribution(float3 contribution, float limit)
 {
@@ -103,14 +129,19 @@ struct PathTracer
 {
     PathTracerParams params;                        ///< Runtime parameters.
     PathSamplingControlsData samplingControls;      ///< WebFalcor: sample clamps and Russian roulette controls.
+#if PT_CAMERA_SHUTTER
+    CameraShutterData cameraShutter;
+#endif
 
     // Samplers
     EnvMapSampler envMapSampler;                    ///< Environment map sampler. Only valid when kUseEnvLight == true.
     EmissiveLightSampler emissiveSampler;           ///< Emissive light sampler. Only valid when kUseEmissiveLights == true.
 
     // Inputs
+#if !PT_CAMERA_SHUTTER
     Texture2D<PackedHitInfo> vbuffer;               ///< Fullscreen V-buffer for the primary hits.
     Texture2D<float3> viewDir;                      ///< Optional view direction. Only valid when kUseViewDir == true.
+#endif
     Texture2D<uint> sampleCount;                    ///< Optional input sample count buffer. Only valid when kSamplesPerPixel == 0.
     Texture2D<uint> sampleOffset;                   ///< Output offset into per-sample buffers. Only valid when kSamplesPerPixel == 0.
 
@@ -316,15 +347,18 @@ struct PathTracer
         const uint2 pixel = path.getPixel();
 
         // Create primary ray.
+#if !PT_CAMERA_SHUTTER
         Ray cameraRay = gScene.camera.computeRayPinhole(pixel, params.frameDim);
         if (kUseViewDir) cameraRay.dir = -viewDir[pixel];
         path.origin = cameraRay.origin;
         path.dir = cameraRay.dir;
+#endif
 
         // Create sample generator.
         const uint maxSpp = kSamplesPerPixel > 0 ? kSamplesPerPixel : kMaxSamplesPerPixel;
         path.sg = makePathSampleGenerator(pixel, params.seed, path.getSampleIdx(), maxSpp, kSamplesPerPixel == 0);
 
+#if !PT_CAMERA_SHUTTER
         // Load the primary hit info from the V-buffer.
         const HitInfo hit = unpackHitInfo(vbuffer[pixel]);
 
@@ -334,7 +368,39 @@ struct PathTracer
             path.setHit(hit);
             path.setVertexIndex(1);
         }
+#endif
     }
+
+#if PT_CAMERA_SHUTTER
+    /** Draw one shutter time for the complete path, before its first visibility query. */
+    Ray sampleShutterRay(inout PathState path, uint pixelSpp)
+    {
+        const uint2 pixel = path.getPixel();
+        float time = 1.f;
+        if (cameraShutter.isMoving != 0u)
+        {
+            const float uTime = (float(path.getSampleIdx()) + sampleNext1D(path.sg)) / float(pixelSpp);
+            time = lerp(cameraShutter.interval.x, cameraShutter.interval.y, uTime);
+        }
+
+        Ray ray = gScene.camera.computeRayPinhole(pixel, params.frameDim);
+        if (!gScene.camera.isOrthographic() && gScene.camera.data.apertureRadius > 0.f)
+        {
+            ray = gScene.camera.computeRayThinlens(pixel, params.frameDim, sampleNext2D(path.sg));
+        }
+
+        if (cameraShutter.isMoving != 0u)
+        {
+            const float4 rotation = interpolateShutterRotation(cameraShutter.previousRotation, time);
+            const float3 cameraPosition = gScene.camera.getPosition();
+            const float3 lensOffset = ray.origin - cameraPosition;
+            ray.origin = cameraPosition + (1.f - time) * cameraShutter.previousOffset + rotateShutterVector(rotation, lensOffset);
+            ray.dir = rotateShutterVector(rotation, ray.dir);
+        }
+
+        return ray;
+    }
+#endif
 
     /** Set up path for logging and debugging.
         \param[in] path Path state.
@@ -1294,7 +1360,11 @@ struct PathTracer
 
         if (kOutputGuideData && path.getVertexIndex() == 1)
         {
+#if PT_CAMERA_SHUTTER
+            setBackgroundGuideData(path.guideData, path.dir, emitterContribution);
+#else
             path.guideData.setGuideNormal(-path.dir);
+#endif
         }
 
         if (kOutputNRDData)

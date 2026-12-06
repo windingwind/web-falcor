@@ -324,6 +324,7 @@ export class PathTracer extends RenderPass {
     /** Scene.emissiveVersion the LightBVH was built/refit for (native LightCollection update flags). */
     private lightBVHVersion = -1;
     private lightBVHOptions = kDefaultLightBVHSamplerOptions;
+    private cameraShutter = false;
     private primaryLodMode = 0; // TexLODMode::Mip0
     private useRTXDI = false;
     private rtxdiOptions: RTXDIOptions = kDefaultRTXDIOptions;
@@ -403,12 +404,16 @@ export class PathTracer extends RenderPass {
                 }
                 return [dims[0] as number, dims[1] as number];
             }),
+            cameraShutter: reader.boolean("cameraShutter", this.cameraShutter),
             useRTXDI: reader.boolean("useRTXDI", this.useRTXDI),
             rtxdiOptions: reader.structured("RTXDIOptions", this.rtxdiOptions, (value) => readRTXDIOptions(value, this.rtxdiOptions)),
             primaryLodMode: readEnumIndex(reader, "primaryLodMode", this.primaryLodMode, kTexLODModes),
             lightBVHOptions: reader.structured("lightBVHOptions", this.lightBVHOptions, (value) => readBVHOptions(value, this.lightBVHOptions)),
         };
         reader.rejectUnknown();
+        if (next.cameraShutter && (next.useRTXDI || next.primaryLodMode !== 0)) {
+            throw new Error("PathTracer: cameraShutter requires RTXDI off and primaryLodMode Mip0");
+        }
         if (next.useRTXDI || props.has("RTXDIOptions")) {
             const deviceLimits = this.device.gpuDevice?.limits;
             if (deviceLimits) getRTXDITileLayout(next.rtxdiOptions, deviceLimits);
@@ -427,28 +432,33 @@ export class PathTracer extends RenderPass {
             this.powerSampler = null;
         }
         if (next.useRTXDI !== this.useRTXDI || JSON.stringify(next.rtxdiOptions) !== JSON.stringify(this.rtxdiOptions)) this.rtxdi = null;
-        const resized = next.outputSize !== this.outputSize || next.fixedOutputSize !== this.fixedOutputSize;
+        const reflectionChanged = next.outputSize !== this.outputSize || next.fixedOutputSize !== this.fixedOutputSize
+            || next.cameraShutter !== this.cameraShutter;
         Object.assign(this, next);
         Object.assign(this.params, nextParams);
         this.recreatePrograms();
-        if (resized) this.requestRecompile();
+        if (reflectionChanged) this.requestRecompile();
     }
 
     override reflect(compileData: CompileData): RenderPassReflection {
         const r = new RenderPassReflection();
         const [w, h] = calculateIOSize(this.outputSize, this.fixedOutputSize, compileData.defaultTexDims);
-        r.addInput("vbuffer", "Fullscreen V-buffer for the primary hits").bindFlags(ResourceBindFlags.ShaderResource);
+        if (!this.cameraShutter) {
+            r.addInput("vbuffer", "Fullscreen V-buffer for the primary hits").bindFlags(ResourceBindFlags.ShaderResource);
+        }
         r.addInput("lightDistribution", "Optional PathLightSampler distribution. Unwired graphs use uniform next-event selection")
             .rawBuffer(0).bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
         r.addInput("environmentImportance", "PathLightSampler environment luminance hierarchy")
             .texture2D(0, 0, 1, 0).format(ResourceFormat.R32Float)
             .bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
-        r.addInput("viewW", "World-space view direction (xyz float format)")
-            .bindFlags(ResourceBindFlags.ShaderResource)
-            .flags(FieldFlags.Optional);
-        r.addInput("mvec", "Motion vector buffer (float format; RTXDI temporal resampling)")
-            .bindFlags(ResourceBindFlags.ShaderResource)
-            .flags(FieldFlags.Optional);
+        if (!this.cameraShutter) {
+            r.addInput("viewW", "World-space view direction (xyz float format)")
+                .bindFlags(ResourceBindFlags.ShaderResource)
+                .flags(FieldFlags.Optional);
+            r.addInput("mvec", "Motion vector buffer (float format; RTXDI temporal resampling)")
+                .bindFlags(ResourceBindFlags.ShaderResource)
+                .flags(FieldFlags.Optional);
+        }
         r.addInput("sampleCount", "Sample count buffer (integer format)")
             .format(ResourceFormat.R8Uint)
             .bindFlags(ResourceBindFlags.ShaderResource)
@@ -500,6 +510,21 @@ export class PathTracer extends RenderPass {
     }
 
     override compile(_ctx: RenderContext, data: CompileData): void {
+        if (this.cameraShutter) {
+            const [width, height] = calculateIOSize(this.outputSize, this.fixedOutputSize, data.defaultTexDims);
+            if (width > 4096 || height > 4096) {
+                throw new Error("PathTracer: cameraShutter supports up to 4096 pixels per axis");
+            }
+            const connected = data.connectedResources;
+            if (["vbuffer", "viewW", "mvec"].some((name) => connected?.getField(name))) {
+                throw new Error("PathTracer: cameraShutter traces its own primary rays; disconnect vbuffer, viewW, and mvec");
+            }
+            const samples = connected?.getField("sampleCount");
+            if (samples && (samples.type_ !== FieldType.Texture2D || samples.format_ !== ResourceFormat.R8Uint
+                || samples.width !== width || samples.height !== height || samples.arraySize !== 1 || samples.sampleCount !== 1)) {
+                throw new Error("PathTracer: cameraShutter sampleCount must be a single-sampled R8Uint texture matching the output size");
+            }
+        }
         const input = data.connectedResources?.getField("lightDistribution");
         if (input && (input.type_ !== FieldType.RawBuffer || input.width !== pathLightBufferSize(this.scene?.getLightCount() ?? 0))) {
             throw new Error("PathTracer: lightDistribution must match the scene's PathLightSampler buffer layout");
@@ -523,6 +548,7 @@ export class PathTracer extends RenderPass {
         // Native's key order (PathTracer::getProperties).
         return new Properties({
             samplesPerPixel: this.samplesPerPixel,
+            ...(this.cameraShutter ? { cameraShutter: true } : {}),
             maxSurfaceBounces: this.maxSurfaceBounces,
             maxDiffuseBounces: this.maxDiffuseBounces,
             maxSpecularBounces: this.maxSpecularBounces,
@@ -635,7 +661,7 @@ export class PathTracer extends RenderPass {
                 }));
             }
         }
-        ui.group("RTXDI").checkbox("Enabled", this.useRTXDI, rebuild((v) => {
+        if (!this.cameraShutter) ui.group("RTXDI").checkbox("Enabled", this.useRTXDI, rebuild((v) => {
             this.useRTXDI = v;
             if (!v) this.rtxdi = null;
         }));
@@ -646,9 +672,9 @@ export class PathTracer extends RenderPass {
         material.checkbox("Use lights in dielectric volumes", this.useLightsInDielectricVolumes, rebuild((v) => (this.useLightsInDielectricVolumes = v)));
         material.checkbox("Disable caustics", this.disableCaustics, rebuild((v) => (this.disableCaustics = v)));
         material.slider("Specular roughness threshold", this.params.specularRoughnessThreshold, 0, 1, 0.001, (v) => (this.params.specularRoughnessThreshold = v));
-        material.dropdown("Primary LOD Mode", ["Mip0", "RayDiffs"], this.primaryLodMode === 2 ? "RayDiffs" : "Mip0", rebuild((v: string) => (this.primaryLodMode = v === "RayDiffs" ? 2 : 0)));
+        if (!this.cameraShutter) material.dropdown("Primary LOD Mode", ["Mip0", "RayDiffs"], this.primaryLodMode === 2 ? "RayDiffs" : "Mip0", rebuild((v: string) => (this.primaryLodMode = v === "RayDiffs" ? 2 : 0)));
         material.slider("TexLOD bias", this.params.lodBias, -16, 16, 0.01, (v) => (this.params.lodBias = v));
-        ui.group("Denoiser options").checkbox("Use NRD demodulation", this.useNRDDemodulation, rebuild((v) => (this.useNRDDemodulation = v)));
+        if (!this.cameraShutter) ui.group("Denoiser options").checkbox("Use NRD demodulation", this.useNRDDemodulation, rebuild((v) => (this.useNRDDemodulation = v)));
         ui.group("Scheduling options").checkbox("Use SER", this.useSER, (v) => (this.useSER = v));
         const output = ui.group("Output options");
         output.dropdown("Output size", ["Default", "Fixed", "Full", "Half", "Quarter", "Double"], IOSize[this.outputSize]!, (v) => {
@@ -688,6 +714,7 @@ export class PathTracer extends RenderPass {
             USE_RUSSIAN_ROULETTE: this.useRussianRoulette ? 1 : 0,
             ROULETTE_MODE: this.rouletteMode,
             USE_PATH_LIGHT_DISTRIBUTION: this.hasLightDistribution ? 1 : 0,
+            ...(this.cameraShutter ? { PT_CAMERA_SHUTTER: 1 } : {}),
             USE_RTXDI: this.rtxdi ? 1 : 0,
             USE_ALPHA_TEST: this.useAlphaTest ? 1 : 0,
             USE_LIGHTS_IN_DIELECTRIC_VOLUMES: this.useLightsInDielectricVolumes ? 1 : 0,
@@ -738,7 +765,7 @@ export class PathTracer extends RenderPass {
         p["screenTiles"] = tiles;
         p["frameCount"] = this.frameCount;
         p["seed"] = this.params.useFixedSeed ? this.params.fixedSeed : this.frameCount;
-        var_["vbuffer"] = vbuffer;
+        if (!this.cameraShutter) var_["vbuffer"] = vbuffer;
         var_["outputColor"] = outputColor;
 
         if (!this.dummyTexFloat) {
@@ -753,7 +780,7 @@ export class PathTracer extends RenderPass {
             this.dummyBufferB = buf();
             this.dummySampler = new Sampler(this.device, {});
         }
-        var_["viewDir"] = this.viewDirInput ?? this.dummyTexFloat;
+        if (!this.cameraShutter) var_["viewDir"] = this.viewDirInput ?? this.dummyTexFloat;
         var_["sampleCount"] = this.sampleCountInput ?? this.dummyTexUint;
         var_["sampleOffset"] = this.sampleOffset ?? this.dummyTexUint;
         var_["sampleColor"] = this.sampleColor ?? this.dummyBufferA;
@@ -847,8 +874,11 @@ export class PathTracer extends RenderPass {
 
     override execute(ctx: RenderContext, renderData: RenderData): void {
         if (!this.scene) return;
+        if (this.cameraShutter && kNRDOutputs.some(([name]) => renderData.getTexture(name))) {
+            throw new Error("PathTracer: cameraShutter does not support NRD outputs");
+        }
         const color = renderData.getTexture("color")!;
-        const vbuffer = renderData.getTexture("vbuffer")!;
+        const vbuffer = renderData.getTexture("vbuffer");
         const lightDistribution = renderData.getBuffer("lightDistribution");
         const envImportance = renderData.getTexture("environmentImportance");
         if (lightDistribution && this.scene.useEnvLight && !envImportance) {
@@ -908,7 +938,8 @@ export class PathTracer extends RenderPass {
         const outputNRDData = kNRDDataOutputs.some((name) => renderData.getTexture(name) !== undefined);
         const outputNRDAdditionalData = kNRDOutputs.some(([name, , , , additional]) => additional && renderData.getTexture(name) !== undefined);
         // Mirrors PathTracer::beginFrame: the VBuffer producer's adjustShadingNormals (default false).
-        const gbufferAdjustShadingNormals = renderData.dictionary.get(kRenderPassGBufferAdjustShadingNormals) === true;
+        const gbufferAdjustShadingNormals = this.cameraShutter ? this.adjustShadingNormals
+            : renderData.dictionary.get(kRenderPassGBufferAdjustShadingNormals) === true;
         this.nrdRegions = new Map(kNRDOutputs.filter(([name]) => renderData.getTexture(name) !== undefined).map(([name], i, arr) => [name, arr.findIndex(([n]) => n === name)]));
         // The resolve reads the primary-hit diffuse reflectance, so it always gets a region with NRD data.
         if (outputNRDData && !this.nrdRegions.has("nrdDiffuseReflectance")) this.nrdRegions.set("nrdDiffuseReflectance", this.nrdRegions.size);
@@ -928,7 +959,7 @@ export class PathTracer extends RenderPass {
             this.fixedSampleCount = fixedSampleCount;
             this.statsEnabled = statsEnabled;
             this.useViewDir = useViewDir;
-            this.generatePass = null;
+            this.recreatePrograms();
         }
 
         // Mirrors LightBVHSampler::update on LightCollection MatrixChanged: refit the
@@ -937,7 +968,7 @@ export class PathTracer extends RenderPass {
             const tris = this.scene.getEmissiveTriangles();
             if (!(this.lightBVHOptions.buildOptions.allowRefitting && this.lightBVHSampler.refit(tris))) {
                 this.lightBVHSampler = new LightBVHSampler(this.device, tris, this.lightBVHOptions);
-                this.generatePass = null; // defines may change with the tree size
+                this.recreatePrograms(); // defines may change with the tree size
             }
             this.lightBVHVersion = this.scene.emissiveVersion;
             this.rtxdi?.notifyLightsChanged();
@@ -950,20 +981,22 @@ export class PathTracer extends RenderPass {
         // RTXDI defines land in the kernels.
         if (this.useRTXDI && !this.rtxdi) {
             this.rtxdi = new RTXDI(this.device, this.scene, this.rtxdiOptions);
-            this.generatePass = null;
+            this.recreatePrograms();
             if (!this.fixedSampleCount || this.samplesPerPixel !== 1) {
                 console.warn("Using RTXDI with samples/pixel != 1 will only generate one RTXDI sample reused for all pixel samples.");
             }
         }
 
-        if (!this.generatePass) {
+        if (!this.tracePass) {
             if (this.emissiveSampler === "LightBVH" && this.scene.useEmissiveLights && !this.lightBVHSampler) {
                 this.lightBVHSampler = new LightBVHSampler(this.device, this.scene.getEmissiveTriangles(), this.lightBVHOptions);
                 this.lightBVHVersion = this.scene.emissiveVersion;
             }
             reportGridVolumeLimits(this.scene, this.gridVolumeTracing);
             const defines = this.getStaticDefines();
-            this.generatePass = ComputePass.create(this.device, { path: kGeneratePathsFile, defines });
+            if (!this.cameraShutter || !this.fixedSampleCount) {
+                this.generatePass = ComputePass.create(this.device, { path: kGeneratePathsFile, defines });
+            }
             this.tracePass = ComputePass.create(this.device, { path: kTracePassFile, defines });
             this.traceDeltaReflectionPass = this.outputNRDAdditionalData ? ComputePass.create(this.device, { path: kTracePassFile, defines: defines.clone().add("DELTA_REFLECTION_PASS", "") }) : null;
             this.traceDeltaTransmissionPass = this.outputNRDAdditionalData ? ComputePass.create(this.device, { path: kTracePassFile, defines: defines.clone().add("DELTA_TRANSMISSION_PASS", "") }) : null;
@@ -1051,15 +1084,16 @@ export class PathTracer extends RenderPass {
             this.rtxdi.beginFrame(ctx, frameDim);
         }
 
-        // Generate paths: primary hits from the V-buffer; misses write background.
-        {
+        // Shutter paths own their primary hits and misses. GeneratePaths is
+        // still needed for the adaptive sample offsets.
+        if (this.generatePass) {
             const root = this.generatePass.getRootVar();
             this.scene.bindShaderData(root);
             // GeneratePaths shares PathTracer's module and can reflect this binding even when only trace samples it.
             if (lightDistribution) this.trySet(root, "gPathLightDistribution", lightDistribution);
             if (this.rtxdi) this.rtxdi.setShaderData(root, mvec);
             this.bindStats(root, frameDim);
-            if (this.scene.useEnvLight) {
+            if (!this.cameraShutter && this.scene.useEnvLight) {
                 ((root["CB"]["gPathGenerator"] as ShaderVar)["samplingControls"] as ShaderVar)["sampleClampDirect"] = this.sampleClampDirect;
             }
             this.bindPathTracerData(root["CB"]["gPathGenerator"] as ShaderVar, vbuffer, color, frameDim);
@@ -1079,6 +1113,16 @@ export class PathTracer extends RenderPass {
             if (this.rtxdi) this.rtxdi.setShaderData(root, mvec);
             this.bindStats(root, frameDim);
             const block = root["gPathTracer"] as ShaderVar;
+            if (this.cameraShutter) {
+                const camera = this.scene!.camera;
+                const shutter = block["cameraShutter"] as ShaderVar;
+                const motion = camera.getShutterMotion();
+                const rotation = motion?.previousRotation;
+                shutter["interval"] = camera.shutterInterval;
+                shutter["previousOffset"] = motion ? [motion.previousOffset.x, motion.previousOffset.y, motion.previousOffset.z] : [0, 0, 0];
+                shutter["previousRotation"] = rotation ? [rotation.x, rotation.y, rotation.z, rotation.w] : [0, 0, 0, 1];
+                shutter["isMoving"] = motion ? 1 : 0;
+            }
             if (lightDistribution) this.trySet(root, "gPathLightDistribution", lightDistribution);
             const controls = block["samplingControls"] as ShaderVar;
             if (this.useRussianRoulette) {
@@ -1118,7 +1162,7 @@ export class PathTracer extends RenderPass {
             }
             pass.execute(ctx, frameDim[0], frameDim[1]);
         };
-        trace(this.tracePass!);
+        trace(this.tracePass);
         if (this.traceDeltaReflectionPass) trace(this.traceDeltaReflectionPass);
         if (this.traceDeltaTransmissionPass) trace(this.traceDeltaTransmissionPass);
 

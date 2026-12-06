@@ -81,8 +81,10 @@ struct PathGenerator
     PathTracerParams params;                        ///< Runtime parameters.
     PathSamplingControlsData samplingControls;      ///< WebFalcor: sample clamps (same struct as PathTracer's).
 
+#if !PT_CAMERA_SHUTTER
     Texture2D<PackedHitInfo> vbuffer;               ///< Fullscreen V-buffer for the primary hits.
     Texture2D<float3> viewDir;                      ///< Optional view direction. Only valid when kUseViewDir == true.
+#endif
     Texture2D<uint> sampleCount;                    ///< Optional input sample count buffer. Only valid when kSamplesPerPixel == 0.
     RWTexture2D<uint> sampleOffset;                 ///< Output offset into per-sample buffers. Only valid when kSamplesPerPixel == 0.
 
@@ -113,8 +115,10 @@ struct PathGenerator
 
         // Process each pixel.
         // If we don't hit any surface then the background will be evaluated and written out directly.
+#if !PT_CAMERA_SHUTTER
         Ray cameraRay;
         bool hitSurface = false;
+#endif
         uint spp = 0;
 
         // Note: Do not terminate threads for out-of-bounds pixels because we need all threads active for the prefix sum pass below.
@@ -125,6 +129,7 @@ struct PathGenerator
             // TODO: We may want to use a nearest sampler to allow the texture to be of arbitrary dimension.
             spp = kSamplesPerPixel > 0 ? kSamplesPerPixel : min(sampleCount[pixel], kMaxSamplesPerPixel);
 
+#if !PT_CAMERA_SHUTTER
             // Compute the primary ray.
             cameraRay = gScene.camera.computeRayPinhole(pixel, params.frameDim);
             if (kUseViewDir) cameraRay.dir = -viewDir[pixel];
@@ -160,6 +165,7 @@ struct PathGenerator
                 }
                 if (!validSurface) gRTXDI.setInvalidSurfaceData(pixel);
             }
+#endif
         }
 
         // Perform a reduction over the tile to determine the number of samples required.
@@ -222,6 +228,7 @@ struct PathGenerator
             }
 #endif
 
+#if !PT_CAMERA_SHUTTER
 #if USE_GRID_VOLUMES
             // TracePass traces camera rays through the medium; the shared test keeps both passes on the same pixels.
             if (!hitSurface && !PathTracedGridVolume::meetsVolume(cameraRay.origin, cameraRay.dir, 0.f, kRayTMax))
@@ -232,6 +239,7 @@ struct PathGenerator
                 // Write background pixels.
                 writeBackground(pixel, spp, outIdx, cameraRay.dir);
             }
+#endif
         }
     }
 

@@ -7,6 +7,7 @@
 
 import { ScriptWriter } from "../../Utils/Scripting/ScriptWriter.js";
 import type { CPUSampleGenerator } from "../../Utils/SampleGenerators/CPUSampleGenerator.js";
+import { conjugateQuat, mulQuat, normalizeQuat, quatf, quatFromMatrix } from "../../Utils/Math/Quaternion.js";
 import type { CameraPropertyAnimation } from "../Animation/PointerAnimation.js";
 import { float2, float3 } from "../../Utils/Math/Vector.js";
 import {
@@ -90,6 +91,9 @@ export class Camera {
     };
     private prevViewProjMatNoJitter: float4x4 | null = null;
     private lastFrameViewProjMatNoJitter: float4x4 | null = null;
+    private previousFramePose: CameraData | null = null;
+    private lastFramePose: CameraData | null = null;
+    private shutter: [number, number] = [0, 0];
 
     constructor(name = "") {
         this.name = name;
@@ -143,7 +147,10 @@ export class Camera {
             const j = this.jitterPattern.generator.next();
             this.setJitter(Math.fround(j.x * this.jitterPattern.scale.x), Math.fround(j.y * this.jitterPattern.scale.y));
         }
-        const cur = this.getData().viewProjMatNoJitter.clone();
+        const data = this.getData();
+        this.previousFramePose = this.lastFramePose;
+        this.lastFramePose = data;
+        const cur = data.viewProjMatNoJitter.clone();
         this.prevViewProjMatNoJitter = this.lastFrameViewProjMatNoJitter ?? cur;
         this.lastFrameViewProjMatNoJitter = cur;
         this.dirty = true; // data.prevViewProjMatNoJitter must be rebuilt
@@ -162,7 +169,47 @@ export class Camera {
      */
     resetHistory(): void {
         this.lastFrameViewProjMatNoJitter = null;
+        this.previousFramePose = null;
+        this.lastFramePose = null;
         this.historyEpoch++;
+    }
+
+    /** Box shutter in fractions of the span from the previous rendered pose (0) to this pose (1).
+     * Equal endpoints select the current pose. Independent of physical exposure's shutterSpeed.
+     */
+    get shutterInterval(): [number, number] { return [...this.shutter]; }
+    set shutterInterval(interval: readonly [number, number]) {
+        if (interval?.length !== 2) throw new RangeError("Camera shutterInterval expects two endpoints");
+        this.setShutterInterval(interval[0], interval[1]);
+    }
+    setShutterInterval(open: number, close: number): void {
+        if (!Number.isFinite(open) || !Number.isFinite(close) || open < 0 || close > 1 || close < open) {
+            throw new RangeError("Camera shutterInterval expects 0 <= open <= close <= 1");
+        }
+        this.shutter = [open, close];
+    }
+
+    /** Motion relative to the live ray-generation basis. Lenses use the current frame's intrinsics. */
+    getShutterMotion(): { previousOffset: float3; previousRotation: quatf } | null {
+        const previous = this.previousFramePose;
+        if (!previous || this.shutter[0] === this.shutter[1]) return null;
+
+        const current = this.getData();
+        const previousOffset = new float3(
+            previous.posW.x - current.posW.x,
+            previous.posW.y - current.posW.y,
+            previous.posW.z - current.posW.z,
+        );
+        // CameraData.viewMat is world-to-camera. Convert a live world ray back to
+        // camera coordinates, then rotate it into the previous pose's world basis.
+        const prevView = quatFromMatrix(previous.viewMat);
+        const curView = quatFromMatrix(current.viewMat);
+        const sameOrientation = prevView.x === curView.x && prevView.y === curView.y
+            && prevView.z === curView.z && prevView.w === curView.w;
+        const hasTranslation = previousOffset.x !== 0 || previousOffset.y !== 0 || previousOffset.z !== 0;
+        if (!hasTranslation && sameOrientation) return null;
+        const previousRotation = sameOrientation ? quatf.identity() : normalizeQuat(mulQuat(conjugateQuat(prevView), curView));
+        return { previousOffset, previousRotation };
     }
 
     setPosition(p: float3): void { this._position = p.clone(); this.dirty = true; }
@@ -176,7 +223,10 @@ export class Camera {
         return (
             ScriptWriter.makeSetProperty(cameraVar, "position", this._position) +
             ScriptWriter.makeSetProperty(cameraVar, "target", this._target) +
-            ScriptWriter.makeSetProperty(cameraVar, "up", this._up)
+            ScriptWriter.makeSetProperty(cameraVar, "up", this._up) +
+            (this.shutter[0] !== 0 || this.shutter[1] !== 0
+                ? ScriptWriter.makeMemberFunc(cameraVar, "setShutterInterval", ...this.shutter)
+                : "")
         );
     }
 
