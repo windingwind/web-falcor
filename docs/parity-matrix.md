@@ -335,3 +335,13 @@ Earlier notes: `.vdb` parsed in-browser → NanoVDB, verified vs native. All Ope
    the packed nodes re-uploaded, instead of the per-depth GPU kernels. Native quirk kept
    on both sides: the builder invalidates cones of single-triangle / identical-normal
    leaves (`sinTotalTheta == 0`) while the refit yields the tight cone.
+20. **PathTracer counts bounce kinds per lobe, not in one total (A186, A290/A293).** Falcor
+   counts diffuse, specular and transmission bounces inside `maxSurfaceBounces`. WebFalcor
+   caps diffuse+specular by `maxSurfaceBounces` and transmission by its own
+   `maxTransmissionBounces`, as Cycles does (separate per-type budgets). A glass path can
+   therefore run past `maxSurfaceBounces` unless the transmission cap is set too. The native-oracle
+   test `ImageTestMaterials` pins `maxTransmissionBounces` to `maxSurfaceBounces` (3) and
+   `useRussianRoulette=false` (native defaults); it still differs by 370 of 65536 pixels
+   (policy limit 400), not 0, because the budgets are not identical. Russian roulette is off in
+   native and on by default in WebFalcor since A206; the other native-oracle tests pin it off.
+   (Numbering follows A254's 18; renumber on rebase if A247's 19 lands first.)
