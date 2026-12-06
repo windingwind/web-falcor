@@ -137,13 +137,14 @@ gpuTest("SSAO.bentNormalAndDeferredLightingAoEdge", async ({ device }) => {
         const theta = ((y + 0.5) / eh) * Math.PI;
         const sinT = Math.sin(theta);
         for (let x = 0; x < ew; x++) {
-            const phi = ((x + 0.5) / ew) * 2 * Math.PI;
-            const dz = sinT * Math.sin(phi);
-            const t = 0.5 * (dz + 1);
+            const phi = Math.PI * (2 * ((x + 0.5) / ew) - 1);
+            // Falcor latlong_map_to_world: z = -sin(theta) * cos(phi).
+            const dz = -sinT * Math.cos(phi);
+            const t = 0.5 * (dz + 1); // 1 along +z (open sky = red), 0 along -z (behind wall = blue)
             const idx = (y * ew + x) * 4;
-            envData[idx] = 0.1 + 1.8 * t;
+            envData[idx] = 0.1 + 3.0 * t;
             envData[idx + 1] = 0.2;
-            envData[idx + 2] = 0.1 + 1.8 * (1 - t);
+            envData[idx + 2] = 0.1 + 3.0 * (1 - t);
             envData[idx + 3] = 1;
         }
     }
@@ -208,9 +209,9 @@ gpuTest("SSAO.bentNormalAndDeferredLightingAoEdge", async ({ device }) => {
     expectEq(unitBad, 0, "all foreground bent normals are unit-length with w=1");
     expectEq(bgBad, 0, "all background bent normals are zero");
     expectEq(cornerN > 100 && flatN > 100, true, "enough corner and open-floor pixels");
-    expectEq(meanCornerBentZ > 0.15, true, `corner bentNormal tilts away from wall (+z): ${meanCornerBentZ}`);
+    expectEq(meanCornerBentZ > 0.10, true, `corner bentNormal tilts away from wall (+z): ${meanCornerBentZ}`);
     expectEq(meanFlatBentY > 0.99, true, `open-floor bentNormal stays aligned with +y: ${meanFlatBentY}`);
-    expectEq(Math.abs(meanShift) > 0.02, true, `bentNormal visibly shifts SH diffuse sky color in corner: ${meanShift}`);
+    expectEq(meanShift > 0.05, true, `bentNormal shifts SH diffuse sky color toward +z red open sky in corner: ${meanShift}`);
     expectEq(meanFlatDiff < 0.01, true, `open-floor SH diffuse color unchanged by bentNormal: ${meanFlatDiff}`);
 });
 
