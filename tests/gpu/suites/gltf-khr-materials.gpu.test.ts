@@ -13,6 +13,12 @@ const kSize = 64;
 const kCenter = ((kSize / 2) * kSize + kSize / 2) * 4;
 
 /** A unit panel in the z = 0 plane facing +Z. */
+/** A246: emissive textures are read from the GPU before a Scene is constructed. */
+async function sceneWith(device: Device, meshes: ConstructorParameters<typeof Scene>[1], materials: SceneMaterialDesc[], lights: ConstructorParameters<typeof Scene>[3], manager: TextureManager): Promise<Scene> {
+    await Scene.prepareEmissiveTextures(device, materials, manager);
+    return new Scene(device, meshes, materials, lights, manager);
+}
+
 function panel() {
     return {
         materialID: 0,
@@ -36,7 +42,7 @@ async function renderCenter(
     // Grazing mirror geometry: the camera sits at 78.7 degrees from the normal and the sun shines from the mirrored
     // direction, so H = N and Schlick's Fresnel at F0 = 0 is 0.8^5 = 0.34; any lobe left active shows a glint.
     const sun = { type: LightType.Directional, dirW: new float3(0, 0.98, -0.196), intensity: new float3(o.sun, o.sun, o.sun) };
-    const scene = new Scene(device, [panel()], materials, [sun], manager);
+    const scene = await sceneWith(device, [panel()], materials, [sun], manager);
     scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([o.sky, o.sky, o.sky, 1]) } as never));
     scene.camera.setPosition(new float3(0, 4, o.behind ? -0.8 : 0.8));
     scene.camera.setTarget(new float3(0, 0, 0));
@@ -156,7 +162,7 @@ gpuTest("GltfKhrMaterials.unlitInProductionGraph", async ({ device }) => {
 async function renderLitSide(device: Device, materials: SceneMaterialDesc[], manager: TextureManager, back: boolean, lighting: Record<string, unknown> = {}): Promise<number[]> {
     const side = back ? -1 : 1;
     const sun = { type: LightType.Directional, dirW: new float3(0.2, -0.3, -side), intensity: new float3(3, 3, 3) };
-    const scene = new Scene(device, [panel()], materials, [sun], manager);
+    const scene = await sceneWith(device, [panel()], materials, [sun], manager);
     scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([0.4, 0.5, 0.7, 1]) } as never));
     scene.camera.setPosition(new float3(0.5, 1, 3 * side));
     scene.camera.setTarget(new float3(0, 0, 0));
@@ -217,7 +223,7 @@ gpuTest("GltfKhrMaterials.glassIsSeeThroughAsAGraphNode", async ({ device }) => 
     const manager = new TextureManager();
     const materials = await buildGltfMaterials([{ ...yellow, doubleSided: true }], [], manager);
     const sun = { type: LightType.Directional, dirW: new float3(0.2, -0.3, -1), intensity: new float3(3, 3, 3) };
-    const scene = new Scene(device, [panel()], materials, [sun], manager);
+    const scene = await sceneWith(device, [panel()], materials, [sun], manager);
     scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([0.4, 0.5, 0.7, 1]) } as never));
     scene.camera.setPosition(new float3(0.5, 1, 3));
     scene.camera.setTarget(new float3(0, 0, 0));
@@ -255,7 +261,7 @@ gpuTest("GltfKhrMaterials.glassIsSeeThroughAsAGraphNode", async ({ device }) => 
 /** Production-graph linear radiance at the panel points nearest (x, 0, 0) for each x, viewed from +Z. */
 async function renderPanelPoints(device: Device, materials: SceneMaterialDesc[], manager: TextureManager, xs: number[]): Promise<number[][]> {
     const sun = { type: LightType.Directional, dirW: new float3(0.2, -0.3, -1), intensity: new float3(3, 3, 3) };
-    const scene = new Scene(device, [panel()], materials, [sun], manager);
+    const scene = await sceneWith(device, [panel()], materials, [sun], manager);
     scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([0.4, 0.5, 0.7, 1]) } as never));
     scene.camera.setPosition(new float3(0, 0, 3));
     scene.camera.setTarget(new float3(0, 0, 0));
@@ -326,7 +332,7 @@ gpuTest("GltfKhrMaterials.specularScalesDielectricF0", async ({ device }) => {
     const shade = async (material: GltfMaterialInput, textures: (typeof halfAlpha)[] = []) => {
         const manager = new TextureManager();
         const materials = await buildGltfMaterials([material], textures, manager); // KHR_materials_specular always mapped (step 6)
-        const scene = new Scene(device, [panel()], materials, [], manager);
+        const scene = await sceneWith(device, [panel()], materials, [], manager);
         scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]) } as never));
         scene.camera.setPosition(new float3(0, 0, 3));
         scene.camera.setTarget(new float3(0, 0, 0));
@@ -348,7 +354,7 @@ gpuTest("GltfKhrMaterials.specularScalesDielectricF0", async ({ device }) => {
 async function shadePanel(device: Device, material: GltfMaterialInput, o: { brdf: "LambertGGX" | "Material"; eye: float3; sunDir: float3; sun: number; sky: number }): Promise<number[]> {
     const manager = new TextureManager();
     const materials = await buildGltfMaterials([material], [], manager); // KHR_materials_specular always mapped (step 6)
-    const scene = new Scene(device, [panel()], materials, [{ type: LightType.Directional, dirW: o.sunDir, intensity: new float3(o.sun, o.sun, o.sun) }], manager);
+    const scene = await sceneWith(device, [panel()], materials, [{ type: LightType.Directional, dirW: o.sunDir, intensity: new float3(o.sun, o.sun, o.sun) }], manager);
     scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([o.sky, o.sky, o.sky, 1]) } as never));
     scene.camera.setPosition(o.eye);
     scene.camera.setTarget(new float3(0, 0, 0));
@@ -395,7 +401,7 @@ gpuTest("GltfKhrMaterials.factorOnlyMaskCutsOut", async ({ device }) => {
     const coverage = async (alpha: number) => {
         const manager = new TextureManager();
         const materials = await buildGltfMaterials([{ pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, alpha], metallicFactor: 0 }, alphaMode: "MASK", alphaCutoff: 0.5 }], [], manager);
-        const scene = new Scene(device, [panel()], materials, [], manager);
+        const scene = await sceneWith(device, [panel()], materials, [], manager);
         scene.camera.setPosition(new float3(0, 0, 3));
         scene.camera.setTarget(new float3(0, 0, 0));
         scene.camera.setAspectRatio(1);
@@ -464,7 +470,7 @@ gpuTest("GltfKhrMaterials.anisotropyStretchesHighlight", async ({ device }) => {
     const moments = async (material: GltfMaterialInput, brdf: "LambertGGX" | "Material") => {
         const manager = new TextureManager();
         const materials = await buildGltfMaterials([material], [], manager);
-        const scene = new Scene(device, [panel()], materials, [{ type: LightType.Directional, dirW: new float3(0, 0, -1), intensity: new float3(5, 5, 5) }], manager);
+        const scene = await sceneWith(device, [panel()], materials, [{ type: LightType.Directional, dirW: new float3(0, 0, -1), intensity: new float3(5, 5, 5) }], manager);
         scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([0, 0, 0, 1]) } as never));
         scene.camera.setPosition(new float3(0, 0, 1.6));
         scene.camera.setTarget(new float3(0, 0, 0));
@@ -531,7 +537,7 @@ gpuTest("GltfKhrMaterials.anisotropyMatchesCyclesAlphasAndBentEnv", async ({ dev
     const envShade = async (material: GltfMaterialInput) => {
         const manager = new TextureManager();
         const materials = await buildGltfMaterials([material], [], manager);
-        const scene = new Scene(device, [panel()], materials, [], manager);
+        const scene = await sceneWith(device, [panel()], materials, [], manager);
         scene.setEnvMap(new EnvMap(device, { width: W, height: H, data: envData } as never));
         scene.camera.setPosition(new float3(2, 0, 1));
         scene.camera.setTarget(new float3(0, 0, 0));
@@ -570,7 +576,7 @@ gpuTest("GltfKhrMaterials.blendFiftyPercentQuadEqualsMix", async ({ device }) =>
         { alphaMode: "OPAQUE", pbrMetallicRoughness: { baseColorFactor: [...bg, 1] }, extensions: { KHR_materials_unlit: {} } },
         { alphaMode: "BLEND", pbrMetallicRoughness: { baseColorFactor: [...fg, 0.5] }, extensions: { KHR_materials_unlit: {} } },
     ], [], manager);
-    const scene = new Scene(device, [quadAt(0, 0), quadAt(0.5, 1)], materials, [], manager);
+    const scene = await sceneWith(device, [quadAt(0, 0), quadAt(0.5, 1)], materials, [], manager);
     scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([0, 0, 0, 1]) } as never));
     scene.camera.setPosition(new float3(0, 0, 3));
     scene.camera.setTarget(new float3(0, 0, 0));
@@ -603,7 +609,7 @@ gpuTest("GltfKhrMaterials.blendFiftyPercentQuadEqualsMix", async ({ device }) =>
     // Byte-identity when scene has no BLEND material.
     const noBlendMgr = new TextureManager();
     const opaqueOnly = await buildGltfMaterials([{ alphaMode: "OPAQUE", pbrMetallicRoughness: { baseColorFactor: [...bg, 1] }, extensions: { KHR_materials_unlit: {} } }], [], noBlendMgr);
-    const opaqueScene = new Scene(device, [quadAt(0, 0)], opaqueOnly, [], noBlendMgr);
+    const opaqueScene = await sceneWith(device, [quadAt(0, 0)], opaqueOnly, [], noBlendMgr);
     opaqueScene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([0, 0, 0, 1]) } as never));
     opaqueScene.camera.setPosition(new float3(0, 0, 3));
     opaqueScene.camera.setTarget(new float3(0, 0, 0));
@@ -653,7 +659,7 @@ gpuTest("GltfKhrMaterials.blendShadowTransmittance", async ({ device }) => {
             { alphaMode: "BLEND", pbrMetallicRoughness: { baseColorFactor: [0.2, 0.2, 0.2, 0.5], metallicFactor: 0, roughnessFactor: 1 } },
         ], [], manager);
         const meshes = withBlocker ? [quadAt(0, 2, 0), quadAt(0.5, 2, 1)] : [quadAt(0, 2, 0)];
-        const scene = new Scene(device, meshes, materials, [{ type: LightType.Directional, dirW: new float3(0, 0, -1), intensity: new float3(4, 4, 4) }], manager);
+        const scene = await sceneWith(device, meshes, materials, [{ type: LightType.Directional, dirW: new float3(0, 0, -1), intensity: new float3(4, 4, 4) }], manager);
         scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([0, 0, 0, 1]) } as never));
         // Camera looks at receiver (z=0) from z=0.25 (in front of receiver, behind blocker at z=0.5).
         scene.camera.setPosition(new float3(0, 0, 0.25));
