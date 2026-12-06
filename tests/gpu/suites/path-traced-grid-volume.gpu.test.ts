@@ -643,7 +643,7 @@ gpuTest("PathTracedGridVolume.a355MultiVolumeHeightFogAndRTXDI", async ({ device
     multiScene.camera.setAspectRatio(1);
     multiScene.camera.setFocalLength(kFocalLengthMm);
 
-    const multiImg = await renderPathTracer(device, multiScene, { maxSurfaceBounces: 0 });
+    const multiImg = await renderPathTracer(device, multiScene, { maxSurfaceBounces: 0, emissiveSampler: "Uniform" });
     const totalTau = (1.5 + 2.0) * kVoxelSize * kSlabSize[1]; // 3.5 * 0.4 = 1.4
     const multiRays = cameraRays(multiScene, kImageSize);
     const expectedMulti = multiRays.reduce((acc, r) => acc + Math.exp(-totalTau / Math.abs(r.dir[1])), 0) / multiRays.length;
@@ -652,7 +652,7 @@ gpuTest("PathTracedGridVolume.a355MultiVolumeHeightFogAndRTXDI", async ({ device
     expectEq(Math.abs(measuredMulti - expectedMulti) < 0.015, true, `two-slab transmittance ${measuredMulti} vs ${expectedMulti}`);
 
     // 2. RTXDI with media: same two-slab scene with useRTXDI=true must still attenuate through both GridVolumes.
-    const rtxdiImg = await renderPathTracer(device, multiScene, { maxSurfaceBounces: 0, useRTXDI: true });
+    const rtxdiImg = await renderPathTracer(device, multiScene, { maxSurfaceBounces: 0, useRTXDI: true, emissiveSampler: "Uniform" });
     const measuredRtxdi = meanRed(rtxdiImg, () => true).mean;
     console.error(`# A355 RTXDI + multi-GridVolume: mean ${measuredRtxdi.toFixed(4)} vs expected ${expectedMulti.toFixed(4)}`);
     expectEq(Math.abs(measuredRtxdi - expectedMulti) < 0.02, true, `RTXDI + GridVolumes transmittance ${measuredRtxdi} vs ${expectedMulti}`);
@@ -676,6 +676,7 @@ gpuTest("PathTracedGridVolume.a355MultiVolumeHeightFogAndRTXDI", async ({ device
 
     const fogImg = await renderPathTracer(device, fogScene, {
         maxSurfaceBounces: 0,
+        emissiveSampler: "Uniform",
         fogDensity: 0.4,
         fogHeightFalloff: 0.5,
         fogHeightBase: -1,
