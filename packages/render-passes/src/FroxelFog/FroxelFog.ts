@@ -42,12 +42,14 @@ import {
     type Buffer,
     ComputePass,
     FieldFlags,
+    FieldType,
     Properties,
     RenderData,
     RenderPass,
     RenderPassReflection,
     ResourceBindFlags,
     ResourceFormat,
+    RuntimeError,
     registerRenderPass,
     type CompileData,
     type PropertyValue,
@@ -57,6 +59,7 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { HistoryTracker } from "../Utils/History.js";
+import { kEnvIrradianceSHBytes } from "../RasterLighting/EnvPrefilterPass.js";
 import { VisibilityService, kDefaultVisibilityParams, kVisibilityModes, type VisibilityMode } from "../RasterLighting/VisibilityService.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 
@@ -110,6 +113,7 @@ const kDefaults = {
     upAxis: [0, 1, 0] as number[],
     albedo: [1, 1, 1] as number[],
     anisotropy: 0.3,
+    multiScatterOctaves: 2,
     lightIntensity: 1,
     lightColor: [1, 1, 1] as number[],
     otherLights: 0,
@@ -177,6 +181,7 @@ export class FroxelFog extends RenderPass {
         const upAxis = reader.structured("upAxis", this.p.upAxis, (v) => parseVec3OrScalar(v, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER));
         const albedo = reader.structured("albedo", this.p.albedo, (v) => parseVec3OrScalar(v, 0, Number.MAX_SAFE_INTEGER));
         const anisotropy = reader.number("anisotropy", this.p.anisotropy, -1, 1);
+        const multiScatterOctaves = reader.integer("multiScatterOctaves", this.p.multiScatterOctaves, 1, 4);
         const lightIntensity = reader.number("lightIntensity", this.p.lightIntensity, 0, Number.MAX_SAFE_INTEGER);
         const lightColor = reader.structured("lightColor", this.p.lightColor, (v) => parseVec3OrScalar(v, 0, Number.MAX_SAFE_INTEGER));
         const otherLights = reader.number("otherLights", this.p.otherLights, 0, Number.MAX_SAFE_INTEGER);
@@ -208,7 +213,7 @@ export class FroxelFog extends RenderPass {
         reader.rejectUnknown();
 
         this.p = {
-            density, heightFalloff, heightBase, upAxis, albedo, anisotropy, lightIntensity, lightColor,
+            density, heightFalloff, heightBase, upAxis, albedo, anisotropy, multiScatterOctaves, lightIntensity, lightColor,
             otherLights, ambient, noise, noiseScale, wind, time, volumes, visMode, lightIndex,
             gridX, gridY, gridZ, far, spread, skyFog, temporal, temporalBlend, precision,
         };
@@ -229,6 +234,7 @@ export class FroxelFog extends RenderPass {
         ui.slider("Height falloff", this.p.heightFalloff, 0, 2, 0.01, (v) => (this.p.heightFalloff = v));
         ui.slider("Height base", this.p.heightBase, -100, 100, 0.1, (v) => (this.p.heightBase = v));
         ui.slider("Anisotropy", this.p.anisotropy, -0.95, 0.95, 0.01, (v) => (this.p.anisotropy = v));
+        ui.slider("Multi-scatter octaves", this.p.multiScatterOctaves, 1, 4, 1, (v) => (this.p.multiScatterOctaves = Math.round(v)));
         ui.slider("Light intensity", this.p.lightIntensity, 0, 10, 0.01, (v) => (this.p.lightIntensity = v));
         ui.slider("Other lights", this.p.otherLights, 0, 10, 0.01, (v) => (this.p.otherLights = v));
         ui.slider("Noise", this.p.noise, 0, 1, 0.01, (v) => (this.p.noise = v));
@@ -258,12 +264,27 @@ export class FroxelFog extends RenderPass {
         const [w, h] = compileData.defaultTexDims;
         r.addInput("color", "Lit colour (HDR)").bindFlags(ResourceBindFlags.ShaderResource);
         r.addInput("posW", "World position (GBufferRaster.posW; w = 0 on background)").bindFlags(ResourceBindFlags.ShaderResource);
+        r.addInput("envIrradianceSH", "EnvPrefilterPass.envIrradianceSH (144 B = 9 x float4 L2 SH coefficients)")
+            .rawBuffer(kEnvIrradianceSHBytes)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         VisibilityService.addInputs(r);
         r.addOutput("dst", "Colour with fog").texture2D(w, h).format(ResourceFormat.RGBA32Float)
             .bindFlags(ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource);
         r.addOutput("fog", "In-scattered radiance (rgb) and transmittance (a)").texture2D(w, h).format(ResourceFormat.RGBA32Float)
             .bindFlags(ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
         return r;
+    }
+
+    override compile(_ctx: RenderContext, compileData: CompileData): void {
+        const connSH = compileData.connectedResources?.getField("envIrradianceSH");
+        if (connSH) {
+            if (connSH.type_ !== FieldType.RawBuffer || connSH.width < kEnvIrradianceSHBytes) {
+                throw new RuntimeError(
+                    `FroxelFog: input 'envIrradianceSH' must be a RawBuffer of at least ${kEnvIrradianceSHBytes} bytes, got ${FieldType[connSH.type_]} (${connSH.width} B).`,
+                );
+            }
+        }
     }
 
     override setScene(scene: typeof this.scene): void {
@@ -299,11 +320,18 @@ export class FroxelFog extends RenderPass {
         const dst = rd.getTexture("dst"), color = rd.getTexture("color"), posW = rd.getTexture("posW");
         if (!dst || !color || !posW) return;
         if (!this.scene) throw new Error("FroxelFog: requires a scene (camera)");
+        const envIrradianceSH = rd.getBuffer("envIrradianceSH");
+        if (envIrradianceSH && envIrradianceSH.size < kEnvIrradianceSHBytes) {
+            throw new RuntimeError(
+                `FroxelFog: input 'envIrradianceSH' must be at least ${kEnvIrradianceSHBytes} bytes, got ${envIrradianceSH.size}.`,
+            );
+        }
+        const hasEnvSH = envIrradianceSH !== undefined;
         const fogOut = rd.getTexture("fog");
         const [gx, gy, gz] = this.grid();
         const half = this.p.precision === "half";
         const temporal = !!this.p.temporal && this.p.temporalBlend > 0;
-        const frame = this.history.begin(this.scene, `${gx}x${gy}x${gz}:${half}:${temporal}`);
+        const frame = this.history.begin(this.scene, `${gx}x${gy}x${gz}:${half}:${temporal}:${this.p.multiScatterOctaves}:${hasEnvSH}`);
         const cam = this.scene.camera;
         const data = cam.getData();
         const cur: CamState = {
@@ -369,7 +397,7 @@ export class FroxelFog extends RenderPass {
             cb["gAlbedo"] = [...v3(this.p.albedo, [1, 1, 1]), this.p.noiseScale];
             cb["gWind"] = [...v3(this.p.wind, [0, 0, 0]), Math.max(0, Number(this.p.otherLights))];
             cb["gLightScale"] = [...lc, 0];
-            cb["gAmbient"] = [...v3(this.p.ambient, [0, 0, 0]), 0];
+            cb["gAmbient"] = [...v3(this.p.ambient, [0, 0, 0]), this.p.multiScatterOctaves];
             cb["gVol"] = vols;
             return root;
         };
@@ -377,6 +405,7 @@ export class FroxelFog extends RenderPass {
         {
             const defines = this.scene.getSceneDefines().addAll(vis.defines);
             if (half) defines.add("FROXEL_HALF", "1");
+            if (hasEnvSH) defines.add("FOG_HAS_ENV_SH", "1");
             const key = defines.key();
             if (!this.scatterPass || key !== this.scatterKey) {
                 this.scatterPass = ComputePass.create(this.device, { path: kScatterShader, defines });
@@ -385,6 +414,7 @@ export class FroxelFog extends RenderPass {
             const root = setCB(this.scatterPass);
             this.scene.bindShaderData(root);
             vis.bind(root, kDefaultVisibilityParams);
+            if (hasEnvSH) root["gEnvIrradianceSH"] = envIrradianceSH!;
             root["gFroxelSrc"] = read;
             root["gFroxelDst"] = write;
             this.scatterPass.execute(ctx, gx, gy, gz);

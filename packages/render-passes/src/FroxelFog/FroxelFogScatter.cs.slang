@@ -14,6 +14,10 @@ import Rendering.Lights.LightHelpers;
 #include "RenderPasses/RasterLighting/Visibility.slangh"
 #include "RenderPasses/FroxelFog/FroxelFogCommon.slangh"
 
+#ifdef FOG_HAS_ENV_SH
+StructuredBuffer<float4> gEnvIrradianceSH;
+#endif
+
 [numthreads(4, 4, 4)]
 void main(uint3 id: SV_DispatchThreadID)
 {
@@ -42,6 +46,12 @@ void main(uint3 id: SV_DispatchThreadID)
     if (sigmaT > 0.f)
     {
         float3 Lin = gAmbient.rgb;
+#ifdef FOG_HAS_ENV_SH
+        // Isotropic sky in-scattering radiance: (1 / 4pi) * integral(L dOmega) = Y0 * sh[0] = 0.28209479 * sh[0].
+        Lin += max(float3(0.f), gEnvIrradianceSH[0].rgb * 0.28209479f);
+#endif
+        const uint octaves = max(1u, uint(gAmbient.w + 0.5f));
+        const float albedoScale = max(sigmaS.x, max(sigmaS.y, sigmaS.z)) / sigmaT;
         const float3 v = normalize(p - gCamPos.xyz);
         const uint primary = gMisc.w - 1u; // 0xffffffff = none
         if (primary < gScene.getLightCount())
@@ -50,7 +60,7 @@ void main(uint3 id: SV_DispatchThreadID)
             if (evalLightApproximate(p, gScene.getLight(primary), ls))
             {
                 const float vis = visibility(p, float3(0.f), ls.dir, ls.distance);
-                Lin += vis * ls.Li * gLightScale.rgb * hgPhase(dot(v, ls.dir), gGlobal.w);
+                Lin += vis * ls.Li * gLightScale.rgb * multiScatterPhase(dot(v, ls.dir), gGlobal.w, albedoScale, octaves);
             }
         }
         if (gWind.w > 0.f)
@@ -68,7 +78,7 @@ void main(uint3 id: SV_DispatchThreadID)
 #else
                     const float vis = 1.f;
 #endif
-                    Lin += vis * ls.Li * gWind.w * hgPhase(dot(v, ls.dir), gGlobal.w);
+                    Lin += vis * ls.Li * gWind.w * multiScatterPhase(dot(v, ls.dir), gGlobal.w, albedoScale, octaves);
                 }
             }
         }

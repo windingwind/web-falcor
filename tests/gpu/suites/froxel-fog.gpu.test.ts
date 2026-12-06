@@ -15,7 +15,7 @@
  *     differs (control). With temporal off X is identical even without a cut.
  */
 
-import { EnvMap, LightType, Scene, float2, float3, float4, type Device, type RenderGraph } from "@web-falcor/falcor";
+import { EnvMap, LightType, Properties, Scene, float2, float3, float4, type Device, type RenderGraph } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import { froxelJitter, type FroxelFog } from "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
@@ -81,7 +81,7 @@ function valueNoise(p: V3): number {
 const fbm = (p: V3) => (0.5 * valueNoise(p) + 0.25 * valueNoise(p.map((x) => x * 2.03 + 17.1) as V3) + 0.125 * valueNoise(p.map((x) => x * 4.01 + 31.7) as V3)) / 0.875;
 
 interface RefParams {
-    density: number; heightFalloff: number; heightBase: number; albedo: V3; anisotropy: number; ambient: V3; noise: number; noiseScale: number;
+    density: number; heightFalloff: number; heightBase: number; albedo: V3; anisotropy: number; multiScatterOctaves?: number; ambient: V3; envSkyRadiance?: V3; noise: number; noiseScale: number;
     wind: V3; time: number; far: number; spread: number; grid: V3; skyFog: boolean;
     volumes: { shape: "box" | "sphere"; center: V3; halfExtent: V3; density: number; albedo: V3; softness: number; noise: number; noiseScale: number }[];
 }
@@ -154,9 +154,26 @@ function cpuFog(scene: Scene, rp: RefParams, vis: "None" | "RayTraced", half: bo
             const vn = Math.hypot(p[0] - pos[0], p[1] - pos[1], p[2] - pos[2]);
             const view: V3 = [(p[0] - pos[0]) / vn, (p[1] - pos[1]) / vn, (p[2] - pos[2]) / vn];
             const g = rp.anisotropy;
-            const phase = (l: V3) => { const den = 1 + g * g - 2 * g * dot(view, l); return (0.0795774715459 * (1 - g * g)) / (den * Math.sqrt(den)); };
+            const octaves = Math.min(Math.max(rp.multiScatterOctaves ?? 2, 1), 4);
+            const albedoScale = Math.min(Math.max(Math.max(sS[0]!, sS[1]!, sS[2]!) / sT, 0), 1);
+            const hg = (cosT: number, gg: number) => {
+                const den = 1 + gg * gg - 2 * gg * cosT;
+                return (0.0795774715459 * (1 - gg * gg)) / (den * Math.sqrt(den));
+            };
+            const phase = (l: V3) => {
+                const cosT = dot(view, l);
+                let sum = hg(cosT, g), atten = 1, ecc = g;
+                const a = 0.5 * albedoScale;
+                for (let n = 1; n < octaves; n++) {
+                    atten *= a;
+                    ecc *= 0.5;
+                    sum += atten * hg(cosT, ecc);
+                }
+                return sum;
+            };
+            const skyAmb = rp.envSkyRadiance ?? [0, 0, 0];
             const visv = vis === "RayTraced" && blocked(p, lights.L, Infinity, lights.boxes) ? 0 : 1;
-            const Lin: V3 = [0, 1, 2].map((k) => rp.ambient[k]! + visv * lights.I * phase(lights.L)) as V3;
+            const Lin: V3 = [0, 1, 2].map((k) => rp.ambient[k]! + skyAmb[k]! + visv * lights.I * phase(lights.L)) as V3;
             if (lights.otherScale > 0) {
                 for (const pl of lights.points) {
                     const tl: V3 = [pl.pos[0] - p[0], pl.pos[1] - p[1], pl.pos[2] - p[2]];
@@ -399,4 +416,105 @@ gpuTest("FroxelFog.coldVsConsecutive", async ({ device }) => {
     const off = await coldVsConsecutive(device, scene, () => fogGraph(device, scene, { ...props, temporal: false }, ["F.dst"]), ["F.dst"], ["none"]);
     log(`FroxelFog cold vs consecutive, temporal off, no cut: ${off[0]!.equalFrames}/${off[0]!.frames} bitwise`);
     expectEq(off[0]!.equalFrames, off[0]!.frames, "temporal off: stateless even without a cut");
+});
+
+gpuTest("FroxelFog.envSHAmbientAndMultiScatter", async ({ device }) => {
+    // 1. Sky-matched isotropic SH ambient: uniform env map L0 = (0.6, 0.8, 1.2) wired via EnvPrefilterPass.envIrradianceSH
+    //    must illuminate fog with exact L0 isotropic in-scattering (ambient = [0,0,0]) and match CPU reference.
+    const L0: V3 = [0.6, 0.8, 1.2];
+    const scene = makeScene(device, L0);
+    await warmUp(device, scene);
+    setPose(scene, kPoseA);
+
+    const makeSHGraph = (props: Record<string, unknown>, outputs: string[]) => {
+        const passes: PassDecl[] = [
+            ["EnvPrefilterPass", "Env", {}],
+            ["CascadedShadowMap", "CSM", { cascadeCount: 2, mapSize: 1024 }],
+            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
+            ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "RayTraced" }],
+            ["FroxelFog", "F", props],
+        ];
+        const edges: [string, string][] = [
+            ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"],
+            ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["CSM.shadowMap", "L.shadowMap"],
+            ["Env.envPrefiltered", "L.envPrefiltered"], ["Env.envIrradianceSH", "L.envIrradianceSH"],
+            ["L.color", "F.color"], ["G.posW", "F.posW"], ["Env.envIrradianceSH", "F.envIrradianceSH"],
+        ];
+        return buildGraph(device, scene, passes, edges, outputs, kSize, kSize);
+    };
+
+    const rpSH: RefParams = {
+        ...kParity,
+        volumes: [],
+        noise: 0,
+        ambient: [0, 0, 0],
+        envSkyRadiance: L0,
+        multiScatterOctaves: 2,
+    };
+    const outs = ["F.fog", "G.posW"];
+    const gSH = makeSHGraph(passProps(rpSH, { visMode: "RayTraced", precision: "float", temporal: false, multiScatterOctaves: 2 }), outs);
+    const [shotSH] = await renderShot(device, scene, gSH, kPoseA, 1, outs);
+    const [fogSH, posW] = shotSH!;
+    const refSH = cpuFog(scene, rpSH, "RayTraced", false, posW!);
+
+    let maxErrSH = 0, badSH = 0, meanSH = 0;
+    for (let i = 0; i < kSize * kSize; i++) {
+        for (let k = 0; k < 4; k++) {
+            const r = refSH[i * 4 + k]!, e = Math.abs(fogSH![i * 4 + k]! - r) / Math.max(1, Math.abs(r));
+            maxErrSH = Math.max(maxErrSH, e);
+            if (!(e <= 2e-3)) { badSH++; break; }
+        }
+        meanSH += fogSH![i * 4]! / (kSize * kSize);
+    }
+
+    // Compare against disconnected envIrradianceSH (ambient = [0,0,0]) to confirm sky SH lifts shadowed/lit fog.
+    const gNoSH = fogGraph(device, scene, passProps(rpSH, { visMode: "RayTraced", precision: "float", temporal: false, multiScatterOctaves: 2 }), ["F.fog"], "RayTraced");
+    const [fogNoSH] = (await renderShot(device, scene, gNoSH, kPoseA, 1, ["F.fog"]))[0]!;
+    let meanNoSH = 0;
+    for (let i = 0; i < kSize * kSize; i++) meanNoSH += fogNoSH![i * 4]! / (kSize * kSize);
+
+    log(`FroxelFog envIrradianceSH: max rel err ${maxErrSH.toExponential(2)}, bad ${badSH}/${kSize * kSize}, mean R with SH ${meanSH.toFixed(4)} vs without ${meanNoSH.toFixed(4)}`);
+    expectEq(badSH <= 0.002 * kSize * kSize, true, "envIrradianceSH fog matches CPU reference");
+    expectEq(meanSH > meanNoSH + 0.05, true, "envIrradianceSH adds physical sky in-scattering");
+
+    // 2. Multi-scattering octaves (1 -> 2 -> 4): strictly increasing, bounded, and matching CPU reference.
+    const octaveMeans: number[] = [];
+    for (const oct of [1, 2, 4]) {
+        const rpOct: RefParams = { ...kParity, volumes: [], noise: 0, ambient: [0, 0, 0], anisotropy: 0.6, multiScatterOctaves: oct };
+        const gOct = fogGraph(device, scene, passProps(rpOct, { visMode: "RayTraced", precision: "float", temporal: false, multiScatterOctaves: oct }), ["F.fog"], "RayTraced");
+        const [fogOct] = (await renderShot(device, scene, gOct, kPoseA, 1, ["F.fog"]))[0]!;
+        const refOct = cpuFog(scene, rpOct, "RayTraced", false, posW!);
+        let maxErr = 0, mean = 0;
+        for (let i = 0; i < kSize * kSize; i++) {
+            for (let k = 0; k < 4; k++) {
+                const r = refOct[i * 4 + k]!;
+                maxErr = Math.max(maxErr, Math.abs(fogOct![i * 4 + k]! - r) / Math.max(1, Math.abs(r)));
+            }
+            mean += fogOct![i * 4]! / (kSize * kSize);
+        }
+        octaveMeans.push(mean);
+        log(`FroxelFog multiScatterOctaves=${oct}: mean R ${mean.toFixed(4)}, max rel err ${maxErr.toExponential(2)}`);
+        expectEq(maxErr < 5e-4, true, `multiScatterOctaves=${oct} matches CPU reference`);
+    }
+    expectEq(octaveMeans[1]! > octaveMeans[0]! * 1.1 && octaveMeans[2]! > octaveMeans[1]!, true, "multi-scatter octaves 1 < 2 < 4");
+    expectEq(octaveMeans[2]! - octaveMeans[1]! < octaveMeans[1]! - octaveMeans[0]!, true, "multi-scatter octaves converge geometrically");
+
+    // 3. History reset on multiScatterOctaves change + property validation + density=0 identity with envIrradianceSH.
+    const gHist = makeSHGraph(passProps(rpSH, { visMode: "RayTraced", temporal: true, multiScatterOctaves: 2 }), ["F.dst"]);
+    await renderShot(device, scene, gHist, kPoseA, 3, ["F.dst"]);
+    const fPass = gHist.getPasses().find((p) => p.name === "F")!.pass as unknown as FroxelFog;
+    expectEq(fPass.frameIndex, 2, "history advanced before octave change");
+    fPass.setProperties(new Properties({ multiScatterOctaves: 3 }));
+    await renderShot(device, scene, gHist, kPoseA, 1, ["F.dst"]);
+    expectEq(fPass.frameIndex, 0, "multiScatterOctaves change resets temporal history");
+
+    let rejectedLow = false, rejectedHigh = false;
+    try { fPass.setProperties(new Properties({ multiScatterOctaves: 0 })); } catch { rejectedLow = true; }
+    try { fPass.setProperties(new Properties({ multiScatterOctaves: 5 })); } catch { rejectedHigh = true; }
+    expectEq(rejectedLow && rejectedHigh, true, "multiScatterOctaves rejects out-of-range values");
+
+    const gId = makeSHGraph({ density: 0, multiScatterOctaves: 2, temporal: false }, ["F.dst", "L.color", "F.fog"]);
+    const [idDst, idColor, idFog] = (await renderShot(device, scene, gId, kPoseA, 1, ["F.dst", "L.color", "F.fog"]))[0]!;
+    expectEq(bitwiseEqual(idDst!, idColor!), true, "density=0 with envIrradianceSH stays bitwise identity");
+    expectEq(idFog![0] === 0 && idFog![1] === 0 && idFog![2] === 0 && idFog![3] === 1, true, "density=0 fog output is (0,0,0,1)");
 });

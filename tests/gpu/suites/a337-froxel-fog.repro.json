@@ -1,0 +1,3 @@
+{
+  "test": "froxel-fog.gpu.test.ts::FroxelFog.envSHAmbientAndMultiScatter"
+}

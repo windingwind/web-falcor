@@ -274,6 +274,7 @@ const kContractCases: readonly PassContractCase[] = [
             upAxis: [0, 0, 1],
             albedo: [0.8, 0.9, 1.0],
             anisotropy: 0.6,
+            multiScatterOctaves: 3,
             lightIntensity: 2.5,
             lightColor: [1.0, 0.9, 0.8],
             otherLights: 0.5,

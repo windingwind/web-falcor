@@ -373,3 +373,9 @@ Earlier notes: `.vdb` parsed in-browser → NanoVDB, verified vs native. All Ope
    enum on the render-graph node; an unknown name throws.
 23. **Nested dielectric boundaries have no coincident-partner BVH search (A318, A209 Part 2).**
    WebFalcor resolves nested dielectrics through Falcor's priority-ordered `InteriorList` (`PathTracer.slang`, `handleNestedDielectrics` / `isFalseIntersection`) and ordered ray intersections, with no second BVH query for a coincident partner face. This matches the no-partner-query contract of Cycles v4.4.3's volume stack (`intern/cycles/kernel/integrator/volume_stack.h:25-83`, `volume_stack_enter_exit` called at `shade_surface.h:407,812`: volume stack updated solely from the intersected `ShaderData`, zero `scene_intersect` partner queries) and PBRT-v4 (`mmp/pbrt-v4@13d871fa`, `src/pbrt/interaction.h:98-124,219-226`, `src/pbrt/cpu/integrators.cpp:595,748,1185`: single `MediumInterface(inside, outside)` per hit, zero partner queries). Exact-coincident dual-material entry faces ($t_1 = t_2$ to ULP precision, where advancing past the first hit skips the second) are unsupported; nested media are authored with slight non-coincident overlap (Schmidt & Budge 2002) or a single shared interface. `ImageTestDielectrics` and `Absorb2` keep their strict native oracle thresholds with zero tolerance loosening.
+24. **FroxelFog volumetric approximation limits (A337).** In `visMode: "ShadowMap"`, only the primary
+   CSM light is shadowed (`otherLights` remain unshadowed because only the primary light has a shadow
+   map; `visMode: "RayTraced"` traces per-light visibility rays for all lights). Froxel grid
+   discretization (`160×90×64` default) and the Wrenninge/Hillaire multi-scattering octave sum
+   (`multiScatterOctaves: 2` default, range `[1, 4]`) approximate Cycles' full path-traced
+   multi-bounce heterogeneous volumes.

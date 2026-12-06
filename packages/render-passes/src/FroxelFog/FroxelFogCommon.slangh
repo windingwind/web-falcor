@@ -43,7 +43,7 @@ cbuffer CB
     float4 gAlbedo;     ///< rgb = scattering albedo of the global fog, w = noise scale
     float4 gWind;       ///< xyz = noise wind (world units per time unit), w = intensity multiplier of the other lights (0 = off)
     float4 gLightScale; ///< rgb = light colour x intensity multiplier
-    float4 gAmbient;    ///< rgb = isotropic ambient radiance
+    float4 gAmbient;    ///< rgb = isotropic ambient radiance, w = multiScatterOctaves (1..4)
     float4 gVol[kFogMaxVolumes * 4]; ///< per volume: (centre, shape 0 box / 1 sphere), (half extent, density), (albedo, edge softness), (noise, noise scale, -, -)
 };
 
@@ -210,4 +210,23 @@ float hgPhase(float cosTheta, float g)
     const float k = 0.0795774715459f; // 1 / (4 pi)
     const float d = 1.f + g * g - 2.f * g * cosTheta;
     return k * (1.f - g * g) / (d * sqrt(d));
+}
+
+/// Wrenninge (2013) / Hillaire (2015) multi-scattering octave sum over HG phase:
+/// sum_{n=0}^{N-1} (a * albedoScale)^n * HG(cosTheta, g * c^n) with a = 0.5, c = 0.5.
+/// Reduces identically to hgPhase(cosTheta, g) when octaves == 1.
+float multiScatterPhase(float cosTheta, float g, float albedoScale, uint octaves)
+{
+    const uint nOct = clamp(octaves, 1u, 4u);
+    float sum = hgPhase(cosTheta, g);
+    float atten = 1.f;
+    float ecc = g;
+    const float a = 0.5f * saturate(albedoScale);
+    for (uint n = 1u; n < nOct; n++)
+    {
+        atten *= a;
+        ecc *= 0.5f;
+        sum += atten * hgPhase(cosTheta, ecc);
+    }
+    return sum;
 }
