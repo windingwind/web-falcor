@@ -660,6 +660,10 @@ gpuTest("PathTracedGridVolume.a355MultiVolumeHeightFogAndRTXDI", async ({ device
         "bd.baseColor = float4(0, 0, 0, 1)",
         "bd.emissiveColor = float3(1, 1, 1)",
         "sceneBuilder.addMeshInstance(sceneBuilder.addNode('bd', Transform(translation=float3(0, -1, 0))), sceneBuilder.addTriangleMesh(TriangleMesh.createQuad(float2(20, 20)), bd))",
+        "light = PointLight('key')",
+        "light.position = float3(0, 3, 0)",
+        "light.intensity = float3(1, 1, 1)",
+        "sceneBuilder.addLight(light)",
     ];
     const fogScene = await runSceneScript(device, fogLines.join("\n"), "");
     fogScene.camera.setPosition(new float3(...kSlabCamera.position));
