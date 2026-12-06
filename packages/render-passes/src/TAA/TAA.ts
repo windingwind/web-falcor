@@ -3,7 +3,7 @@
  * neighborhood-clamped exponential history accumulation with Catmull-Rom history sampling. The defaults add the modern resolve
  * (A336; Filament TAA, Karis SIGGRAPH 2014, Salvi GDC 2016):
  *  - `tonemapBlend` (default on): statistics, history clip and blend in Reinhard-compressed YCgCo, variance clipping along the ray to the
- *    neighbourhood mean, NaN/Inf/negative taps and history sanitised; `antiFlicker` then weights the moments by 1 / (1 + luma);
+ *    neighbourhood mean, NaN/Inf/negative taps and history sanitised; `antiFlicker` keeps Falcor's blend reduction near the clip box;
  *  - optional `depth` input (smaller = nearer; a linear view depth): `velocityDilation` (default on) uses the motion vector of the closest
  *    3x3 depth, and a relative change against the previous frame's depth above `disocclusionThreshold` raises the current-frame weight;
  *  - optional `reactiveMask` input in [0, 1] (translucent/volumetric effects without valid motion): alpha = max(alpha, mask * reactiveStrength);

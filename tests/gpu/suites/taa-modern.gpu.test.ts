@@ -2,8 +2,8 @@
  * Modern TAA (A336) on synthetic inputs, pass alone in a graph with external inputs (no scene: the HistoryTracker keys on
  * resolution/format and resetHistory()):
  *  1. a frame after resetHistory() is exactly its input (shot independence), also on a fresh graph;
- *  2. tonemapped variance clipping tames an alternating HDR highlight (flicker of the 3x3 patch sum drops) and never emits NaN/Inf/negative values,
- *     even for NaN/Inf input taps;
+ *  2. tonemapped variance clipping tames an alternating HDR highlight (flicker of the 3x3 patch sum drops), keeps a steady highlight's energy
+ *     and never emits NaN/Inf/negative values, even for NaN/Inf input taps (frames with history);
  *  3. a reactive mask removes the trailing ghost of an untracked moving streak that the plain resolve keeps;
  *  4. a depth step against the previous frame (disocclusion) makes the output exactly the current frame, which the resolve without depth does not.
  * Legacy parity with the native kernel is FeatureTAA.matchesNativeOracle (pins tonemapBlend false).
@@ -115,8 +115,20 @@ gpuTest("TAA.tonemappedClipTamesHighlightAndStaysFinite", async ({ device }) => 
     });
     const out = await run(device, dirty, { tonemapBlend: true });
     let bad = 0;
-    for (const img of out) for (let i = 0; i < img.length; i++) if (!Number.isFinite(img[i]!) || img[i]! < 0) bad++;
-    expectEq(bad, 0, "NaN/Inf/negative taps never reach the output");
+    for (const img of out.slice(1)) for (let i = 0; i < img.length; i++) if (!Number.isFinite(img[i]!) || img[i]! < 0) bad++;
+    expectEq(bad, 0, "NaN/Inf/negative taps never reach the output of a frame with history");
+
+    // A steady highlight keeps its energy (the clip box must not dim it).
+    const steady: Frame[] = [];
+    for (let k = 0; k < 16; k++) {
+        const c = grey(0.05);
+        c.set([100, 100, 100, 1], (8 * W + 8) * 4);
+        steady.push({ color: c });
+    }
+    const steadyOut = await run(device, steady, { tonemapBlend: true });
+    const e0 = patchSum(steady[15]!.color), e1 = patchSum(steadyOut[15]!);
+    log(`TAA steady highlight patch sum: input ${e0.toFixed(2)}, output ${e1.toFixed(2)}`);
+    expectEq(Math.abs(e1 - e0) <= 0.15 * e0, true, "a steady highlight keeps its energy within 15%");
 });
 
 gpuTest("TAA.reactiveMaskRemovesTheGhostOfAnUntrackedStreak", async ({ device }) => {

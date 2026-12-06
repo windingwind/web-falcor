@@ -5,7 +5,7 @@
  # motion, Catmull-Rom history, anti-flicker by distance to the clamp box), which is what the native-oracle test pins. The upgrades are
  # compile-time options (Filament TAA, Karis SIGGRAPH 2014, Salvi GDC 2016):
  #   TAA_TONEMAP_BLEND   neighbourhood statistics, history clip and blend in Reinhard-compressed (c / (1 + luma)) YCgCo, variance clipping
- #                       along the ray to the mean (not a component-wise clamp), moments weighted by 1 / (1 + luma) when anti-flicker is on
+ #                       along the ray to the mean (not a component-wise clamp); anti-flicker works as in Falcor, on the compressed luma
  #   TAA_HAS_DEPTH       `depth` input present: with TAA_VELOCITY_DILATION the motion vector of the closest 3x3 depth is used, and the
  #                       relative change against the previous frame's depth raises the current-frame weight (disocclusion)
  #   TAA_HAS_REACTIVE_MASK  `reactiveMask` input present: alpha = max(alpha, mask * reactiveStrength)
@@ -167,24 +167,22 @@ float4 main(float2 texC: TEXCOORD) : SV_TARGET0
     const float2 prevUV = texC + motion;
 
 #if TAA_TONEMAP_BLEND
-    // Neighbourhood statistics in compressed YCgCo. With anti-flicker the moments are weighted by 1 / (1 + luma) (Karis).
+    // Neighbourhood statistics (3x3 mean and standard deviation, unweighted) in compressed YCgCo: the compression already bounds
+    // bright outliers, and weighting them down would also pull the clip box away from a steady highlight and dim it for good.
     float3 colorRGB = taaSanitize(gTexColor.Load(int3(ipos, 0)).rgb);
     float3 color = RGBToYCgCo(taaCompress(colorRGB));
-    float weightSum = gAntiFlicker ? 1.f / (1.f + taaLuma(colorRGB)) : 1.f;
-    float3 colorAvg = color * weightSum;
-    float3 colorVar = color * color * weightSum;
+    float3 colorAvg = color;
+    float3 colorVar = color * color;
     [unroll]
     for (int k = 0; k < 8; k++)
     {
         const float3 raw = taaSanitize(gTexColor.Load(int3(clamp(ipos + offset[k], int2(0), maxPos), 0)).rgb);
         const float3 c = RGBToYCgCo(taaCompress(raw));
-        const float w = gAntiFlicker ? 1.f / (1.f + taaLuma(raw)) : 1.f;
-        colorAvg += c * w;
-        colorVar += c * c * w;
-        weightSum += w;
+        colorAvg += c;
+        colorVar += c * c;
     }
-    colorAvg /= weightSum;
-    colorVar /= weightSum;
+    colorAvg /= 9.f;
+    colorVar /= 9.f;
     const float3 sigma = sqrt(max(0.f, colorVar - colorAvg * colorAvg));
     const float3 colorMin = colorAvg - gColorBoxSigma * sigma;
     const float3 colorMax = colorAvg + gColorBoxSigma * sigma;
@@ -199,6 +197,12 @@ float4 main(float2 texC: TEXCOORD) : SV_TARGET0
     history = taaClipAABB(colorMin, colorMax, colorAvg, history);
 
     float alpha = gAlpha;
+    // Anti-flickering (Karis 2014), as in the Falcor kernel: reduce the blend factor when the history is near the clip box.
+    if (gAntiFlicker)
+    {
+        const float distToClamp = min(abs(colorMin.x - history.x), abs(colorMax.x - history.x));
+        alpha = clamp((gAlpha * distToClamp) / max(distToClamp + colorMax.x - colorMin.x, 1e-6f), 0.f, 1.f);
+    }
     if (any(prevUV < 0.f) || any(prevUV > 1.f)) alpha = 1.f;
 #if TAA_HAS_DEPTH
     {
