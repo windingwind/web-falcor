@@ -22,6 +22,7 @@ import {
     type ShaderVar,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { HistoryTracker } from "../Utils/History.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kPackLinearZAndNormalShader = "RenderPasses/SVGFPass/SVGFPackLinearZAndNormal.ps.slang";
@@ -68,6 +69,7 @@ export class SVGFPass extends RenderPass {
     private filteredIlluminationFbo: TargetFbo | null = null;
     private finalFbo: TargetFbo | null = null;
     private buffersNeedClear = true;
+    private readonly history = new HistoryTracker();
 
     constructor(device: Device, props: Properties) {
         super(device);
@@ -95,6 +97,15 @@ export class SVGFPass extends RenderPass {
         this.alpha = alpha;
         this.momentsAlpha = momentsAlpha;
         this.buffersNeedClear = true;
+    }
+
+    /**
+     * Drops the temporal history (reprojected illumination, moments, history length and the previous-frame buffers): the next execute starts
+     * like a fresh pass. resetGraphHistory() calls this; a scene or camera change, Camera.resetHistory(), a primed cut and a resize do it
+     * automatically (HistoryTracker, Utils/History.ts), so a new shot never reuses the previous shot's history.
+     */
+    resetHistory(): void {
+        this.history.reset();
     }
 
     /** Mirrors SVGFPass::renderUI (any change clears the temporal buffers). */
@@ -221,6 +232,7 @@ export class SVGFPass extends RenderPass {
             this.finalModulate = FullScreenPass.create(this.device, { path: kFinalModulateShader });
         }
 
+        if (this.history.begin(this.scene, `${color.width}x${color.height}`).reset) this.buffersNeedClear = true;
         if (this.buffersNeedClear) {
             this.clearBuffers(ctx, renderData);
             this.buffersNeedClear = false;
