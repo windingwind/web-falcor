@@ -39,8 +39,8 @@ export const kDefaultPathHeightFog: PathHeightFogSettings = Object.freeze({
     density: 0,
     heightFalloff: 0,
     heightBase: 0,
-    upAxis: [0, 1, 0],
-    albedo: [1, 1, 1],
+    upAxis: [0, 1, 0] as Vector3,
+    albedo: [1, 1, 1] as Vector3,
     anisotropy: 0.3,
     maxDistance: 100,
 });
