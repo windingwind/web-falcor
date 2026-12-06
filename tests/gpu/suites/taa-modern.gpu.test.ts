@@ -132,14 +132,6 @@ gpuTest("TAA.tonemappedClipTamesHighlightAndStaysFinite", async ({ device }) => 
     log(`TAA steady highlight patch sum: input ${e0.toFixed(2)}, modern ${modernSteady.toFixed(2)}, legacy ${legacySteady.toFixed(2)}`);
     expectEq(Math.abs(modernSteady - e0) <= 0.15 * e0, true, "a steady highlight keeps its energy within 15%");
 });
-    }
-    const e0 = patchSum(steady[15]!.color);
-    const narrow = patchSum((await run(device, steady, { tonemapBlend: true }))[15]!);
-    const wide = patchSum((await run(device, steady, { tonemapBlend: true, colorBoxSigma: 3 }))[15]!);
-    const legacySteady = patchSum((await run(device, steady, { tonemapBlend: false }))[15]!);
-    log(`TAA steady highlight patch sum: input ${e0.toFixed(2)}, modern sigma 1 ${narrow.toFixed(2)}, modern sigma 3 ${wide.toFixed(2)}, legacy sigma 1 ${legacySteady.toFixed(2)}`);
-    expectEq(Math.abs(wide - e0) <= 0.15 * e0, true, "with a wide clip box a steady highlight keeps its energy within 15%");
-});
 
 gpuTest("TAA.reactiveMaskRemovesTheGhostOfAnUntrackedStreak", async ({ device }) => {
     const row = 8;
