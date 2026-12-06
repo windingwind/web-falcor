@@ -62,6 +62,7 @@ import {
     type Texture,
 } from "@web-falcor/falcor";
 import { kSmokeCellBytes, kSmokeDomainBytes } from "../Physics/SmokeFireGrid.js";
+import { kCascadeDataBytes, kCascadeDataField } from "../RasterLighting/CascadedShadowMap.js";
 import { VisibilityService, kDefaultVisibilityParams, type VisibilityMode } from "../RasterLighting/VisibilityService.js";
 import { addColorOutput, addTexInput } from "../Stylize/StyleCommon.js";
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
@@ -294,8 +295,14 @@ export class PlaceableVolume extends RenderPass {
             throw new Error("PlaceableVolume: temperature-driven emission requires a Physics source.");
         if (settings.lightType === VolumeLightType.Scene && settings.source !== VolumeSource.Physics)
             throw new Error("PlaceableVolume: scene lighting requires a Physics source.");
-        if ((settings.source === VolumeSource.Physics) !== (current.source === VolumeSource.Physics))
+        if (settings.visMode === "ShadowMap" && settings.lightType === VolumeLightType.Point)
+            throw new Error("PlaceableVolume: visMode 'ShadowMap' is not supported for a Point light (use 'RayTraced' or 'None').");
+        if (
+            (settings.source === VolumeSource.Physics) !== (current.source === VolumeSource.Physics) ||
+            settings.visMode !== current.visMode
+        ) {
             this.requestRecompile();
+        }
         this.mSettings = settings;
     }
 
@@ -402,10 +409,19 @@ export class PlaceableVolume extends RenderPass {
                 throw new RuntimeError(`${kPassName}: input 'field' must have format RGBA32Float or RGBA16Float, got ${fmt}.`);
             }
         }
-        if (this.mSettings.visMode === "ShadowMap" && !compileData.connectedResources?.getField("shadowMap")) {
-            throw new RuntimeError(
-                `${kPassName}: visMode 'ShadowMap' requires a connected 'shadowMap' edge (from CascadedShadowMap).`,
-            );
+        if (this.mSettings.visMode === "ShadowMap") {
+            const connMap = compileData.connectedResources?.getField("shadowMap");
+            const connCascade = compileData.connectedResources?.getField(kCascadeDataField);
+            if (!connMap || connMap.type_ !== FieldType.Texture2D) {
+                throw new RuntimeError(
+                    `${kPassName}: visMode 'ShadowMap' requires a connected Texture2D 'shadowMap' edge (from CascadedShadowMap).`,
+                );
+            }
+            if (!connCascade || connCascade.type_ !== FieldType.RawBuffer || connCascade.width < kCascadeDataBytes) {
+                throw new RuntimeError(
+                    `${kPassName}: visMode 'ShadowMap' requires a connected '${kCascadeDataField}' RawBuffer (>= ${kCascadeDataBytes} B from CascadedShadowMap).`,
+                );
+            }
         }
     }
 
@@ -551,6 +567,32 @@ export class PlaceableVolume extends RenderPass {
         const s = this.mSettings;
         const useVis = Boolean(scene && (field || physics) && s.visMode !== "None");
         const vis = useVis ? VisibilityService.resolve(s.visMode, renderData, scene!, -1) : null;
+        let shadowMapLightIndex = 0xffffffff;
+        if (useVis && s.visMode === "ShadowMap") {
+            const cascadeBuf = renderData.getBuffer(kCascadeDataField);
+            if (!vis || vis.mode !== "ShadowMap" || !cascadeBuf || cascadeBuf.size < kCascadeDataBytes) {
+                throw new RuntimeError(
+                    `${kPassName}: visMode 'ShadowMap' requires connected 'shadowMap' and '${kCascadeDataField}' (>= ${kCascadeDataBytes} B) from CascadedShadowMap.`,
+                );
+            }
+            const csmLight = vis.lightIndex >= 0 ? scene!.activeLights[vis.lightIndex] : undefined;
+            if (!csmLight || !csmLight.dirW) {
+                throw new RuntimeError(`${kPassName}: visMode 'ShadowMap' requires an active directional shadow-casting scene light.`);
+            }
+            if (s.lightType === VolumeLightType.Directional) {
+                const ld = s.lightDirection;
+                const ll = Math.hypot(ld[0], ld[1], ld[2]) || 1;
+                const cd = csmLight.dirW;
+                const cl = Math.hypot(cd.x, cd.y, cd.z) || 1;
+                const align = (ld[0] * cd.x + ld[1] * cd.y + ld[2] * cd.z) / (ll * cl);
+                if (align < 0.999) {
+                    throw new RuntimeError(
+                        `${kPassName}: visMode 'ShadowMap' requires 'lightDirection' to match the scene CSM owner light direction (dot=${align.toFixed(4)} < 0.999); use 'RayTraced' or 'None' for other lights.`,
+                    );
+                }
+            }
+            shadowMapLightIndex = vis.lightIndex;
+        }
         const defines = useVis ? scene!.getSceneDefines().addAll(vis!.defines) : undefined;
         let passKey = physics && scene ? "phys" : "vol";
         if (defines) {
@@ -612,7 +654,7 @@ export class PlaceableVolume extends RenderPass {
         constants["gMultiScatterOctaves"] = s.multiScatterOctaves;
         constants["gJitter"] = s.jitter ? 1 : 0;
         constants["gSeed"] = s.seed >>> 0;
-        constants["_gPad0"] = 0;
+        constants["gShadowMapLightIndex"] = shadowMapLightIndex;
         root["gColor"] = color;
         root["gPosition"] = position;
         root["gOutput"] = destination;

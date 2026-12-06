@@ -60,6 +60,7 @@ describe("PlaceableVolume properties", () => {
             { densityScale: 3, multiScatterOctaves: 5 },
             { densityScale: 3, jitter: 1 },
             { densityScale: 3, visMode: "Invalid" },
+            { densityScale: 3, lightType: "Point", visMode: "ShadowMap" },
         ];
         for (const update of invalid) {
             expect(() => pass.setProperties(new Properties(update as never))).toThrow(/PlaceableVolume/);

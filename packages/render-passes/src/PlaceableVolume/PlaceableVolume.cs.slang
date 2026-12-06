@@ -23,6 +23,7 @@
 
 #if VIS_MODE != 0
 #include "Scene/SceneDefines.slangh"
+import Scene.Shading;
 #include "RenderPasses/RasterLighting/Visibility.slangh"
 #endif
 
@@ -54,7 +55,7 @@ cbuffer CB
     uint gMultiScatterOctaves;
     uint gJitter;
     uint gSeed;
-    uint _gPad0;
+    uint gShadowMapLightIndex; ///< Scene light index owning the bound CSM (0xffffffff = none).
 #if PHYSICS_GRID
     uint gPhysicsCellCount;
     uint gVolumeLightCount;
@@ -252,9 +253,11 @@ float multiScatterFactor(float cosTheta, float g, float albedoScale, float optic
     return sum;
 }
 
-float sceneVisibility(float3 position, float3 towardsLight, float lightDistance)
+float sceneVisibility(float3 position, float3 towardsLight, float lightDistance, bool matchesShadowMap)
 {
-#if VIS_MODE != 0
+#if VIS_MODE == 1
+    return matchesShadowMap ? visibility(position, float3(0.f), towardsLight, lightDistance) : 1.f;
+#elif VIS_MODE == 2
     return visibility(position, float3(0.f), towardsLight, lightDistance);
 #else
     return 1.f;
@@ -262,15 +265,16 @@ float sceneVisibility(float3 position, float3 towardsLight, float lightDistance)
 }
 
 #if PHYSICS_GRID
-float3 scatterSceneLight(float3 position, float3 direction, LightData desc)
+float3 scatterSceneLight(float3 position, float3 direction, LightData desc, uint lightIndex)
 {
     const float albedoScale = max(gAlbedo.x, max(gAlbedo.y, gAlbedo.z));
+    const bool ownsShadowMap = lightIndex == gShadowMapLightIndex;
     AnalyticLightSample light;
     if (evalLightApproximate(position, desc, light) ||
         (desc.type == LightType::Distant && sampleDirectionalLight(position, desc, light)))
     {
         const float tau = desc.shadowDisabled != 0u ? 0.f : shadowOpticalDepth(position, light.dir, light.distance);
-        const float vis = desc.shadowDisabled != 0u ? 1.f : sceneVisibility(position, light.dir, light.distance);
+        const float vis = desc.shadowDisabled != 0u ? 1.f : sceneVisibility(position, light.dir, light.distance, ownsShadowMap);
         return light.Li * vis * multiScatterFactor(dot(light.dir, direction), gAnisotropy, albedoScale, tau, gMultiScatterOctaves);
     }
 
@@ -295,7 +299,7 @@ float3 scatterSceneLight(float3 position, float3 direction, LightData desc)
         if (valid)
         {
             const float tau = desc.shadowDisabled != 0u ? 0.f : shadowOpticalDepth(position, light.dir, light.distance);
-            const float vis = desc.shadowDisabled != 0u ? 1.f : sceneVisibility(position, light.dir, light.distance);
+            const float vis = desc.shadowDisabled != 0u ? 1.f : sceneVisibility(position, light.dir, light.distance, ownsShadowMap);
             result += light.Li * vis * multiScatterFactor(dot(light.dir, direction), gAnisotropy, albedoScale, tau, gMultiScatterOctaves);
         }
     }
@@ -387,7 +391,7 @@ void main(uint3 threadId: SV_DispatchThreadID)
             {
                 float3 inScattered = gAmbient;
                 for (uint id = 0; id < gVolumeLightCount; ++id)
-                    inScattered += scatterSceneLight(position, direction, gVolumeLights[id]);
+                    inScattered += scatterSceneLight(position, direction, gVolumeLights[id], id);
                 source += extinction * gAlbedo * inScattered;
             }
             else
@@ -412,7 +416,7 @@ void main(uint3 threadId: SV_DispatchThreadID)
                 }
                 // cos between the light's travel direction (-towardsLight) and the scattered one (-direction).
                 const float tau = shadowOpticalDepth(position, towardsLight, lightDistance);
-                const float vis = sceneVisibility(position, towardsLight, lightDistance);
+                const float vis = sceneVisibility(position, towardsLight, lightDistance, gShadowMapLightIndex != 0xffffffffu);
                 const float scatter = multiScatterFactor(dot(towardsLight, direction), gAnisotropy, albedoScale, tau, gMultiScatterOctaves);
                 const float3 inScattered = scatter * vis * incident + gAmbient;
                 source += extinction * gAlbedo * inScattered;

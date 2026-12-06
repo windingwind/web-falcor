@@ -564,13 +564,97 @@ gpuTest("PlaceableVolume.jitterSceneShadowsMultiScatterAndFieldEdge", async ({ d
     fixEdge.dispose();
     tex3d.destroy();
 
-    // Compile-time validation: visMode="ShadowMap" without shadowMap edge throws; 2D texture on field edge throws.
-    let threwSM = false;
+    // 5. ShadowMap fail-closed & map-owner matching (map owner + second light + partially wired + live switch):
+    const csmDir = scene.activeLights[0]!.dirW!;
+    const ownerProps = {
+        ...shadowProps,
+        lightDirection: [csmDir.x, csmDir.y, csmDir.z] as [number, number, number],
+    };
+    const ownerNone = await renderOnce(device, scene, { ...ownerProps, visMode: "None" });
+    const gCSM = buildGraph(
+        device,
+        scene,
+        [
+            ["CascadedShadowMap", "CSM", { cascadeCount: 2, mapSize: 1024 }],
+            ["PlaceableVolume", "V", { ...ownerProps, visMode: "ShadowMap" }],
+        ],
+        [
+            ["G.diffuseOpacity", "V.color"],
+            ["G.posW", "V.posW"],
+            ["CSM.shadowMap", "V.shadowMap"],
+            ["CSM.cascadeData", "V.cascadeData"],
+        ],
+        ["V.dst"],
+        kSize,
+        kSize,
+    );
+    gCSM.execute(device.renderContext);
+    const ownerSM = await read(device, gCSM.getOutput("V.dst")!);
+    let smDarker = 0, sumOwnerNone = 0, sumOwnerSM = 0;
+    for (let i = 0; i < ownerNone.length; i += 4) {
+        sumOwnerNone += ownerNone[i]!;
+        sumOwnerSM += ownerSM[i]!;
+        if (ownerSM[i]! < ownerNone[i]! - 1e-3) smDarker++;
+    }
+    log(`PlaceableVolume ShadowMap owner: mean None=${(sumOwnerNone / (kSize * kSize)).toFixed(4)} vs ShadowMap=${(sumOwnerSM / (kSize * kSize)).toFixed(4)}, darkerPx=${smDarker}`);
+    expectEq(sumOwnerSM < sumOwnerNone && smDarker > 20, true, "ShadowMap shadows volume for CSM owner light");
+
+    // Second light (different direction from CSM owner) must be rejected rather than mis-projecting Light 0's CSM.
+    let threwSecondLight = false;
     try {
-        const gBadSM = sceneGraph(device, scene, { ...shadowProps, visMode: "ShadowMap" });
-        gBadSM.execute(device.renderContext);
-    } catch { threwSM = true; }
-    expectEq(threwSM, true, "visMode=ShadowMap without shadowMap edge throws at compile()");
+        const gSecond = buildGraph(
+            device,
+            scene,
+            [
+                ["CascadedShadowMap", "CSM", { cascadeCount: 2, mapSize: 1024 }],
+                ["PlaceableVolume", "V", { ...ownerProps, lightDirection: [-csmDir.x, csmDir.y, -csmDir.z], visMode: "ShadowMap" }],
+            ],
+            [
+                ["G.diffuseOpacity", "V.color"],
+                ["G.posW", "V.posW"],
+                ["CSM.shadowMap", "V.shadowMap"],
+                ["CSM.cascadeData", "V.cascadeData"],
+            ],
+            ["V.dst"],
+            kSize,
+            kSize,
+        );
+        gSecond.execute(device.renderContext);
+    } catch { threwSecondLight = true; }
+    expectEq(threwSecondLight, true, "visMode=ShadowMap rejects a second light direction that does not match CSM owner");
+
+    // Partially wired graph (shadowMap connected WITHOUT cascadeData) must fail closed.
+    let threwPartialCSM = false;
+    try {
+        const gPartial = buildGraph(
+            device,
+            scene,
+            [
+                ["CascadedShadowMap", "CSM", { cascadeCount: 2, mapSize: 1024 }],
+                ["PlaceableVolume", "V", { ...ownerProps, visMode: "ShadowMap" }],
+            ],
+            [
+                ["G.diffuseOpacity", "V.color"],
+                ["G.posW", "V.posW"],
+                ["CSM.shadowMap", "V.shadowMap"],
+            ],
+            ["V.dst"],
+            kSize,
+            kSize,
+        );
+        gPartial.execute(device.renderContext);
+    } catch { threwPartialCSM = true; }
+    expectEq(threwPartialCSM, true, "visMode=ShadowMap without cascadeData fails closed");
+
+    // Live mode switch to ShadowMap on an unwired graph must fail closed on execute.
+    let threwLiveSwitch = false;
+    try {
+        const gLive = sceneGraph(device, scene, { ...ownerProps, visMode: "None" });
+        gLive.execute(device.renderContext);
+        (gLive.getPass("V") as PlaceableVolume).setProperties(new Properties({ visMode: "ShadowMap" }));
+        gLive.execute(device.renderContext);
+    } catch { threwLiveSwitch = true; }
+    expectEq(threwLiveSwitch, true, "live switch to visMode=ShadowMap without CSM edges fails closed");
 
     let threwField2D = false;
     try {
