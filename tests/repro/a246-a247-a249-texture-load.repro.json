@@ -1,0 +1,13 @@
+{
+  "render": {},
+  "graph": {},
+  "testSet": [
+    "GltfMaterialTextures.maskDiscardsGeometry",
+    "GltfMaterialTextures.normalMapChangesActualLighting",
+    "GltfMaterialTextures.rolesFactorsAndIgnoredAlpha",
+    "GltfP011.occlusionModulatesIndirectOnly",
+    "GltfP011.shaderConstantPrecisionNo8BitBake",
+    "MaterialAlpha.textureAlphaDrivesAlphaTest",
+    "MaterialAlpha.textureAlphaRange"
+  ]
+}
