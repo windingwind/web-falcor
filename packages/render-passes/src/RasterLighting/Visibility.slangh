@@ -50,6 +50,7 @@ uint visCascadeSize() { return asuint(gVisCascadeData[0].z); }
 float4 visCascadeSplits() { return gVisCascadeData[1]; }
 float4 visCascadeTexelWorld() { return gVisCascadeData[2]; }
 float4 visCascadeDepthScale() { return gVisCascadeData[3]; }
+float visCascadeBlend() { return gVisCascadeData[0].w; }
 float4x4 visCascadeViewProj(uint c)
 {
     const uint base = 4u + c * 4u;
@@ -61,6 +62,7 @@ uint visCascadeSize() { return gVisCascadeSize; }
 float4 visCascadeSplits() { return gVisCascadeSplits; }
 float4 visCascadeTexelWorld() { return gVisCascadeTexelWorld; }
 float4 visCascadeDepthScale() { return gVisCascadeDepthScale; }
+float visCascadeBlend() { return 0.f; }
 float4x4 visCascadeViewProj(uint c) { return gVisCascadeViewProj[c]; }
 #endif
 
@@ -73,14 +75,11 @@ float visShadowCompare(uint cascade, int2 t, float z)
 }
 
 /// Bilinear PCF over (2r+1)^2 taps (each tap = 2x2 comparisons with bilinear weights).
-float visShadowMap(float3 posW, float3 faceN, float3 L)
+/// Visibility of one cascade `c` (1 = lit). `inside` reports whether the point lies inside that cascade's map; outside it
+/// (or for a non-finite input) the point counts as lit, as before.
+float visShadowMapCascade(uint c, float3 posW, float3 faceN, float3 L, out bool inside)
 {
-    const uint count = visCascadeCount();
-    if (count == 0u) return 1.f;
-    const float viewZ = dot(posW - gScene.camera.getPosition(), gVisCamForward);
-    const float4 splits = visCascadeSplits();
-    uint c = 0;
-    while (c + 1 < count && viewZ > splits[c]) c++;
+    inside = false;
 
     // Normal offset (in world units, scaled by the cascade's texel size), oriented to the light side.
     const float3 n = dot(faceN, L) >= 0.f ? faceN : -faceN;
@@ -91,6 +90,7 @@ float visShadowMap(float3 posW, float3 faceN, float3 L)
     if (!isAllFinite(q)) return 1.f;
     const float2 uv = float2(q.x * 0.5f + 0.5f, 0.5f - q.y * 0.5f);
     if (any(uv < 0.f) || any(uv > 1.f) || q.z > 1.f) return 1.f;
+    inside = true;
     const float z = q.z - gVisDepthBias * visCascadeDepthScale()[c];
 
     const float2 tc = uv * float(visCascadeSize()) - 0.5f;
@@ -111,6 +111,32 @@ float visShadowMap(float3 posW, float3 faceN, float3 L)
     }
     const float k = float(2 * gVisPcfRadius + 1);
     return sum / (k * k);
+}
+
+float visShadowMap(float3 posW, float3 faceN, float3 L)
+{
+    const uint count = visCascadeCount();
+    if (count == 0u) return 1.f;
+    const float viewZ = dot(posW - gScene.camera.getPosition(), gVisCamForward);
+    const float4 splits = visCascadeSplits();
+    uint c = 0;
+    while (c + 1 < count && viewZ > splits[c]) c++;
+    bool inside;
+    float v = visShadowMapCascade(c, posW, faceN, L, inside);
+    // Cascade blending (CascadedShadowMap.blendFraction): inside the last `blend` fraction of the cascade's far depth, mix
+    // with the next cascade so the seam has no step. Only where the next cascade covers the point.
+    const float blend = visCascadeBlend();
+    if (blend > 0.f && c + 1 < count && splits[c] > 0.f)
+    {
+        const float t = saturate((viewZ - splits[c] * (1.f - blend)) / (splits[c] * blend));
+        if (t > 0.f)
+        {
+            bool insideNext;
+            const float vNext = visShadowMapCascade(c + 1, posW, faceN, L, insideNext);
+            if (insideNext) v = lerp(v, vNext, t);
+        }
+    }
+    return v;
 }
 #endif
 

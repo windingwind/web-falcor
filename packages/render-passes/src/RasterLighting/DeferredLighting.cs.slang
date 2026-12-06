@@ -219,6 +219,7 @@ uint csmCascadeSize() { return asuint(gCascadeData[0].z); }
 float4 csmSplits() { return gCascadeData[1]; }
 float4 csmTexelWorld() { return gCascadeData[2]; }
 float4 csmDepthScale() { return gCascadeData[3]; }
+float csmBlend() { return gCascadeData[0].w; }
 float4x4 csmViewProj(uint c)
 {
     const uint base = 4u + c * 4u;
@@ -231,6 +232,7 @@ uint csmCascadeSize() { return gCascadeSize; }
 float4 csmSplits() { return gCascadeSplits; }
 float4 csmTexelWorld() { return gCascadeTexelWorld; }
 float4 csmDepthScale() { return gCascadeDepthScale; }
+float csmBlend() { return 0.f; }
 float4x4 csmViewProj(uint c) { return gCascadeViewProj[c]; }
 #endif
 
@@ -243,14 +245,11 @@ float shadowCompare(uint cascade, int2 t, float z)
 }
 
 /// Bilinear PCF over (2r+1)^2 taps (each tap = 2x2 comparisons with bilinear weights).
-float sampleShadowMap(float3 posW, float3 faceN, float3 L)
+/// Visibility of one cascade `c` (1 = lit). `inside` reports whether the point lies inside that cascade's map; outside it
+/// (or for a non-finite input) the point counts as lit, as before.
+float sampleShadowMapCascade(uint c, float3 posW, float3 faceN, float3 L, out bool inside)
 {
-    const uint count = csmCascadeCount();
-    if (count == 0u) return 1.f;
-    const float viewZ = dot(posW - gScene.camera.getPosition(), gCamForward);
-    const float4 splits = csmSplits();
-    uint c = 0;
-    while (c + 1 < count && viewZ > splits[c]) c++;
+    inside = false;
 
     // Normal offset (in world units, scaled by the cascade's texel size), oriented to the light side.
     const float3 n = dot(faceN, L) >= 0.f ? faceN : -faceN;
@@ -261,6 +260,7 @@ float sampleShadowMap(float3 posW, float3 faceN, float3 L)
     if (!isAllFinite(q)) return 1.f;
     const float2 uv = float2(q.x * 0.5f + 0.5f, 0.5f - q.y * 0.5f);
     if (any(uv < 0.f) || any(uv > 1.f) || q.z > 1.f) return 1.f;
+    inside = true;
     const float z = q.z - gDepthBias * csmDepthScale()[c];
 
     const float2 tc = uv * float(csmCascadeSize()) - 0.5f;
@@ -281,6 +281,32 @@ float sampleShadowMap(float3 posW, float3 faceN, float3 L)
     }
     const float k = float(2 * gPcfRadius + 1);
     return sum / (k * k);
+}
+
+float sampleShadowMap(float3 posW, float3 faceN, float3 L)
+{
+    const uint count = csmCascadeCount();
+    if (count == 0u) return 1.f;
+    const float viewZ = dot(posW - gScene.camera.getPosition(), gCamForward);
+    const float4 splits = csmSplits();
+    uint c = 0;
+    while (c + 1 < count && viewZ > splits[c]) c++;
+    bool inside;
+    float v = sampleShadowMapCascade(c, posW, faceN, L, inside);
+    // Cascade blending (CascadedShadowMap.blendFraction): inside the last `blend` fraction of the cascade's far depth, mix
+    // with the next cascade so the seam has no step. Only where the next cascade covers the point.
+    const float blend = csmBlend();
+    if (blend > 0.f && c + 1 < count && splits[c] > 0.f)
+    {
+        const float t = saturate((viewZ - splits[c] * (1.f - blend)) / (splits[c] * blend));
+        if (t > 0.f)
+        {
+            bool insideNext;
+            const float vNext = sampleShadowMapCascade(c + 1, posW, faceN, L, insideNext);
+            if (insideNext) v = lerp(v, vNext, t);
+        }
+    }
+    return v;
 }
 
 #if defined(SCENE_HAS_ALPHA_BLEND) && (SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY || defined(SKY_SPECULAR_OCCLUSION))

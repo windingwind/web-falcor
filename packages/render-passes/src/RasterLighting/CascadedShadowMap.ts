@@ -77,11 +77,17 @@ export interface CascadedShadowMapData {
     texelWorld: number[];
     /** Light-space depth range (world units) per cascade; light depth [0,1] maps onto it. */
     depthRange: number[];
+    /**
+     * Cascade blend band as a fraction of each cascade's far view depth (0 = hard seams, the default). Inside the band
+     * [split*(1-f), split] the shader mixes this cascade's visibility with the next one's (Filament-style blending).
+     * Carried only by the `cascadeData` buffer edge (header w); the legacy dictionary channel always uses hard seams.
+     */
+    blendFraction?: number;
 }
 
 /**
  * Packs CascadedShadowMapData into a 320-byte (20 x float4) GPU buffer layout:
- *   [0]       : (asfloat(i32 lightIndex), asfloat(u32 cascadeCount), asfloat(u32 size), 0)
+ *   [0]       : (asfloat(i32 lightIndex), asfloat(u32 cascadeCount), asfloat(u32 size), f32 blendFraction)
  *   [1]       : splits (4 x f32, padded with last cascade)
  *   [2]       : texelWorld (4 x f32, padded)
  *   [3]       : depthScale = 1 / depthRange (4 x f32, padded)
@@ -102,7 +108,7 @@ export function packCascadeData(data: CascadedShadowMapData | null): ArrayBuffer
     view.setInt32(0, data.lightIndex, true);
     view.setUint32(4, count, true);
     view.setUint32(8, data.size, true);
-    view.setUint32(12, 0, true);
+    view.setFloat32(12, data.blendFraction ?? 0, true);
     const f32 = new Float32Array(buf);
     for (let c = 0; c < kMaxCascades; c++) {
         const src = Math.min(c, count - 1);
@@ -140,7 +146,7 @@ export function unpackCascadeData(raw: ArrayBuffer | ArrayBufferView): CascadedS
         m.data.set(f32.subarray(16 + c * 16, 16 + (c + 1) * 16));
         viewProj.push(m);
     }
-    return { lightIndex, cascadeCount: n, size, viewProj, splits, texelWorld, depthRange };
+    return { lightIndex, cascadeCount: n, size, viewProj, splits, texelWorld, depthRange, blendFraction: view.getFloat32(12, true) };
 }
 
 type V3 = [number, number, number];
@@ -163,6 +169,7 @@ export class CascadedShadowMap extends RenderPass {
     private mapSize = 2048;
     private splitLambda = 0.8;
     private maxDistance = 0;
+    private blendFraction = 0;
     private useAlphaTest = true;
     private state: GraphicsState | null = null;
     /** Whether `state` was built with INSTANCE_CLIP. */
@@ -185,6 +192,7 @@ export class CascadedShadowMap extends RenderPass {
         const mapSize = reader.roundedInteger("mapSize", this.mapSize, 1, 16384);
         const splitLambda = reader.number("splitLambda", this.splitLambda, 0, 1);
         const maxDistance = reader.number("maxDistance", this.maxDistance, 0, Number.MAX_SAFE_INTEGER);
+        const blendFraction = reader.number("blendFraction", this.blendFraction, 0, 0.5);
         const useAlphaTest = reader.boolean("useAlphaTest", this.useAlphaTest);
         reader.rejectUnknown();
 
@@ -196,6 +204,7 @@ export class CascadedShadowMap extends RenderPass {
         this.mapSize = mapSize;
         this.splitLambda = splitLambda;
         this.maxDistance = maxDistance;
+        this.blendFraction = blendFraction;
         this.useAlphaTest = useAlphaTest;
         if (!initial && stateChanged) this.state = null;
         if (!initial && sizeChanged) this.requestRecompile();
@@ -212,6 +221,7 @@ export class CascadedShadowMap extends RenderPass {
             mapSize: this.mapSize,
             splitLambda: this.splitLambda,
             maxDistance: this.maxDistance,
+            blendFraction: this.blendFraction,
             useAlphaTest: this.useAlphaTest,
         });
     }
@@ -358,7 +368,7 @@ export class CascadedShadowMap extends RenderPass {
         const lr = norm(cross(f, up0));
         const lu = cross(lr, f);
         const S = this.mapSize;
-        const out: CascadedShadowMapData = { lightIndex: -1, cascadeCount: n, size: S, viewProj: [], splits, texelWorld: [], depthRange: [] };
+        const out: CascadedShadowMapData = { lightIndex: -1, cascadeCount: n, size: S, viewProj: [], splits, texelWorld: [], depthRange: [], blendFraction: this.blendFraction };
         let z0 = near;
         for (let c = 0; c < n; c++) {
             const z1 = splits[c]!;

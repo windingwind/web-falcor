@@ -93,4 +93,24 @@ describe("CascadedShadowMap cascadeData structured buffer", () => {
         expect(visInp!.isOptional()).toBe(true);
         expect(visInp!.width).toBe(kCascadeDataBytes);
     });
+    it("carries blendFraction in the header w word (0 by default) and validates the property", () => {
+        const m = new float4x4();
+        const base: CascadedShadowMapData = {
+            lightIndex: 0, cascadeCount: 2, size: 512, viewProj: [m, m], splits: [4, 9], texelWorld: [0.01, 0.02], depthRange: [10, 20],
+        };
+        expect(unpackCascadeData(packCascadeData(base))!.blendFraction).toBe(0);
+        expect(unpackCascadeData(packCascadeData({ ...base, blendFraction: 0.25 }))!.blendFraction).toBe(0.25);
+        // Header words 0..2 are unchanged by the new field.
+        const view = new DataView(packCascadeData({ ...base, blendFraction: 0.25 }));
+        expect([view.getInt32(0, true), view.getUint32(4, true), view.getUint32(8, true)]).toEqual([0, 2, 512]);
+
+        const pass = new CascadedShadowMap(fakeDevice, new Properties({}));
+        expect(pass.getProperties().toJSON()).toMatchObject({ blendFraction: 0 });
+        pass.setProperties(new Properties({ blendFraction: 0.3 }));
+        expect(pass.getProperties().toJSON()).toMatchObject({ blendFraction: 0.3 });
+        for (const bad of [-0.1, 0.51, Number.NaN, "0.2"]) {
+            expect(() => pass.setProperties(new Properties({ blendFraction: bad as number }))).toThrow(/blendFraction/);
+        }
+        expect(pass.getProperties().toJSON()).toMatchObject({ blendFraction: 0.3 });
+    });
 });
