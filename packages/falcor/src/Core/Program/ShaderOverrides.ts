@@ -80,6 +80,8 @@ export const kShaderOverrides: Readonly<Record<string, string>> = {
     "Scene/Lights/LightData.slang": "WebFalcor/Overrides/Scene/Lights/LightData.slang",
     "Rendering/Lights/LightBVHSampler.slang": "WebFalcor/Overrides/Rendering/Lights/LightBVHSampler.slang",
     "Rendering/Lights/EmissiveLightSamplerHelpers.slang": "WebFalcor/Overrides/Rendering/Lights/EmissiveLightSamplerHelpers.slang",
+    // A373: guard zero-luminance (black sky) EnvMapSampler.sample()/evalPdf() against 0/0 NaNs.
+    "Rendering/Lights/EnvMapSampler.slang": "WebFalcor/Overrides/Rendering/Lights/EnvMapSampler.slang",
     // WGSL has no 64-bit integers: SplitMix64 state emulated as uint2 (lo, hi), bit-identical sequences.
     "Utils/Sampling/Pseudorandom/SplitMix64.slang": "WebFalcor/Overrides/Utils/Sampling/Pseudorandom/SplitMix64.slang",
     // FalcorTest kernels (transplanted GPU unit tests): no typed buffers / 64-bit ints in WGSL.

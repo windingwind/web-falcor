@@ -402,6 +402,7 @@
     "WebFalcor/Overrides/RenderPasses/WARDiffPathTracer/WarpedAreaReparam.slang",
     "WebFalcor/Overrides/RenderPasses/WhittedRayTracer/WhittedRayTracer.rt.slang",
     "WebFalcor/Overrides/Rendering/Lights/EmissiveLightSamplerHelpers.slang",
+    "WebFalcor/Overrides/Rendering/Lights/EnvMapSampler.slang",
     "WebFalcor/Overrides/Rendering/Lights/LightBVHSampler.slang",
     "WebFalcor/Overrides/Rendering/Lights/LightHelpers.slang",
     "WebFalcor/Overrides/Rendering/Materials/BSDFIntegrator.cs.slang",
