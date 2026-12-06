@@ -153,7 +153,8 @@ void aoMain(uint3 tid: SV_DispatchThreadID)
         const float arc1 = (cosN + 2.f * h1 * sinN - cos(2.f * h1 - n)) * 0.25f;
         vis += projNLen * (arc0 + arc1);
 #ifdef OUTPUT_BENT_NORMAL
-        // Cosine-weighted integral of w(theta) = cos(theta)*V + sin(theta)*orthoDirN over [h0, h1] (Jimenez et al. 2016 §3.2).
+        // Cosine-weighted integral of w(theta) = cos(theta)*V + sin(theta)*orthoDirN over [h0, h1] (Jimenez et al. 2016 §3.2),
+        // plus the out-of-slice normal component scaled by the slice's visible fraction so unoccluded grazing planes stay exact.
         const float orthoLen = length(orthoDir);
         if (orthoLen > 1e-5f)
         {
@@ -161,7 +162,7 @@ void aoMain(uint3 tid: SV_DispatchThreadID)
             const float dh = h1 - h0;
             const float bentV = 0.5f * (dh * cosN + 0.5f * (sin(2.f * h1 - n) - sin(2.f * h0 - n)));
             const float bentT = 0.5f * (dh * sinN - 0.5f * (cos(2.f * h1 - n) - cos(2.f * h0 - n)));
-            bentView += projNLen * (bentV * V + bentT * orthoDirN);
+            bentView += projNLen * (bentV * V + bentT * orthoDirN) + (kHalfPi * (arc0 + arc1)) * dot(N, axis) * axis;
         }
 #endif
     }
