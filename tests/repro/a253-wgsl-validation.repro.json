@@ -1,0 +1,12 @@
+{
+  "render": {},
+  "graph": {},
+  "testSet": [
+    "FullPathTracer.matchesNativeOracle",
+    "FullPathTracerEnv.matchesNativeOracle",
+    "FullPathTracerLightBVH.matchesNativeOracle",
+    "MinimalPathTracer.matchesNativeOracle",
+    "EmissiveUniformSampler.matchesNativeOracle",
+    "A186.PathTracer.exactlyNTransmissionsAndNotNPlusOne"
+  ]
+}
