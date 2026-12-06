@@ -465,15 +465,22 @@ gpuTest("MotionBlur.g44ViewDepthAndC4SkyRotation", async ({ device }) => {
         [["G.diffuseOpacity", "MB.color"], ["G.mvec", "MB.mvec"], ["G.posW", "MB.posW"], ["G.viewDepth", "MB.viewDepth"]], ["MB.dst"]);
     const gUnwired = graphOf(device, scene, size, [["GBufferRaster", "G"], ["MotionBlur", "MB", mbCtrlProps]],
         [["G.diffuseOpacity", "MB.color"], ["G.mvec", "MB.mvec"], ["G.posW", "MB.posW"]], ["MB.dst"]);
+    const camPosB: V3 = [camPos[0] + 0.3, camPos[1], camPos[2]];
+    const camTgtB: V3 = [camTgt[0] + 0.3, camTgt[1], camTgt[2]];
     setCam(scene, camPos, camTgt, fov);
     scene.camera.setProjectionShift(0.25, -0.15);
     gWired.execute(device.renderContext);
-    gUnwired.execute(device.renderContext);
-    setCam(scene, [camPos[0] + 0.3, camPos[1], camPos[2]], [camTgt[0] + 0.3, camTgt[1], camTgt[2]], fov);
+    setCam(scene, camPosB, camTgtB, fov);
     scene.camera.setProjectionShift(0.25, -0.15);
     gWired.execute(device.renderContext);
-    gUnwired.execute(device.renderContext);
     const mbWired = await read(device, gWired.getOutput("MB.dst")!);
+
+    setCam(scene, camPos, camTgt, fov);
+    scene.camera.setProjectionShift(0.25, -0.15);
+    gUnwired.execute(device.renderContext);
+    setCam(scene, camPosB, camTgtB, fov);
+    scene.camera.setProjectionShift(0.25, -0.15);
+    gUnwired.execute(device.renderContext);
     const mbUnwired = await read(device, gUnwired.getOutput("MB.dst")!);
     let maxWiredDiff = 0;
     for (let i = 0; i < mbWired.length; i++) maxWiredDiff = Math.max(maxWiredDiff, Math.abs(mbWired[i]! - mbUnwired[i]!));
