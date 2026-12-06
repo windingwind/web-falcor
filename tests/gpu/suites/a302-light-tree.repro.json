@@ -1,0 +1,3 @@
+{
+  "test": "a219-light-tree.gpu.test.ts::A219.LightTree.manyLightRadiance"
+}
