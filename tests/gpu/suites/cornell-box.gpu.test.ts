@@ -25,7 +25,7 @@ gpuTest("CornellBox.matchesNativeOracle", async ({ device }) => {
     const graph = new RenderGraph(device, "CornellGraph");
     graph.onResize(size, size);
     graph.addPass(createPass(device, "VBufferRT", { useAlphaTest: false }), "VBufferRT");
-    graph.addPass(createPass(device, "PathTracer", { samplesPerPixel: 1, emissiveSampler: "LightBVH" }), "PathTracer");
+    graph.addPass(createPass(device, "PathTracer", { samplesPerPixel: 1, emissiveSampler: "LightBVH", useRussianRoulette: false, sampleClampDirect: 0, sampleClampIndirect: 0 }), "PathTracer");
     graph.addEdge("VBufferRT.vbuffer", "PathTracer.vbuffer");
     graph.markOutput("PathTracer.color");
     graph.setScene(scene);

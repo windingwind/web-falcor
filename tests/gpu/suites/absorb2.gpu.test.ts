@@ -20,7 +20,7 @@ gpuTest("Absorb2.matchesNativeOracle", async ({ device }) => {
 
     const graph = new RenderGraph(device, "Absorb");
     graph.addPass(createPass(device, "VBufferRT", { samplePattern: "Center" }), "VBufferRT");
-    graph.addPass(createPass(device, "PathTracer", { samplesPerPixel: 1 }), "PathTracer");
+    graph.addPass(createPass(device, "PathTracer", { samplesPerPixel: 1, useRussianRoulette: false, sampleClampDirect: 0, sampleClampIndirect: 0 }), "PathTracer");
     graph.addEdge("VBufferRT.vbuffer", "PathTracer.vbuffer");
     graph.markOutput("PathTracer.color");
     graph.onResize(size, size);

@@ -8,7 +8,7 @@
  * Regenerate: Mogwai --script tests/oracle/render-native-imgtest-adaptive.py --headless
  */
 
-import { initScripting, runGraphScript, runSceneScript } from "@web-falcor/falcor";
+import { initScripting, Properties, runGraphScript, runSceneScript } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
 
@@ -18,6 +18,8 @@ gpuTest("ImageTestAdaptive.matchesNativeOracle", async ({ device }) => {
     await initScripting("/node_modules/pyodide");
     const source = await (await fetch("/Falcor/tests/image_tests/renderpasses/graphs/PathTracerAdaptive.py")).text();
     const [graph] = await runGraphScript(device, source);
+    // Native Falcor oracle defaults: Russian roulette off, sample clamps off (A206 changed the web defaults to RR on, indirect clamp 10; the goldens are native captures).
+    graph!.getPass("PathTracer")!.setProperties(new Properties({ useRussianRoulette: false, sampleClampDirect: 0, sampleClampIndirect: 0 }));
 
     const sceneSource = await (await fetch("/Falcor/media/test_scenes/cornell_box.pyscene")).text();
     const scene = await runSceneScript(device, sceneSource, "/Falcor/media/test_scenes");
