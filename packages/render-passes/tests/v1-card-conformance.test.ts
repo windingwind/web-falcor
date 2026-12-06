@@ -546,10 +546,20 @@ describe("v1 graph-reader CSM edge migration (A345)", () => {
 
     it("kCsmShadowMapConsumers matches every registered pass declaring both shadowMap and cascadeData inputs (N5)", () => {
         const compileData = { defaultTexDims: [64, 64] as [number, number] };
+        const reflectDevice = {
+            createSampler: () => ({}),
+            gpuDevice: {
+                limits: {
+                    maxBufferSize: 256 * 1024 * 1024,
+                    maxStorageBufferBindingSize: 128 * 1024 * 1024,
+                    maxTextureDimension2D: 8192,
+                },
+            },
+        } as unknown as Device;
         const reflectedConsumers: string[] = [];
         for (const type of [...registered].sort()) {
             if (unreachable.has(type)) continue;
-            const refl = make(type).reflect(compileData);
+            const refl = createPass(reflectDevice, type, new Properties()).reflect(compileData);
             const sm = refl.getField("shadowMap");
             const cd = refl.getField(kCascadeDataField);
             if (sm?.isInput() && cd?.isInput()) reflectedConsumers.push(type);
