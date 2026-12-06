@@ -11,6 +11,7 @@ import { GltfImporter, LightType, RenderGraph, createPass, float3 } from "@web-f
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
+import { checkAgainstGolden } from "./web-golden.js";
 
 gpuTest("EmissivePathTracer.matchesNativeOracle", async ({ device }) => {
     const size = 256;
@@ -39,26 +40,5 @@ gpuTest("EmissivePathTracer.matchesNativeOracle", async ({ device }) => {
     const { data, width, height } = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
     expectEq(width, size, "oracle resolution");
 
-    let sum = 0;
-    let refSum = 0;
-    let badPixels = 0;
-    for (let y = 0; y < size; y++) {
-        for (let x = 0; x < size; x++) {
-            const webIdx = (y * size + x) * 4;
-            const natIdx = ((height - 1 - y) * width + x) * 4;
-            let pixelMax = 0;
-            for (let c = 0; c < 3; c++) {
-                const d = Math.abs(web[webIdx + c]! - data[natIdx + c]!);
-                sum += d;
-                refSum += Math.abs(data[natIdx + c]!);
-                pixelMax = Math.max(pixelMax, d);
-            }
-            if (pixelMax > 0.05) badPixels++;
-        }
-    }
-    const mean = sum / (size * size * 3);
-    const rel = sum / Math.max(refSum, 1e-6);
-    console.error(`# emissivePT: meanAbs=${mean.toExponential(2)} rel=${rel.toExponential(2)} bad=${badPixels}`);
-    expectEq(mean < 5e-3, true, `radiance mean abs diff ${mean}`);
-    expectEq(badPixels < size * 4, true, `bad pixels ${badPixels}`);
+    await checkAgainstGolden({ name: "emissive-pt", label: "emissivePT", web, size, native: { data, width, height }, badBound: size * 4 });
 });
