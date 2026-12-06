@@ -15,13 +15,13 @@ cbuffer CB
     float3 gCamFwd;
     float gCosSunRadius;
     float3 gSunDir;     // towards the sun
-    float _pad0;
+    uint gMode;         // 0 = camera background (dst), 1 = lat-long equirectangular (env)
     float4 gCoefY0;     // A..D for Y
     float4 gCoefX0;     // A..D for x
     float4 gCoefYy0;    // A..D for y
     float4 gCoefE;      // E for (Y, x, y)
     float3 gZenith;     // (Y_z [kcd/m^2], x_z, y_z)
-    float _pad1;
+    uint gIncludeSun;   // 1 = include analytic sun disk, 0 = sky dome only
     float3 gSunRadiance;
     float _pad2;
     float3 gGround;
@@ -44,7 +44,7 @@ float3 xyYToLinearSrgb(float x, float y, float Y)
                   0.0556434f * X - 0.2040259f * Y + 1.0572252f * Z);
 }
 
-float3 evalSky(float3 d)
+float3 evalSky(float3 d, bool includeSun)
 {
     const bool below = d.y < 0.f;
     const float3 dd = normalize(float3(d.x, max(d.y, 0.f), d.z));
@@ -57,7 +57,7 @@ float3 evalSky(float3 d)
     const float fy = perez(gCoefYy0, gCoefE.z, cosTheta, gamma, cosGamma) / perez(gCoefYy0, gCoefE.z, 1.f, gThetaS, cosTS);
     float3 rgb = max(xyYToLinearSrgb(gZenith.y * fx, gZenith.z * fy, gZenith.x * fY), float3(0.f)) * gSkyScale;
     if (below) return rgb * gGround;
-    if (dot(d, gSunDir) >= gCosSunRadius) rgb += gSunRadiance;
+    if (includeSun && dot(d, gSunDir) >= gCosSunRadius) rgb += gSunRadiance;
     return rgb;
 }
 
@@ -66,6 +66,17 @@ void main(uint3 tid: SV_DispatchThreadID)
 {
     const uint2 pix = tid.xy;
     if (any(pix >= gFrameDim)) return;
+    if (gMode != 0u)
+    {
+        // Equirectangular lat-long convention matching Falcor's latlong_map_to_world / world_to_latlong_map.
+        const float2 uv = (float2(pix) + 0.5f) / float2(gFrameDim);
+        const float phi = 3.14159265358979323846f * (2.f * uv.x - 1.f);
+        const float theta = 3.14159265358979323846f * uv.y;
+        const float sinTheta = sin(theta);
+        const float3 d = float3(sinTheta * sin(phi), cos(theta), -sinTheta * cos(phi));
+        gDst[pix] = float4(evalSky(d, gIncludeSun != 0u), 1.f);
+        return;
+    }
     if (gHasPos != 0 && gPosW[pix].w != 0.f)
     {
         gDst[pix] = gHasColor != 0 ? gColor[pix] : float4(0.f, 0.f, 0.f, 1.f);
@@ -73,5 +84,5 @@ void main(uint3 tid: SV_DispatchThreadID)
     }
     const float2 ndc = (float2(pix) + 0.5f) / float2(gFrameDim) * 2.f - 1.f;
     const float3 d = normalize(gCamFwd + ndc.x * gCamRight - ndc.y * gCamUp);
-    gDst[pix] = float4(evalSky(d), 1.f);
+    gDst[pix] = float4(evalSky(d, gIncludeSun != 0u), 1.f);
 }

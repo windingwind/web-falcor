@@ -13,8 +13,9 @@ import { ResourceFormat } from "../../Core/API/Formats.js";
 import type { ShaderVar } from "../../Core/Program/ParameterBlock.js";
 import { RuntimeError } from "../../Core/Error.js";
 import { decodeHdr, type HdrImage } from "../../Utils/Image/HDRDecoder.js";
-import { convertEqualAreaOctToLatLong } from "./EnvMapConverter.js";
+import { convertCubemapToLatLong, convertEqualAreaOctToLatLong } from "./EnvMapConverter.js";
 import { decodePfm, isPfm } from "../../Utils/Image/PFMDecoder.js";
+import { decodeDdsToFloatRGBA, isDdsBytes } from "../Importer/DDSLoader.js";
 
 export interface EnvMapLoadOptions {
     /** The file is an equal-area octahedral map (pbrt-v4) to convert to lat-long. */
@@ -147,9 +148,15 @@ export class EnvMap {
         return env;
     }
 
-    /** Decodes an encoded .hdr/.exr/.pfm file (decodeEnvImage); used by the pool task and the scene cache. */
+    /** Decodes an encoded .hdr/.exr/.pfm/.dds file (decodeEnvImage); used by the pool task and the scene cache. */
     static decodeImage(bytes: Uint8Array, isExr: boolean): { width: number; height: number; data: Float32Array } {
-        // PFM is recognised by its signature (pbrt-v4 env maps); EXR/HDR by the flag.
+        // DDS cubemaps / 2D HDR DDS and PFM are recognised by magic bytes; EXR/HDR by the flag.
+        if (isDdsBytes(bytes)) {
+            const dds = decodeDdsToFloatRGBA(bytes.slice().buffer as ArrayBuffer);
+            return dds.isCubemap
+                ? convertCubemapToLatLong(dds.width, dds.faces)
+                : { width: dds.width, height: dds.height, data: dds.faces[0]! };
+        }
         return isPfm(bytes) ? decodePfm(bytes) : isExr ? decodeExr(bytes.slice().buffer as ArrayBuffer) : decodeHdr(bytes);
     }
 

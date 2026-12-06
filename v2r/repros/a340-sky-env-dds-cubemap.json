@@ -1,0 +1,3 @@
+{
+  "test": "a340-sky-env-dds-cubemap.gpu.test.ts::A340SkyEnvDdsCubemap.physicalSkyEnvEdgeAndDdsCubemapIbl"
+}

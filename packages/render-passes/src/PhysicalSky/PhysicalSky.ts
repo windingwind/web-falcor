@@ -38,8 +38,12 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
+import { defaultEnvTextureFormat } from "../RasterLighting/EnvPrefilterPass.js";
 
 const kShaderFile = "RenderPasses/PhysicalSky/PhysicalSky.cs.slang";
+export const kDefaultPhysicalSkyEnvWidth = 256;
+const kMinPhysicalSkyEnvWidth = 32;
+const kMaxPhysicalSkyEnvWidth = 2048;
 
 export interface PhysicalSkyParams {
     /** Direction towards the sun (normalised internally); y is up. */
@@ -160,6 +164,8 @@ export function createPhysicalSkyEnvMap(device: Device, params: PhysicalSkyParam
 export class PhysicalSky extends RenderPass {
     private p: PhysicalSkyParams = { ...kDefaultPhysicalSky };
     private mSunSource: PhysicalSkySunSource = "fixed";
+    private mEnvWidth = kDefaultPhysicalSkyEnvWidth;
+    private mEnvWithSun = false;
     private pass: ComputePass | null = null;
     private dummy: Texture | null = null;
 
@@ -183,13 +189,30 @@ export class PhysicalSky extends RenderPass {
             }
             return value as PhysicalSkySunSource;
         });
+        const envWidth = reader.integer("envWidth", this.mEnvWidth, kMinPhysicalSkyEnvWidth, kMaxPhysicalSkyEnvWidth);
+        if ((envWidth & 1) !== 0) {
+            throw new Error(`PhysicalSky: envWidth must be an even integer in [${kMinPhysicalSkyEnvWidth}, ${kMaxPhysicalSkyEnvWidth}] (got ${envWidth})`);
+        }
+        const envWithSun = reader.boolean("envWithSun", this.mEnvWithSun);
         reader.rejectUnknown();
+        const envSizeChanged = envWidth !== this.mEnvWidth;
         this.p = { sunDir, turbidity, skyScale, sunIntensity, sunAngularRadiusDeg, groundAlbedo };
         this.mSunSource = sunSource;
+        this.mEnvWidth = envWidth;
+        this.mEnvWithSun = envWithSun;
+        if (envSizeChanged) this.requestRecompile();
     }
 
     get sunSource(): PhysicalSkySunSource {
         return this.mSunSource;
+    }
+
+    get envWidth(): number {
+        return this.mEnvWidth;
+    }
+
+    get envWithSun(): boolean {
+        return this.mEnvWithSun;
     }
 
     /** Towards the sun as the pass draws it, per sunSource. */
@@ -202,8 +225,13 @@ export class PhysicalSky extends RenderPass {
     }
 
     override getProperties(): Properties {
-        // sunSource is listed only when set, so default graphs serialise as before.
-        return new Properties(this.mSunSource === "fixed" ? { ...this.p } : { ...this.p, sunSource: this.mSunSource });
+        // Optional fields are listed only when non-default, so default graphs serialise as before.
+        return new Properties({
+            ...this.p,
+            ...(this.mSunSource !== "fixed" ? { sunSource: this.mSunSource } : {}),
+            ...(this.mEnvWidth !== kDefaultPhysicalSkyEnvWidth ? { envWidth: this.mEnvWidth } : {}),
+            ...(this.mEnvWithSun ? { envWithSun: this.mEnvWithSun } : {}),
+        });
     }
 
     override renderUI(ui: UIWidgets): void {
@@ -221,60 +249,104 @@ export class PhysicalSky extends RenderPass {
         r.addOutput("dst", "Sky behind the scene")
             .texture2D(w, h)
             .format(ResourceFormat.RGBA32Float)
-            .bindFlags(ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource);
+            .bindFlags(ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
+        r.addOutput("env", "Equirectangular lat-long sky environment map (feeds EnvPrefilterPass.envMap)")
+            .texture2D(this.mEnvWidth, Math.max(1, this.mEnvWidth >> 1))
+            .format(defaultEnvTextureFormat(this.device))
+            .bindFlags(ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         return r;
     }
 
     override execute(ctx: RenderContext, rd: RenderData): void {
         const dst = rd.getTexture("dst");
-        if (!dst) return;
+        const env = rd.getTexture("env");
+        if (!dst && !env) return;
         const color = rd.getTexture("color");
         const posW = rd.getTexture("posW");
-        const W = dst.width, H = dst.height;
         if (!this.pass) this.pass = ComputePass.create(this.device, { path: kShaderFile });
-        // camera basis (defaults: looking down -z) for per-pixel view rays
-        let fwd = [0, 0, -1], up = [0, 1, 0], tanY = Math.tan(Math.PI / 8), aspect = W / H;
-        if (this.scene) {
-            const cam = this.scene.camera;
-            const p = cam.getPosition(), t = cam.getTarget(), u = cam.getUpVector();
-            fwd = norm3([t.x - p.x, t.y - p.y, t.z - p.z]);
-            up = [u.x, u.y, u.z];
-            tanY = Math.tan(0.5 * cam.getFovY());
-            aspect = cam.getAspectRatio();
-        }
-        const right = norm3([fwd[1]! * up[2]! - fwd[2]! * up[1]!, fwd[2]! * up[0]! - fwd[0]! * up[2]!, fwd[0]! * up[1]! - fwd[1]! * up[0]!]);
-        const trueUp = [right[1] * fwd[2]! - right[2] * fwd[1]!, right[2] * fwd[0]! - right[0] * fwd[2]!, right[0] * fwd[1]! - right[1] * fwd[0]!];
         const s = this.sunDirection;
         const thetaS = Math.acos(Math.min(Math.max(s[1], 0), 1));
         const c = preethamCoefficients(this.p.turbidity, thetaS);
         const tr = sunTransmittance(this.p.turbidity, s[1]);
-        const cb = this.pass.getRootVar()["CB"]!;
-        cb["gFrameDim"] = [W, H];
-        cb["gHasColor"] = color ? 1 : 0;
-        cb["gHasPos"] = posW ? 1 : 0;
-        cb["gCamRight"] = right.map((v) => v * tanY * aspect);
-        cb["gCamUp"] = trueUp.map((v) => v * tanY);
-        cb["gCamFwd"] = fwd;
-        cb["gSunDir"] = s;
-        cb["gThetaS"] = thetaS;
-        cb["gCoefY0"] = c.Y.slice(0, 4);
-        cb["gCoefX0"] = c.x.slice(0, 4);
-        cb["gCoefYy0"] = c.y.slice(0, 4);
-        cb["gCoefE"] = [c.Y[4]!, c.x[4]!, c.y[4]!, 0];
-        cb["gZenith"] = c.zenith;
-        cb["gSkyScale"] = this.p.skyScale;
-        cb["gSunRadiance"] = tr.map((v) => v * this.p.sunIntensity * (s[1] > 0 ? 1 : 0));
-        cb["gCosSunRadius"] = Math.cos((this.p.sunAngularRadiusDeg * Math.PI) / 180);
-        cb["gGround"] = this.p.groundAlbedo;
-        const root = this.pass.getRootVar();
-        if ((!color || !posW) && !this.dummy) {
-            this.dummy = new Texture(this.device, { type: ResourceType.Texture2D, width: 1, height: 1, format: ResourceFormat.RGBA32Float,
-                bindFlags: ResourceBindFlags.ShaderResource, name: "PhysicalSky::dummy" });
+        const sunRad = tr.map((v) => v * this.p.sunIntensity * (s[1] > 0 ? 1 : 0));
+        const cosSunRadius = Math.cos((this.p.sunAngularRadiusDeg * Math.PI) / 180);
+
+        if ((!color || !posW || env) && !this.dummy) {
+            this.dummy = new Texture(this.device, {
+                type: ResourceType.Texture2D,
+                width: 1,
+                height: 1,
+                format: ResourceFormat.RGBA32Float,
+                bindFlags: ResourceBindFlags.ShaderResource,
+                name: "PhysicalSky::dummy",
+            });
         }
-        root["gColor"] = color ?? this.dummy!; // unconnected optional inputs: gHasColor/gHasPos say they are unused
-        root["gPosW"] = posW ?? this.dummy!;
-        root["gDst"] = dst;
-        this.pass.execute(ctx, W, H);
+
+        const bindCommonSky = (cb: ReturnType<ComputePass["getRootVar"]>) => {
+            cb["gSunDir"] = s;
+            cb["gThetaS"] = thetaS;
+            cb["gCoefY0"] = c.Y.slice(0, 4);
+            cb["gCoefX0"] = c.x.slice(0, 4);
+            cb["gCoefYy0"] = c.y.slice(0, 4);
+            cb["gCoefE"] = [c.Y[4]!, c.x[4]!, c.y[4]!, 0];
+            cb["gZenith"] = c.zenith;
+            cb["gSkyScale"] = this.p.skyScale;
+            cb["gSunRadiance"] = sunRad;
+            cb["gCosSunRadius"] = cosSunRadius;
+            cb["gGround"] = this.p.groundAlbedo;
+        };
+
+        const root = this.pass.getRootVar();
+
+        if (dst) {
+            const W = dst.width, H = dst.height;
+            // camera basis (defaults: looking down -z) for per-pixel view rays
+            let fwd = [0, 0, -1], up = [0, 1, 0], tanY = Math.tan(Math.PI / 8), aspect = W / H;
+            if (this.scene) {
+                const cam = this.scene.camera;
+                const p = cam.getPosition(), t = cam.getTarget(), u = cam.getUpVector();
+                fwd = norm3([t.x - p.x, t.y - p.y, t.z - p.z]);
+                up = [u.x, u.y, u.z];
+                tanY = Math.tan(0.5 * cam.getFovY());
+                aspect = cam.getAspectRatio();
+            }
+            const right = norm3([fwd[1]! * up[2]! - fwd[2]! * up[1]!, fwd[2]! * up[0]! - fwd[0]! * up[2]!, fwd[0]! * up[1]! - fwd[1]! * up[0]!]);
+            const trueUp = [right[1] * fwd[2]! - right[2] * fwd[1]!, right[2] * fwd[0]! - right[0] * fwd[2]!, right[0] * fwd[1]! - right[1] * fwd[0]!];
+            const cb = root["CB"]!;
+            cb["gFrameDim"] = [W, H];
+            cb["gHasColor"] = color ? 1 : 0;
+            cb["gHasPos"] = posW ? 1 : 0;
+            cb["gMode"] = 0;
+            cb["gIncludeSun"] = 1;
+            cb["gCamRight"] = right.map((v) => v * tanY * aspect);
+            cb["gCamUp"] = trueUp.map((v) => v * tanY);
+            cb["gCamFwd"] = fwd;
+            bindCommonSky(cb);
+            root["gColor"] = color ?? this.dummy!; // unconnected optional inputs: gHasColor/gHasPos say they are unused
+            root["gPosW"] = posW ?? this.dummy!;
+            root["gDst"] = dst;
+            this.pass.execute(ctx, W, H);
+        }
+
+        if (env) {
+            const EW = env.width, EH = env.height;
+            const cb = root["CB"]!;
+            cb["gFrameDim"] = [EW, EH];
+            cb["gHasColor"] = 0;
+            cb["gHasPos"] = 0;
+            cb["gMode"] = 1;
+            cb["gIncludeSun"] = this.mEnvWithSun ? 1 : 0;
+            cb["gCamRight"] = [1, 0, 0];
+            cb["gCamUp"] = [0, 1, 0];
+            cb["gCamFwd"] = [0, 0, -1];
+            bindCommonSky(cb);
+            root["gColor"] = this.dummy!;
+            root["gPosW"] = this.dummy!;
+            root["gDst"] = env;
+            this.pass.execute(ctx, EW, EH);
+        }
     }
 }
 

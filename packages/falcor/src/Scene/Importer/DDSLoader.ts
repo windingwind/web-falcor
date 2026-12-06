@@ -15,14 +15,26 @@
 import { ResourceFormat, getFormatBytesPerBlock, isCompressedFormat } from "../../Core/API/Formats.js";
 
 const DDS_MAGIC = 0x20534444; // "DDS "
+const DDSCAPS2_CUBEMAP = 0x200;
+const DDSCAPS2_CUBEMAP_ALLFACES = 0xfc00;
+const DDS_RESOURCE_MISC_TEXTURECUBE = 0x4;
 const fourCC = (a: string) => a.charCodeAt(0) | (a.charCodeAt(1) << 8) | (a.charCodeAt(2) << 16) | (a.charCodeAt(3) << 24);
+
+/** True when `bytes` begins with the 4-byte DirectDraw Surface magic ("DDS "). */
+export function isDdsBytes(bytes: Uint8Array): boolean {
+    return bytes.byteLength >= 4 && bytes[0] === 0x44 && bytes[1] === 0x44 && bytes[2] === 0x53 && bytes[3] === 0x20;
+}
 
 export interface DDSImage {
     width: number;
     height: number;
     format: ResourceFormat;
-    /** Mip levels, coarsest→finest order preserved (index 0 = base mip). */
+    /** Mip levels of face 0 (finest→coarsest order preserved; index 0 = base mip). */
     levels: { data: Uint8Array; width: number; height: number }[];
+    /** True when the DDS header marks a 6-face cubemap (+X, -X, +Y, -Y, +Z, -Z). */
+    isCubemap?: boolean;
+    /** Per-face mip chains in D3D/WebGPU face order (+X, -X, +Y, -Y, +Z, -Z) when `isCubemap` is true. */
+    faces?: { data: Uint8Array; width: number; height: number }[][];
 }
 
 /** Block byte size for a BC ResourceFormat (BC1/BC4 = 8, others = 16). */
@@ -55,19 +67,30 @@ export function parseDDS(buffer: ArrayBuffer, srgb: boolean): DDSImage {
     const mipCount = Math.max(1, dv.getUint32(28, true));
     const pfFlags = dv.getUint32(80, true);
     const pfFourCC = dv.getUint32(84, true);
+    const caps2 = dv.getUint32(112, true);
 
     let format: ResourceFormat;
     let dataOffset = 128; // 4 (magic) + 124 (DDS_HEADER)
+    let isCubemap = (caps2 & DDSCAPS2_CUBEMAP) !== 0;
 
     // Uncompressed RGB(A) surface (DDPF_RGB without DDPF_FOURCC): swizzle to RGBA8 by the channel masks.
     if ((pfFlags & 0x40) !== 0 && (pfFlags & 0x4) === 0) {
-        return parseUncompressed(dv, buffer, width, height, mipCount, pfFlags, srgb);
+        if (isCubemap) validateCubemapHeader(width, height, caps2, false);
+        return parseUncompressed(dv, buffer, width, height, mipCount, pfFlags, srgb, isCubemap);
     }
 
+    let hasDx10 = false;
+    let dx10Dimension = 3;
+    let dx10ArraySize = 1;
     if (pfFourCC === fourCC("DX10")) {
         // DDS_HEADER_DXT10 (20 bytes) follows the base header.
         if (buffer.byteLength < 148) throw new Error("DDSLoader: truncated DX10 header");
+        hasDx10 = true;
         const dxgi = dv.getUint32(128, true);
+        dx10Dimension = dv.getUint32(132, true);
+        const miscFlag = dv.getUint32(136, true);
+        dx10ArraySize = dv.getUint32(140, true);
+        if ((miscFlag & DDS_RESOURCE_MISC_TEXTURECUBE) !== 0) isCubemap = true;
         dataOffset = 148;
         format = dxgiToFormat(dxgi, srgb);
     } else if (pfFourCC === fourCC("DXT1")) {
@@ -91,60 +114,123 @@ export function parseDDS(buffer: ArrayBuffer, srgb: boolean): DDSImage {
         throw new Error(`DDSLoader: unsupported FourCC 0x${pfFourCC.toString(16)}`);
     }
 
+    if (isCubemap) validateCubemapHeader(width, height, caps2, hasDx10, dx10Dimension, dx10ArraySize);
+
     const compressed = isCompressedFormat(format);
     const bb = compressed ? blockBytes(format) : getFormatBytesPerBlock(format);
-    const levels: DDSImage["levels"] = [];
+    const faceCount = isCubemap ? 6 : 1;
+    const faces: DDSImage["levels"][] = [];
     let offset = dataOffset;
-    let w = width;
-    let h = height;
-    for (let m = 0; m < mipCount; m++) {
-        const size = compressed ? Math.max(1, Math.ceil(w / 4)) * Math.max(1, Math.ceil(h / 4)) * bb : w * h * bb;
-        if (offset + size > buffer.byteLength) break; // truncated / no full mip chain
-        levels.push({ data: new Uint8Array(buffer, offset, size), width: w, height: h });
-        offset += size;
-        w = Math.max(1, w >> 1);
-        h = Math.max(1, h >> 1);
+    for (let f = 0; f < faceCount; f++) {
+        const faceLevels: DDSImage["levels"] = [];
+        let w = width;
+        let h = height;
+        for (let m = 0; m < mipCount; m++) {
+            const size = compressed ? Math.max(1, Math.ceil(w / 4)) * Math.max(1, Math.ceil(h / 4)) * bb : w * h * bb;
+            if (offset + size > buffer.byteLength) {
+                if (isCubemap) throw new Error(`DDSLoader: truncated cubemap (face ${f}, mip ${m})`);
+                break; // 2D DDS: tolerate truncated trailing mips
+            }
+            faceLevels.push({ data: new Uint8Array(buffer, offset, size), width: w, height: h });
+            offset += size;
+            w = Math.max(1, w >> 1);
+            h = Math.max(1, h >> 1);
+        }
+        if (faceLevels.length === 0) {
+            throw new Error(isCubemap ? `DDSLoader: truncated cubemap (missing face ${f})` : "DDSLoader: no mip data");
+        }
+        faces.push(faceLevels);
     }
-    if (levels.length === 0) throw new Error("DDSLoader: no mip data");
 
-    return { width, height, format, levels };
+    return isCubemap
+        ? { width, height, format, levels: faces[0]!, isCubemap: true, faces }
+        : { width, height, format, levels: faces[0]! };
+}
+
+function validateCubemapHeader(
+    width: number,
+    height: number,
+    caps2: number,
+    hasDx10: boolean,
+    dx10Dimension = 3,
+    dx10ArraySize = 1,
+): void {
+    if (width === 0 || height === 0 || width !== height) {
+        throw new Error(`DDSLoader: cubemap faces must be square and non-empty (got ${width}x${height})`);
+    }
+    if (hasDx10) {
+        // D3D10_RESOURCE_DIMENSION_TEXTURE2D = 3; cubemap arrays (arraySize > 1) are unsupported.
+        if (dx10Dimension !== 3) {
+            throw new Error(`DDSLoader: DX10 cubemap requires TEXTURE2D resourceDimension (3), got ${dx10Dimension}`);
+        }
+        if (dx10ArraySize !== 1) {
+            throw new Error(`DDSLoader: unsupported DX10 cubemap arraySize ${dx10ArraySize} (expected 1)`);
+        }
+    }
+    const faceBits = caps2 & DDSCAPS2_CUBEMAP_ALLFACES;
+    // Legacy cubemaps must list all 6 faces; DX10 cubemaps may omit legacy caps2 face bits.
+    if ((!hasDx10 && faceBits !== DDSCAPS2_CUBEMAP_ALLFACES) || (hasDx10 && faceBits !== 0 && faceBits !== DDSCAPS2_CUBEMAP_ALLFACES)) {
+        throw new Error(`DDSLoader: partial cubemaps are not supported (caps2 face mask 0x${faceBits.toString(16)})`);
+    }
 }
 
 /** 24/32-bit RGB(A) surfaces → RGBA8 levels (rows padded to the header pitch on mip 0). */
-function parseUncompressed(dv: DataView, buffer: ArrayBuffer, width: number, height: number, mipCount: number, pfFlags: number, srgb: boolean): DDSImage {
+function parseUncompressed(
+    dv: DataView,
+    buffer: ArrayBuffer,
+    width: number,
+    height: number,
+    mipCount: number,
+    pfFlags: number,
+    srgb: boolean,
+    isCubemap = false,
+): DDSImage {
     const flags = dv.getUint32(8, true);
     const bitCount = dv.getUint32(88, true);
     if (bitCount !== 24 && bitCount !== 32) throw new Error(`DDSLoader: unsupported uncompressed bit depth ${bitCount}`);
     const masks = [dv.getUint32(92, true), dv.getUint32(96, true), dv.getUint32(100, true), (pfFlags & 0x1) !== 0 ? dv.getUint32(104, true) : 0];
     const shifts = masks.map((m) => (m === 0 ? -1 : 31 - Math.clz32(m & -m)));
     const bytes = bitCount / 8;
-    const levels: DDSImage["levels"] = [];
+    const faceCount = isCubemap ? 6 : 1;
+    const faces: DDSImage["levels"][] = [];
     let offset = 128;
-    let w = width;
-    let h = height;
-    for (let m = 0; m < mipCount; m++) {
-        const pitch = m === 0 && (flags & 0x8) !== 0 ? dv.getUint32(20, true) : w * bytes;
-        const size = pitch * h;
-        if (offset + size > buffer.byteLength) break;
-        const rgba = new Uint8Array(w * h * 4);
-        for (let y = 0; y < h; y++) {
-            for (let x = 0; x < w; x++) {
-                let px = 0;
-                const o = offset + y * pitch + x * bytes;
-                for (let b = 0; b < bytes; b++) px |= dv.getUint8(o + b) << (8 * b);
-                const dst = (y * w + x) * 4;
-                for (let c = 0; c < 4; c++) {
-                    rgba[dst + c] = masks[c]! === 0 ? (c === 3 ? 255 : 0) : ((px & masks[c]!) >>> shifts[c]!) & 0xff;
+    for (let f = 0; f < faceCount; f++) {
+        const faceLevels: DDSImage["levels"] = [];
+        let w = width;
+        let h = height;
+        for (let m = 0; m < mipCount; m++) {
+            const pitch = m === 0 && (flags & 0x8) !== 0 ? dv.getUint32(20, true) : w * bytes;
+            const size = pitch * h;
+            if (offset + size > buffer.byteLength) {
+                if (isCubemap) throw new Error(`DDSLoader: truncated cubemap (face ${f}, mip ${m})`);
+                break;
+            }
+            const rgba = new Uint8Array(w * h * 4);
+            for (let y = 0; y < h; y++) {
+                for (let x = 0; x < w; x++) {
+                    let px = 0;
+                    const o = offset + y * pitch + x * bytes;
+                    for (let b = 0; b < bytes; b++) px |= dv.getUint8(o + b) << (8 * b);
+                    const dst = (y * w + x) * 4;
+                    for (let c = 0; c < 4; c++) {
+                        rgba[dst + c] = masks[c]! === 0 ? (c === 3 ? 255 : 0) : ((px & masks[c]!) >>> shifts[c]!) & 0xff;
+                    }
                 }
             }
+            faceLevels.push({ data: rgba, width: w, height: h });
+            offset += size;
+            w = Math.max(1, w >> 1);
+            h = Math.max(1, h >> 1);
         }
-        levels.push({ data: rgba, width: w, height: h });
-        offset += size;
-        w = Math.max(1, w >> 1);
-        h = Math.max(1, h >> 1);
+        if (faceLevels.length === 0) {
+            throw new Error(isCubemap ? `DDSLoader: truncated cubemap (missing face ${f})` : "DDSLoader: no mip data");
+        }
+        faces.push(faceLevels);
     }
-    if (levels.length === 0) throw new Error("DDSLoader: no mip data");
-    return { width, height, format: srgb ? ResourceFormat.RGBA8UnormSrgb : ResourceFormat.RGBA8Unorm, levels };
+    const format = srgb ? ResourceFormat.RGBA8UnormSrgb : ResourceFormat.RGBA8Unorm;
+    return isCubemap
+        ? { width, height, format, levels: faces[0]!, isCubemap: true, faces }
+        : { width, height, format, levels: faces[0]! };
 }
 
 /** Minimal DXGI_FORMAT → ResourceFormat map for the BC subset. */
@@ -185,12 +271,16 @@ function dxgiToFormat(dxgi: number, srgb: boolean): ResourceFormat {
             return ResourceFormat.RGBA16Float;
         case 16:
             return ResourceFormat.RG32Float;
+        case 26: // R11G11B10_FLOAT (common HDR cubemap format)
+            return ResourceFormat.R11G11B10Float;
         case 34:
             return ResourceFormat.RG16Float;
         case 41:
             return ResourceFormat.R32Float;
         case 54:
             return ResourceFormat.R16Float;
+        case 67: // R9G9B9E5_SHAREDEXP (common HDR cubemap format)
+            return ResourceFormat.RGB9E5Float;
         case 28:
             return srgb ? ResourceFormat.RGBA8UnormSrgb : ResourceFormat.RGBA8Unorm;
         case 29:
@@ -418,4 +508,130 @@ export function ddsCompressedPayload(buffer: ArrayBuffer, srgb: boolean): { form
     const dds = parseDDS(buffer, srgb);
     if (!isCompressedFormat(dds.format)) return undefined;
     return { format: dds.format, width: dds.width, height: dds.height, levels: dds.levels.map((l) => l.data) };
+}
+
+/** Exact IEEE 754 binary16 -> float32 decode (for RGBA16Float / RG16Float / R16Float DDS surfaces). */
+function halfToFloat32(h: number): number {
+    const sign = (h & 0x8000) !== 0 ? -1 : 1;
+    const exp = (h >> 10) & 0x1f;
+    const mant = h & 0x3ff;
+    if (exp === 0) return sign * (mant / 1024) * Math.pow(2, -14);
+    if (exp === 31) return mant === 0 ? sign * Infinity : NaN;
+    return sign * (1 + mant / 1024) * Math.pow(2, exp - 15);
+}
+
+/** Exact unsigned 11/10-bit float decode (DXGI_FORMAT_R11G11B10_FLOAT). */
+function ufloatToFloat32(bits: number, mantBits: number): number {
+    const exp = bits >> mantBits;
+    const mant = bits & ((1 << mantBits) - 1);
+    const scale = 1 / (1 << mantBits);
+    if (exp === 0) return mant * scale * Math.pow(2, -14);
+    if (exp === 31) return mant === 0 ? Infinity : NaN;
+    return (1 + mant * scale) * Math.pow(2, exp - 15);
+}
+
+function srgbToLinear(u: number): number {
+    return u <= 0.04045 ? u / 12.92 : Math.pow((u + 0.055) / 1.055, 2.4);
+}
+
+/** Decodes one DDS mip level (HDR float, packed float, UNORM8, or BC1–BC3) into linear RGBA32F. */
+function decodeLevelToFloatRGBA(data: Uint8Array, format: ResourceFormat, w: number, h: number): Float32Array {
+    const count = w * h;
+    const out = new Float32Array(count * 4);
+    const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+
+    if (format === ResourceFormat.RGBA32Float) {
+        for (let i = 0; i < count * 4; i++) out[i] = dv.getFloat32(i * 4, true);
+        return out;
+    }
+    if (format === ResourceFormat.RGBA16Float) {
+        for (let i = 0; i < count * 4; i++) out[i] = halfToFloat32(dv.getUint16(i * 2, true));
+        return out;
+    }
+    if (format === ResourceFormat.R11G11B10Float) {
+        for (let i = 0; i < count; i++) {
+            const p = dv.getUint32(i * 4, true);
+            out[i * 4] = ufloatToFloat32(p & 0x7ff, 6);
+            out[i * 4 + 1] = ufloatToFloat32((p >>> 11) & 0x7ff, 6);
+            out[i * 4 + 2] = ufloatToFloat32((p >>> 22) & 0x3ff, 5);
+            out[i * 4 + 3] = 1;
+        }
+        return out;
+    }
+    if (format === ResourceFormat.RGB9E5Float) {
+        for (let i = 0; i < count; i++) {
+            const p = dv.getUint32(i * 4, true);
+            const scale = Math.pow(2, ((p >>> 27) & 0x1f) - 15 - 9);
+            out[i * 4] = (p & 0x1ff) * scale;
+            out[i * 4 + 1] = ((p >>> 9) & 0x1ff) * scale;
+            out[i * 4 + 2] = ((p >>> 18) & 0x1ff) * scale;
+            out[i * 4 + 3] = 1;
+        }
+        return out;
+    }
+    if (format === ResourceFormat.BGRA8Unorm || format === ResourceFormat.BGRA8UnormSrgb) {
+        const isSrgb = format === ResourceFormat.BGRA8UnormSrgb;
+        for (let i = 0; i < count; i++) {
+            const b = data[i * 4]! / 255;
+            const g = data[i * 4 + 1]! / 255;
+            const r = data[i * 4 + 2]! / 255;
+            const a = data[i * 4 + 3]! / 255;
+            out[i * 4] = isSrgb ? srgbToLinear(r) : r;
+            out[i * 4 + 1] = isSrgb ? srgbToLinear(g) : g;
+            out[i * 4 + 2] = isSrgb ? srgbToLinear(b) : b;
+            out[i * 4 + 3] = a;
+        }
+        return out;
+    }
+    if (
+        format === ResourceFormat.RGBA8Unorm ||
+        format === ResourceFormat.RGBA8UnormSrgb ||
+        format === ResourceFormat.BC1Unorm ||
+        format === ResourceFormat.BC1UnormSrgb ||
+        format === ResourceFormat.BC2Unorm ||
+        format === ResourceFormat.BC2UnormSrgb ||
+        format === ResourceFormat.BC3Unorm ||
+        format === ResourceFormat.BC3UnormSrgb
+    ) {
+        const rgba8 = decodeLevelToRGBA(data, format, w, h);
+        const isSrgb =
+            format === ResourceFormat.RGBA8UnormSrgb ||
+            format === ResourceFormat.BC1UnormSrgb ||
+            format === ResourceFormat.BC2UnormSrgb ||
+            format === ResourceFormat.BC3UnormSrgb;
+        for (let i = 0; i < count; i++) {
+            const r = rgba8[i * 4]! / 255;
+            const g = rgba8[i * 4 + 1]! / 255;
+            const b = rgba8[i * 4 + 2]! / 255;
+            const a = rgba8[i * 4 + 3]! / 255;
+            out[i * 4] = isSrgb ? srgbToLinear(r) : r;
+            out[i * 4 + 1] = isSrgb ? srgbToLinear(g) : g;
+            out[i * 4 + 2] = isSrgb ? srgbToLinear(b) : b;
+            out[i * 4 + 3] = a;
+        }
+        return out;
+    }
+    throw new Error(`DDSLoader: unsupported DDS environment format ${ResourceFormat[format] ?? format}`);
+}
+
+/**
+ * Decodes mip 0 of a DDS cubemap (6 faces: +X,-X,+Y,-Y,+Z,-Z) or 2D DDS image into linear RGBA32F.
+ * Supports HDR float formats (RGBA32F, RGBA16F, R11G11B10F, RGB9E5F) and LDR RGBA8/BGRA8/BC1-BC3.
+ */
+export function decodeDdsToFloatRGBA(buffer: ArrayBuffer): { width: number; height: number; isCubemap: boolean; faces: Float32Array[] } {
+    const dds = parseDDS(buffer, false);
+    if (dds.isCubemap && dds.faces) {
+        const faces = dds.faces.map((faceLevels) => {
+            const lv = faceLevels[0]!;
+            return decodeLevelToFloatRGBA(lv.data, dds.format, lv.width, lv.height);
+        });
+        return { width: dds.width, height: dds.height, isCubemap: true, faces };
+    }
+    const lv = dds.levels[0]!;
+    return {
+        width: lv.width,
+        height: lv.height,
+        isCubemap: false,
+        faces: [decodeLevelToFloatRGBA(lv.data, dds.format, lv.width, lv.height)],
+    };
 }

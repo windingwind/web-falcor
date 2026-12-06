@@ -78,3 +78,84 @@ export function convertEqualAreaOctToLatLong(src: HdrImage): HdrImage {
     }
     return { width, height, data };
 }
+
+/**
+ * Inverse of D3D12 / WebGPU / DDS cubemap face mapping (+X, -X, +Y, -Y, +Z, -Z):
+ * maps a 3D world direction to `{ face, u, v }` with `u, v` in `[0, 1]` (top-left origin).
+ */
+export function worldToCubeFaceUv(dir: readonly [number, number, number]): { face: number; u: number; v: number } {
+    const [dx, dy, dz] = dir;
+    const ax = Math.abs(dx);
+    const ay = Math.abs(dy);
+    const az = Math.abs(dz);
+    let face: number;
+    let uc: number;
+    let vc: number;
+    let ma: number;
+    if (ax >= ay && ax >= az) {
+        ma = ax || 1;
+        if (dx >= 0) {
+            face = 0; // +X
+            uc = -dz;
+            vc = -dy;
+        } else {
+            face = 1; // -X
+            uc = dz;
+            vc = -dy;
+        }
+    } else if (ay >= ax && ay >= az) {
+        ma = ay || 1;
+        if (dy >= 0) {
+            face = 2; // +Y
+            uc = dx;
+            vc = dz;
+        } else {
+            face = 3; // -Y
+            uc = dx;
+            vc = -dz;
+        }
+    } else {
+        ma = az || 1;
+        if (dz >= 0) {
+            face = 4; // +Z
+            uc = dx;
+            vc = -dy;
+        } else {
+            face = 5; // -Z
+            uc = -dx;
+            vc = -dy;
+        }
+    }
+    return { face, u: 0.5 * (uc / ma) + 0.5, v: 0.5 * (vc / ma) + 0.5 };
+}
+
+/**
+ * Converts a 6-face cubemap (+X, -X, +Y, -Y, +Z, -Z, linear RGBA32F, top-left origin)
+ * into a Falcor lat-long HdrImage (matching `latlong_map_to_world`).
+ */
+export function convertCubemapToLatLong(faceSize: number, faces: readonly Float32Array[]): HdrImage {
+    if (faces.length !== 6) throw new RuntimeError(`EnvMapConverter: cubemap requires 6 faces (got ${faces.length})`);
+    if (!(faceSize > 0)) throw new RuntimeError(`EnvMapConverter: invalid cubemap faceSize (${faceSize})`);
+    const expectedLen = faceSize * faceSize * 4;
+    for (let f = 0; f < 6; f++) {
+        if (faces[f]!.length < expectedLen) {
+            throw new RuntimeError(`EnvMapConverter: cubemap face ${f} truncated (${faces[f]!.length} < ${expectedLen})`);
+        }
+    }
+    const width = Math.min(faceSize * 4, 4096);
+    const height = Math.max(1, width >> 1);
+    const data = new Float32Array(width * height * 4);
+    const faceImages: HdrImage[] = faces.map((f) => ({ width: faceSize, height: faceSize, data: f }));
+
+    for (let y = 0; y < height; y++) {
+        const vLL = (y + 0.5) / height;
+        for (let x = 0; x < width; x++) {
+            const dir = latlongMapToWorld((x + 0.5) / width, vLL);
+            const { face, u, v } = worldToCubeFaceUv(dir);
+            const at = (y * width + x) * 4;
+            sampleBilinearClamp(faceImages[face]!, u, v, data, at);
+            data[at + 3] = 1;
+        }
+    }
+    return { width, height, data };
+}

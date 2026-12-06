@@ -3,7 +3,8 @@
  * structured-cloneable values; the pool transfers the returned `transfer` buffers.
  */
 
-import { decodeDDSLevel, type DDSLevel } from "../../Scene/Importer/DDSLoader.js";
+import { decodeDDSLevel, decodeDdsToFloatRGBA, isDdsBytes, type DDSLevel } from "../../Scene/Importer/DDSLoader.js";
+import { convertCubemapToLatLong } from "../../Scene/Lights/EnvMapConverter.js";
 import { decodeTGA } from "../Image/TGADecoder.js";
 import { decodeHdr } from "../Image/HDRDecoder.js";
 import { decodeExr } from "../Image/EXRDecoder.js";
@@ -38,10 +39,18 @@ export const kTasks = {
         const r = splitTopLevels(args.input, args.depth);
         return { value: r, transfer: [r.index.buffer] };
     },
-    /** An env map's .hdr/.exr/.pfm decode (EnvMap.fetchAndDecode). */
+    /** An env map's .hdr/.exr/.pfm/.dds decode (EnvMap.fetchAndDecode). */
     decodeEnvImage(args: { bytes: Uint8Array; isExr: boolean }): TaskResult<{ width: number; height: number; data: Float32Array }> {
         const { bytes, isExr } = args;
-        const image = isPfm(bytes) ? decodePfm(bytes) : isExr ? decodeExr(bytes.slice().buffer as ArrayBuffer) : decodeHdr(bytes);
+        let image: { width: number; height: number; data: Float32Array };
+        if (isDdsBytes(bytes)) {
+            const dds = decodeDdsToFloatRGBA(bytes.slice().buffer as ArrayBuffer);
+            image = dds.isCubemap
+                ? convertCubemapToLatLong(dds.width, dds.faces)
+                : { width: dds.width, height: dds.height, data: dds.faces[0]! };
+        } else {
+            image = isPfm(bytes) ? decodePfm(bytes) : isExr ? decodeExr(bytes.slice().buffer as ArrayBuffer) : decodeHdr(bytes);
+        }
         const value = { width: image.width, height: image.height, data: image.data };
         return { value, transfer: [value.data.buffer] };
     },
