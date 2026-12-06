@@ -399,7 +399,7 @@ Earlier notes: `.vdb` parsed in-browser → NanoVDB, verified vs native. All Ope
    coincident-hit limitation as item 23. The scatter and shadow queries sample
    the opacity texture at explicit LOD 0. MASK continues to use the ordinary
    intersection alpha test.
-26. **PathTracer uses fixed RGBA32F radiance samples (A227).** Native Falcor
+27. **PathTracer uses fixed RGBA32F radiance samples (A227).** Native Falcor
    defaults to LogLuvHDR and supports both packed and float4 sample storage.
    Repeated LogLuv encoding in the WebFalcor multisample path biased the
    constant white furnace by about +0.64%. WebFalcor always uses Falcor's float4
