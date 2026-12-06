@@ -671,7 +671,7 @@ float3 evalPrefilteredSharpReflection(const ShadingData sd, const float3 R, cons
             float metallic = 0.f;
             float3 base = float3(0.f), f0d = p.specularReflectance;
             gScene.materials.getPrincipledLobes(materialID, sh.uv, sh.uv1, lod, metallic, base, f0d);
-            const PrincipledEnergy e = evalPrincipledEnergy(metallic, base, f0d, p.roughness, dot(hitN, sh.V));
+            const PrincipledEnergy e = gScene.materials.bsdfEnergy(metallic, base, f0d, p.roughness, dot(hitN, sh.V));
             const float diffuseWeight = e.diffuseWeight;
             const float3 multiscatter = e.multiscatter, specularAlbedo = e.specularAlbedo;
 #else
