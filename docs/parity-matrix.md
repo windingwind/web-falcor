@@ -459,8 +459,11 @@ Falcor continuation origins keep their existing behavior. The four passes in
 the table own the geometry parameter. Whitted, standalone RTXDI, SkyVisibility,
 StyleShade, VisibilityQuery and GlassRefraction keep their existing
 shadow-terminator behavior. The shared intersection applies to their
-software ray queries regardless. WARDiff keeps its differentiable
-origin and visibility model.
+software ray queries regardless. Raster sky, mirror and environment
+occlusion visibility use bounded triangle origins in SkyVisibility,
+StyleShade, GlassRefraction, DeferredLighting and ForwardAlphaBlend's
+environment paths. WARDiff keeps its differentiable origin and visibility
+model.
 
 The A291 r3 shading offset applies the shifted-cosine factor only to diffuse
 reflection where that lobe is separately evaluated. Cycles evaluates its
