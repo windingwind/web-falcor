@@ -265,6 +265,115 @@ gpuTest("DeferredLighting.envSpecOcclusionDarkensRoughWalls", async ({ device })
     }
 });
 
+async function renderPrefilteredLighting(
+    device: Device,
+    scene: Scene,
+    lightingProps: Record<string, unknown>,
+    outputs: string[],
+    withPosW = false,
+    withSky = false,
+) {
+    const graph = new RenderGraph(device, "RasterPrefilteredLightingTest");
+    graph.onResize(size, size);
+    graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
+    graph.addPass(createPass(device, "CascadedShadowMap", { cascadeCount: 2, mapSize: 1024 }), "CSM");
+    graph.addPass(
+        createPass(device, "EnvPrefilterPass", { resolution: 64, mipLevels: 6, sampleCount: 128, updatePolicy: "OnChange" }),
+        "Env",
+    );
+    graph.addPass(createPass(device, "DeferredLighting", lightingProps), "Lighting");
+    if (lightingProps["envLighting"] !== false) addSkyVisibility(graph, device, lightingProps);
+    graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
+    graph.addEdge("GBuffer.viewW", "Lighting.viewW");
+    graph.addEdge("CSM.shadowMap", "Lighting.shadowMap");
+    graph.addEdge("CSM.cascadeData", "Lighting.cascadeData");
+    graph.addEdge("Env.envPrefiltered", "Lighting.envPrefiltered");
+    graph.addEdge("Env.envIrradianceSH", "Lighting.envIrradianceSH");
+    for (const o of outputs) graph.markOutput(`Lighting.${o}`);
+    graph.markOutput("GBuffer.mask");
+    if (withSky) graph.markOutput("Sky.skyIndirect");
+    if (withPosW) graph.markOutput("GBuffer.posW");
+    graph.setScene(scene);
+    await graph.init();
+    const ctx = device.renderContext;
+    graph.execute(ctx);
+    const read = async (name: string) => new Float32Array((await ctx.readTextureSubresource(graph.getOutput(name)!)).buffer);
+    const out: Record<string, Float32Array> = {};
+    for (const o of outputs) out[o] = await read(`Lighting.${o}`);
+    out["mask"] = await read("GBuffer.mask");
+    if (withSky) out["sky"] = await read("Sky.skyIndirect");
+    if (withPosW) out["posW"] = await read("GBuffer.posW");
+    return out;
+}
+
+gpuTest("DeferredLighting.envSpecOcclusionAutoWithPrefilteredEnv", async ({ device }) => {
+    // (a) Active prefiltered environment (EnvPrefilterPass -> DeferredLighting): Auto == On bitwise, Off != On,
+    // independent of shadow mode, and matching the broad-lobe attenuation reference.
+    const activeScene = makeScene(device, [0.4, 0.5, 0.6]);
+    const base = { brdf: "LambertGGX", analyticLights: false };
+    const spec: Record<string, Float32Array> = {};
+    let ground: Record<string, Float32Array> | undefined;
+    for (const mode of ["ShadowMap", "None", "RayTraced"]) {
+        for (const eo of ["Auto", "On", "Off"]) {
+            const measure = mode === "ShadowMap" && eo === "Auto";
+            const r = await renderPrefilteredLighting(
+                device,
+                activeScene,
+                { ...base, shadowMode: mode, envSpecularOcclusion: eo },
+                ["specular"],
+                measure,
+                measure,
+            );
+            spec[`${mode}/${eo}`] = r["specular"]!;
+            if (measure) ground = r;
+        }
+    }
+    for (const mode of ["ShadowMap", "None", "RayTraced"]) {
+        expectEq(bitwiseDiff(spec[`${mode}/Auto`]!, spec[`${mode}/On`]!), 0, `prefiltered ${mode}: Auto == On (bitwise)`);
+        expectEq(bitwiseDiff(spec[`${mode}/Off`]!, spec[`${mode}/On`]!) > 0, true, `prefiltered ${mode}: Off != On`);
+        expectEq(bitwiseDiff(spec[`${mode}/Off`]!, spec["RayTraced/Off"]!), 0, `prefiltered ${mode}: Off independent of shadow mode`);
+        expectEq(bitwiseDiff(spec[`${mode}/Auto`]!, spec["RayTraced/Auto"]!), 0, `prefiltered ${mode}: Auto independent of shadow mode`);
+    }
+    expectBroadLobeOcclusion(ground!, spec["ShadowMap/Off"]!, 0.5, "Prefiltered Auto");
+
+    // (b) Inactive prefiltered environment (no scene EnvMap or zero-intensity EnvMap -> prefilterInfo.active === false):
+    // Auto == Off and On == Off bitwise across color and specular in every shadow mode (analogue of WithoutEnvMapIsNoOp).
+    const inactiveScenes: Array<[string, Scene]> = [
+        ["no env map", makeScene(device, null)],
+        [
+            "zero-intensity env map",
+            (() => {
+                const s = makeScene(device, [0.4, 0.5, 0.6]);
+                s.getEnvMap()!.intensity = 0;
+                return s;
+            })(),
+        ],
+    ];
+    for (const [label, inactiveScene] of inactiveScenes) {
+        for (const mode of ["ShadowMap", "None", "RayTraced"]) {
+            const ref = await renderPrefilteredLighting(
+                device,
+                inactiveScene,
+                { brdf: "LambertGGX", shadowMode: mode, envSpecularOcclusion: "Off" },
+                ["color", "specular"],
+            );
+            for (const eo of ["Auto", "On"]) {
+                const r = await renderPrefilteredLighting(
+                    device,
+                    inactiveScene,
+                    { brdf: "LambertGGX", shadowMode: mode, envSpecularOcclusion: eo },
+                    ["color", "specular"],
+                );
+                expectEq(
+                    bitwiseDiff(r["color"]!, ref["color"]!) + bitwiseDiff(r["specular"]!, ref["specular"]!),
+                    0,
+                    `prefiltered inactive (${label}), ${mode}: ${eo} == Off (bitwise)`,
+                );
+            }
+        }
+    }
+});
+
 gpuTest("CascadedShadowMap.cascadeDataBufferEdgeMatchesDictionaryBitExact", async ({ device }) => {
     const scene = makeScene(device, [0.3, 0.4, 0.5]);
     const props = { brdf: "LambertGGX", shadowMode: "ShadowMap", envLighting: true, pcfRadius: 1 };
