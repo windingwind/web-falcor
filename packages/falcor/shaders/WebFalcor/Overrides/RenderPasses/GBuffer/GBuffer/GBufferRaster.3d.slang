@@ -119,6 +119,9 @@ struct GBufferPSOut
 #if is_valid(gLinearZAndDeriv)
     float2 linearZ : WEBFALCOR_TARGET(gLinearZAndDeriv);
 #endif
+#if is_valid(gViewDepth)
+    float viewDepth : WEBFALCOR_TARGET(gViewDepth);
+#endif
 #if is_valid(gMask)
     float mask : WEBFALCOR_TARGET(gMask);
 #endif
@@ -373,6 +376,9 @@ GBufferPSOut shadeGBuffer(const VertexData v, const uint materialID, const float
         const float linearZ = posH.z / posH.w;
         psOut.linearZ = float2(linearZ, max(abs(ddx(linearZ)), abs(ddy(linearZ))));
     }
+#endif
+#if is_valid(gViewDepth)
+    psOut.viewDepth = dot(sd.posW - gScene.camera.data.posW, normalize(gScene.camera.data.cameraW));
 #endif
 
     // Store hit information (DXR stores barycentric weights for vertices B and C).

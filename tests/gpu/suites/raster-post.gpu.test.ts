@@ -426,3 +426,93 @@ gpuTest("MotionBlur.mvecAndShutterReference", async ({ device }) => {
     // as for DoF: at least half the single-frame bound's gain and +2 dB (first draft asked +3 dB absolute; measured +2.95)
     expectEq(pMb - pCur >= Math.max(2, 0.5 * (pScat - pCur)), true, `MotionBlur PSNR ${pMb} vs sharp ${pCur} (scatter bound ${pScat})`);
 });
+
+gpuTest("MotionBlur.g44ViewDepthAndC4SkyRotation", async ({ device }) => {
+    // 1. G44: GBufferRaster.viewDepth and GBufferRT.viewDepth both match dot(posW - camPos, camFwd) on hits and 0 on miss.
+    const scene = new Scene(device, [floor(20, 0), ...box([-0.6, 0, -0.6], [0.6, 1.2, 0.6], 1)], [mat(0.4, 0.4, 0.4), mat(0.9, 0.2, 0.1)]);
+    const size = 64, fov = 50;
+    const camPos: V3 = [0, 1.6, 4.0], camTgt: V3 = [0, 0.6, 0];
+    setCam(scene, camPos, camTgt, fov);
+    const fwdRaw = [camTgt[0] - camPos[0], camTgt[1] - camPos[1], camTgt[2] - camPos[2]];
+    const fwdLen = Math.hypot(fwdRaw[0]!, fwdRaw[1]!, fwdRaw[2]!);
+    const camFwd: V3 = [fwdRaw[0]! / fwdLen, fwdRaw[1]! / fwdLen, fwdRaw[2]! / fwdLen];
+
+    const gDepth = graphOf(device, scene, size, [["GBufferRaster", "GR"], ["GBufferRT", "RT"]], [], ["GR.posW", "GR.viewDepth", "RT.posW", "RT.viewDepth"]);
+    gDepth.execute(device.renderContext);
+    const grPos = await read(device, gDepth.getOutput("GR.posW")!);
+    const grVd = await read(device, gDepth.getOutput("GR.viewDepth")!);
+    const rtPos = await read(device, gDepth.getOutput("RT.posW")!);
+    const rtVd = await read(device, gDepth.getOutput("RT.viewDepth")!);
+    let maxGrErr = 0, maxRtErr = 0, grHits = 0, rtHits = 0, grMissBad = 0, rtMissBad = 0;
+    for (let i = 0; i < size * size; i++) {
+        if (grPos[i * 4 + 3]! > 0.5) {
+            const refD = (grPos[i * 4]! - camPos[0]) * camFwd[0] + (grPos[i * 4 + 1]! - camPos[1]) * camFwd[1] + (grPos[i * 4 + 2]! - camPos[2]) * camFwd[2];
+            maxGrErr = Math.max(maxGrErr, Math.abs(grVd[i]! - refD));
+            grHits++;
+        } else if (grVd[i]! !== 0) grMissBad++;
+        if (rtPos[i * 4 + 3]! > 0.5) {
+            const refD = (rtPos[i * 4]! - camPos[0]) * camFwd[0] + (rtPos[i * 4 + 1]! - camPos[1]) * camFwd[1] + (rtPos[i * 4 + 2]! - camPos[2]) * camFwd[2];
+            maxRtErr = Math.max(maxRtErr, Math.abs(rtVd[i]! - refD));
+            rtHits++;
+        } else if (rtVd[i]! !== 0) rtMissBad++;
+    }
+    console.error(`# G44 viewDepth: GR hits=${grHits} maxErr=${maxGrErr.toExponential(2)} missBad=${grMissBad}; RT hits=${rtHits} maxErr=${maxRtErr.toExponential(2)} missBad=${rtMissBad}`);
+    expectEq(grHits > 200 && rtHits > 200, true, "enough hit pixels for viewDepth");
+    expectEq(maxGrErr < 1e-4 && maxRtErr < 1e-4, true, `viewDepth matches dot(posW-camPos, camFwd): GR=${maxGrErr} RT=${maxRtErr}`);
+    expectEq(grMissBad, 0, "GBufferRaster.viewDepth is 0 on miss");
+    expectEq(rtMissBad, 0, "GBufferRT.viewDepth is 0 on miss");
+
+    // 2. C4: Sky velocity under pure camera rotation vs pure translation (with G.viewDepth wired into MotionBlur).
+    const skyScene = new Scene(device, [], []);
+    const ew = 256, eh = 64;
+    const envData = new Float32Array(ew * eh * 4);
+    for (let y = 0; y < eh; y++) {
+        for (let x = 0; x < ew; x++) {
+            const stripe = Math.floor(x / 8) % 2 === 0 ? 1.0 : 0.05;
+            const idx = (y * ew + x) * 4;
+            envData[idx] = stripe; envData[idx + 1] = stripe; envData[idx + 2] = stripe; envData[idx + 3] = 1;
+        }
+    }
+    skyScene.setEnvMap(new EnvMap(device, { width: ew, height: eh, data: envData } as never));
+
+    const mbProps = { shutter: 1.0, tileSize: 20, sampleCount: 31, noise: false };
+    const dlProps = { brdf: "LambertGGX", shadowMode: "None", envLighting: true, envBackground: true, analyticLights: false };
+    const gSky = graphOf(device, skyScene, size,
+        [["GBufferRaster", "G"], ["DeferredLighting", "L", dlProps], ["MotionBlur", "MB", mbProps]],
+        [["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["L.color", "MB.color"], ["G.mvec", "MB.mvec"], ["G.posW", "MB.posW"], ["G.viewDepth", "MB.viewDepth"]],
+        ["MB.dst", "L.color"]);
+
+    // Pure translation (no rotation): sky velocity at infinity must be 0 -> MB.dst == L.color.
+    setCam(skyScene, [0, 0, 0], [0, 0, -1], fov);
+    gSky.execute(device.renderContext);
+    setCam(skyScene, [2, 0, 0], [2, 0, -1], fov);
+    gSky.execute(device.renderContext);
+    const transMb = await read(device, gSky.getOutput("MB.dst")!);
+    const transSharp = await read(device, gSky.getOutput("L.color")!);
+    let maxTransDiff = 0;
+    for (let i = 0; i < transMb.length; i++) maxTransDiff = Math.max(maxTransDiff, Math.abs(transMb[i]! - transSharp[i]!));
+
+    // Pure rotation (yaw 5 deg): sky stripes must blur along the horizontal pan and improve PSNR vs multi-pose shutter average.
+    const yaw = (deg: number): V3 => [Math.sin((deg * Math.PI) / 180), 0, -Math.cos((deg * Math.PI) / 180)];
+    const refSkyG = graphOf(device, skyScene, size, [["GBufferRaster", "G"], ["DeferredLighting", "L", dlProps]], [["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"]], ["L.color"]);
+    const refSky = new Float32Array(size * size * 4);
+    const N = 32;
+    for (let k = 0; k < N; k++) {
+        const deg = 5.0 + (-0.5 + (k + 0.5) / N) * 5.0;
+        setCam(skyScene, [0, 0, 0], yaw(deg), fov);
+        refSkyG.execute(device.renderContext);
+        const f = await read(device, refSkyG.getOutput("L.color")!);
+        for (let i = 0; i < refSky.length; i++) refSky[i]! += f[i]! / N;
+    }
+    setCam(skyScene, [0, 0, 0], yaw(0), fov);
+    gSky.execute(device.renderContext);
+    setCam(skyScene, [0, 0, 0], yaw(5), fov);
+    gSky.execute(device.renderContext);
+    const rotMb = await read(device, gSky.getOutput("MB.dst")!);
+    const rotSharp = await read(device, gSky.getOutput("L.color")!);
+    const pSharp = psnr(rotSharp, refSky);
+    const pRotMb = psnr(rotMb, refSky);
+    console.error(`# C4 sky MotionBlur: pureTranslation maxDiff=${maxTransDiff.toExponential(2)}; yaw5deg PSNR sharp=${pSharp.toFixed(2)} dB -> blurred=${pRotMb.toFixed(2)} dB`);
+    expectEq(maxTransDiff < 1e-5, true, `pure translation leaves sky unblurred (maxDiff=${maxTransDiff})`);
+    expectEq(pRotMb - pSharp > 3.0, true, `sky rotation blur improves PSNR vs shutter average (${pSharp.toFixed(2)} -> ${pRotMb.toFixed(2)} dB)`);
+});

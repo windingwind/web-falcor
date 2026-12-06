@@ -58,6 +58,7 @@ const kChannels: [string, string, ResourceFormat][] = [
     ["vbuffer", "gVBuffer", ResourceFormat.RGBA32Uint],
     ["depth", "gDepth", ResourceFormat.R32Float],
     ["linearZ", "gLinearZ", ResourceFormat.RG32Float],
+    ["viewDepth", "gViewDepth", ResourceFormat.R32Float],
     ["mvecW", "gMotionVectorW", ResourceFormat.RGBA16Float],
     // Native: RGB10A2Unorm; WGSL has no rgb10a2unorm storage format.
     ["normWRoughnessMaterialID", "gNormalWRoughnessMaterialID", ResourceFormat.RGBA16Float],

@@ -49,6 +49,7 @@ RWTexture2D<uint4> gMaterialData;
 RWTexture2D<PackedHitInfo> gVBuffer;
 RWTexture2D<float> gDepth;
 RWTexture2D<float2> gLinearZ;
+RWTexture2D<float> gViewDepth;
 RWTexture2D<float4> gMotionVectorW;
 RWTexture2D<float4> gNormalWRoughnessMaterialID;
 RWTexture2D<float4> gGuideNormalW;
@@ -367,6 +368,8 @@ struct GBufferRT
             float dLinearZ = max(ddxLinearZ, ddyLinearZ);
             gLinearZ[pixel] = float2(curLinearZ, dLinearZ);
         }
+        if (is_valid(gViewDepth))
+            gViewDepth[pixel] = dot(sd.posW - gScene.camera.data.posW, normalize(gScene.camera.data.cameraW));
 
         // Output a depth buffer similar to raster (NDC).
         if (is_valid(gDepth))
@@ -438,6 +441,8 @@ struct GBufferRT
             gDepth[pixel] = 1.f;
         if (is_valid(gLinearZ))
             gLinearZ[pixel] = float2(kEnvMapDepth, 0.f);
+        if (is_valid(gViewDepth))
+            gViewDepth[pixel] = 0.f;
         if (is_valid(gMotionVectorW))
             gMotionVectorW[pixel] = {};
         if (is_valid(gNormalWRoughnessMaterialID))

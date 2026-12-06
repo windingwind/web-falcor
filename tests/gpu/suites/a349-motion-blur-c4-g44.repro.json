@@ -1,0 +1,3 @@
+{
+  "test": "raster-post.gpu.test.ts::MotionBlur.g44ViewDepthAndC4SkyRotation"
+}
