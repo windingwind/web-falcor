@@ -358,16 +358,14 @@ Earlier notes: `.vdb` parsed in-browser → NanoVDB, verified vs native. All Ope
     undecodable format, and now throw `TextureLoadError`. The glTF importer already threw; its PNG indexed-palette fallback to the
     browser decoder still loads the texture and stays a warning. Assimp materials that no mesh references (OBJ's
     DefaultMaterial) load no textures, so a missing one cannot fail an import; they are reported by count and name (conductor ruling, A249 N2).
-20. **PathTracer counts bounce kinds per lobe, not in one total (A186, A290/A293).** Falcor
-   counts diffuse, specular and transmission bounces inside `maxSurfaceBounces`. WebFalcor
-   caps diffuse+specular by `maxSurfaceBounces` and transmission by its own
-   `maxTransmissionBounces`, as Cycles does (separate per-type budgets). A glass path can
-   therefore run past `maxSurfaceBounces` unless the transmission cap is set too. The native-oracle
-   test `ImageTestMaterials` pins `maxTransmissionBounces` to `maxSurfaceBounces` (3) and
-   `useRussianRoulette=false` (native defaults); it still differs by 370 of 65536 pixels
-   (policy limit 400), not 0, because the budgets are not identical. Russian roulette is off in
-   native and on by default in WebFalcor since A206; the other native-oracle tests pin it off.
-   (Numbering follows A254's 18; renumber on rebase if A247's 19 lands first.)
+20. **PathTracer uses a hard surface total and independent per-type limits (A217).**
+   Diffuse, specular and transmission all count toward `maxSurfaceBounces`;
+   pass-through BLEND events use the independent `maxTransparentBounces` limit
+   (default 8). The unauthored transmission limit is 12, giving an unauthored
+   total of 12 through the largest-per-type rule in item 18. The native
+   Materials capture pins the authored total and all three per-type limits to 3
+   and disables roulette and clamps. The historical A290/A293 comparison of
+   370 of 65536 pixels (policy limit 400) predates this total-budget change.
 21. **PathTracer exposes roulette and clamp properties that native has none of (A206, A310).** WebFalcor's
     `PathTracer` dictionary carries `rrStartBounce`, `rrMaxSurvival`, `rouletteMode` (item 22), `sampleClampDirect` and `sampleClampIndirect`
     (native has none) and `useRussianRoulette` defaults to `true` (native `false`). The native-dictionary test
@@ -395,3 +393,9 @@ Earlier notes: `.vdb` parsed in-browser → NanoVDB, verified vs native. All Ope
    Points outside `box` conservatively report unoccluded, and roof edges quantize to `box / resolution`
    texels (vs Cycles exact ray occlusion). `skyOcclusion: "RayTraced"` remains available on `RainLayer`
    and `RainWetness` when exact out-of-box BVH occlusion is needed.
+26. **Closest-hit BLEND layer and alpha sampling limits (A217).** BLEND layers
+   at the same representable ray distance collapse into one null event, since
+   continuation advances beyond the reported hit. This has the same
+   coincident-hit limitation as item 23. The scatter and shadow queries sample
+   the opacity texture at explicit LOD 0. MASK continues to use the ordinary
+   intersection alpha test.
