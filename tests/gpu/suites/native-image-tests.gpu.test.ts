@@ -103,8 +103,12 @@ for (const script of kScripts) {
         let run;
         if (c.frames || c.useSceneMetadata) {
             let src = await (await fetch(url)).text();
-            if (c.frames) src = src.replace(c.frames.from, c.frames.to);
+            if (c.frames) {
+                expectEq(src.split(c.frames.from).length, 2, `${script} frames anchor`);
+                src = src.replace(c.frames.from, c.frames.to);
+            }
             if (c.useSceneMetadata) {
+                expectEq(src.split("m.addGraph(g)").length, 2, `${script} addGraph anchor`);
                 src = src.replace(
                     "m.addGraph(g)",
                     "g.getPass('ToneMapper').useSceneMetadata = True\n" +
