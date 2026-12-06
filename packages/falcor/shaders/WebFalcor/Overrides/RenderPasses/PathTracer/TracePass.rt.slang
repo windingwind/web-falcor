@@ -344,15 +344,18 @@ struct Scheduler
         // the native payload path.
         logTraceRay(PixelStatsRayType::ClosestHit);
         const Ray ray = path.getScatterRay();
-        PathPayload payload = PathPayload::pack(path);
         SceneRayQuery<kUseAlphaTest> sceneRayQuery;
         float hitT;
         const HitInfo hit = sceneRayQuery.traceRay(ray, hitT, RAY_FLAG_NONE, 0xff);
+        const float segmentMaxT = hit.isValid() ? hitT : ray.tMax;
 #if TRACE_GRID_VOLUMES
         // The medium acts on the segment up to the surface hit (or the far limit on a miss).
-        if (traceGridVolumeSegment(path, ray.tMin, hit.isValid() ? hitT : ray.tMax)) return;
-        payload = PathPayload::pack(path);
+        if (traceGridVolumeSegment(path, ray.tMin, segmentMaxT)) return;
 #endif
+#if !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)
+        gPathTracer.accumulateAnalyticAreaLights(path, ray.origin, ray.dir, ray.tMin, segmentMaxT);
+#endif
+        PathPayload payload = PathPayload::pack(path);
         if (hit.isValid()) handleHit(payload, hit, hitT);
         else handleMiss(payload);
 

@@ -60,12 +60,29 @@ struct AnalyticLightSample
     float   pdf;            ///< Probability density function with respect to solid angle at the shading point.
 };
 
+/** Returns true when an analytic light has finite area geometry (Rect, Disc, or Sphere). */
+bool isAnalyticAreaLight(const LightData light)
+{
+    return light.type == uint(LightType::Rect) || light.type == uint(LightType::Disc) || light.type == uint(LightType::Sphere);
+}
+
+/** Local-to-world surface Jacobian for a unit sphere transformed by light.transMat (handles non-uniform ellipsoids). */
+float analyticSphereEffectiveArea(const LightData light, const float3 localNormal)
+{
+    const float3x3 A = (float3x3)light.transMat;
+    const float detA = abs(determinant(A));
+    const float3 nW = mul((float3x3)light.transMatIT, localNormal);
+    return (float)M_4PI * detA * length(nW);
+}
+
 /** Internal helper function to finalize the shared computations for area light samples.
     The input sample must already have posW and normalW computed.
     \return True if the sample is valid, false otherwise.
 */
-bool finalizeAreaLightSample(const float3 shadingPosW, const LightData light, inout AnalyticLightSample ls)
+bool finalizeAreaLightSampleWithArea(const float3 shadingPosW, const LightData light, const float effectiveArea, inout AnalyticLightSample ls)
 {
+    if (effectiveArea <= 0.f) return false;
+
     // Compute direction and distance to light.
     // The distance is clamped to a small epsilon to avoid div-by-zero below.
     float3 toLight = ls.posW - shadingPosW;
@@ -77,10 +94,83 @@ bool finalizeAreaLightSample(const float3 shadingPosW, const LightData light, in
     // The area lights are single-sided by default, so radiance is zero when seen from the back-facing side.
     float cosTheta = dot(ls.normalW, -ls.dir);
     if (cosTheta <= 0.f) return false;
-    ls.Li = light.intensity * (light.surfaceArea * cosTheta / distSqr);
+    ls.Li = light.intensity * (effectiveArea * cosTheta / distSqr);
 
     // Compute the PDF with respect to solid angle. Note this may be +inf.
-    ls.pdf = distSqr / (cosTheta * light.surfaceArea);
+    ls.pdf = distSqr / (cosTheta * effectiveArea);
+    return true;
+}
+
+bool finalizeAreaLightSample(const float3 shadingPosW, const LightData light, inout AnalyticLightSample ls)
+{
+    return finalizeAreaLightSampleWithArea(shadingPosW, light, light.surfaceArea, ls);
+}
+
+/** Intersects a world-space ray with a finite analytic area light (Rect, Disc, or Sphere) over (tMin, tMax).
+    Uses the exact same local shape, one-sidedness, and solid-angle PDF contract as sample*AreaLight.
+*/
+bool intersectAnalyticAreaLight(
+    const float3 rayOriginW,
+    const float3 rayDirW,
+    const float tMin,
+    const float tMax,
+    const LightData light,
+    out float hitDist,
+    out float solidAnglePdf)
+{
+    hitDist = 0.f;
+    solidAnglePdf = 0.f;
+    if (!isAnalyticAreaLight(light)) return false;
+
+    // light.transMatIT = inverse(transpose(transMat)), so transpose(transMatIT) = inverse(transMat).
+    // Row-vector mul(v, transMatIT) computes inverse(transMat) * v in Slang.
+    const float3 oL = mul(float4(rayOriginW, 1.f), light.transMatIT).xyz;
+    const float3 dL = mul(float4(rayDirW, 0.f), light.transMatIT).xyz;
+
+    float t = 0.f;
+    float3 normalW = float3(0.f);
+    float effectiveArea = light.surfaceArea;
+
+    if (light.type == uint(LightType::Rect) || light.type == uint(LightType::Disc))
+    {
+        if (abs(dL.z) <= 1e-8f) return false;
+        t = -oL.z / dL.z;
+        if (t <= tMin || t >= tMax) return false;
+        const float2 pL = oL.xy + t * dL.xy;
+        if (light.type == uint(LightType::Rect))
+        {
+            if (abs(pL.x) > 1.f || abs(pL.y) > 1.f) return false;
+        }
+        else
+        {
+            if (dot(pL, pL) > 1.f) return false;
+        }
+        normalW = normalize(mul(light.transMatIT, float4(0.f, 0.f, 1.f, 0.f)).xyz);
+    }
+    else // LightType::Sphere
+    {
+        const float a = dot(dL, dL);
+        if (a <= 1e-12f) return false;
+        const float b = dot(oL, dL);
+        const float c = dot(oL, oL) - 1.f;
+        const float disc = b * b - a * c;
+        if (disc < 0.f) return false;
+        const float sqrtDisc = sqrt(disc);
+        // Outward-facing unit sphere: only the entry root t0 can be front-facing (cosTheta > 0).
+        t = (-b - sqrtDisc) / a;
+        if (t <= tMin || t >= tMax) return false;
+        const float3 localNormal = normalize(oL + t * dL);
+        normalW = normalize(mul((float3x3)light.transMatIT, localNormal));
+        effectiveArea = analyticSphereEffectiveArea(light, localNormal);
+    }
+
+    if (effectiveArea <= 0.f) return false;
+    const float cosTheta = dot(normalW, -rayDirW);
+    if (cosTheta <= 0.f) return false;
+
+    const float distSqr = max(t * t, kMinLightDistSqr);
+    hitDist = t;
+    solidAnglePdf = distSqr / (cosTheta * effectiveArea);
     return true;
 }
 
@@ -126,7 +216,7 @@ bool sampleSphereAreaLight(const float3 shadingPosW, const LightData light, cons
     // Setup world space normal.
     ls.normalW = normalize(mul(light.transMatIT, float4(pos, 0.f)).xyz);
 
-    return finalizeAreaLightSample(shadingPosW, light, ls);
+    return finalizeAreaLightSampleWithArea(shadingPosW, light, analyticSphereEffectiveArea(light, pos), ls);
 }
 
 /** Samples disc area light source.

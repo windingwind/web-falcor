@@ -154,6 +154,7 @@ struct PathTracer
         uint    lightType;  ///< Light type this sample comes from (LightType casted to uint).
 
         bool shadowDisabled = false;
+        bool isMisEligible = false;
 
         Ray getVisibilityRay() { return Ray(origin, dir, 0.f, distance); }
     };
@@ -672,6 +673,8 @@ struct PathTracer
         const LightData light = gScene.getLight(lightIndex);
         if (!sampleLight(vertex.pos, light, sg, lightSample)) return false;
         ls.shadowDisabled = light.shadowDisabled != 0u;
+        // A302 step 2: finite analytic area lights (Rect, Disc, Sphere) with shadows enabled participate in NEE/BSDF MIS.
+        ls.isMisEligible = isAnalyticAreaLight(light) && !ls.shadowDisabled;
 
         // Setup returned sample.
 #if USE_PATH_LIGHT_DISTRIBUTION
@@ -908,6 +911,67 @@ struct PathTracer
         }
     }
 
+    /** Accumulates emission from finite analytic area lights (Rect, Disc, Sphere) intersected along a
+        post-scatter ray segment (tMin, tMax), weighted by MIS against the exact same selection + solid-angle
+        density used by generateAnalyticLightSample (A302 / A219 part 2 step 2).
+    */
+    void accumulateAnalyticAreaLights(inout PathState path, const float3 rayOrigin, const float3 rayDir, const float tMin, const float tMax)
+    {
+        if (!kUseAnalyticLights) return;
+        const uint lightCount = gScene.getLightCount();
+        if (lightCount == 0) return;
+
+        // Volume vertices (path.normal == 0) and RTXDI-owned primary hits remain NEE-only to avoid double counting.
+        if (all(path.normal == 0.f)) return;
+        if (kUseRTXDI && path.getVertexIndex() == 2 && !path.isTransmission() && !path.isDelta()) return;
+
+        const bool isLightSamplable = path.isLightSamplable();
+        const float NdotL = dot(path.normal, rayDir);
+        const bool inSampledHemisphere =
+            (path.isLightSampledUpper() && NdotL > kMinCosTheta) ||
+            (path.isLightSampledLower() && NdotL < -kMinCosTheta);
+        const bool neeHadSupport = kUseNEE && path.isLightSampled() && isLightSamplable && inSampledHemisphere;
+
+        // Without MIS, NEE-eligible non-delta arrivals are counted by NEE only.
+        if (neeHadSupport && !kUseMIS) return;
+
+        const float categoryPdf = getAnalyicSelectionProbability();
+        for (uint i = 0; i < lightCount; ++i)
+        {
+            const LightData light = gScene.getLight(i);
+            if (!isAnalyticAreaLight(light) || light.shadowDisabled != 0u) continue;
+            if (!any(light.intensity > 0.f)) continue;
+
+            float hitDist;
+            float dirPdf;
+            if (!intersectAnalyticAreaLight(rayOrigin, rayDir, tMin, tMax, light, hitDist, dirPdf)) continue;
+
+            float3 emission = light.intensity;
+            if (!path.interiorList.isEmpty())
+            {
+                const uint materialID = path.interiorList.getTopMaterialID();
+                let material = gScene.materials.getMaterial(materialID);
+                let vp = material.getHomogeneousVolumeProperties(gScene.materials, materialID);
+                emission *= HomogeneousVolumeSampler::evalTransmittance(vp, hitDist);
+            }
+
+            float misWeight = 1.f;
+            if (neeHadSupport && kUseMIS)
+            {
+#if USE_PATH_LIGHT_DISTRIBUTION
+                const PathLightReceiver receiver = PathLightReceiver(rayOrigin, path.normal, path.isLightSampledUpper(), path.isLightSampledLower());
+                const float selectionPdf = pathAnalyticLightPMF(receiver, i);
+#else
+                const float selectionPdf = 1.f / float(lightCount);
+#endif
+                const float lightPdf = categoryPdf * selectionPdf * dirPdf;
+                if (lightPdf > 0.f) misWeight = evalMIS(1, path.pdf, 1, lightPdf);
+            }
+
+            addToPathContribution(path, misWeight * emission, path.getVertexIndex() <= 2);
+        }
+    }
+
     /** Handle the case when a scatter ray hits a surface.
         After handling the hit, a new scatter ray is generated or the path is terminated.
         \param[in,out] path The path state.
@@ -1077,8 +1141,8 @@ struct PathTracer
 
             if (validSample)
             {
-                // Apply MIS weight.
-                if (kUseMIS && !applyRTXDI && ls.lightType != (uint)LightType::Analytic)
+                // Apply MIS weight (emissive, envmap, and MIS-eligible finite analytic area lights).
+                if (kUseMIS && !applyRTXDI && (ls.lightType != (uint)LightType::Analytic || ls.isMisEligible))
                 {
                     float scatterPdf = mi.evalPdf(sd, ls.dir, kUseBSDFSampling);
                     ls.Li *= evalMIS(1, ls.pdf, 1, scatterPdf);
