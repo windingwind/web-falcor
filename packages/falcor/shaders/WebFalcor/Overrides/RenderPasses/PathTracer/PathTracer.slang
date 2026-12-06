@@ -63,6 +63,9 @@ import Rendering.RTXDI.RTXDI;
 #if USE_PATH_LIGHT_DISTRIBUTION
 import WebFalcor.PathLightDistribution;
 #endif
+#if USE_HEIGHT_FOG
+import PathTracedGridVolume;
+#endif
 
 /** WebFalcor: sample-clamp and Russian-roulette controls. A member of PathTracer and PathGenerator, not a global
     cbuffer: a global cbuffer is its own bind group, and TracePass with RTXDI needs the group (WebGPU allows 4). */
@@ -135,6 +138,9 @@ struct PathTracer
 {
     PathTracerParams params;                        ///< Runtime parameters.
     PathSamplingControlsData samplingControls;      ///< WebFalcor: sample clamps and Russian roulette controls.
+#if USE_HEIGHT_FOG
+    PathHeightFogData heightFog;                    ///< WebFalcor: analytical height-fog parameters (A355).
+#endif
 #if PT_CAMERA_SHUTTER
     CameraShutterData cameraShutter;
 #endif
@@ -458,7 +464,7 @@ struct PathTracer
 
         // Determines if handleHit() will compute emission.
         computesEmissive = isEmissive && path.isLightSamplable();
-        if (kUseRTXDI && path.getVertexIndex() == 2 && !isDeltaSpecular)
+        if (kUseRTXDI && path.getVertexIndex() == 2 && !isDeltaSpecular && any(path.normal != 0.f))
             computesEmissive = false;
 
         // MSB = highest priority hint.
@@ -1120,8 +1126,8 @@ struct PathTracer
 
         // With RTXDI enabled, we sample the full direct illumination contribution on the primary hit.
         // Skip any additional contribution on the secondary hit unless it comes from a scatter event
-        // that RTXDI cannot handle, such as transmission or delta scattering events.
-        if (kUseRTXDI && path.getVertexIndex() == 2 && !path.isTransmission() && !path.isDelta()) computeEmissive = false;
+        // that RTXDI cannot handle, such as transmission, delta, or volume scattering events (path.normal == 0).
+        if (kUseRTXDI && path.getVertexIndex() == 2 && !path.isTransmission() && !path.isDelta() && any(path.normal != 0.f)) computeEmissive = false;
 
         float3 attenuatedEmission = 0.f;
 
@@ -1335,8 +1341,8 @@ struct PathTracer
 
         // With RTXDI enabled, we sample the full direct illumination contribution on the primary hit.
         // Skip any additional contribution on the secondary hit unless it comes from a scatter event
-        // that RTXDI cannot handle, such as transmission, delta or volume scattering events.
-        if (kUseRTXDI && path.getVertexIndex() == 2 && !path.isTransmission() && !path.isDelta()) computeEnv = false;
+        // that RTXDI cannot handle, such as transmission, delta or volume scattering events (path.normal == 0).
+        if (kUseRTXDI && path.getVertexIndex() == 2 && !path.isTransmission() && !path.isDelta() && any(path.normal != 0.f)) computeEnv = false;
 
         float3 emitterContribution = 0.f;
 

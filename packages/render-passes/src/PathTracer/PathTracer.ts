@@ -71,10 +71,15 @@ import {
     GridVolumeTracing,
     gridVolumeDefines,
     gridVolumeTracing,
+    heightFogDefines,
+    kDefaultPathHeightFog,
     kDefaultUseGridVolumes,
+    pathHeightFogProperties,
+    readPathHeightFog,
     readUseGridVolumes,
     reportGridVolumeLimits,
     useGridVolumesProperties,
+    type PathHeightFogSettings,
 } from "./PathTracedGridVolume.js";
 
 const kGeneratePathsFile = "RenderPasses/PathTracer/GeneratePaths.cs.slang";
@@ -333,8 +338,10 @@ export class PathTracer extends RenderPass {
     private rtxdiOptions: RTXDIOptions = kDefaultRTXDIOptions;
     private rtxdi: RTXDI | null = null;
     private dummyMvec: import("@web-falcor/falcor").Texture | null = null;
-    /** Trace the scene's first grid volume (web addition, PathTracedGridVolume.ts). */
+    /** Trace density-bearing grid volumes (web addition, PathTracedGridVolume.ts). */
     private mUseGridVolumes: boolean = kDefaultUseGridVolumes;
+    /** Analytical exponential/homogeneous height fog (A355, params shared with FroxelFog). */
+    private mHeightFog: PathHeightFogSettings = kDefaultPathHeightFog;
 
     constructor(device: Device, props: Properties) {
         super(device);
@@ -399,6 +406,7 @@ export class PathTracer extends RenderPass {
             useSER: reader.boolean("useSER", this.useSER),
             useNRDDemodulation: reader.boolean("useNRDDemodulation", this.useNRDDemodulation),
             mUseGridVolumes: readUseGridVolumes(reader, this.mUseGridVolumes),
+            mHeightFog: readPathHeightFog(reader, this.mHeightFog),
             outputSize: readEnumIndex(reader, "outputSize", this.outputSize, ["Default", "Fixed", "Full", "Half", "Quarter", "Double"]),
             fixedOutputSize: reader.structured("fixedOutputSize", this.fixedOutputSize, (value) => {
                 const size = Array.isArray(value) ? undefined : readRecord(value);
@@ -596,6 +604,7 @@ export class PathTracer extends RenderPass {
             ...(this.outputSize === IOSize.Fixed ? { fixedOutputSize: this.fixedOutputSize } : {}),
             colorFormat: "RGBA32F",
             ...useGridVolumesProperties(this.mUseGridVolumes),
+            ...pathHeightFogProperties(this.mHeightFog),
         });
     }
 
@@ -759,6 +768,7 @@ export class PathTracer extends RenderPass {
             ...(this.statsEnabled ? { _PIXEL_STATS_ENABLED: 1 } : {}),
             ...(this.pixelDebug.enabled ? PixelDebug.getDefines() : {}),
             ...gridVolumeDefines(this.gridVolumeTracing),
+            ...heightFogDefines(this.mHeightFog),
         })
             .addAll(this.sampleGenerator.getDefines())
             .addAll(this.rtxdi ? this.rtxdi.getDefines() : {});
@@ -1149,6 +1159,19 @@ export class PathTracer extends RenderPass {
             }
             controls["sampleClampDirect"] = this.sampleClampDirect;
             controls["sampleClampIndirect"] = this.sampleClampIndirect;
+            if (this.mHeightFog.density > 0) {
+                const fog = block["heightFog"] as ShaderVar;
+                const up = this.mHeightFog.upAxis;
+                const upLen = Math.hypot(up[0], up[1], up[2]) || 1;
+                fog["densityFalloffBaseG"] = [
+                    this.mHeightFog.density,
+                    this.mHeightFog.heightFalloff,
+                    this.mHeightFog.heightBase,
+                    this.mHeightFog.anisotropy,
+                ];
+                fog["upMaxDist"] = [up[0] / upLen, up[1] / upLen, up[2] / upLen, this.mHeightFog.maxDistance];
+                fog["albedoPad"] = [this.mHeightFog.albedo[0], this.mHeightFog.albedo[1], this.mHeightFog.albedo[2], 0];
+            }
             this.bindPathTracerData(block, vbuffer, color, frameDim);
             this.bindNRD(root, block, "outputNRD", frameDim);
             this.pixelDebug.prepareProgram(root, pass);

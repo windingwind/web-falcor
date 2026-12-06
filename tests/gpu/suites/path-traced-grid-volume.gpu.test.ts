@@ -610,3 +610,87 @@ gpuTest("PathTracedGridVolume.volumeFreeSceneUnchanged", async ({ device }) => {
     expectEq(hash, kVolumeFreeSceneHash, "a scene without grid volumes renders the same bits as before");
     scene.destroy();
 });
+
+gpuTest("PathTracedGridVolume.a355MultiVolumeHeightFogAndRTXDI", async ({ device }) => {
+    await initScripting("/node_modules/pyodide");
+
+    // 1. Multiple GridVolumes: two stacked absorbing slabs (slab 0 at y in [0, 0.4] tau0=0.6; slab 1 at y in [0.8, 1.2] tau1=0.8)
+    //    in front of a unit emissive backdrop at y = -1 -> combined transmittance exp(-(0.6 + 0.8) / |dir.y|).
+    const multiLines = [
+        "v0 = GridVolume('slab0')",
+        "v0.densityGrid = Grid.createBox(0.5, 0.5, 0.5, 0.05)",
+        "v0.densityScale = 1.5",
+        "v0.albedo = float3(0, 0, 0)",
+        "sceneBuilder.addGridVolume(v0)",
+        "v1 = GridVolume('slab1')",
+        "v1.densityGrid = Grid.createBox(0.5, 0.5, 0.5, 0.05)",
+        "v1.densityScale = 2.0",
+        "v1.albedo = float3(0, 0, 0)",
+        "sceneBuilder.addGridVolume(v1)",
+        "bd = StandardMaterial('bd')",
+        "bd.baseColor = float4(0, 0, 0, 1)",
+        "bd.emissiveColor = float3(1, 1, 1)",
+        "sceneBuilder.addMeshInstance(sceneBuilder.addNode('bd', Transform(translation=float3(0, -1, 0))), sceneBuilder.addTriangleMesh(TriangleMesh.createQuad(float2(20, 20)), bd))",
+    ];
+    const multiScene = await runSceneScript(device, multiLines.join("\n"), "");
+    multiScene.gridVolumes[0]!.setGrid("density", new Grid(device, buildNanoVDBGrid(buildGrid(kSlabSize, () => 1, kSlabTranslation))));
+    const slab1Trans: Vec3 = [kSlabTranslation[0], 0.8, kSlabTranslation[2]];
+    multiScene.gridVolumes[1]!.setGrid("density", new Grid(device, buildNanoVDBGrid(buildGrid(kSlabSize, () => 1, slab1Trans))));
+    multiScene.finalizeGridVolumes();
+    multiScene.camera.setPosition(new float3(...kSlabCamera.position));
+    multiScene.camera.setTarget(new float3(...kSlabCamera.target));
+    multiScene.camera.setUpVector(new float3(...kSlabCamera.up));
+    multiScene.camera.setAspectRatio(1);
+    multiScene.camera.setFocalLength(kFocalLengthMm);
+
+    const multiImg = await renderPathTracer(device, multiScene, { maxSurfaceBounces: 0 });
+    const totalTau = (1.5 + 2.0) * kVoxelSize * kSlabSize[1]; // 3.5 * 0.4 = 1.4
+    const multiRays = cameraRays(multiScene, kImageSize);
+    const expectedMulti = multiRays.reduce((acc, r) => acc + Math.exp(-totalTau / Math.abs(r.dir[1])), 0) / multiRays.length;
+    const measuredMulti = meanRed(multiImg, () => true).mean;
+    console.error(`# A355 multi-GridVolume: mean ${measuredMulti.toFixed(4)} vs exp(-1.4/cos) ${expectedMulti.toFixed(4)}`);
+    expectEq(Math.abs(measuredMulti - expectedMulti) < 0.015, true, `two-slab transmittance ${measuredMulti} vs ${expectedMulti}`);
+
+    // 2. RTXDI with media: same two-slab scene with useRTXDI=true must still attenuate through both GridVolumes.
+    const rtxdiImg = await renderPathTracer(device, multiScene, { maxSurfaceBounces: 0, useRTXDI: true });
+    const measuredRtxdi = meanRed(rtxdiImg, () => true).mean;
+    console.error(`# A355 RTXDI + multi-GridVolume: mean ${measuredRtxdi.toFixed(4)} vs expected ${expectedMulti.toFixed(4)}`);
+    expectEq(Math.abs(measuredRtxdi - expectedMulti) < 0.02, true, `RTXDI + GridVolumes transmittance ${measuredRtxdi} vs ${expectedMulti}`);
+    multiScene.destroy();
+
+    // 3. Analytical exponential height fog (shared params with FroxelFog): camera at y=4 looking straight down at
+    //    emissive backdrop at y=-1 (L = 5 / |dir.y|). With fogDensity=0.4, fogHeightFalloff=0.5, fogHeightBase=-1,
+    //    albedo=0, exact optical depth along ray y(t) = 4 + t*dy from y=4 to y=-1 is (0.4 / (0.5 * |dy|)) * (1 - exp(-2.5)).
+    const fogLines = [
+        "bd = StandardMaterial('bd')",
+        "bd.baseColor = float4(0, 0, 0, 1)",
+        "bd.emissiveColor = float3(1, 1, 1)",
+        "sceneBuilder.addMeshInstance(sceneBuilder.addNode('bd', Transform(translation=float3(0, -1, 0))), sceneBuilder.addTriangleMesh(TriangleMesh.createQuad(float2(20, 20)), bd))",
+    ];
+    const fogScene = await runSceneScript(device, fogLines.join("\n"), "");
+    fogScene.camera.setPosition(new float3(...kSlabCamera.position));
+    fogScene.camera.setTarget(new float3(...kSlabCamera.target));
+    fogScene.camera.setUpVector(new float3(...kSlabCamera.up));
+    fogScene.camera.setAspectRatio(1);
+    fogScene.camera.setFocalLength(kFocalLengthMm);
+
+    const fogImg = await renderPathTracer(device, fogScene, {
+        maxSurfaceBounces: 0,
+        fogDensity: 0.4,
+        fogHeightFalloff: 0.5,
+        fogHeightBase: -1,
+        fogUpAxis: [0, 1, 0],
+        fogAlbedo: [0, 0, 0],
+        fogAnisotropy: 0.3,
+        fogMaxDistance: 100,
+    });
+    const fogRays = cameraRays(fogScene, kImageSize);
+    const expectedFog = fogRays.reduce((acc, r) => {
+        const tau = (0.4 / (0.5 * Math.abs(r.dir[1]))) * (1 - Math.exp(-0.5 * 5));
+        return acc + Math.exp(-tau);
+    }, 0) / fogRays.length;
+    const measuredFog = meanRed(fogImg, () => true).mean;
+    console.error(`# A355 exponential height fog: mean ${measuredFog.toFixed(4)} vs analytical ${expectedFog.toFixed(4)}`);
+    expectEq(Math.abs(measuredFog - expectedFog) < 0.015, true, `exponential height fog transmittance ${measuredFog} vs ${expectedFog}`);
+    fogScene.destroy();
+});

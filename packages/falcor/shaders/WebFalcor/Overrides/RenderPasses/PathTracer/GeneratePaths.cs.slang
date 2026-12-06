@@ -46,7 +46,7 @@ import PathTracer;
 import PathState;
 import ColorType;
 import Params;
-#if USE_GRID_VOLUMES
+#if USE_GRID_VOLUMES || USE_HEIGHT_FOG
 import PathTracedGridVolume;
 #endif
 
@@ -229,7 +229,7 @@ struct PathGenerator
 #endif
 
 #if !PT_CAMERA_SHUTTER
-#if USE_GRID_VOLUMES
+#if USE_GRID_VOLUMES || USE_HEIGHT_FOG
             // TracePass traces camera rays through the medium; the shared test keeps both passes on the same pixels.
             if (!hitSurface && !PathTracedGridVolume::meetsVolume(cameraRay.origin, cameraRay.dir, 0.f, kRayTMax))
 #else

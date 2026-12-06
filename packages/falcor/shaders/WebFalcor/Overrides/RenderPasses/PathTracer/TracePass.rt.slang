@@ -61,7 +61,7 @@ import PathTracerNRD;
 #endif
 
 // Grid volumes act on the main trace only; the NRD delta reflection/transmission variants stay as upstream.
-#if defined(USE_GRID_VOLUMES) && USE_GRID_VOLUMES && !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)
+#if ((defined(USE_GRID_VOLUMES) && USE_GRID_VOLUMES) || (defined(USE_HEIGHT_FOG) && USE_HEIGHT_FOG)) && !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)
 #define TRACE_GRID_VOLUMES 1
 #else
 #define TRACE_GRID_VOLUMES 0
@@ -157,7 +157,11 @@ struct VisibilityQuery : IVisibilityQuery
         const float surfaceT = sceneRayQuery.traceAlphaTransmittance(ray, transparentBudget, endpoint);
 #if TRACE_GRID_VOLUMES
         if (surfaceT == 0.f) return 0.f;
-        return PathTracedGridVolume::sampleVisibility(ray.origin, ray.dir, ray.tMin, ray.tMax, volumeSampler) ? surfaceT : 0.f;
+        PathHeightFogData fog = {};
+#if USE_HEIGHT_FOG
+        fog = gPathTracer.heightFog;
+#endif
+        return PathTracedGridVolume::sampleVisibility(ray.origin, ray.dir, ray.tMin, ray.tMax, volumeSampler, fog) ? surfaceT : 0.f;
 #else
         return surfaceT;
 #endif
@@ -225,10 +229,19 @@ struct Scheduler
         \param[in,out] path Path state; origin and dir describe the segment.
         \return True if the segment ended in the medium (the surface hit or miss must then be skipped).
     */
+    PathHeightFogData currentHeightFog()
+    {
+#if USE_HEIGHT_FOG
+        return gPathTracer.heightFog;
+#else
+        return {};
+#endif
+    }
+
     bool traceGridVolumeSegment(inout PathState path, const float tMin, const float tMax,
                                 const float3 lightSamplePos = float3(0.f), const bool hasPreviousScatter = false)
     {
-        const GridVolumeSegment segment = PathTracedGridVolume::trackSegment(path.origin, path.dir, tMin, tMax, path.sg);
+        const GridVolumeSegment segment = PathTracedGridVolume::trackSegment(path.origin, path.dir, tMin, tMax, path.sg, currentHeightFog());
         gPathTracer.addToPathContribution(path, segment.emission, path.getVertexIndex() <= 2);
 #if !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)
         // Evaluate lamps up to the actual collision before it changes the previous vertex state.
@@ -241,17 +254,18 @@ struct Scheduler
         if (!segment.scattered) return false;
 
         path.clearHit();
-        handleVolumeScatter(path, path.origin + segment.distance * path.dir, segment.albedo);
+        handleVolumeScatter(path, path.origin + segment.distance * path.dir, segment.albedo, segment.anisotropy);
         return true;
     }
 
-    /** Handles a real collision in the grid volume, mirroring the steps of PathTracer::handleHit for a surface:
+    /** Handles a real collision in the participating medium, mirroring the steps of PathTracer::handleHit for a surface:
         bounce limit, NEE with MIS against the phase function, then phase-function sampling of the next segment.
         \param[in,out] path Path state at the collision.
         \param[in] position World-space collision position.
         \param[in] albedo Throughput weight of the collision.
+        \param[in] anisotropy Henyey-Greenstein g of the colliding medium.
     */
-    void handleVolumeScatter(inout PathState path, const float3 position, const float3 albedo)
+    void handleVolumeScatter(inout PathState path, const float3 position, const float3 albedo, const float anisotropy)
     {
         gPathTracer.updatePathThroughput(path, albedo);
 
@@ -264,7 +278,7 @@ struct Scheduler
 
         // Phase-function convention: both directions point away from the vertex.
         const float3 wi = -path.dir;
-        const HenyeyGreensteinPhaseFunction phase = HenyeyGreensteinPhaseFunction(PathTracedGridVolume::anisotropy());
+        const HenyeyGreensteinPhaseFunction phase = HenyeyGreensteinPhaseFunction(anisotropy);
 
         path.setLightSampled(false, false);
         if (kUseNEE)
@@ -288,7 +302,7 @@ struct Scheduler
                     const float surfaceT = sceneRayQuery.traceAlphaTransmittance(ray, remaining, ls.emissiveEndpoint);
                     if (surfaceT > 0.f)
                     {
-                        const float transmittance = PathTracedGridVolume::evalTransmittance(ray.origin, ray.dir, ray.tMin, ray.tMax, path.sg);
+                        const float transmittance = PathTracedGridVolume::evalTransmittance(ray.origin, ray.dir, ray.tMin, ray.tMax, path.sg, currentHeightFog());
                         gPathTracer.addToPathContribution(path, Lr * (surfaceT * transmittance), path.getVertexIndex() <= 1);
                     }
                 }

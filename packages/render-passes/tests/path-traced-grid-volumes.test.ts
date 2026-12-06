@@ -7,8 +7,13 @@ import {
     GridVolumeTracing,
     gridVolumeDefines,
     gridVolumeTracing,
+    heightFogDefines,
+    kDefaultPathHeightFog,
     kDefaultUseGridVolumes,
     kGridVolumeDefine,
+    kHeightFogDefine,
+    pathHeightFogProperties,
+    readPathHeightFog,
     readUseGridVolumes,
     useGridVolumesProperties,
     type GridVolumeSceneInfo,
@@ -43,23 +48,66 @@ describe("useGridVolumes property", () => {
 });
 
 describe("gridVolumeTracing", () => {
-    it("traces the first grid volume with a density grid by default", () => {
+    it("traces density-bearing grid volumes including with RTXDI and multiple volumes (A355)", () => {
         expect(gridVolumeTracing(kSmokeScene, true, false)).toBe(GridVolumeTracing.Active);
+        expect(gridVolumeTracing(kSmokeScene, true, true)).toBe(GridVolumeTracing.Active);
+        const secondHasDensity: GridVolumeSceneInfo = {
+            gridVolumes: [{ densityGrid: undefined }, { densityGrid: kDensityGrid }],
+            useGridVolumes: true,
+        };
+        expect(gridVolumeTracing(secondHasDensity, true, false)).toBe(GridVolumeTracing.Active);
     });
 
-    it("stays off without a volume, when the scene or the property disables it, or with RTXDI", () => {
+    it("stays off without a volume or when the scene or property disables it", () => {
         expect(gridVolumeTracing(kEmptyScene, true, false)).toBe(GridVolumeTracing.NoVolume);
         expect(gridVolumeTracing(kEmissionOnlyScene, true, false)).toBe(GridVolumeTracing.NoVolume);
         expect(gridVolumeTracing(kSettingsOffScene, true, false)).toBe(GridVolumeTracing.NoVolume);
         expect(gridVolumeTracing(kSmokeScene, false, false)).toBe(GridVolumeTracing.Disabled);
-        expect(gridVolumeTracing(kSmokeScene, true, true)).toBe(GridVolumeTracing.IncompatibleWithRTXDI);
     });
 
     it("adds the shader define only when active, so volume-free scenes keep their define list", () => {
         expect(gridVolumeDefines(GridVolumeTracing.Active)).toEqual({ [kGridVolumeDefine]: 1 });
-        for (const tracing of [GridVolumeTracing.NoVolume, GridVolumeTracing.Disabled, GridVolumeTracing.IncompatibleWithRTXDI]) {
+        for (const tracing of [GridVolumeTracing.NoVolume, GridVolumeTracing.Disabled]) {
             expect(gridVolumeDefines(tracing)).toEqual({});
         }
+    });
+});
+
+describe("PathTracer height fog properties (A355)", () => {
+    it("defaults to density 0 (no define, empty serialization) and serializes non-default params", () => {
+        expect(heightFogDefines(kDefaultPathHeightFog)).toEqual({});
+        expect(pathHeightFogProperties(kDefaultPathHeightFog)).toEqual({});
+        const fog = readPathHeightFog(
+            new PropertyReader("PathTracer", new Properties({
+                fogDensity: 0.25,
+                fogHeightFalloff: 0.5,
+                fogHeightBase: 1.0,
+                fogUpAxis: [0, 0, 1],
+                fogAlbedo: [0.8, 0.9, 1.0],
+                fogAnisotropy: 0.6,
+                fogMaxDistance: 50,
+            })),
+            kDefaultPathHeightFog,
+        );
+        expect(heightFogDefines(fog)).toEqual({ [kHeightFogDefine]: 1 });
+        expect(pathHeightFogProperties(fog)).toEqual({
+            fogDensity: 0.25,
+            fogHeightFalloff: 0.5,
+            fogHeightBase: 1.0,
+            fogUpAxis: [0, 0, 1],
+            fogAlbedo: [0.8, 0.9, 1.0],
+            fogAnisotropy: 0.6,
+            fogMaxDistance: 50,
+        });
+    });
+
+    it("rejects invalid height-fog parameters", () => {
+        const read = (p: Record<string, unknown>) =>
+            readPathHeightFog(new PropertyReader("PathTracer", new Properties(p as never)), kDefaultPathHeightFog);
+        expect(() => read({ fogDensity: -0.1 })).toThrow(/fogDensity/);
+        expect(() => read({ fogUpAxis: [0, 0, 0] })).toThrow(/fogUpAxis/);
+        expect(() => read({ fogAnisotropy: 1.0 })).toThrow(/fogAnisotropy/);
+        expect(() => read({ fogMaxDistance: 0 })).toThrow(/fogMaxDistance/);
     });
 });
 
