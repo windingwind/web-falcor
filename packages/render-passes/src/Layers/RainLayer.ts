@@ -44,7 +44,7 @@ import {
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, dummyTexture, parseColour } from "../Stylize/StyleCommon.js";
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
-import { addRainOcclusionInputs, kRainOcclusionMatrixBytes, validateRainOcclusionInputs } from "../Weather/RainOcclusionMap.js";
+import { addRainOcclusionInputs, requireRainOcclusionResources, validateRainOcclusionInputs } from "../Weather/RainOcclusionMap.js";
 import { parseColourProperty, type ColourValue } from "./LayerProperties.js";
 
 const kShaderFile = "RenderPasses/Layers/RainLayer.cs.slang";
@@ -177,11 +177,7 @@ export class RainLayer extends RenderPass {
     private activeSkyMode(rd: RenderData): RainSkyOcclusion {
         if (this.p.skyOcclusion === "RayTraced" && this.scene) return "RayTraced";
         if (this.p.skyOcclusion === "OcclusionMap") {
-            const d = rd.getTexture("rainOcclusionDepth");
-            const m = rd.getBuffer("rainOcclusionMatrix");
-            if (!d || !m || m.size < kRainOcclusionMatrixBytes) {
-                throw new Error("RainLayer: skyOcclusion 'OcclusionMap' requires connected 'rainOcclusionDepth' and 'rainOcclusionMatrix' (>= 64 B).");
-            }
+            requireRainOcclusionResources(kPassName, rd);
             return "OcclusionMap";
         }
         return "None";

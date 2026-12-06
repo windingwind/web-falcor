@@ -48,7 +48,7 @@ import {
 import { addColorOutput, addTexInput, dummyTexture } from "../Stylize/StyleCommon.js";
 import { HistoryTracker, PingPongTextures } from "../Utils/History.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
-import { addRainOcclusionInputs, kRainOcclusionMatrixBytes, validateRainOcclusionInputs } from "../Weather/RainOcclusionMap.js";
+import { addRainOcclusionInputs, requireRainOcclusionResources, validateRainOcclusionInputs } from "../Weather/RainOcclusionMap.js";
 
 const kShaderFile = "RenderPasses/Water/Ripples.cs.slang";
 const kEntries = ["clearContact", "contact", "step", "apply"] as const;
@@ -300,11 +300,9 @@ export class Ripples extends RenderPass {
         const W = out.width, H = out.height;
         const N = this.p.resolution, sub = this.p.substeps;
         const useOccMap = this.p.skyOcclusion === "OcclusionMap";
-        const occDepth = rd.getTexture("rainOcclusionDepth");
-        const occMat = rd.getBuffer("rainOcclusionMatrix");
-        if (useOccMap && (!occDepth || !occMat || occMat.size < kRainOcclusionMatrixBytes)) {
-            throw new Error("Ripples: skyOcclusion 'OcclusionMap' requires connected 'rainOcclusionDepth' and 'rainOcclusionMatrix' (>= 64 B).");
-        }
+        const occ = useOccMap ? requireRainOcclusionResources(kPassName, rd) : null;
+        const occDepth = occ?.depth;
+        const occMat = occ?.matrix;
         const frame = this.history.begin(this.scene, `${N}:${useOccMap}`);
         this.pp.get(ctx, N, N, frame);
         const tex = this.pp.textures!;

@@ -17,7 +17,7 @@
  *     pass before the option existed.
  */
 
-import type { Device, RenderGraph, Scene } from "@web-falcor/falcor";
+import { Properties, type Device, type RenderGraph, type Scene } from "@web-falcor/falcor";
 import { planarBasis } from "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { bitwiseEqual, kBoxA, kBoxB, kSize, log, makeScene, read, type PassDecl } from "./stylize-helpers.js";
@@ -612,5 +612,46 @@ gpuTest("RainOcclusionMap.occludesRainLayerRipplesAndWetness", async ({ device }
             threw = true;
         }
         expectEq(threw, true, `${passType} compile() rejects OcclusionMap without rainOcclusionDepth/Matrix`);
+
+        // Malformed-edge regression: wiring an RGBA32Float Texture2D (G.posW) to rainOcclusionDepth must be rejected.
+        let threwFmt = false;
+        try {
+            const gWrongFmt = buildGraph(
+                device,
+                scene,
+                [
+                    ["RainOcclusionMap", "Occ", { box: 24, resolution: 256 }],
+                    [passType, "P", props as Record<string, unknown>],
+                ],
+                [
+                    ...(passType === "RainLayer"
+                        ? [["G.posW", "P.posW"] as [string, string]]
+                        : passType === "Ripples"
+                            ? [["G.posW", "P.posW"] as [string, string], ["G.normW", "P.normW"] as [string, string]]
+                            : [["G.posW", "P.posW"] as [string, string], ["G.normW", "P.normW"] as [string, string], ["G.specRough", "P.specRough"] as [string, string], ["G.posW", "P.color"] as [string, string]]),
+                    ["G.posW", "P.rainOcclusionDepth"],
+                    ["Occ.occlusionMatrix", "P.rainOcclusionMatrix"],
+                ],
+                [passType === "RainLayer" ? "P.color" : passType === "Ripples" ? "P.normWOut" : "P.dst"],
+                kSize,
+                kSize,
+            );
+            gWrongFmt.execute(device.renderContext);
+        } catch {
+            threwFmt = true;
+        }
+        expectEq(threwFmt, true, `${passType} compile() rejects non-R32Float rainOcclusionDepth`);
     }
+
+    // 5. Zero-length upAxis rejected before committing properties.
+    const occPass = gOM.getPasses().find((p) => p.name === "Occ")!.pass;
+    let threwZeroUp = false;
+    try {
+        occPass.setProperties(new Properties({ upAxis: [0, 0, 0] }));
+    } catch {
+        threwZeroUp = true;
+    }
+    expectEq(threwZeroUp, true, "RainOcclusionMap rejects zero-length upAxis");
+    const preservedUp = occPass.getProperties().get("upAxis") as number[];
+    expectEq(preservedUp[0] === 0 && preservedUp[1] === 1 && preservedUp[2] === 0, true, "RainOcclusionMap preserves previous upAxis after rejection");
 });

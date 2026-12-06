@@ -36,7 +36,7 @@ import {
 } from "@web-falcor/falcor";
 import { addColorOutput, addTexInput, dummyTexture } from "../Stylize/StyleCommon.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
-import { addRainOcclusionInputs, kRainOcclusionMatrixBytes, validateRainOcclusionInputs } from "./RainOcclusionMap.js";
+import { addRainOcclusionInputs, requireRainOcclusionResources, validateRainOcclusionInputs } from "./RainOcclusionMap.js";
 
 const kShaderFile = "RenderPasses/Weather/RainWetness.cs.slang";
 
@@ -177,11 +177,9 @@ export class RainWetness extends RenderPass {
         const { up, t1, t2 } = planarBasis(this.p.upAxis);
         const skyOcclusionRT = this.p.skyOcclusion === "RayTraced" && this.scene !== null;
         const skyOcclusionMap = this.p.skyOcclusion === "OcclusionMap";
-        const occDepth = rd.getTexture("rainOcclusionDepth");
-        const occMat = rd.getBuffer("rainOcclusionMatrix");
-        if (skyOcclusionMap && (!occDepth || !occMat || occMat.size < kRainOcclusionMatrixBytes)) {
-            throw new Error("RainWetness: skyOcclusion 'OcclusionMap' requires connected 'rainOcclusionDepth' and 'rainOcclusionMatrix' (>= 64 B).");
-        }
+        const occ = skyOcclusionMap ? requireRainOcclusionResources("RainWetness", rd) : null;
+        const occDepth = occ?.depth;
+        const occMat = occ?.matrix;
         const defines = skyOcclusionRT
             ? this.scene!.getSceneDefines().add("WET_SKY_OCCLUSION", 1).add("VIS_MODE", 2)
             : skyOcclusionMap

@@ -73,6 +73,7 @@ const norm3 = (a: V3): V3 => {
 export function addRainOcclusionInputs(r: RenderPassReflection): void {
     r.addInput("rainOcclusionDepth", "RainOcclusionMap.occlusionDepth (R32Float top-down depth)")
         .texture2D(0, 0)
+        .format(ResourceFormat.R32Float)
         .bindFlags(ResourceBindFlags.ShaderResource)
         .flags(FieldFlags.Optional);
     r.addInput("rainOcclusionMatrix", "RainOcclusionMap.occlusionMatrix (64 B world-to-ortho-NDC matrix)")
@@ -85,8 +86,18 @@ export function addRainOcclusionInputs(r: RenderPassReflection): void {
 export function validateRainOcclusionInputs(passName: string, requireMap: boolean, compileData: CompileData): void {
     const connDepth = compileData.connectedResources?.getField("rainOcclusionDepth");
     const connMat = compileData.connectedResources?.getField("rainOcclusionMatrix");
-    if (connDepth && connDepth.type_ !== FieldType.Texture2D) {
-        throw new RuntimeError(`${passName}: input 'rainOcclusionDepth' must be a Texture2D, got ${FieldType[connDepth.type_]}.`);
+    if (connDepth) {
+        if (connDepth.type_ !== FieldType.Texture2D || connDepth.sampleCount > 1 || connDepth.arraySize > 1) {
+            throw new RuntimeError(
+                `${passName}: input 'rainOcclusionDepth' must be a single-sampled non-array Texture2D, got ${FieldType[connDepth.type_]} (sampleCount=${connDepth.sampleCount}, arraySize=${connDepth.arraySize}).`,
+            );
+        }
+        if (connDepth.format_ !== ResourceFormat.R32Float) {
+            const fmtName = ResourceFormat[connDepth.format_] ?? String(connDepth.format_);
+            throw new RuntimeError(
+                `${passName}: input 'rainOcclusionDepth' must have format R32Float, got ${fmtName}.`,
+            );
+        }
     }
     if (connMat && (connMat.type_ !== FieldType.RawBuffer || connMat.width < kRainOcclusionMatrixBytes)) {
         throw new RuntimeError(
@@ -98,6 +109,23 @@ export function validateRainOcclusionInputs(passName: string, requireMap: boolea
             `${passName}: skyOcclusion 'OcclusionMap' requires both 'rainOcclusionDepth' and 'rainOcclusionMatrix' edges connected (from RainOcclusionMap).`,
         );
     }
+}
+
+/** Runtime validation of `rainOcclusionDepth` (single-layer, single-sample R32Float Texture2D) and `rainOcclusionMatrix` (>= 64 B). */
+export function requireRainOcclusionResources(passName: string, rd: RenderData): { depth: Texture; matrix: NonNullable<ReturnType<RenderData["getBuffer"]>> } {
+    const depth = rd.getTexture("rainOcclusionDepth");
+    const matrix = rd.getBuffer("rainOcclusionMatrix");
+    if (!depth || !matrix || matrix.size < kRainOcclusionMatrixBytes) {
+        throw new RuntimeError(
+            `${passName}: skyOcclusion 'OcclusionMap' requires connected 'rainOcclusionDepth' and 'rainOcclusionMatrix' (>= ${kRainOcclusionMatrixBytes} B).`,
+        );
+    }
+    if (depth.type !== ResourceType.Texture2D || depth.sampleCount > 1 || depth.arraySize > 1 || depth.format !== ResourceFormat.R32Float) {
+        throw new RuntimeError(
+            `${passName}: input 'rainOcclusionDepth' must be a single-sampled non-array R32Float Texture2D, got ${ResourceType[depth.type]} ${ResourceFormat[depth.format]} (sampleCount=${depth.sampleCount}, arraySize=${depth.arraySize}).`,
+        );
+    }
+    return { depth, matrix };
 }
 
 export class RainOcclusionMap extends RenderPass {
@@ -120,6 +148,9 @@ export class RainOcclusionMap extends RenderPass {
         const resolution = reader.integer("resolution", this.p.resolution, 128, 2048);
         const upAxis = reader.vector3("upAxis", this.p.upAxis as Vector3, -1e6, 1e6);
         reader.rejectUnknown();
+        if (Math.hypot(upAxis[0], upAxis[1], upAxis[2]) <= 1e-6) {
+            throw new Error(`RainOcclusionMap: upAxis must be a non-zero vector, got ${JSON.stringify(upAxis)}`);
+        }
         const resChanged = resolution !== this.p.resolution;
         this.p = { box, resolution, upAxis };
         if (resChanged) this.requestRecompile();
