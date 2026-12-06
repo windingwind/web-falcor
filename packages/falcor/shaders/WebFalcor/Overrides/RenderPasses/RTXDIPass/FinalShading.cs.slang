@@ -62,7 +62,8 @@ struct FinalShading
             float3 dir;
             float distance;
             float3 Li;
-            bool valid = gRTXDI.getFinalSample(pixel, dir, distance, Li);
+            uint2 emissiveEndpoint;
+            bool valid = gRTXDI.getFinalSample(pixel, dir, distance, Li, emissiveEndpoint);
 
             // Check light visibility.
             if (valid)
@@ -70,7 +71,7 @@ struct FinalShading
                 // Create a DXR 1.1 query object to trace a ray (the <1> means use alpha testing)
                 SceneRayQuery<1> rayQuery;
                 const Ray ray = Ray(sd.computeRayOrigin(), dir, 0.f, distance);
-                if (!rayQuery.traceVisibilityRay(ray))
+                if (!rayQuery.traceVisibilityRayTo(ray, emissiveEndpoint))
                 {
                     valid = false;
                 }

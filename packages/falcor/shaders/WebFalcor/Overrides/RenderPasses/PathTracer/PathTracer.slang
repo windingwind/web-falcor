@@ -1207,10 +1207,8 @@ struct PathTracer
             if (applyRTXDI)
             {
                 // Query final sample from RTXDI.
-                validSample = gRTXDI.getFinalSample(path.getPixel(), ls.dir, ls.distance, ls.Li);
+                validSample = gRTXDI.getFinalSample(path.getPixel(), ls.dir, ls.distance, ls.Li, ls.emissiveEndpoint);
                 ls.origin = path.origin;
-                // RTXDI's final sample interface does not provide the emitter primitive identity.
-                ls.emissiveEndpoint = uint2(0xffffffffu);
             }
             else
             {

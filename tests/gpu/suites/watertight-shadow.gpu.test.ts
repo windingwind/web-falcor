@@ -200,7 +200,7 @@ gpuTest("WatertightShadow.boundedReceiverAndFiniteLightEndpoint", async ({ devic
     }
 });
 
-gpuTest("WatertightShadow.emissiveVisibilitySkipsOnlyTargetTriangle", async ({ device }) => {
+async function testEmissiveVisibility(device: Device, rtxdi: boolean) {
     const makeVertex = (x: number, y: number) => ({
         position: new float3(x, y, 0), normal: new float3(0, 0, 1),
         tangent: new float4(1, 0, 0, 1), texCrd: new float2(x, y),
@@ -233,7 +233,7 @@ gpuTest("WatertightShadow.emissiveVisibilitySkipsOnlyTargetTriangle", async ({ d
         { basic: { baseColor: new float4(1, 1, 1, 1) } },
     ]);
     const segment = (x: number, y: number) => [x, y, 1, 0, 0, 0, -1, 1];
-    const cases = [
+    const cases: { ray: number[]; target: number; visible: boolean; label: string; lightType?: number }[] = [
         { ray: segment(0.75, 0.25), target: 0, visible: true, label: "sampled triangle" },
         { ray: segment(0.25, 0.75), target: 0, visible: false, label: "different primitive in the same instance" },
         { ray: segment(2.25, 0.25), target: 0, visible: false, label: "same primitive in a mirrored instance" },
@@ -244,13 +244,21 @@ gpuTest("WatertightShadow.emissiveVisibilitySkipsOnlyTargetTriangle", async ({ d
         { ray: [12.530887603759766, -18.498117446899414, -0.0229131318628788, 0, 0.8326692581176758, -0.5274267196655273, -0.16876894235610962, 2.8268628120422363], target: 5, visible: true, label: "Materials (174, 223) frame 0" },
         { ray: [18.460681915283203, -20.45417022705078, 2.7069756214359586e-08, 0, -0.9264844059944153, 0.24325910210609436, -0.2871437668800354, 1.7412872314453125], target: 5, visible: true, label: "Materials (187, 232) frame 1" },
     ];
-    const pass = ComputePass.create(device, { path: "WebFalcor/WatertightShadowTest.cs.slang", defines: scene.getSceneDefines() });
+    const defines = scene.getSceneDefines();
+    if (rtxdi) {
+        defines.add("A366_RTXDI_ENDPOINT", 1).add("RTXDI_INSTALLED", 1);
+        cases.push(
+            { ray: segment(0.75, 0.25), target: 0, visible: false, lightType: 1, label: "analytic light uses sentinel" },
+            { ray: segment(0.75, 0.25), target: 0, visible: false, lightType: 2, label: "environment uses sentinel" },
+        );
+    }
+    const pass = ComputePass.create(device, { path: "WebFalcor/WatertightShadowTest.cs.slang", defines });
     const rays = device.createStructuredBuffer(16, cases.length * 3, ResourceBindFlags.ShaderResource);
     const results = device.createStructuredBuffer(16, cases.length, ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess);
     try {
         rays.setBlob(new Float32Array([
             ...cases.flatMap(({ ray }) => ray),
-            ...cases.flatMap(({ target }) => [target, 0, 0, 0]),
+            ...cases.flatMap(({ target, lightType }) => [target, lightType ?? 0, 0, 0]),
         ]));
         const root = pass.getRootVar();
         scene.bindShaderData(root);
@@ -260,17 +268,26 @@ gpuTest("WatertightShadow.emissiveVisibilitySkipsOnlyTargetTriangle", async ({ d
         root["gResults"] = results;
         pass.execute(device.renderContext, cases.length);
         const measured = new Float32Array((await device.renderContext.readBuffer(results)).buffer);
-        for (const [i, { target, visible, label }] of cases.entries()) {
+        for (const [i, { target, visible, label, lightType }] of cases.entries()) {
             expectEq(measured[i * 4], 0, `missing identity preserves visibility behavior: ${label}`);
             expectEq(measured[i * 4 + 1], Number(visible), label);
-            expectEq(measured[i * 4 + 2], target < 4 ? target / 2 : 3, `light collection uses traversal instance ID: ${label}`);
-            expectEq(measured[i * 4 + 3], target % 2, `light collection uses traversal local primitive ID: ${label}`);
+            const noEndpoint = Math.fround(0xffffffff);
+            expectEq(measured[i * 4 + 2], lightType ? noEndpoint : target < 4 ? target / 2 : 3, `instance ID: ${label}`);
+            expectEq(measured[i * 4 + 3], lightType ? noEndpoint : target % 2, `primitive ID: ${label}`);
         }
     } finally {
         rays.destroy();
         results.destroy();
         scene.destroy();
     }
+}
+
+gpuTest("WatertightShadow.emissiveVisibilitySkipsOnlyTargetTriangle", async ({ device }) => {
+    await testEmissiveVisibility(device, false);
+});
+
+gpuTest("RTXDI.emissiveVisibilitySkipsOnlyTargetTriangle", async ({ device }) => {
+    await testEmissiveVisibility(device, true);
 });
 
 gpuTest("WatertightShadow.fusedFmaProductTail", async ({ device }) => {

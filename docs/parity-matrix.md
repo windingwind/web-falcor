@@ -445,7 +445,7 @@ and alpha tests. This uses the path tracer's existing node and graph edges.
 | --- | --- |
 | PathTracer emissive NEE (Uniform, Power, LightBVH), including surface visibility combined with grid transmittance | Exact emitter instance and primitive |
 | PathTracer environment and analytic NEE | No triangle identity; existing visibility behavior |
-| In-tracer RTXDI final sample and RTXDIPass final/reservoir visibility | Tier ② waiver A328 (uni-engine, expires 2026-12-13). RTXDI keeps its existing shortened segment. The final adapter supplies direction, distance and radiance without a triangle identity. |
+| In-tracer RTXDI final sample and RTXDIPass final/reservoir visibility (A366) | Exact emitter instance and primitive, decoded from the selected packed emissive light through LightCollection. Analytic and environment samples carry no triangle identity. RTXDI retains its existing visibility segment construction. Retires A328. |
 | MinimalPathTracer, WhittedRayTracer, DeferredLighting and ForwardAlphaBlend | Finite shadow queries sample analytic lights. These paths do not sample a terminal emissive triangle. |
 | SkyVisibility, StyleShade and raster glass sky visibility | Environment rays have no terminal triangle. |
 | WARDiffPathTracer | Its differentiable emissive sampling and visibility are outside this change. |

@@ -65,7 +65,19 @@ typedef PolymorphicLight RAB_LightInfo;
     to generate the sample.
     See PolymorphicLight.slang for details.
 */
-typedef PolymorphicLightSample RAB_LightSample;
+struct RAB_LightSample
+{
+    PolymorphicLightSample light;
+    uint emissiveTrianglePlusOne; ///< Zero for non-emissive and empty samples.
+
+    uint2 getVisibilityEndpoint()
+    {
+        if (emissiveTrianglePlusOne == 0u) return kNoEmissiveVisibilityEndpoint;
+        const uint triangle = emissiveTrianglePlusOne - 1u;
+        const MeshLightData mesh = gScene.lightCollection.getMeshData(triangle);
+        return uint2(mesh.instanceID, triangle - mesh.triangleOffset);
+    }
+};
 
 /** Stores the mutable state of a random number generator (RNG).
     We use Falcor's TinyUniformSampleGenerator which is based on a 32-bit LCG.
@@ -95,14 +107,7 @@ RAB_LightInfo RAB_EmptyLightInfo()
 
 RAB_LightSample RAB_EmptyLightSample()
 {
-    RAB_LightSample s;
-    s.position = float3(0.f);
-    s.normal = float3(0.f);
-    s.direction = float3(0.f);
-    s.distance = 0.f;
-    s.Li = float3(0.f);
-    s.pdf = 0.f;
-    s.flags = 0;
+    RAB_LightSample s = {};
     return s;
 }
 
@@ -230,8 +235,8 @@ void RAB_GetLightDirDistance(RAB_Surface surface, RAB_LightSample lightSample,
     out float3 o_lightDir,
     out float o_lightDistance)
 {
-    o_lightDir = lightSample.direction;
-    o_lightDistance = lightSample.distance;
+    o_lightDir = lightSample.light.direction;
+    o_lightDistance = lightSample.light.distance;
 }
 
 /** Returns true if the light sample comes from an analytic light
@@ -239,14 +244,14 @@ void RAB_GetLightDirDistance(RAB_Surface surface, RAB_LightSample lightSample,
 */
 bool RAB_IsAnalyticLightSample(RAB_LightSample lightSample)
 {
-    return lightSample.lightType == PolymorphicLightType::Analytic;
+    return lightSample.light.lightType == PolymorphicLightType::Analytic;
 }
 
 /** Returns the solid angle PDF of the light sample.
 */
 float RAB_LightSampleSolidAnglePdf(RAB_LightSample lightSample)
 {
-    return lightSample.pdf;
+    return lightSample.light.pdf;
 }
 
 /** Computes the probability of a particular direction being sampled from the environment map
@@ -310,11 +315,11 @@ float RAB_EvaluateLocalLightSourcePdf(RTXDI_ResamplingRuntimeParameters params, 
 */
 float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample lightSample, RAB_Surface surface)
 {
-    if (!lightSample.valid) return 0.f;
+    if (!lightSample.light.valid) return 0.f;
 
     float3 N = surface.normal;
     float3 V = surface.viewDir;
-    float3 L = lightSample.direction;
+    float3 L = lightSample.light.direction;
     float3 H = normalize(V + L);
     float NdotV = saturate(dot(N, V));
     float NdotL = saturate(dot(N, L));
@@ -338,7 +343,7 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample lightSample, RAB_Sur
     float specularBRDF = D * G * F / (4.f * NdotV);
     float fullBRDF = max(0.f, lerp(specularBRDF, diffuseBRDF, surface.diffuseProb));
 
-    return fullBRDF * lightSample.Li.x;
+    return fullBRDF * lightSample.light.Li.x;
 }
 
 /** Computes the weight of the given light for arbitrary surfaces located inside the
@@ -417,12 +422,20 @@ float RAB_GetSurfaceBrdfPdf(RAB_Surface surface, float3 dir)
     return pdf;
 }
 
+uint RAB_GetEmissiveTrianglePlusOne(RAB_LightInfo lightInfo)
+{
+    return lightInfo.getType() == PolymorphicLightType::Emissive ? lightInfo.packed.getExtra() + 1u : 0u;
+}
+
 /** Samples a polymorphic light relative to the given receiver surface.
 */
-RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo lightInfo, RAB_Surface surface, float2 uv)
+RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo lightInfo, RAB_Surface surface, float2 uv,
+                                           bool scalarLi = true)
 {
-    // Calculate light sample with scalar emission.
-    return lightInfo.calcSample(surface.position, uv, true);
+    RAB_LightSample sample = {};
+    sample.light = lightInfo.calcSample(surface.position, uv, scalarLi);
+    if (sample.light.valid) sample.emissiveTrianglePlusOne = RAB_GetEmissiveTrianglePlusOne(lightInfo);
+    return sample;
 }
 
 /** Traces a visibility ray that returns approximate, conservative visibility between the surface
@@ -430,11 +443,11 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo lightInfo, RAB_Surface 
 */
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample lightSample)
 {
-    Ray ray = Ray(surface.position, lightSample.direction, 0.f, lightSample.distance - gRTXDI.rayEpsilon);
+    Ray ray = Ray(surface.position, lightSample.light.direction, 0.f, lightSample.light.distance - gRTXDI.rayEpsilon);
 
     // Trace our ray (with SceneRayQuery<0> meaning no alpha testing) and cull non-opaque geometry.
     SceneRayQuery<0> rayQuery;
-    return rayQuery.traceVisibilityRay(ray, RAY_FLAG_CULL_NON_OPAQUE);
+    return rayQuery.traceVisibilityRayTo(ray, lightSample.getVisibilityEndpoint(), RAY_FLAG_CULL_NON_OPAQUE);
 }
 
 /** Same visibility ray tracing as RAB_GetConservativeVisibility but for surfaces and light samples

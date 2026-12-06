@@ -75,3 +75,33 @@ gpuTest("PTRTXDI.matchesNativeOracle", async ({ device }) => {
     expectEq(mean < 5e-3, true, `radiance mean abs diff ${mean}`);
     expectEq(badPixels < size * 4, true, `bad pixels ${badPixels}`);
 });
+
+gpuTest("RTXDI.reservoirAndFinalVisibilityRenderFiniteLight", async ({ device }) => {
+    const size = 32;
+    const scene = await GltfImporter.importFromUrl(device, "/tests/oracle/assets/quad-emissive.gltf", [
+        { type: LightType.Point, posW: new float3(0.5, 0.5, 1.5), intensity: new float3(3, 3, 3) },
+    ]);
+    scene.camera.setPosition(new float3(0.5, 0.5, 2));
+    scene.camera.setTarget(new float3(0.5, 0.5, -1));
+    scene.camera.setAspectRatio(1);
+    try {
+        const graph = new RenderGraph(device, "RTXDIVisibility");
+        graph.onResize(size, size);
+        graph.addPass(createPass(device, "VBufferRT"), "V");
+        graph.addPass(createPass(device, "RTXDIPass"), "RTXDI");
+        graph.addEdge("V.vbuffer", "RTXDI.vbuffer");
+        graph.addEdge("V.mvec", "RTXDI.mvec");
+        graph.markOutput("RTXDI.diffuseIllumination");
+        graph.setScene(scene);
+
+        const ctx = device.renderContext;
+        for (let frame = 0; frame < 3; frame++) graph.execute(ctx);
+        const output = graph.getOutput("RTXDI.diffuseIllumination")!;
+        const pixels = new Float32Array((await ctx.readTextureSubresource(output)).buffer);
+        const rgb = pixels.filter((_value, index) => index % 4 !== 3);
+        expectEq(rgb.every(Number.isFinite), true, "finite RTXDI lighting");
+        expectEq(rgb.some(value => value > 0), true, "a receiver is lit");
+    } finally {
+        scene.destroy();
+    }
+});

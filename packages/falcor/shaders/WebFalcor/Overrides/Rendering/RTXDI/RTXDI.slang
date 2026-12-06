@@ -261,9 +261,10 @@ extension RTXDI
         \param[out] dir Direction to light in world-space.
         \param[out] distance Distance to light.
         \param[out] Li Weighted unoccluded incident radiance (i.e., incident radiance / pdf)
+        \param[out] emissiveEndpoint Visibility exclusion for the sampled scene instance and primitive.
         \return Returns true if a valid sample was returned.
     */
-    bool getFinalSample(uint2 pixel, out float3 dir, out float distance, out float3 Li)
+    bool getFinalSample(uint2 pixel, out float3 dir, out float distance, out float3 Li, out uint2 emissiveEndpoint)
     {
 #if RTXDI_INSTALLED
         // Get the final sample from RTXDI.
@@ -272,13 +273,15 @@ extension RTXDI
         bool isValid = gRTXDI.getFinalSample(pixel, surface, lightSample, Li);
 
         // Return data.
-        dir = lightSample.direction;
-        distance = lightSample.distance - gRTXDI.rayEpsilon;
+        dir = lightSample.light.direction;
+        distance = lightSample.light.distance - gRTXDI.rayEpsilon;
+        emissiveEndpoint = isValid ? lightSample.getVisibilityEndpoint() : kNoEmissiveVisibilityEndpoint;
         return isValid;
 #else
         dir = float3(0.f);
         distance = 0.f;
         Li = float3(0.f);
+        emissiveEndpoint = kNoEmissiveVisibilityEndpoint;
         return false;
 #endif
     }
@@ -550,12 +553,12 @@ extension RTXDI
         uint lightIdx = RTXDI_GetReservoirLightIndex(reservoir);
         float2 lightUV = RTXDI_GetReservoirSampleUV(reservoir);
         RAB_LightInfo lightInfo = RAB_LoadLightInfo(lightIdx, false);
-        lightSample = lightInfo.calcSample(surface.position, lightUV, false); // Make sure to sample full RGB incident radiance.
+        lightSample = RAB_SamplePolymorphicLight(lightInfo, surface, lightUV, false); // Make sure to sample full RGB incident radiance.
 
         // Compute incident radiance pre-divided by the PDF.
         // The incident radiance returned from the light sample is already pre-divided by the PDF.
         // We only need to apply the inverse PDF from the reservoir.
-        Li = lightSample.Li * RTXDI_GetReservoirInvPdf(reservoir);
+        Li = lightSample.light.Li * RTXDI_GetReservoirInvPdf(reservoir);
 
         return true;
     }

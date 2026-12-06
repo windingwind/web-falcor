@@ -1,5 +1,9 @@
 import Scene.RaytracingInline;
 import Utils.Geometry.GeometryHelpers;
+#if defined(A366_RTXDI_ENDPOINT)
+import Rendering.RTXDI.RTXDI;
+import Rendering.RTXDI.PackedTypes;
+#endif
 #if defined(A209_FMA_WITNESS)
 import Utils.Geometry.IntersectionHelpers;
 #endif
@@ -114,8 +118,18 @@ void main(uint3 thread : SV_DispatchThreadID)
     {
         const float4 target = gRays[2u * gRayCount + thread.x];
         const uint lightTriangle = uint(target.x);
+#if defined(A366_RTXDI_ENDPOINT)
+        PackedPolymorphicLight packed = {};
+        const PolymorphicLightType type = target.y == 1.f ? PolymorphicLightType::Analytic
+            : (target.y == 2.f ? PolymorphicLightType::Env : PolymorphicLightType::Emissive);
+        packed.setHeader(type, lightTriangle);
+        RAB_LightSample sample = {};
+        sample.emissiveTrianglePlusOne = RAB_GetEmissiveTrianglePlusOne(PolymorphicLight(packed));
+        const uint2 endpoint = sample.getVisibilityEndpoint();
+#else
         const MeshLightData mesh = gScene.lightCollection.getMeshData(lightTriangle);
         const uint2 endpoint = uint2(mesh.instanceID, lightTriangle - mesh.triangleOffset);
+#endif
         SceneRayQuery<0> query;
         const bool normalVisible = query.traceVisibilityRay(ray);
         const bool terminalVisible = query.traceVisibilityRayTo(ray, endpoint);

@@ -1,0 +1,7 @@
+{
+  "testSet": [
+    "RTXDI.emissiveVisibilitySkipsOnlyTargetTriangle",
+    "WatertightShadow.emissiveVisibilitySkipsOnlyTargetTriangle",
+    "RTXDI.reservoirAndFinalVisibilityRenderFiniteLight"
+  ]
+}
