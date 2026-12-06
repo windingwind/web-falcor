@@ -21,8 +21,8 @@ const gbufferBase = {
     useDOF: false,
 };
 
-describePropertyContract("GBufferRT", { ...gbufferBase, texLOD: "RayCones" });
-describePropertyContract("VBufferRT", gbufferBase);
+describePropertyContract("GBufferRT", { ...gbufferBase, texLOD: "RayCones", alphaBlendPolicy: "Exclude" });
+describePropertyContract("VBufferRT", { ...gbufferBase, alphaBlendPolicy: "Exclude" });
 describePropertyContract("SSR", {
     intensity: 0.5,
     quality: "mirror",
@@ -50,6 +50,8 @@ describePropertyContract("VisibilityQuery", { mode: "RayTraced", lightIndex: 2, 
 
 describe("b1 value validation", () => {
     const bad: [string, Record<string, PropertyValue>, RegExp][] = [
+        ["GBufferRT", { alphaBlendPolicy: "Blend" }, /alphaBlendPolicy/],
+        ["VBufferRT", { alphaBlendPolicy: "Blend" }, /alphaBlendPolicy/],
         ["GBufferRT", { texLOD: "Mip9" }, /texLOD/],
         ["GBufferRT", { texLOD: 1 }, /texLOD/],
         ["GBufferRT", { cull: "Sideways" }, /cull/],
@@ -97,7 +99,7 @@ describe("b1 value validation", () => {
     it("keeps the defaults of the originals", () => {
         expect(json(make("GBufferRT"))).toEqual({
             outputSize: "Default", samplePattern: "Center", sampleCount: 16, useAlphaTest: true, adjustShadingNormals: true,
-            forceCullMode: false, cull: "Back", texLOD: "Mip0", useTraceRayInline: false, useDOF: true,
+            forceCullMode: false, cull: "Back", texLOD: "Mip0", useTraceRayInline: false, useDOF: true, alphaBlendPolicy: "Include",
         });
         expect(json(make("SVGFPass"))).toEqual({
             Enabled: true, Iterations: 4, FeedbackTap: 1, VarianceEpsilon: 1e-4, PhiColor: 10, PhiNormal: 128, Alpha: 0.05, MomentsAlpha: 0.2,
