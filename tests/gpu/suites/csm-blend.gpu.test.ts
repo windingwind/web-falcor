@@ -24,6 +24,7 @@ async function render(device: Device, scene: Scene, blendFraction: number) {
     g.addPass(createPass(device, "VisibilityQuery", { mode: "ShadowMap" }), "V");
     g.addEdge("G.vbuffer", "V.vbuffer");
     g.addEdge("CSM.shadowMap", "V.shadowMap");
+    g.addEdge("CSM.cascadeData", "V.cascadeData");
     g.markOutput("V.visibility");
     g.markOutput("G.posW");
     g.setScene(scene);
