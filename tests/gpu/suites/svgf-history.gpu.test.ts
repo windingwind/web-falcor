@@ -4,7 +4,7 @@
  * changes frame B (the test is not vacuous). Synthetic inputs, no scene (the tracker keys on resolution and resetHistory()).
  */
 
-import { RenderGraph, ResourceBindFlags, ResourceFormat, createPass, type Device, type Texture } from "@web-falcor/falcor";
+import { Properties, RenderGraph, ResourceBindFlags, ResourceFormat, createPass, type Device, type Texture } from "@web-falcor/falcor";
 import type { SVGFPass } from "@web-falcor/render-passes";
 import "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
@@ -43,7 +43,7 @@ function frameInputs(seed: number): Record<string, Float32Array> {
 
 async function run(device: Device, seeds: number[], resetBefore: number[] = []): Promise<Float32Array[]> {
     const g = new RenderGraph(device, "SvgfHistory");
-    const svgf = createPass(device, "SVGFPass") as SVGFPass;
+    const svgf = createPass(device, "SVGFPass", new Properties({ Enabled: true })) as SVGFPass;
     g.addPass(svgf, "SVGF");
     g.markOutput("SVGF.Filtered image");
     g.onResize(W, H);
