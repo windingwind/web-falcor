@@ -52,7 +52,7 @@ export class SkyVisibility extends RenderPass {
     private principledTables: Buffer | null = null;
 
     constructor(device: Device, props: Properties = new Properties()) {
-        super(device, "SkyVisibility");
+        super(device);
         this.setProperties(props);
     }
 
