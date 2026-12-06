@@ -15,8 +15,8 @@ cbuffer CB
     uint gAuroraLayers;
     uint gHasLayer;
     uint gHasLayerDepth;
-    uint _pad0;
-    float4 gCamRight;       ///< xyz = right * tan(fovY/2) * aspect, w = pixel angle (2 tan(fovY/2) / H)
+    uint gMode;             ///< 0 = camera dst/layer, 1 = equirectangular lat-long env
+    float4 gCamRight;       ///< xyz = right * tan(fovY/2) * aspect, w = pixel angle (2 tan(fovY/2) / H or 2*pi/EW)
     float4 gCamUp;          ///< xyz = up * tan(fovY/2), w = skyScale
     float4 gCamFwd;         ///< xyz = forward, w = horizonFade
     float4 gZenith;         ///< rgb, w = time
@@ -33,10 +33,15 @@ cbuffer CB
     float4 gAurAz;          ///< cos(azimuth), sin(azimuth)
     float4 gAurLow;
     float4 gAurHigh;
+    float4 gSkyAxisX;       ///< xyz = toSkyFrame(upAxis) * (1,0,0), w = gHasEnvIn (1 if envIn bound)
+    float4 gSkyAxisY;       ///< xyz = toSkyFrame(upAxis) * (0,1,0)
+    float4 gSkyAxisZ;       ///< xyz = toSkyFrame(upAxis) * (0,0,1)
 };
 
 Texture2D<float4> gColor;
 Texture2D<float4> gPosW;
+Texture2D<float4> gEnvIn;
+SamplerState gEnvSampler;
 RWTexture2D<float4> gDst;
 RWTexture2D<float4> gLayer;
 RWTexture2D<float4> gLayerDepth;
@@ -171,6 +176,29 @@ void main(uint3 tid: SV_DispatchThreadID)
 {
     const uint2 pix = tid.xy;
     if (any(pix >= gFrameDim)) return;
+    if (gMode != 0u)
+    {
+        // Equirectangular lat-long convention matching Falcor's latlong_map_to_world / world_to_latlong_map.
+        const float2 uv = (float2(pix) + 0.5f) / float2(gFrameDim);
+        const float phi = 3.14159265358979323846f * (2.f * uv.x - 1.f);
+        const float theta = 3.14159265358979323846f * uv.y;
+        const float sinTheta = sin(theta);
+        const float3 w = float3(sinTheta * sin(phi), cos(theta), -sinTheta * cos(phi));
+        const float3 d = normalize(w.x * gSkyAxisX.xyz + w.y * gSkyAxisY.xyz + w.z * gSkyAxisZ.xyz);
+        float3 L = float3(0.f);
+        if (d.y > 0.f && gMask != 0) L = layersOf(d);
+        float3 baseRgb;
+        if (gReplace == 0 && gSkyAxisX.w > 0.5f)
+        {
+            baseRgb = max(gEnvIn.SampleLevel(gEnvSampler, uv, 0.f).rgb, float3(0.f));
+        }
+        else
+        {
+            baseRgb = (d.y < 0.f ? gGround.rgb : lerp(gHorizon.rgb, gZenith.rgb, sqrt(d.y))) * gCamUp.w;
+        }
+        gDst[pix] = float4(baseRgb + L, 1.f);
+        return;
+    }
     const float4 src = gHasColor != 0 ? gColor[pix] : float4(0.f, 0.f, 0.f, 1.f);
     if (gHasPos != 0 && gPosW[pix].w != 0.f)
     {

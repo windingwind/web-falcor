@@ -36,11 +36,18 @@
 import {
     ComputePass,
     EnvMap,
+    FieldFlags,
+    FieldType,
     Properties,
     RenderData,
     RenderPass,
     RenderPassReflection,
+    ResourceBindFlags,
+    ResourceType,
     RuntimeError,
+    Sampler,
+    TextureAddressingMode,
+    TextureFilteringMode,
     registerRenderPass,
     type CompileData,
     type Device,
@@ -50,8 +57,17 @@ import {
 import { PropertyReader } from "../Utils/PropertyReader.js";
 import { kFreeNumberLimit, parseColourProperty } from "../Utils/ColourProperty.js";
 import { addColorOutput, addTexInput, dummyTexture, parseColour } from "../Stylize/StyleCommon.js";
+import {
+    defaultEnvTextureFormat,
+    isSupportedEnvTextureFormat,
+    validateEnvTextureField,
+    validateEnvTextureResource,
+} from "../RasterLighting/EnvPrefilterPass.js";
 
 const kShaderFile = "RenderPasses/Sky/ProceduralNightSky.cs.slang";
+export const kDefaultNightSkyEnvWidth = 256;
+const kMinNightSkyEnvWidth = 32;
+const kMaxNightSkyEnvWidth = 2048;
 /** Layer depth of the sky (view-depth units): behind any surface, in front of an empty background (3.4e38). */
 export const kSkyDepth = 3.0e38;
 const kComposites = ["replace", "add"] as const;
@@ -364,7 +380,9 @@ const norm3 = (v: number[]): [number, number, number] => {
 
 export class ProceduralNightSky extends RenderPass {
     private p: NightSkyParams = { ...kDefaultNightSky };
+    private mEnvWidth = kDefaultNightSkyEnvWidth;
     private pass: ComputePass | null = null;
+    private envSampler: Sampler | null = null;
 
     constructor(device: Device, props: Properties) {
         super(device);
@@ -375,8 +393,15 @@ export class ProceduralNightSky extends RenderPass {
         return { ...this.p };
     }
 
+    get envWidth(): number {
+        return this.mEnvWidth;
+    }
+
     override getProperties(): Properties {
-        return new Properties({ ...this.p });
+        return new Properties({
+            ...this.p,
+            ...(this.mEnvWidth !== kDefaultNightSkyEnvWidth ? { envWidth: this.mEnvWidth } : {}),
+        });
     }
 
     /**
@@ -399,9 +424,16 @@ export class ProceduralNightSky extends RenderPass {
         for (const key of kNumberKeys) next[key] = reader.number(key, this.p[key], -kFreeNumberLimit, kFreeNumberLimit);
         next.upAxis = reader.vector3("upAxis", this.p.upAxis as [number, number, number], -kFreeNumberLimit, kFreeNumberLimit);
         for (const key of kColourKeys) next[key] = reader.structured(key, this.p[key], (v) => parseColourProperty(v) as number[]);
+        const envWidth = reader.integer("envWidth", this.mEnvWidth, kMinNightSkyEnvWidth, kMaxNightSkyEnvWidth);
+        if ((envWidth & 1) !== 0) {
+            throw new Error(`ProceduralNightSky: envWidth must be an even integer in [${kMinNightSkyEnvWidth}, ${kMaxNightSkyEnvWidth}] (got ${envWidth})`);
+        }
         reader.rejectUnknown();
         resolveNightSkyParams(next);
+        const envSizeChanged = envWidth !== this.mEnvWidth;
         this.p = next;
+        this.mEnvWidth = envWidth;
+        if (envSizeChanged) this.requestRecompile();
     }
 
     override renderUI(ui: UIWidgets): void {
@@ -415,72 +447,143 @@ export class ProceduralNightSky extends RenderPass {
     override reflect(compileData: CompileData): RenderPassReflection {
         const r = new RenderPassReflection();
         const [w, h] = compileData.defaultTexDims;
+        const envFmt = defaultEnvTextureFormat(this.device);
+        const connEnvIn = compileData.connectedResources?.getField("envIn");
+        const inFmt = connEnvIn && isSupportedEnvTextureFormat(connEnvIn.format_, this.device) ? connEnvIn.format_ : envFmt;
         addTexInput(r, "color", "Scene / background colour", true);
         addTexInput(r, "posW", "World position, w = 0 marks background", true);
-        addColorOutput(r, "dst", "Sky behind the scene", w, h);
+        r.addInput("envIn", "Optional lat-long HDRI environment to overlay night-sky layers onto when composite='add'")
+            .texture2D(0, 0, 1, 0)
+            .format(inFmt)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
+        addColorOutput(r, "dst", "Sky behind the scene", w, h, true);
         addColorOutput(r, "layer", "Premultiplied sky layer for DepthComposite", w, h, true);
         addColorOutput(r, "layerDepth", "Layer depth (r = 3e38)", w, h, true);
+        r.addOutput("env", "Equirectangular lat-long night-sky environment map (feeds EnvPrefilterPass.envMap)")
+            .texture2D(this.mEnvWidth, Math.max(1, this.mEnvWidth >> 1))
+            .format(envFmt)
+            .bindFlags(ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         return r;
+    }
+
+    override compile(_ctx: RenderContext, compileData: CompileData): void {
+        validateEnvTextureField(
+            "ProceduralNightSky",
+            "envIn",
+            compileData.connectedResources?.getField("envIn"),
+            FieldType.Texture2D,
+            this.device,
+        );
     }
 
     override execute(ctx: RenderContext, rd: RenderData): void {
         const dst = rd.getTexture("dst");
-        if (!dst) return;
+        const env = rd.getTexture("env");
+        if (!dst && !env) return;
         const color = rd.getTexture("color"), posW = rd.getTexture("posW");
+        const envIn = rd.getTexture("envIn");
+        validateEnvTextureResource("ProceduralNightSky", "envIn", envIn, ResourceType.Texture2D, this.device);
         const layer = rd.getTexture("layer"), layerDepth = rd.getTexture("layerDepth");
         const p = resolveNightSkyParams(this.p);
         const D = derived(p);
-        const W = dst.width, H = dst.height;
         this.pass ??= ComputePass.create(this.device, { path: kShaderFile });
-        let fwd = [0, 0, -1], up = [0, 1, 0], tanY = Math.tan(Math.PI / 8), aspect = W / H;
-        if (this.scene) {
-            const cam = this.scene.camera;
-            const cp = cam.getPosition(), ct = cam.getTarget(), cu = cam.getUpVector();
-            fwd = norm3([ct.x - cp.x, ct.y - cp.y, ct.z - cp.z]);
-            up = [cu.x, cu.y, cu.z];
-            tanY = Math.tan(0.5 * cam.getFovY());
-            aspect = cam.getAspectRatio();
-        }
-        const right = norm3([fwd[1]! * up[2]! - fwd[2]! * up[1]!, fwd[2]! * up[0]! - fwd[0]! * up[2]!, fwd[0]! * up[1]! - fwd[1]! * up[0]!]);
-        const trueUp = [right[1] * fwd[2]! - right[2] * fwd[1]!, right[2] * fwd[0]! - right[0] * fwd[2]!, right[0] * fwd[1]! - right[1] * fwd[0]!];
+        this.envSampler ??= new Sampler(this.device, {
+            magFilter: TextureFilteringMode.Linear,
+            minFilter: TextureFilteringMode.Linear,
+            mipFilter: TextureFilteringMode.Linear,
+            addressModeU: TextureAddressingMode.Wrap,
+            addressModeV: TextureAddressingMode.Clamp,
+            addressModeW: TextureAddressingMode.Clamp,
+        });
         const toSky = toSkyFrame(p.upAxis);
-        const [rs, us, fs] = [toSky(right), toSky(trueUp), toSky(fwd)];
+        const skyX = toSky([1, 0, 0]);
+        const skyY = toSky([0, 1, 0]);
+        const skyZ = toSky([0, 0, 1]);
         const S = p.skyScale;
         const root = this.pass.getRootVar();
-        const cb = root["CB"]!;
-        cb["gFrameDim"] = [W, H];
-        cb["gHasColor"] = color ? 1 : 0;
-        cb["gHasPos"] = posW ? 1 : 0;
-        cb["gMask"] = D.mask;
-        cb["gReplace"] = p.composite === "replace" ? 1 : 0;
-        cb["gSalt"] = D.salt;
-        cb["gCurtains"] = p.auroraCurtains;
-        cb["gAuroraLayers"] = p.auroraLayers;
-        cb["gCamRight"] = [...rs.map((v) => v * tanY * aspect), (2 * tanY) / H];
-        cb["gCamUp"] = [...us.map((v) => v * tanY), S];
-        cb["gCamFwd"] = [...fs, p.horizonFade];
-        cb["gZenith"] = [...p.zenithColour, p.time];
-        cb["gHorizon"] = [...p.horizonColour, D.rotCos];
-        cb["gGround"] = [...p.groundColour, D.rotSin];
-        cb["gStar"] = [p.starIntensity, p.starDensity, p.starGrid, Math.max(p.starSize, 0.05)];
-        cb["gStar2"] = [p.starTwinkle, p.starColourVar, 0, 0];
-        cb["gNeb"] = [p.nebulaIntensity, p.nebulaScale, p.nebulaThreshold, p.nebulaWarp];
-        cb["gNebA"] = [...p.nebulaColourA, p.nebulaDust];
-        cb["gNebB"] = [...p.nebulaColourB, 0];
-        cb["gAur"] = [p.auroraIntensity, p.auroraHeight, p.auroraThickness, p.auroraDistance];
-        cb["gAur2"] = [p.auroraSpacing, p.auroraWave, p.auroraFreq, p.auroraRayFreq];
-        cb["gAur3"] = [p.auroraWidth, p.auroraExtent, p.time * p.auroraSpeed, 0];
-        cb["gAurAz"] = [D.azCos, D.azSin, 0, 0];
-        cb["gAurLow"] = [...p.auroraColourLow, 0];
-        cb["gAurHigh"] = [...p.auroraColourHigh, 0];
-        root["gColor"] = color ?? dummyTexture(this.device);
-        root["gPosW"] = posW ?? dummyTexture(this.device);
-        root["gDst"] = dst;
-        cb["gHasLayer"] = layer ? 1 : 0;
-        cb["gHasLayerDepth"] = layerDepth ? 1 : 0;
-        root["gLayer"] = layer ?? dummyTexture(this.device, "out:layer");
-        root["gLayerDepth"] = layerDepth ?? dummyTexture(this.device, "out:layerDepth");
-        this.pass.execute(ctx, W, H);
+
+        const bindCommon = (cb: ReturnType<ComputePass["getRootVar"]>) => {
+            cb["gMask"] = D.mask;
+            cb["gReplace"] = p.composite === "replace" ? 1 : 0;
+            cb["gSalt"] = D.salt;
+            cb["gCurtains"] = p.auroraCurtains;
+            cb["gAuroraLayers"] = p.auroraLayers;
+            cb["gZenith"] = [...p.zenithColour, p.time];
+            cb["gHorizon"] = [...p.horizonColour, D.rotCos];
+            cb["gGround"] = [...p.groundColour, D.rotSin];
+            cb["gStar"] = [p.starIntensity, p.starDensity, p.starGrid, Math.max(p.starSize, 0.05)];
+            cb["gStar2"] = [p.starTwinkle, p.starColourVar, 0, 0];
+            cb["gNeb"] = [p.nebulaIntensity, p.nebulaScale, p.nebulaThreshold, p.nebulaWarp];
+            cb["gNebA"] = [...p.nebulaColourA, p.nebulaDust];
+            cb["gNebB"] = [...p.nebulaColourB, 0];
+            cb["gAur"] = [p.auroraIntensity, p.auroraHeight, p.auroraThickness, p.auroraDistance];
+            cb["gAur2"] = [p.auroraSpacing, p.auroraWave, p.auroraFreq, p.auroraRayFreq];
+            cb["gAur3"] = [p.auroraWidth, p.auroraExtent, p.time * p.auroraSpeed, 0];
+            cb["gAurAz"] = [D.azCos, D.azSin, 0, 0];
+            cb["gAurLow"] = [...p.auroraColourLow, 0];
+            cb["gAurHigh"] = [...p.auroraColourHigh, 0];
+            cb["gSkyAxisX"] = [...skyX, envIn ? 1 : 0];
+            cb["gSkyAxisY"] = [...skyY, 0];
+            cb["gSkyAxisZ"] = [...skyZ, 0];
+            root["gEnvIn"] = envIn ?? dummyTexture(this.device);
+            root["gEnvSampler"] = this.envSampler!;
+        };
+
+        if (dst) {
+            const W = dst.width, H = dst.height;
+            let fwd = [0, 0, -1], up = [0, 1, 0], tanY = Math.tan(Math.PI / 8), aspect = W / H;
+            if (this.scene) {
+                const cam = this.scene.camera;
+                const cp = cam.getPosition(), ct = cam.getTarget(), cu = cam.getUpVector();
+                fwd = norm3([ct.x - cp.x, ct.y - cp.y, ct.z - cp.z]);
+                up = [cu.x, cu.y, cu.z];
+                tanY = Math.tan(0.5 * cam.getFovY());
+                aspect = cam.getAspectRatio();
+            }
+            const right = norm3([fwd[1]! * up[2]! - fwd[2]! * up[1]!, fwd[2]! * up[0]! - fwd[0]! * up[2]!, fwd[0]! * up[1]! - fwd[1]! * up[0]!]);
+            const trueUp = [right[1] * fwd[2]! - right[2] * fwd[1]!, right[2] * fwd[0]! - right[0] * fwd[2]!, right[0] * fwd[1]! - right[1] * fwd[0]!];
+            const [rs, us, fs] = [toSky(right), toSky(trueUp), toSky(fwd)];
+            const cb = root["CB"]!;
+            cb["gFrameDim"] = [W, H];
+            cb["gHasColor"] = color ? 1 : 0;
+            cb["gHasPos"] = posW ? 1 : 0;
+            cb["gHasLayer"] = layer ? 1 : 0;
+            cb["gHasLayerDepth"] = layerDepth ? 1 : 0;
+            cb["gMode"] = 0;
+            cb["gCamRight"] = [...rs.map((v) => v * tanY * aspect), (2 * tanY) / H];
+            cb["gCamUp"] = [...us.map((v) => v * tanY), S];
+            cb["gCamFwd"] = [...fs, p.horizonFade];
+            bindCommon(cb);
+            root["gColor"] = color ?? dummyTexture(this.device);
+            root["gPosW"] = posW ?? dummyTexture(this.device);
+            root["gDst"] = dst;
+            root["gLayer"] = layer ?? dummyTexture(this.device, "out:layer");
+            root["gLayerDepth"] = layerDepth ?? dummyTexture(this.device, "out:layerDepth");
+            this.pass.execute(ctx, W, H);
+        }
+
+        if (env) {
+            const EW = env.width, EH = env.height;
+            const cb = root["CB"]!;
+            cb["gFrameDim"] = [EW, EH];
+            cb["gHasColor"] = 0;
+            cb["gHasPos"] = 0;
+            cb["gHasLayer"] = 0;
+            cb["gHasLayerDepth"] = 0;
+            cb["gMode"] = 1;
+            cb["gCamRight"] = [1, 0, 0, (2 * Math.PI) / EW];
+            cb["gCamUp"] = [0, 1, 0, S];
+            cb["gCamFwd"] = [0, 0, -1, p.horizonFade];
+            bindCommon(cb);
+            root["gColor"] = dummyTexture(this.device);
+            root["gPosW"] = dummyTexture(this.device);
+            root["gDst"] = env;
+            root["gLayer"] = dummyTexture(this.device, "out:layer");
+            root["gLayerDepth"] = dummyTexture(this.device, "out:layerDepth");
+            this.pass.execute(ctx, EW, EH);
+        }
     }
 }
 

@@ -96,6 +96,7 @@ export * from "./Stylize/WorldRevealMask.js";
 export * from "./Stylize/StopMotion.js";
 export * from "./Layers/VfxLayer.js";
 export * from "./Sky/ProceduralNightSky.js";
+export * from "./Sky/EnvMapPass.js";
 export * from "./Sky/Clouds2D.js";
 export * from "./Sky/AnimeSky.js";
 export * from "./Sky/AnimeSkyModel.js";

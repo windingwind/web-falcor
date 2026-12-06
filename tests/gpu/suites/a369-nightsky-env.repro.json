@@ -1,0 +1,3 @@
+{
+  "test": "a369-nightsky-env.gpu.test.ts::NightSkyEnv.a369ProceduralNightSkyEnvAndEnvMapPass"
+}
