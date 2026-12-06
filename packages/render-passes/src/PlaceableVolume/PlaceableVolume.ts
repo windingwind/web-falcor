@@ -62,7 +62,7 @@ import {
     type Texture,
 } from "@web-falcor/falcor";
 import { kSmokeCellBytes, kSmokeDomainBytes } from "../Physics/SmokeFireGrid.js";
-import { kCascadeDataBytes, kCascadeDataField, kCascadedShadowMapData, type CascadedShadowMapData } from "../RasterLighting/CascadedShadowMap.js";
+import { getCascadedShadowMapSourceInfo, kCascadeDataBytes, kCascadeDataField } from "../RasterLighting/CascadedShadowMap.js";
 import { VisibilityService, kDefaultVisibilityParams, type VisibilityMode } from "../RasterLighting/VisibilityService.js";
 import { addColorOutput, addTexInput } from "../Stylize/StyleCommon.js";
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
@@ -566,25 +566,29 @@ export class PlaceableVolume extends RenderPass {
     ): void {
         const s = this.mSettings;
         const useVis = Boolean(scene && (field || physics) && s.visMode !== "None");
-        const csmMeta = useVis && s.visMode === "ShadowMap"
-            ? (renderData.dictionary.get(kCascadedShadowMapData) as CascadedShadowMapData | undefined)
-            : undefined;
-        const requestedLightIndex = csmMeta ? csmMeta.lightIndex : -1;
+        const shadowMapTex = useVis && s.visMode === "ShadowMap" ? renderData.getTexture("shadowMap") : undefined;
+        const cascadeBuf = useVis && s.visMode === "ShadowMap" ? renderData.getBuffer(kCascadeDataField) : undefined;
+        const csmInfo = cascadeBuf ? getCascadedShadowMapSourceInfo(renderData, cascadeBuf) : undefined;
+        const requestedLightIndex = csmInfo ? csmInfo.lightIndex : -1;
         const vis = useVis ? VisibilityService.resolve(s.visMode, renderData, scene!, requestedLightIndex) : null;
         let shadowMapLightIndex = 0xffffffff;
         if (useVis && s.visMode === "ShadowMap") {
-            const cascadeBuf = renderData.getBuffer(kCascadeDataField);
-            if (!vis || vis.mode !== "ShadowMap" || !cascadeBuf || cascadeBuf.size < kCascadeDataBytes) {
+            if (!vis || vis.mode !== "ShadowMap" || !shadowMapTex || !cascadeBuf || cascadeBuf.size < kCascadeDataBytes) {
                 throw new RuntimeError(
                     `${kPassName}: visMode 'ShadowMap' requires connected 'shadowMap' and '${kCascadeDataField}' (>= ${kCascadeDataBytes} B) from CascadedShadowMap.`,
                 );
             }
-            if (!csmMeta || csmMeta.cascadeCount <= 0 || csmMeta.lightIndex < 0) {
+            if (!csmInfo || !csmInfo.active || csmInfo.cascadeCount <= 0 || csmInfo.lightIndex < 0) {
                 throw new RuntimeError(
-                    `${kPassName}: visMode 'ShadowMap' requires an active CascadedShadowMap (producer reported inactive/no shadow-casting directional light).`,
+                    `${kPassName}: visMode 'ShadowMap' requires an active CascadedShadowMap producer paired with the bound '${kCascadeDataField}' buffer.`,
                 );
             }
-            const ownerIndex = csmMeta.lightIndex;
+            if (csmInfo.shadowMap !== shadowMapTex) {
+                throw new RuntimeError(
+                    `${kPassName}: visMode 'ShadowMap' requires 'shadowMap' and '${kCascadeDataField}' to come from the same CascadedShadowMap producer.`,
+                );
+            }
+            const ownerIndex = csmInfo.lightIndex;
             const csmLight = scene!.activeLights[ownerIndex];
             if (!csmLight || !csmLight.dirW) {
                 throw new RuntimeError(`${kPassName}: visMode 'ShadowMap' CSM owner lightIndex ${ownerIndex} is not an active directional light.`);

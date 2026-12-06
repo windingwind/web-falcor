@@ -43,6 +43,7 @@ import {
     makeRootVar,
     mergeWgslBindings,
     registerRenderPass,
+    type Buffer,
     type CompileData,
     type Device,
     type RenderContext,
@@ -67,6 +68,30 @@ export const kCascadeDataFloat4s = 4 + kMaxCascades * 4;
 export const kCascadeDataBytes = kCascadeDataFloat4s * 16;
 /** Legacy dictionary key (used only by graphs that do not connect the `cascadeData` buffer edge). */
 export const kCascadedShadowMapData = "CascadedShadowMap.data";
+
+/** Per-execution metadata paired with a `cascadeData` buffer edge (same R2 pattern as `EnvPrefilterSourceInfo`). */
+export interface CascadedShadowMapSourceInfo {
+    readonly active: boolean;
+    readonly lightIndex: number;
+    readonly cascadeCount: number;
+    readonly shadowMap: Texture;
+}
+
+const kCascadeSourceInfoKey = "cascadedShadowMapSourceInfo";
+
+export function setCascadedShadowMapSourceInfo(renderData: RenderData, cascadeData: Buffer, info: CascadedShadowMapSourceInfo): void {
+    let map = renderData.executionDictionary.get(kCascadeSourceInfoKey) as WeakMap<Buffer, CascadedShadowMapSourceInfo> | undefined;
+    if (!map) {
+        map = new WeakMap<Buffer, CascadedShadowMapSourceInfo>();
+        renderData.executionDictionary.set(kCascadeSourceInfoKey, map);
+    }
+    map.set(cascadeData, info);
+}
+
+export function getCascadedShadowMapSourceInfo(renderData: RenderData, cascadeData: Buffer): CascadedShadowMapSourceInfo | undefined {
+    const map = renderData.executionDictionary.get(kCascadeSourceInfoKey) as WeakMap<Buffer, CascadedShadowMapSourceInfo> | undefined;
+    return map?.get(cascadeData);
+}
 
 export interface CascadedShadowMapData {
     lightIndex: number;
@@ -425,20 +450,34 @@ export class CascadedShadowMap extends RenderPass {
         ctx.clearTexture(atlas, [1, 1, 1, 1]);
         renderData.dictionary.delete(kCascadedShadowMapData);
         if (!this.scene) {
-            if (cascadeBuf) ctx.updateBuffer(cascadeBuf, packCascadeData(null));
+            if (cascadeBuf) {
+                ctx.updateBuffer(cascadeBuf, packCascadeData(null));
+                setCascadedShadowMapSourceInfo(renderData, cascadeBuf, { active: false, lightIndex: -1, cascadeCount: 0, shadowMap: atlas });
+            }
             return;
         }
         const li = this.findLight();
         if (li < 0) {
             if (!this.warned) Logger.warning("CascadedShadowMap: the scene has no (active) directional light; the shadow map stays empty.");
             this.warned = true;
-            if (cascadeBuf) ctx.updateBuffer(cascadeBuf, packCascadeData(null));
+            if (cascadeBuf) {
+                ctx.updateBuffer(cascadeBuf, packCascadeData(null));
+                setCascadedShadowMapSourceInfo(renderData, cascadeBuf, { active: false, lightIndex: -1, cascadeCount: 0, shadowMap: atlas });
+            }
             return;
         }
         const light = this.scene.activeLights[li]!;
         const data = this.computeCascades(v3(light.dirW!));
         data.lightIndex = li;
-        if (cascadeBuf) ctx.updateBuffer(cascadeBuf, packCascadeData(data));
+        if (cascadeBuf) {
+            ctx.updateBuffer(cascadeBuf, packCascadeData(data));
+            setCascadedShadowMapSourceInfo(renderData, cascadeBuf, {
+                active: data.cascadeCount > 0 && data.lightIndex >= 0,
+                lightIndex: data.lightIndex,
+                cascadeCount: data.cascadeCount,
+                shadowMap: atlas,
+            });
+        }
         renderData.dictionary.set(kCascadedShadowMapData, data);
 
         const clipBuffer = renderData.getBuffer(kClipBuffer);

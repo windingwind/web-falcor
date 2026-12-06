@@ -259,7 +259,7 @@ float sceneVisibility(float3 position, float3 towardsLight, float lightDistance,
 #ifdef USE_CSM_BUFFER
     const int csmOwner = asint(gVisCascadeData[0].x);
     const uint csmCount = asuint(gVisCascadeData[0].y);
-    if (csmCount == 0u || csmOwner < 0) return 1.f;
+    if (csmCount == 0u || csmOwner < 0 || uint(csmOwner) != gShadowMapLightIndex) return 1.f;
     return matchesShadowMap ? visibility(position, float3(0.f), towardsLight, lightDistance) : 1.f;
 #else
     return matchesShadowMap ? visibility(position, float3(0.f), towardsLight, lightDistance) : 1.f;

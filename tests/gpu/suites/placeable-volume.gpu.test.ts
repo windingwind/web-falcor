@@ -738,6 +738,52 @@ gpuTest("PlaceableVolume.jitterSceneShadowsMultiScatterAndFieldEdge", async ({ d
             gWrongOwner.execute(device.renderContext);
         } catch { threwLight0 = true; }
         expectEq(threwLight0, true, "Light 0 rejected when CSM is owned by lightIndex=1");
+
+        // 7. Two CSM producers in the same graph (CSM0 for lightIndex=0, CSM1 for lightIndex=1 both executing):
+        //    binding CSM1.{shadowMap,cascadeData} must remain isolated from CSM0 overwriting the legacy dictionary,
+        //    and binding a mismatched pair (CSM0.shadowMap + CSM1.cascadeData) must fail closed.
+        const gTwoCSM = buildGraph(
+            device,
+            sTwo,
+            [
+                ["CascadedShadowMap", "CSM1", { cascadeCount: 2, mapSize: 512, lightIndex: 1 }],
+                ["CascadedShadowMap", "CSM0", { cascadeCount: 2, mapSize: 512, lightIndex: 0 }],
+                ["PlaceableVolume", "V", { ...volProps2, visMode: "ShadowMap" }],
+            ],
+            [
+                ["G.diffuseOpacity", "V.color"], ["G.posW", "V.posW"],
+                ["CSM1.shadowMap", "V.shadowMap"], ["CSM1.cascadeData", "V.cascadeData"],
+            ],
+            ["V.dst", "CSM0.shadowMap"],
+            kSize,
+            kSize,
+        );
+        gTwoCSM.execute(device.renderContext);
+        const twoCsmDst = await read(device, gTwoCSM.getOutput("V.dst")!);
+        expectEq(bitwiseEqual(twoCsmDst, twoSM), true, "two-CSM graph isolates bound CSM1 pair from CSM0");
+
+        let threwMismatchPair = false;
+        try {
+            const gMismatch = buildGraph(
+                device,
+                sTwo,
+                [
+                    ["CascadedShadowMap", "CSM1", { cascadeCount: 2, mapSize: 512, lightIndex: 1 }],
+                    ["CascadedShadowMap", "CSM0", { cascadeCount: 2, mapSize: 512, lightIndex: 0 }],
+                    ["PlaceableVolume", "V", { ...volProps2, visMode: "ShadowMap" }],
+                ],
+                [
+                    ["G.diffuseOpacity", "V.color"], ["G.posW", "V.posW"],
+                    ["CSM0.shadowMap", "V.shadowMap"], ["CSM1.cascadeData", "V.cascadeData"],
+                ],
+                ["V.dst"],
+                kSize,
+                kSize,
+            );
+            gMismatch.execute(device.renderContext);
+        } catch { threwMismatchPair = true; }
+        expectEq(threwMismatchPair, true, "mismatched CSM0.shadowMap + CSM1.cascadeData pair fails closed");
+
         sTwo.destroy();
 
         // Inactive CSM sentinel (no shadow-casting directional light): must fail closed.
