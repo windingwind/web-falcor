@@ -1,0 +1,3 @@
+{
+  "test": "gltf-animated-lights.gpu.test.ts::A229.importedAndNativeSpotFalloff"
+}
