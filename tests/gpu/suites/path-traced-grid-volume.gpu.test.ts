@@ -1,8 +1,7 @@
 /**
  * PathTracer grid-volume transport (PathTracedGridVolume.slang, docs/path-traced-grid-volumes-design.md). Each scene
  * holds one GridVolume whose density grid the test builds voxel by voxel, so every expectation is analytic:
- *  - volumeFreeSceneUnchanged: a scene without grid volumes renders the same bits as on the engine before grid
- *    volumes were traced (hash recorded on that engine, see kVolumeFreeSceneHash).
+ *  - volumeFreeSceneUnchanged: the fixed-seed volume-free scene matches its recorded output hash.
  *  - beerLambertSlab: an absorbing homogeneous slab in front of an emissive backdrop passes exp(-sigma L / cos) of it.
  *  - stepSlabTransmittance: a slab whose layers and halves differ passes the piecewise transmittance in each half.
  *  - surfaceShadowThroughMedium: NEE from a floor to a point light behind the slab is attenuated by the slab.
@@ -595,9 +594,10 @@ gpuTest("PathTracedGridVolume.invalidPropertiesRejected", async ({ device }) => 
 });
 
 // FNV-1a of the PathTracer colour of the volume-free stylize test scene (floor, two boxes, directional light, sky),
-// 4 spp, 3 bounces, seed 1; recorded on the engine before grid volumes were traced (commit 037501f5, run
-// ptvol-baseline1 on vp04).
-const kVolumeFreeSceneHash = "20cfa86c";
+// 4 spp, 3 bounces, seed 1, with default Russian roulette on (A206 e38fdc68, A262 ruling (a): Cycles-first default
+// useRussianRoulette=true, rrStartBounce=3, rrMaxSurvival=0.95) on A219 Tiny Uniform default (6a48b75d, LogLuvHDR).
+// Measured c62578ae (16,384 lit pixels) on visuspool06 (NVIDIA RTX A6000, driver 620.70.10).
+const kVolumeFreeSceneHash = "c62578ae";
 
 gpuTest("PathTracedGridVolume.volumeFreeSceneUnchanged", async ({ device }) => {
     const scene = makeScene(device, [0.3, 0.4, 0.6]);

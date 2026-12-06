@@ -261,6 +261,10 @@ Earlier notes: `.vdb` parsed in-browser → NanoVDB, verified vs native. All Ope
 
 **A219 PathTracer sampling extension.** Sobol (`sampleGenerator: 2`) is web-only and opt-in. The Sobol default is deferred until its frame-time cost is resolved.
 
+| Pass / Property | Falcor native default | Web-Falcor default | Reason |
+|---|---|---|---|
+| `PathTracer.useRussianRoulette` | `false` (off) | `true` (on; `rrStartBounce: 3`, `rrMaxSurvival: 0.95`) | Reference priority is Cycles (12-05 N2 ruling, A262 ruling (a): Cycles defaults Russian roulette on; native-oracle tests keep `useRussianRoulette: false` pinned explicitly) |
+
 1. **Async boundaries.** Device creation, shader compilation, buffer readback and
    screenshot capture are `async` on the web (native Falcor blocks). APIs that are
    synchronous in Falcor and *cannot* be async-hidden return Promises; graph execution
