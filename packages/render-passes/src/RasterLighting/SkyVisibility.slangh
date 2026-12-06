@@ -19,6 +19,8 @@
 import Scene.RaytracingInline;
 import WebFalcor.Scene.BoundedRayOrigin;
 import Utils.Geometry.GeometryHelpers;
+import Rendering.Materials.StandardMaterialInstance;
+import Utils.Sampling.SampleGenerator;
 
 // The env specular LOD scale (DeferredLighting / StyleShade: gEnvSpecLodScale; GlassRefraction: gEnvLodScale).
 #ifndef SKY_ENV_LOD_SCALE

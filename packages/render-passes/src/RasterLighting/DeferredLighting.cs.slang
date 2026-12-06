@@ -54,6 +54,7 @@ import Scene.RaytracingInline;
 import Utils.Math.MathHelpers;
 import Utils.Geometry.GeometryHelpers;
 import Utils.Sampling.SampleGenerator;
+import Rendering.Materials.StandardMaterialInstance;
 import Rendering.Lights.LightHelpers;
 #ifdef D90_PRODUCTION_FRAME
 import Scene.Material.ShadingUtils;

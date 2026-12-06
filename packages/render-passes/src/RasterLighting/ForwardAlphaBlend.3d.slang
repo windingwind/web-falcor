@@ -33,6 +33,7 @@ import Rendering.Materials.Fresnel;
 import Utils.Math.MathHelpers;
 import Utils.Geometry.GeometryHelpers;
 import Utils.Sampling.SampleGenerator;
+import Rendering.Materials.StandardMaterialInstance;
 #if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY || ENV_SPEC_OCCLUSION
 import Scene.RaytracingInline;
 #endif

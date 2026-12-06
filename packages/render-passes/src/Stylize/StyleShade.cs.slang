@@ -37,6 +37,7 @@ import Utils.Geometry.GeometryHelpers;
 #endif
 import Utils.Math.MathHelpers;
 import Utils.Sampling.SampleGenerator;
+import Rendering.Materials.StandardMaterialInstance;
 import Rendering.Lights.LightHelpers;
 
 #define is_valid(name) (is_valid_##name != 0)
