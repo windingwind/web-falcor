@@ -1,0 +1,18 @@
+#pragma once
+float3 coneRayDirection(const float3 direction, const float alpha, const uint ray, const uint rayCount, const float rotation)
+{
+    if (rayCount <= 1 || !(alpha > 0.f)) return direction;
+    const float radius = sqrt((float(ray) + 0.5f) / float(rayCount));
+    const float angle = float(ray) * kGoldenAngle + rotation;
+    const float sign = direction.z >= 0.f ? 1.f : -1.f;
+    const float a = -1.f / (sign + direction.z);
+    const float b = direction.x * direction.y * a;
+    const float3 tangent = float3(1.f + sign * direction.x * direction.x * a, sign * b, -sign * direction.x);
+    const float3 bitangent = float3(b, sign + direction.y * direction.y * a, -direction.y);
+    return normalize(direction + alpha * radius * (cos(angle) * tangent + sin(angle) * bitangent));
+}
+
+float coneRotation(const uint2 pixel)
+{
+    return M_2PI * seededUniform(kConeRotationSeed, pixel.y * gFrameDim.x + pixel.x);
+}

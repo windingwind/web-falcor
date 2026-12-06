@@ -17,7 +17,23 @@ import type { Scene } from "../Scene/Scene.js";
 import type { UIWidgets } from "./UIWidgets.js";
 import { RuntimeError } from "../Core/Error.js";
 
+import type { RenderTile, TileGroup } from "./TileGroup.js";
+
+export interface PassExpansion {
+    /** Import contract for a previously exported group. The live graph always uses the current layout. */
+    previousLayout?(): PassExpansion;
+    configure(connected: ReadonlySet<string>): void;
+    passes: [string, RenderPass][];
+    edges: [string, string][];
+    inputs: Record<string, string[]>;
+    outputs: Record<string, string>;
+    group: TileGroup;
+}
+
 export interface CompileData {
+    tileGroup?: TileGroup;
+    /** Published properties of a producer in this graph. */
+    passProperties?(name: string): Properties | undefined;
     /** Default output dimensions (mirrors RenderPassHelpers::IOSize default). */
     defaultTexDims: [number, number];
     /** Format given to Unknown-format outputs (mirrors CompileData::defaultTexFormat). */
@@ -28,6 +44,8 @@ export interface CompileData {
      * GaussianBlur shape their outputs from the incoming format/dimensions.
      */
     connectedResources?: RenderPassReflection;
+    /** Source of an input on this pass or on a named upstream pass. External inputs retain resource identity. */
+    inputSource?(field: string, pass?: string): { owner: string | Resource; type: string; field: string } | undefined;
 }
 
 /** Resource dictionary passed to execute (mirrors Falcor::RenderData). */
@@ -39,6 +57,7 @@ export class RenderData {
         public readonly dictionary: Map<string, unknown> = new Map(),
         /** Metadata shared by passes during only the current graph execution. */
         public readonly executionDictionary: Map<string, unknown> = new Map(),
+        public readonly tile?: RenderTile,
     ) {}
 
     /** Falcor refresh flags are shared for this graph execution and begin clear next frame. */
@@ -83,6 +102,7 @@ export enum RenderPassRefreshFlags {
 }
 
 export abstract class RenderPass {
+    expandGraph?(id: string, changed: () => void, imported?: ReadonlyMap<string, RenderPass>): PassExpansion;
     name = "";
     /** Registry type string, set by createPass (used by RenderGraph.exportScript). */
     type = "";
@@ -110,6 +130,9 @@ export abstract class RenderPass {
     }
 
     /** Mirrors RenderPass::reflect. */
+    /** Validate graph-scoped render controls before compilation or export. */
+    validateGraph(_name: string): void {}
+
     abstract reflect(compileData: CompileData): RenderPassReflection;
 
     /** Mirrors RenderPass::execute. */

@@ -11,7 +11,6 @@
 #include "Scene/VertexAttrib.slangh"
 #include "Scene/SceneDefines.slangh"
 #include "Utils/Math/MathConstants.slangh"
-#include "RenderPasses/RasterLighting/EnvSpecOcclusion.slangh"
 
 import Scene.Raster;
 import Scene.Shading;
@@ -34,19 +33,25 @@ import Utils.Math.MathHelpers;
 import Utils.Geometry.GeometryHelpers;
 import Utils.Sampling.SampleGenerator;
 import Rendering.Materials.StandardMaterialInstance;
-#if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY || ENV_SPEC_OCCLUSION
+#if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY || SAMPLED_SKY_GGX || SKY_LIGHTING_MODE == 3
 import Scene.RaytracingInline;
+#endif
+
+#ifdef INSTANCE_CLIP
+#include "RenderPasses/RasterLighting/InstanceClip.slangh"
+static int2 gClipPixel;
 #endif
 
 cbuffer PerFrameCB
 {
+    uint gSkySpecularSamples;
+    uint gSkySpecularSeed;
+    uint gSkyUnitVisibility;
     float3 gCamForward;
     float gEnvSpecLodScale;
     float gDepthBias;
     float gNormalBias;
     int gPcfRadius;
-    float gEnvSpecOcclusionMaxRoughness;
-    uint gEnvSpecOcclusionFade;
     uint3 _pad0;
 #ifdef FORWARD_TRANSMISSION
     float gSlabThickness;
@@ -56,7 +61,7 @@ cbuffer PerFrameCB
 
 #if SKY_LIGHTING_MODE == 2
 Texture2D<float4> gSkyIndirect;
-#elif SKY_LIGHTING_MODE == 1
+#elif SKY_LIGHTING_MODE == 1 && defined(ENV_PREFILTERED_INPUT)
 StructuredBuffer<float4> gEnvSH;
 #endif
 #if SHADOW_MODE == 1
@@ -173,6 +178,9 @@ struct PullVSOut
     float2 texC1 : TEXCRD1;
 #endif
     float3 posW : POSW;
+#ifdef INSTANCE_CLIP
+    float3 clipPosObj : CLIP_POS_OBJ;
+#endif
     nointerpolation uint instanceIdx : INSTANCE_IDX;
     nointerpolation uint materialID : MATERIAL_ID;
     nointerpolation uint triangleIndex : TRI_INDEX;
@@ -198,6 +206,9 @@ PullVSOut vsMain(PullVSIn vsIn)
 
     const float4x4 worldMat = gScene.getWorldMatrix(instanceID);
     const float3 posW = mul(worldMat, float4(v.position, 1.f)).xyz;
+#ifdef INSTANCE_CLIP
+    vsOut.clipPosObj = v.position;
+#endif
     vsOut.posW = posW;
     vsOut.posH = mul(gScene.camera.getViewProj(), float4(posW, 1.f));
     vsOut.instanceIdx = vsIn.instanceID;
@@ -295,7 +306,7 @@ float sampleShadowMap(float3 posW, float3 faceN, float3 L)
 }
 #endif
 
-#if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY || ENV_SPEC_OCCLUSION
+#if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY
 float traceBlendShadow(const float3 origin, const float3 dir, const float distance, const bool blendOnly)
 {
     float transmittance = 1.f;
@@ -332,42 +343,6 @@ float traceBlendShadow(const float3 origin, const float3 dir, const float distan
 }
 #endif
 
-#if ENV_SPEC_OCCLUSION
-#if SKY_LIGHTING_MODE == 2
-/** SkyVisibility mode: blends exact mirror ray (sharp lobes) into Lagarde sky-cone AO from `gSkyIndirect.a` (broad lobes). */
-float envReflectionVisibility(const ShadingData sd, const float3 direction, const float NoV, const float roughness, const float skyVis, const float3 positionError)
-{
-    const float weight = envSpecOcclusionWeight(roughness, gEnvSpecOcclusionMaxRoughness, gEnvSpecOcclusionFade != 0u);
-    if (!(weight > 0.f)) return 1.f;
-    const float alpha = roughness * roughness;
-    const float t = smoothstep(0.01f, 0.09f, alpha);
-    float occluded = 0.f;
-    if (t > 0.f)
-    {
-        const float lagarde = saturate(pow(NoV + skyVis, exp2(-16.f * alpha - 1.f)) - 1.f + skyVis);
-        occluded += t * lagarde;
-    }
-    if (t < 1.f)
-    {
-        const float3 origin = offsetTriangleRayOrigin(sd, direction, positionError);
-        const float mirrorOpen = traceBlendShadow(origin, direction, FLT_MAX, false);
-        occluded += (1.f - t) * mirrorOpen;
-    }
-    return lerp(1.f, occluded, weight);
-}
-#else
-/** SH mode: single mirror-ray occlusion weighted by `envSpecOcclusionWeight`, matching DeferredLighting's non-SkyVis path. */
-float envReflectionVisibility(const ShadingData sd, const float3 direction, const float roughness, const float3 positionError)
-{
-    const float weight = envSpecOcclusionWeight(roughness, gEnvSpecOcclusionMaxRoughness, gEnvSpecOcclusionFade != 0u);
-    if (!(weight > 0.f)) return 1.f;
-    const float3 origin = offsetTriangleRayOrigin(sd, direction, positionError);
-    const float open = traceBlendShadow(origin, direction, FLT_MAX, false);
-    return lerp(1.f, open, weight);
-}
-#endif
-#endif
-
 float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint lightIndex, const float3 positionError, const HitInfo hit)
 {
 #if SHADOW_MODE == 1
@@ -393,15 +368,73 @@ float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint li
 #endif
 }
 
-#if SKY_LIGHTING_MODE == 1
-float3 shIrradiance(float3 n)
+#include "RenderPasses/RasterLighting/SkyEnvironment.slangh"
+
+#if SAMPLED_SKY_GGX
+#include "RenderPasses/RasterLighting/SampledSkyGGX.slangh"
+#endif
+
+#if SKY_LIGHTING_MODE == 3
+#include "RenderPasses/RasterLighting/DirectionalSky.slangh"
+
+void sampleFragmentSky(ShadingData sd, float3 normal, uint2 pixel, out float3 irradiance, out float visibility, out float3 bent)
 {
-    const float A0 = M_PI, A1 = 2.f * M_PI / 3.f, A2 = M_PI / 4.f;
-    float3 E = A0 * 0.282095f * gEnvSH[0].rgb;
-    E += A1 * 0.488603f * (n.y * gEnvSH[1].rgb + n.z * gEnvSH[2].rgb + n.x * gEnvSH[3].rgb);
-    E += A2 * (1.092548f * (n.x * n.y * gEnvSH[4].rgb + n.y * n.z * gEnvSH[5].rgb + n.x * n.z * gEnvSH[7].rgb)
-               + 0.315392f * (3.f * n.z * n.z - 1.f) * gEnvSH[6].rgb + 0.546274f * (n.x * n.x - n.y * n.y) * gEnvSH[8].rgb);
-    return max(E, float3(0.f));
+    irradiance = float3(0.f);
+    visibility = 0.f;
+    float3 moment = float3(0.f);
+    const float3 face = sd.getOrientedFaceNormal();
+    const float3 origin = computeRayOrigin(sd.posW, face);
+    const uint seed = skyHash(pixel.x ^ skyHash(pixel.y ^ 0x5bd1e995u));
+    for (uint y = 0u; y < SKY_FRAGMENT_GRID; ++y)
+    for (uint x = 0u; x < SKY_FRAGMENT_GRID; ++x)
+    {
+        const uint i = y * SKY_FRAGMENT_GRID + x;
+        const float2 jitter = float2(skyHash(seed ^ (2u*i)) >> 8u, skyHash(seed ^ (2u*i+1u)) >> 8u) / 16777216.f;
+        const float3 dir = skyCosineDirection(normal, (float2(x,y) + jitter) / float(SKY_FRAGMENT_GRID));
+        if (dot(dir, face) <= 0.f) continue;
+        bool hit;
+        TriangleHit surface;
+        float3 throughput;
+        const float3 transmitted = skyPathTransmittance(origin, dir, hit, surface, throughput);
+        irradiance += sampleSkyDirection(dir) * transmitted;
+        const float weight = skyTransmissionWeight(transmitted);
+        visibility += weight;
+        moment += dir * weight;
+    }
+    const float count = float(SKY_FRAGMENT_GRID * SKY_FRAGMENT_GRID);
+    irradiance *= M_PI / count;
+    visibility = saturate(visibility / count);
+    bent = skyMomentNormal(moment, normal);
+}
+#endif
+
+#if SKY_LIGHTING_MODE == 1
+float3 blendSkyIrradiance(float3 n)
+{
+#ifdef ENV_PREFILTERED_INPUT
+    return evalEnvIrradianceSH(gEnvSH, n);
+#else
+    // A fragment cannot use the compute consumers' workgroup reduction. Integrate
+    // the same L2 cosine convolution directly using the SH addition theorem.
+    float3 irradiance = float3(0.f);
+    const float dPhi = M_2PI / 64.f;
+    for (uint row = 0u; row < 32u; ++row)
+    {
+        const float t0 = M_PI * float(row) / 32.f;
+        const float t1 = M_PI * float(row + 1u) / 32.f;
+        const float theta = 0.5f * (t0 + t1);
+        const float solidAngle = dPhi * (cos(t0) - cos(t1));
+        for (uint col = 0u; col < 64u; ++col)
+        {
+            const float phi = (float(col) + 0.5f) * dPhi;
+            const float3 dir = float3(sin(theta) * cos(phi), cos(theta), sin(theta) * sin(phi));
+            const float c = dot(n, dir);
+            const float kernel = 0.25f + 0.5f * c + (5.f / 32.f) * (3.f * c * c - 1.f);
+            irradiance += max(gScene.envMap.eval(dir, max(0.f, gEnvSpecLodScale - 5.f)), float3(0.f)) * (kernel * solidAngle);
+        }
+    }
+    return max(irradiance, float3(0.f));
+#endif
 }
 #endif
 
@@ -410,6 +443,10 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
 {
     GeometryInstanceID instanceID;
     instanceID.index = pIn.instanceIdx;
+#ifdef INSTANCE_CLIP
+    gClipPixel = int2(pIn.posH.xy);
+    if (isInstanceClipped(pIn.instanceIdx,gClipPixel,pIn.clipPosObj)) discard;
+#endif
     VertexData v;
     v.posW = pIn.posW;
     v.texC = pIn.texC;
@@ -457,8 +494,9 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
 
     if (sd.mtl.getActiveLobes() != 0)
     {
-        const float3 geometricN = (!sd.frontFacing && sd.mtl.isDoubleSided()) ? -sd.frame.N : sd.frame.N;
+        const float3 geometricN = (!sd.frontFacing && (sd.mtl.isDoubleSided() || sd.mtl.isTwoSidedShading())) ? -sd.frame.N : sd.frame.N;
         const float3 shadingN = props.guideNormal;
+        const float specularF90 = gScene.materials.getSpecularF90(sd.materialID, sd.uv, sd.uv1, lod);
 
         float coatWeight = 0.f, coatRoughness = 0.f;
         bool hasCoat = false;
@@ -537,14 +575,23 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
 
 #if SKY_LIGHTING_MODE != 0
         const float NoV = saturate(dot(shadingN, sd.V));
-#if SKY_LIGHTING_MODE == 2
+#if SKY_LIGHTING_MODE == 3
+        float3 fragmentIrradiance, fragmentBent;
+        float fragmentVisibility;
+        sampleFragmentSky(sd, shadingN, uint2(pIn.posH.xy), fragmentIrradiance, fragmentVisibility, fragmentBent);
+#endif
+#if SKY_LIGHTING_MODE == 3
+        const float3 envIrr = fragmentIrradiance;
+        const float materialAO = 1.f;
+        const float materialSpecAO = 1.f;
+#elif SKY_LIGHTING_MODE == 2
         const float4 skyData = gSkyIndirect.Load(int3(int2(pIn.posH.xy), 0));
         const float3 envIrr = skyData.rgb;
         const float skyVis = saturate(skyData.a);
         const float materialAO = 1.f;
         const float materialSpecAO = 1.f;
 #else
-        const float3 envIrr = shIrradiance(shadingN);
+        const float3 envIrr = blendSkyIrradiance(shadingN);
         const float materialAO = gScene.materials.getOcclusion(sd.materialID, sd.uv, sd.uv1, lod);
         const float materialSpecAO = gScene.materials.computeMaterialSpecularAO(NoV, materialAO, props.roughness);
 #endif
@@ -561,15 +608,22 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
             if (anisoLen2 > 1e-8f) envSpecN = normalize(lerp(anisoNormal * rsqrt(anisoLen2), shadingN, bendFactor4));
         }
         const float3 R = reflect(-sd.V, envSpecN);
-        float3 Lspec = dot(shadingN, sd.V) > kMinCosTheta ? gScene.envMap.eval(R, props.roughness * gEnvSpecLodScale) : float3(0.f);
-#if ENV_SPEC_OCCLUSION
-#if SKY_LIGHTING_MODE == 2
-        if (any(Lspec > 0.f)) Lspec *= envReflectionVisibility(sd, R, NoV, props.roughness, skyVis, positionError);
+        float3 Lspec = dot(shadingN, sd.V) > kMinCosTheta ? sampleSkyReflection(envSpecN, R, props.roughness, gEnvSpecLodScale) : float3(0.f);
+#if SAMPLED_SKY_GGX
+        const float3 baseAlbedoRef = hasPrincipledLobes ? energy.specularAlbedo : props.specularReflectionAlbedo;
+        const float3 baseMs = (hasPrincipledLobes ? energy.multiscatter : float3(1.f)) *
+                              (all(baseAlbedoRef > 0.f) ? forwardSpecularAlbedo / max(baseAlbedoRef, float3(1e-6f)) : float3(1.f));
+        const SkyLobeFrame baseFrame = skyLobeFrame(sd, shadingN, props.roughness, anisotropyDirection, anisotropyStrength);
+        const SkyLobeTrace baseTrace = traceSkyLobe(sd, baseFrame, R, props.roughness,
+                                                    hasPrincipledLobes ? lobeMetallic : 1.f, props.specularReflectance,
+                                                    hasPrincipledLobes ? lobeDielectricF0 : float3(0.f), specularF90,
+                                                    forwardSpecularAlbedo, baseMs, Lspec,
+                                                    uint2(pIn.posH.xy), 0u, 1u, pIn.instanceIdx, pIn.triangleIndex);
+        const float3 local = baseTrace.found ? baseTrace.throughput * reflectedHitRadiance(baseTrace.hit, R, uint2(pIn.posH.xy)) : float3(0.f);
+        specular += (baseTrace.broad + local + baseTrace.distant) * forwardSpecularAlbedo * materialSpecAO;
 #else
-        if (any(Lspec > 0.f)) Lspec *= envReflectionVisibility(sd, R, props.roughness, positionError);
-#endif
-#endif
         specular += Lspec * forwardSpecularAlbedo * materialSpecAO;
+#endif
 #endif
 
         diffuse *= energy.diffuseWeight;
@@ -582,13 +636,16 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
             const float3 coatR = reflect(-sd.V, coatN);
             if (dot(shadingN, sd.V) > kMinCosTheta)
             {
-                coatEnv = gScene.envMap.eval(coatR, coatRoughness * gEnvSpecLodScale) * coatFresnel;
-#if ENV_SPEC_OCCLUSION
-#if SKY_LIGHTING_MODE == 2
-                coatEnv *= envReflectionVisibility(sd, coatR, coatNoV, coatRoughness, skyVis, positionError);
+                coatEnv = sampleSkyReflection(coatN, coatR, coatRoughness, gEnvSpecLodScale);
+#if SAMPLED_SKY_GGX
+                const SkyLobeTrace coatTrace = traceSkyLobe(sd, skyLobeFrame(sd, coatN, coatRoughness, float2(1, 0), 0.f),
+                                                            coatR, coatRoughness, 0.f, float3(0.04f), float3(0.04f), 1.f,
+                                                            float3(coatFresnel), float3(1.f), coatEnv,
+                                                            uint2(pIn.posH.xy), 1u, 1u, pIn.instanceIdx, pIn.triangleIndex);
+                const float3 coatLocal = coatTrace.found ? coatTrace.throughput * reflectedHitRadiance(coatTrace.hit, coatR, uint2(pIn.posH.xy)) : float3(0.f);
+                coatEnv = (coatTrace.broad + coatLocal + coatTrace.distant) * coatFresnel;
 #else
-                coatEnv *= envReflectionVisibility(sd, coatR, coatRoughness, positionError);
-#endif
+                coatEnv *= coatFresnel;
 #endif
 #if SKY_LIGHTING_MODE == 1
                 coatEnv *= gScene.materials.computeMaterialSpecularAO(coatNoV, materialAO, coatRoughness);

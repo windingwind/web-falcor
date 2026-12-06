@@ -103,28 +103,3 @@ float3 evalEnvIrradianceSH(StructuredBuffer<float4> sh, const float3 n)
                + 0.315392f * (3.f * n.z * n.z - 1.f) * sh[6].rgb + 0.546274f * (n.x * n.x - n.y * n.y) * sh[8].rgb);
     return max(E, float3(0.f));
 }
-
-/**
- * Spherical-cap intersection specular visibility from a bent normal and cosine sky visibility
- * (Jimenez et al. 2016, "Practical Realtime Strategies for Accurate Indirect Occlusion").
- */
-float evalEnvBentNormalSpecularVisibility(const float3 R, const float3 bentNormal, const float perceptualRoughness, const float visibility)
-{
-    if (visibility <= 0.f || visibility >= 1.f) return saturate(visibility);
-    const float alpha = perceptualRoughness * perceptualRoughness;
-    const float cosVis = sqrt(saturate(1.f - visibility));
-    const float cosSpec = exp2(-3.321928f * alpha * alpha);
-    const float cosSep = clamp(dot(R, bentNormal), -1.f, 1.f);
-    if (cosSpec >= 1.f - 1e-7f) return cosSep >= cosVis ? 1.f : 0.f;
-    const float sinVis = sqrt(saturate(visibility));
-    const float sinSpec = sqrt(max(0.f, 1.f - cosSpec * cosSpec));
-    if (cosSep <= cosVis * cosSpec - sinVis * sinSpec) return 0.f;
-    if (cosSep >= cosVis * cosSpec + sinVis * sinSpec)
-        return saturate((1.f - max(cosVis, cosSpec)) / max(1.f - cosSpec, 1e-7f));
-    const float sinSep = sqrt(max(1e-12f, 1.f - cosSep * cosSep));
-    const float a0 = acos(clamp((cosSpec - cosVis * cosSep) / (sinVis * sinSep), -1.f, 1.f));
-    const float a1 = acos(clamp((cosVis - cosSpec * cosSep) / (sinSpec * sinSep), -1.f, 1.f));
-    const float a2 = acos(clamp((cosSep - cosVis * cosSpec) / (sinVis * sinSpec), -1.f, 1.f));
-    // Numerator is half the overlap solid angle; divide by half the reflection cap solid angle pi * (1 - cosSpec).
-    return saturate((M_PI - a2 - cosVis * a0 - cosSpec * a1) / (M_PI * (1.f - cosSpec)));
-}

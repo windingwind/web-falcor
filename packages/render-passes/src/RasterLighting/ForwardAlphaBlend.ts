@@ -9,7 +9,7 @@
  *   depth-tested (`LessEqual`, no depth write) against `depth`, with straight-alpha hardware blending
  *   (`alpha * src + (1 - alpha) * dst`, matching Cycles' Mix(Transparent, Principled, alpha)).
  * - `skyLighting` explicitly selects the environment lighting model (`"SH"` | `"SkyVisibility"` | `"Off"`, default `"SH"`):
- *   `"SkyVisibility"` requires a connected `skyIndirect` edge at `compile()` (never silently switches modes on edge presence).
+ *   SkyVisibility evaluates lighting at each fragment. Only the historical LegacySkyIndirect control reads the opaque skyIndirect input.
  * - When `twoSidedSort` is enabled (default), each BLEND draw composites geometric back faces (`!sd.frontFacing`) before
  *   geometric front faces (`sd.frontFacing`), preventing underside triangles later in the index buffer from overwriting
  *   closer front surfaces on closed/bowl meshes.
@@ -19,9 +19,7 @@ import {
     BlendOp,
     BlendState,
     BlendStateDesc,
-    Buffer,
     ComparisonFunc,
-    ComputePass,
     CullMode,
     DepthStencilState,
     DepthStencilStateDesc,
@@ -29,7 +27,6 @@ import {
     FieldFlags,
     GraphicsState,
     InputClass,
-    MemoryType,
     ParameterBlock,
     Properties,
     RasterizerState,
@@ -39,6 +36,8 @@ import {
     RenderPassReflection,
     ResourceBindFlags,
     ResourceFormat,
+    SAMPLE_GENERATOR_UNIFORM,
+    RuntimeError,
     ShaderType,
     Topology,
     Vao,
@@ -49,27 +48,23 @@ import {
     registerRenderPass,
     type CompileData,
     type Device,
-    type EnvMap,
     type RenderContext,
     type ShaderVar,
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 import { kCascadeDataBytes, kCascadeDataField } from "./CascadedShadowMap.js";
-import { kDefaultEnvOcclusionFade, kDefaultEnvOcclusionMaxRoughness } from "./DeferredLighting.js";
 import { kOpaqueRasterDepth } from "../GBuffer/GBufferProperties.js";
 import { mipPyramidLevels } from "./SceneColorPyramid.js";
+import { validateHistoricalControl, validateSkyReceiver, reflectSkyClip, bindSkyClip, readSkySampling, readSkyControl, validateSkyControl, type SkyControl, DirectionalOcclusion, bindEnvironment, environmentSampler, readEnvironment, reflectEnvironment, skyEnvironmentSources, validateEnvironment } from "./EnvironmentInputs.js";
 
 const kShaderFile = "RenderPasses/RasterLighting/ForwardAlphaBlend.3d.slang";
-const kSHShaderFile = "RenderPasses/RasterLighting/EnvSH.cs.slang";
 
 type ShadowMode = "None" | "ShadowMap" | "RayTraced";
 const kShadowModes: readonly ShadowMode[] = ["None", "ShadowMap", "RayTraced"];
 
-type SkyLightingMode = "SH" | "SkyVisibility" | "Off";
-const kSkyLightingModes: readonly SkyLightingMode[] = ["SH", "SkyVisibility", "Off"];
+type SkyLightingMode = "SH" | "SkyVisibility" | "LegacySkyIndirect" | "Off";
+const kSkyLightingModes: readonly SkyLightingMode[] = ["SH", "SkyVisibility", "LegacySkyIndirect", "Off"];
 
-type EnvOcclusionMode = "Auto" | "On" | "Off";
-const kEnvOcclusionModes: readonly EnvOcclusionMode[] = ["Auto", "On", "Off"];
 
 export class ForwardAlphaBlend extends RenderPass {
     private shadowMode: ShadowMode = "ShadowMap";
@@ -78,12 +73,14 @@ export class ForwardAlphaBlend extends RenderPass {
     /** Pass-wide diffuse shading offset in [0, 0.99]. Cycles authors its closure-side offset per object. */
     private shadowTerminatorShadingOffset = 0;
     private useAnalyticLights = true;
+    private skyGridSize = 4;
+    private skySampling = { skySpecularSamples: 256, skySpecularSeed: 0 };
+    private requirePrefiltered = false;
+    private cubeSampler?: ReturnType<typeof environmentSampler>;
     private skyLighting: SkyLightingMode = "SH";
     private twoSidedSort = true;
     private adjustShadingNormals = true;
-    private envSpecularOcclusion: EnvOcclusionMode = "Auto";
-    private envSpecularOcclusionMaxRoughness = kDefaultEnvOcclusionMaxRoughness;
-    private envSpecularOcclusionFade = kDefaultEnvOcclusionFade;
+    private envSpecularOcclusion: SkyControl = "On";
     private depthBias = 0.002;
     private normalBias = 1.5;
     private pcfRadius = 1;
@@ -97,10 +94,6 @@ export class ForwardAlphaBlend extends RenderPass {
     private pipelineLayout: GPUPipelineLayout | null = null;
     private programKey = "";
     private pullVao: Vao | null = null;
-
-    private shPass: ComputePass | null = null;
-    private shBuffer: Buffer | null = null;
-    private shSource: EnvMap | null = null;
 
     constructor(device: Device, props: Properties = new Properties(), private readonly includeTransmission = false) {
         super(device);
@@ -116,7 +109,7 @@ export class ForwardAlphaBlend extends RenderPass {
     /** Validates the whole update atomically; unknown keys or invalid values throw without mutating state. */
     override setProperties(props: Properties): void {
         if (props.has("skyLighting") && props.has("useEnvLight")) {
-            throw new Error("ForwardAlphaBlend: specify 'skyLighting' or the legacy 'useEnvLight' boolean, not both");
+            throw new RuntimeError("ForwardAlphaBlend: specify 'skyLighting' or the legacy 'useEnvLight' boolean, not both");
         }
         const reader = new PropertyReader(this.passName, props);
         const shadowTerminatorGeometryOffset = reader.number("shadowTerminatorGeometryOffset", this.shadowTerminatorGeometryOffset, 0, 1);
@@ -144,41 +137,45 @@ export class ForwardAlphaBlend extends RenderPass {
         });
         const twoSidedSort = reader.boolean("twoSidedSort", this.twoSidedSort);
         const adjustShadingNormals = reader.boolean("adjustShadingNormals", this.adjustShadingNormals);
-        const envSpecularOcclusion = reader.structured<EnvOcclusionMode>("envSpecularOcclusion", this.envSpecularOcclusion, (value) => {
-            if (typeof value !== "string" || !(kEnvOcclusionModes as readonly string[]).includes(value)) {
-                throw new Error(`unknown envSpecularOcclusion '${String(value)}' (${kEnvOcclusionModes.join(", ")})`);
-            }
-            return value as EnvOcclusionMode;
-        });
-        const envSpecularOcclusionMaxRoughness = reader.number(
-            "envSpecularOcclusionMaxRoughness",
-            this.envSpecularOcclusionMaxRoughness,
-            0,
-            1,
-        );
-        const envSpecularOcclusionFade = reader.boolean("envSpecularOcclusionFade", this.envSpecularOcclusionFade);
+        reader.number("envSpecularOcclusionMaxRoughness", 1, 0, 1);
+        reader.boolean("envSpecularOcclusionFade", false);
         const depthBias = reader.number("depthBias", this.depthBias, -Infinity, Infinity);
         const normalBias = reader.number("normalBias", this.normalBias, -Infinity, Infinity);
         const pcfRadius = reader.integer("pcfRadius", this.pcfRadius, 0, 16);
         const slabThickness = this.includeTransmission ? reader.number("slabThickness", this.slabThickness, 0, 1e6) : this.slabThickness;
+        const importedDirection = reader.enumeration("directionalOcclusion", DirectionalOcclusion.BentNormal, DirectionalOcclusion);
+        const skyGridSize = reader.integer("skyGridSize", this.skyGridSize, 1, 32);
+        const requirePrefiltered = reader.boolean("requirePrefiltered", this.requirePrefiltered);
+        const skySampling = readSkySampling(reader, this.skySampling);
+        const envSpecularOcclusion = readSkyControl(this.passName, reader, props, this.envSpecularOcclusion);
         reader.rejectUnknown();
-        const skyModeChanged = this.skyLighting !== skyLighting;
+        this.skySampling = skySampling;
+        if (requirePrefiltered !== this.requirePrefiltered) this.requestRecompile();
+        this.skyGridSize = skyGridSize;
+        this.requirePrefiltered = requirePrefiltered;
+        const nextSkyLighting = !this.includeTransmission && skyLighting === "SkyVisibility" && importedDirection === DirectionalOcclusion.Legacy ? "LegacySkyIndirect" : skyLighting;
+        const skyModeChanged = this.skyLighting !== nextSkyLighting;
         const shadowModeChanged = this.shadowMode !== shadowMode;
         this.shadowMode = shadowMode;
         this.shadowTerminatorGeometryOffset = shadowTerminatorGeometryOffset;
         this.shadowTerminatorShadingOffset = shadowTerminatorShadingOffset;
         this.useAnalyticLights = useAnalyticLights;
-        this.skyLighting = skyLighting;
+        this.skyLighting = nextSkyLighting;
         this.twoSidedSort = twoSidedSort;
         this.adjustShadingNormals = adjustShadingNormals;
+        if (envSpecularOcclusion !== this.envSpecularOcclusion) this.requestRecompile();
         this.envSpecularOcclusion = envSpecularOcclusion;
-        this.envSpecularOcclusionMaxRoughness = envSpecularOcclusionMaxRoughness;
-        this.envSpecularOcclusionFade = envSpecularOcclusionFade;
         this.depthBias = depthBias;
         this.normalBias = normalBias;
         this.pcfRadius = pcfRadius;
         this.slabThickness = slabThickness;
         if (skyModeChanged || shadowModeChanged) this.requestRecompile();
+    }
+
+    override validateGraph(name: string): void {
+        if (this.includeTransmission) return;
+        validateSkyControl("ForwardAlphaBlend", name, this.envSpecularOcclusion);
+        if (this.skyLighting === "LegacySkyIndirect") validateHistoricalControl("ForwardAlphaBlend", name, "skyLighting LegacySkyIndirect");
     }
 
     override compile(_ctx: RenderContext, compileData: CompileData): void {
@@ -192,19 +189,35 @@ export class ForwardAlphaBlend extends RenderPass {
             if (depth?.semantic_ !== kOpaqueRasterDepth) {
                 throw new Error("ForwardTranslucency: connect opaque-only raster depth. Set GBufferRaster alphaBlendPolicy and transmissionPolicy to 'Exclude'. RT and untagged depth inputs are unsupported.");
             }
+            validateEnvironment("ForwardTranslucency", compileData, this.device, this.requirePrefiltered);
+            if (this.shadowMode === "ShadowMap" && !compileData.connectedResources?.getField("shadowMap")) {
+                throw new RuntimeError(
+                    "ForwardTranslucency: shadowMode 'ShadowMap' requires a connected 'shadowMap' edge (from CascadedShadowMap); connect CSM.shadowMap (and CSM.cascadeData) or set shadowMode to 'RayTraced' or 'None'.",
+                );
+            }
+            if (this.shadowMode === "ShadowMap" && !compileData.connectedResources?.getField(kCascadeDataField)) {
+                throw new Error("ForwardTranslucency: ShadowMap requires the cascadeData edge alongside shadowMap.");
+            }
+            if (this.skyLighting === "SkyVisibility" && !compileData.connectedResources?.getField("skyIndirect")) {
+                throw new Error(
+                    "ForwardTranslucency: skyLighting 'SkyVisibility' requires a connected 'skyIndirect' edge (from SkyVisibility); connect SkyVis.skyIndirect -> Translucency.skyIndirect or set skyLighting to 'Off'.",
+                );
+            }
+            return;
         }
 
+        validateSkyReceiver("ForwardAlphaBlend", compileData, this.scene);
+        validateEnvironment("ForwardAlphaBlend", compileData, this.device, this.requirePrefiltered);
         if (this.shadowMode === "ShadowMap" && !compileData.connectedResources?.getField("shadowMap")) {
-            throw new Error(
+            throw new RuntimeError(
                 "ForwardAlphaBlend: shadowMode 'ShadowMap' requires a connected 'shadowMap' edge (from CascadedShadowMap); connect CSM.shadowMap (and CSM.cascadeData) or set shadowMode to 'RayTraced' or 'None'.",
             );
         }
-        if (this.includeTransmission && this.shadowMode === "ShadowMap" && !compileData.connectedResources?.getField(kCascadeDataField)) {
-            throw new Error("ForwardTranslucency: ShadowMap requires the cascadeData edge alongside shadowMap.");
-        }
-        if (this.skyLighting === "SkyVisibility" && !compileData.connectedResources?.getField("skyIndirect")) {
-            throw new Error(
-                "ForwardAlphaBlend: skyLighting 'SkyVisibility' requires a connected 'skyIndirect' edge (from SkyVisibility); connect SkyVis.skyIndirect -> Blend.skyIndirect or set skyLighting to 'SH' or 'Off'.",
+        if (this.skyLighting !== "LegacySkyIndirect" && compileData.connectedResources?.getField("skyIndirect"))
+            throw new RuntimeError("ForwardAlphaBlend: disconnect skyIndirect for fragment-local sky lighting.");
+        if (this.skyLighting === "LegacySkyIndirect" && !compileData.connectedResources?.getField("skyIndirect")) {
+            throw new RuntimeError(
+                "ForwardAlphaBlend: skyLighting 'LegacySkyIndirect' requires a connected 'skyIndirect' edge (from SkyVisibility); connect SkyVis.skyIndirect -> Blend.skyIndirect or set skyLighting to 'SH' or 'Off'.",
             );
         }
     }
@@ -216,11 +229,12 @@ export class ForwardAlphaBlend extends RenderPass {
             ...(this.shadowTerminatorShadingOffset !== 0 ? { shadowTerminatorShadingOffset: this.shadowTerminatorShadingOffset } : {}),
             useAnalyticLights: this.useAnalyticLights,
             skyLighting: this.skyLighting,
+            ...this.skySampling,
+            skyGridSize: this.skyGridSize,
+            requirePrefiltered: this.requirePrefiltered,
             twoSidedSort: this.twoSidedSort,
             adjustShadingNormals: this.adjustShadingNormals,
-            envSpecularOcclusion: this.envSpecularOcclusion,
-            envSpecularOcclusionMaxRoughness: this.envSpecularOcclusionMaxRoughness,
-            envSpecularOcclusionFade: this.envSpecularOcclusionFade,
+            ...(this.envSpecularOcclusion === "Off" && { envSpecularOcclusion: "Off" }),
             depthBias: this.depthBias,
             normalBias: this.normalBias,
             pcfRadius: this.pcfRadius,
@@ -230,6 +244,8 @@ export class ForwardAlphaBlend extends RenderPass {
 
     override reflect(compileData: CompileData): RenderPassReflection {
         const r = new RenderPassReflection();
+        reflectSkyClip(r);
+        reflectEnvironment(r, compileData, this.device, this.requirePrefiltered);
         const [w, h] = compileData.defaultTexDims;
         const color = r.addInput("color", this.includeTransmission ? "Opaque scene radiance mip pyramid" : "Lit opaque/glass scene radiance")
             .bindFlags(ResourceBindFlags.ShaderResource);
@@ -264,7 +280,6 @@ export class ForwardAlphaBlend extends RenderPass {
         this.pipelineLayout = null;
         this.programKey = "";
         this.pullVao = null;
-        this.shSource = null;
     }
 
     /** Vertex-pulling layout: only the per-instance draw-ID stream (geometry + triangleIndex come from scene buffers). */
@@ -305,15 +320,15 @@ export class ForwardAlphaBlend extends RenderPass {
         return state;
     }
 
-    private ensureProgram(effectiveShadowMode: number, rtLightVis: boolean, skyLightingMode: number, envSpecOcc: boolean): void {
+    private ensureProgram(effectiveShadowMode: number, rtLightVis: boolean, skyLightingMode: number, envSpecOcc: boolean, prefiltered: boolean, clip: boolean): void {
         const useAnalytic = this.useAnalyticLights && this.scene!.useAnalyticLights;
-        const hasEnv = this.includeTransmission && this.scene!.getEnvMap() !== null;
-        const key = `${effectiveShadowMode}|${rtLightVis ? 1 : 0}|${useAnalytic ? 1 : 0}|${skyLightingMode}|${envSpecOcc ? 1 : 0}|${this.adjustShadingNormals ? 1 : 0}|${hasEnv ? 1 : 0}`
-            + `|${this.shadowTerminatorGeometryOffset}|${this.shadowTerminatorShadingOffset}`;
+        const hasEnv = this.includeTransmission && (prefiltered || this.scene!.getEnvMap() !== null);
+        const key = `${this.includeTransmission ? 1 : 0}|${hasEnv ? 1 : 0}|${this.envSpecularOcclusion}|${this.skyGridSize}|${prefiltered}|${clip}|${effectiveShadowMode}|${rtLightVis ? 1 : 0}|${useAnalytic ? 1 : 0}|${skyLightingMode}|${envSpecOcc ? 1 : 0}|${this.adjustShadingNormals ? 1 : 0}|${this.shadowTerminatorGeometryOffset}|${this.shadowTerminatorShadingOffset}`;
         if (this.vars && this.programKey === key) return;
 
         const scene = this.scene!;
         const defines = scene.getSceneDefines();
+        if (clip) defines.add("INSTANCE_CLIP", 1);
         defines.add("SHADOW_MODE", effectiveShadowMode);
         if (this.includeTransmission) {
             defines.add("FORWARD_TRANSMISSION", 1);
@@ -323,8 +338,12 @@ export class ForwardAlphaBlend extends RenderPass {
         defines.add("SHADOW_TERMINATOR_SHADING_OFFSET", this.shadowTerminatorShadingOffset);
         defines.add("RT_LIGHT_VISIBILITY", rtLightVis ? 1 : 0);
         defines.add("USE_ANALYTIC_LIGHTS", useAnalytic ? 1 : 0);
+        if (prefiltered && skyLightingMode !== 0) defines.add("ENV_PREFILTERED_INPUT", 1);
+        defines.add("SAMPLE_GENERATOR_TYPE", SAMPLE_GENERATOR_UNIFORM);
+        defines.add("USE_EMISSIVE", 1);
+        defines.add("SKY_FRAGMENT_GRID", this.skyGridSize);
         defines.add("SKY_LIGHTING_MODE", skyLightingMode);
-        defines.add("ENV_SPEC_OCCLUSION", envSpecOcc ? 1 : 0);
+        defines.add("SAMPLED_SKY_GGX", envSpecOcc ? 1 : 0);
         defines.add("ADJUST_SHADING_NORMALS", this.adjustShadingNormals ? 1 : 0);
 
         const program = this.device.programManager.createProgram(
@@ -366,29 +385,8 @@ export class ForwardAlphaBlend extends RenderPass {
         this.programKey = key;
     }
 
-    private updateEnvSH(ctx: RenderContext): void {
-        const env = this.scene!.getEnvMap();
-        if (this.shBuffer && this.shSource === env) return;
-        if (!this.shBuffer) {
-            this.shBuffer = new Buffer(this.device, {
-                size: 9 * 16,
-                structSize: 16,
-                bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess,
-                memoryType: MemoryType.DeviceLocal,
-                name: "ForwardAlphaBlend::envSH",
-            });
-        }
-        if (!this.shPass) {
-            this.shPass = ComputePass.create(this.device, { path: kSHShaderFile, defines: this.scene!.getSceneDefines() });
-        }
-        const root = this.shPass.getRootVar();
-        this.scene!.bindShaderData(root);
-        root["gSH"] = this.shBuffer;
-        this.shPass.execute(ctx, 64, 1);
-        this.shSource = env;
-    }
-
     override execute(ctx: RenderContext, renderData: RenderData): void {
+        const envPair = readEnvironment(this.passName, renderData, this.device, this.requirePrefiltered);
         const color = renderData.getTexture("color")!;
         const depth = renderData.getTexture("depth")!;
         const dst = renderData.getTexture("dst")!;
@@ -412,46 +410,55 @@ export class ForwardAlphaBlend extends RenderPass {
 
         // Explicit skyLighting mode (R6/P9): selected solely by this.skyLighting, never silently by edge presence.
         let skyLightingMode = 0;
-        if (env !== null) {
-            if (this.skyLighting === "SkyVisibility") {
-                if (!skyIndirect) {
-                    throw new Error(
-                        "ForwardAlphaBlend: skyLighting 'SkyVisibility' requires a connected 'skyIndirect' edge (from SkyVisibility).",
-                    );
+        if (envPair ? envPair.active : env !== null) {
+            if (this.skyLighting === "SkyVisibility" || this.skyLighting === "LegacySkyIndirect") {
+                if (!this.includeTransmission && this.skyLighting === "SkyVisibility") {
+                    skyLightingMode = 3;
+                } else {
+                    if (!skyIndirect) {
+                        throw new RuntimeError(
+                            `${this.passName}: skyLighting '${this.skyLighting}' requires a connected 'skyIndirect' edge (from SkyVisibility).`,
+                        );
+                    }
+                    const skySource = skyEnvironmentSources(renderData).get(skyIndirect);
+                    if (!this.includeTransmission && (skySource?.cube !== envPair?.cube || skySource?.sh !== envPair?.sh))
+                        throw new RuntimeError("ForwardAlphaBlend: skyIndirect and environment lighting must use the same source.");
+                    skyLightingMode = 2;
                 }
-                skyLightingMode = 2;
             } else if (this.skyLighting === "SH") {
                 skyLightingMode = 1;
             }
         }
-        const envSpecOcc = skyLightingMode !== 0 && hasBvh && this.envSpecularOcclusion !== "Off";
+        const envSpecOcc = !this.includeTransmission && skyLightingMode !== 0;
 
-        if (skyLightingMode === 1) this.updateEnvSH(ctx);
-
-        this.ensureProgram(effectiveShadowMode, rtLightVis, skyLightingMode, envSpecOcc);
+        const clip = renderData.getBuffer("clipBuffer");
+        this.ensureProgram(effectiveShadowMode, rtLightVis, skyLightingMode, envSpecOcc, Boolean(envPair), Boolean(clip));
 
         const root = this.root!;
+        bindSkyClip(root,clip);
         this.scene.bindShaderData(root);
         const cam = this.scene.camera;
         const p = cam.getPosition(), t = cam.getTarget();
         const dx = t.x - p.x, dy = t.y - p.y, dz = t.z - p.z;
         const len = Math.hypot(dx, dy, dz) || 1;
         const cb = root["PerFrameCB"];
+        cb["gSkySpecularSamples"] = this.skySampling.skySpecularSamples;
+        cb["gSkySpecularSeed"] = this.skySampling.skySpecularSeed;
+        cb["gSkyUnitVisibility"] = this.envSpecularOcclusion === "Off" ? 1 : 0;
         cb["gCamForward"] = [dx / len, dy / len, dz / len];
-        cb["gEnvSpecLodScale"] = env ? Math.max(0, env.texture.mipCount - 1) : 0;
+        cb["gEnvSpecLodScale"] = envPair ? envPair.cube.mipCount - 1 : env ? Math.max(0, env.texture.mipCount - 1) : 0;
         cb["gDepthBias"] = this.depthBias;
         cb["gNormalBias"] = this.normalBias;
         cb["gPcfRadius"] = this.pcfRadius;
-        cb["gEnvSpecOcclusionMaxRoughness"] = this.envSpecularOcclusionMaxRoughness;
-        cb["gEnvSpecOcclusionFade"] = this.envSpecularOcclusionFade ? 1 : 0;
 
         if (this.includeTransmission) {
             root["gOpaqueRadiance"] = color;
             cb["gSlabThickness"] = this.slabThickness;
             cb["gOpaqueMipCount"] = color.mipCount;
         }
+        if (envPair && skyLightingMode !== 0) bindEnvironment(root, envPair, this.cubeSampler ??= environmentSampler(this.device));
         if (skyLightingMode === 2) root["gSkyIndirect"] = skyIndirect!;
-        else if (skyLightingMode === 1) root["gEnvSH"] = this.shBuffer!;
+        else if (skyLightingMode === 1 && envPair) root["gEnvSH"] = envPair.sh;
         if (effectiveShadowMode === 1) {
             root["gShadowMap"] = shadowMap!;
             root["gCascadeData"] = cascadeData!;

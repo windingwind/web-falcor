@@ -258,42 +258,41 @@ gpuTest("ArchConformance.nonDeadProperties", async ({ device }) => {
         return renderGraphOutput(device, g, scene, "DL.color");
     };
 
-    // 1. DeferredLighting.envSpecularOcclusionMaxRoughness (floor roughness = 0.5 under roof)
-    const eoLow = await runDL({
+    // 1. DeferredLighting.skySpecularSamples (A196 Option-B: replaces canonicalized split-sum envSpecularOcclusionMaxRoughness)
+    const samplesLow = await runDL({
         shadowMode: "None",
-        envSpecularOcclusion: "On",
-        envSpecularOcclusionMaxRoughness: 0.2,
-        envSpecularOcclusionFade: false,
+        skySpecularSamples: 4,
+        skySpecularSeed: 0,
     });
-    const eoHigh = await runDL({
+    const samplesHigh = await runDL({
         shadowMode: "None",
-        envSpecularOcclusion: "On",
-        envSpecularOcclusionMaxRoughness: 1.0,
-        envSpecularOcclusionFade: false,
+        skySpecularSamples: 256,
+        skySpecularSeed: 0,
     });
+    console.error(
+        `# A196 Option-B ArchConformance.nonDeadProperties: replaced canonicalized split-sum envSpecularOcclusionMaxRoughness/Fade with live direct-VNDF skySpecularSamples/Seed (samplesDiff=${maxPixelDiff(samplesLow, samplesHigh).toFixed(6)})`,
+    );
     expectEq(
-        maxPixelDiff(eoLow, eoHigh) > 1e-4,
+        maxPixelDiff(samplesLow, samplesHigh) > 1e-4,
         true,
-        `DeferredLighting.envSpecularOcclusionMaxRoughness must affect pixels (diff=${maxPixelDiff(eoLow, eoHigh)})`,
+        `DeferredLighting.skySpecularSamples must affect pixels (diff=${maxPixelDiff(samplesLow, samplesHigh)})`,
     );
 
-    // 2. DeferredLighting.envSpecularOcclusionFade (floor roughness = 0.5 with maxRoughness = 0.6)
-    const fadeOff = await runDL({
+    // 2. DeferredLighting.skySpecularSeed (A196 Option-B: replaces canonicalized split-sum envSpecularOcclusionFade)
+    const seedA = await runDL({
         shadowMode: "None",
-        envSpecularOcclusion: "On",
-        envSpecularOcclusionMaxRoughness: 0.6,
-        envSpecularOcclusionFade: false,
+        skySpecularSamples: 4,
+        skySpecularSeed: 0,
     });
-    const fadeOn = await runDL({
+    const seedB = await runDL({
         shadowMode: "None",
-        envSpecularOcclusion: "On",
-        envSpecularOcclusionMaxRoughness: 0.6,
-        envSpecularOcclusionFade: true,
+        skySpecularSamples: 4,
+        skySpecularSeed: 1,
     });
     expectEq(
-        maxPixelDiff(fadeOff, fadeOn) > 1e-4,
+        maxPixelDiff(seedA, seedB) > 1e-4,
         true,
-        `DeferredLighting.envSpecularOcclusionFade must affect pixels (diff=${maxPixelDiff(fadeOff, fadeOn)})`,
+        `DeferredLighting.skySpecularSeed must affect pixels (diff=${maxPixelDiff(seedA, seedB)})`,
     );
 
     // 3. GlassRefraction.skyVisibility (glass over roof-occluded floor)

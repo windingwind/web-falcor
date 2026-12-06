@@ -616,6 +616,8 @@ class RenderGraph:
     def create_pass(self, name, type, dict={}):
         _js.graphCreatePass(self._o, name, type, to_js(dict))
     createPass = create_pass
+    def addTileGroup(self, group): return self._o.addTileGroup(group)
+    def restorePassGroup(self, name, kind, props, inputs): return self._o.restorePassGroup(name, kind, props, inputs)
     def addPass(self, render_pass, name): return self._o.addPass(render_pass, name)
     def mark_output(self, name, mask=7): self._o.markOutput(name, mask)
     markOutput = mark_output

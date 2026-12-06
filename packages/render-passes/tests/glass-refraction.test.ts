@@ -165,6 +165,10 @@ describe("GlassRefraction properties", () => {
     it("defaults to a ray-traced background and reflection, material-driven 5 cm slabs and full strength, and round-trips", () => {
         const pass = new GlassRefraction(kNoDevice, new Properties({}));
         expect(pass.getProperties().toJSON()).toEqual({
+            requirePrefiltered: false,
+            skySpecularSamples: 256,
+            skySpecularSeed: 0,
+            skyGridSize: 4,
             backgroundSource: "RayTraced",
             reflectionSource: "RayTraced",
             roughRays: 4,
@@ -174,8 +178,6 @@ describe("GlassRefraction properties", () => {
             roughnessBlur: 8,
             offscreen: "Clamp",
             envReflection: true,
-            envSpecularOcclusionMaxRoughness: 1,
-            envSpecularOcclusionFade: false,
             brdf: "Material",
             shadowsThroughGlass: false,
             skyVisibility: true,

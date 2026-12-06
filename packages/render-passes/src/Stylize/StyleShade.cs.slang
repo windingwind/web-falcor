@@ -30,7 +30,8 @@
 #include "Utils/Math/MathConstants.slangh"
 
 import Scene.Shading;
-#if ENV_SPEC_OCCLUSION || defined(SKY_SPECULAR_OCCLUSION)
+#include "RenderPasses/RasterLighting/SkyEnvironment.slangh"
+#if SAMPLED_SKY_GGX
 import Scene.RaytracingInline;
 import WebFalcor.Scene.BoundedRayOrigin;
 import Utils.Geometry.GeometryHelpers;
@@ -43,8 +44,16 @@ import Rendering.Lights.LightHelpers;
 #define is_valid(name) (is_valid_##name != 0)
 static const uint kRecordSize = 5;
 
+#ifdef INSTANCE_CLIP
+#include "RenderPasses/RasterLighting/InstanceClip.slangh"
+static int2 gClipPixel;
+#endif
+
 cbuffer CB
 {
+    uint gSkySpecularSamples;
+    uint gSkySpecularSeed;
+    uint gSkyUnitVisibility;
     uint2 gFrameDim;
     int gShadowLightIndex;    ///< Analytic light the visibility input belongs to (-1: none).
     uint gRecordCount;        ///< Number of records (>= 1; record 0 = default).
@@ -56,7 +65,6 @@ Texture2D<PackedHitInfo> gVBuffer;
 Texture2D<float4> gViewW;          // optional
 Texture2D<float4> gVisibility;     // optional: visibility of the shadowed light in r
 Texture2D<float4> gMaterialId;     // optional: StyleAovs.materialId (raw id in g, alpha 0 = background)
-StructuredBuffer<float4> gEnvSH;   // USE_ENV_LIGHT
 #ifdef SKY_INDIRECT_INPUT
 Texture2D<float4> gSkyIndirect;    // SkyVisibility.skyIndirect (.rgb = irradianceVisible + bounce, .a = visibility)
 #endif
@@ -72,20 +80,9 @@ RWTexture2D<float4> gSpecular;     // optional: styled specular radiance (analyt
 // ---------------------------------------------------------------------------
 // Reference model (identical to DeferredLighting's BRDF_MODEL 1: the material BSDF for direct light)
 
-float3 shIrradiance(float3 n)
-{
-    const float A0 = M_PI, A1 = 2.f * M_PI / 3.f, A2 = M_PI / 4.f;
-    float3 E = A0 * 0.282095f * gEnvSH[0].rgb;
-    E += A1 * 0.488603f * (n.y * gEnvSH[1].rgb + n.z * gEnvSH[2].rgb + n.x * gEnvSH[3].rgb);
-    E += A2 * (1.092548f * (n.x * n.y * gEnvSH[4].rgb + n.y * n.z * gEnvSH[5].rgb + n.x * n.z * gEnvSH[7].rgb)
-               + 0.315392f * (3.f * n.z * n.z - 1.f) * gEnvSH[6].rgb + 0.546274f * (n.x * n.x - n.y * n.y) * gEnvSH[8].rgb);
-    return max(E, float3(0.f));
-}
+#include "RenderPasses/RasterLighting/SelectedSkySH.slangh"
+float3 shIrradiance(float3 n) { return selectedSkyIrradiance(n); }
 
-#ifdef SKY_SPECULAR_OCCLUSION
-// Shared secondary-hit include (V4): only for P4 sharp mirror hit shading when skyIndirect + envSpecularOcclusion are active.
-#include "RenderPasses/RasterLighting/SkyVisibility.slangh"
-#endif
 
 // ---------------------------------------------------------------------------
 // Styled model
@@ -173,7 +170,9 @@ float3 styledSpecular(const StyleRecord s, const BSDFProperties p, const float3 
     return p.specularReflectance * t;
 }
 
-// ---------------------------------------------------------------------------
+#if SAMPLED_SKY_GGX
+#include "RenderPasses/RasterLighting/SampledSkyGGX.slangh"
+#endif
 
 ShadingData loadShadingData(const HitInfo hit, const float3 rayDir, out uint materialID)
 {
@@ -191,9 +190,15 @@ ShadingData loadShadingData(const HitInfo hit, const float3 rayDir, out uint mat
 }
 
 [numthreads(16, 16, 1)]
-void main(uint3 dispatchThreadId: SV_DispatchThreadID)
+void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex)
 {
+#ifdef LEGACY_TEXTURED_SH
+    initWorkgroupEnvSH(groupIndex, gEnvSpecLodScale);
+#endif
     const uint2 pixel = dispatchThreadId.xy;
+#ifdef INSTANCE_CLIP
+    gClipPixel = int2(pixel);
+#endif
     if (any(pixel >= gFrameDim)) return;
 
     const float3 rayDir = is_valid(gViewW) ? -gViewW[pixel].xyz : gScene.camera.computeRayPinhole(pixel, gFrameDim).dir;
@@ -225,17 +230,13 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
             if (m.a > 0.f) materialID = uint(m.g + 0.5f);
         }
         const StyleRecord st = loadRecord(findRecord(materialID));
-#if ADJUST_VBUFFER_SHADING_NORMALS
         const float3 N = props.guideNormal;
-#else
-        const float3 N = sd.frame.N;
-#endif
         const float NoVs = dot(N, sd.V);
         const float3 albedo = props.diffuseReflectionAlbedo;
         // Reference model = DeferredLighting LambertGGX, including its Principled energy terms (BsdfEnergyLut.slangh).
         float lobeMetallic = 0.f;
         float3 lobeBase = float3(0.f), lobeDielectricF0 = props.specularReflectance;
-        gScene.materials.getPrincipledLobes(sd.materialID, sd.uv, sd.uv1, lod, lobeMetallic, lobeBase, lobeDielectricF0);
+        const bool hasPrincipledLobes = gScene.materials.getPrincipledLobes(sd.materialID, sd.uv, sd.uv1, lod, lobeMetallic, lobeBase, lobeDielectricF0);
         const PrincipledEnergy energy = gScene.materials.bsdfEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, NoVs);
         float3 sDirect = float3(0.f);
 
@@ -294,25 +295,38 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
 #ifdef SKY_INDIRECT_INPUT
         const float4 skyIn = gSkyIndirect[pixel];
         ambient = props.diffuseReflectionAlbedo * skyIn.rgb * (M_1_PI * energy.diffuseWeight);
-        const float skyVis = skyIn.a;
 #else
         ambient = props.diffuseReflectionAlbedo * shIrradiance(N) * (M_1_PI * energy.diffuseWeight);
 #endif
         diffuse += ambient;
-        const float3 R = reflect(-sd.V, N);
-        float3 Lspec = gScene.envMap.eval(R, props.roughness * gEnvSpecLodScale);
-        if (dot(N, sd.V) <= kMinCosTheta) Lspec = float3(0.f); // DeferredLighting's view-hemisphere rule
-#ifdef SKY_SPECULAR_OCCLUSION
-        Lspec = skyReflection(sd, R, Lspec, NoV, props.roughness, skyVis, skyHash(pixel.x ^ skyHash(pixel.y ^ 0x2545f491u)), trianglePositionError(hit));
-#elif ENV_SPEC_OCCLUSION
+        float3 envSpec = float3(0.f);
+        if (dot(N, sd.V) > kMinCosTheta)
         {
-            const float3 origin = offsetTriangleRayOrigin(sd, R, trianglePositionError(hit));
-            SceneRayQuery<1> query;
-            const Ray ray = Ray(origin, R, 0.f, FLT_MAX);
-            if (!query.traceVisibilityRay(ray, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xff)) Lspec = float3(0.f);
-        }
+            float3 R = reflect(-sd.V, N);
+            float3 Lspec = sampleSkyReflection(N, R, props.roughness, gEnvSpecLodScale);
+#if SAMPLED_SKY_GGX
+            const float F90 = gScene.materials.getSpecularF90(sd.materialID, sd.uv, sd.uv1, ExplicitLodTextureSampler(0.f));
+            const SkyLobeFrame frame = skyBaseFrame(sd, N, props.roughness, lod);
+            Lspec = skyOpenLobe(frame, sd.V, props.roughness, gEnvSpecLodScale, R);
+            const SkyLobeTrace baseTrace = traceSkyLobe(sd, frame, R, props.roughness,
+                                                        hasPrincipledLobes ? lobeMetallic : 1.f, props.specularReflectance,
+                                                        hasPrincipledLobes ? lobeDielectricF0 : float3(0.f), F90,
+                                                        energy.specularAlbedo, hasPrincipledLobes ? energy.multiscatter : float3(1.f),
+                                                        Lspec, pixel, 0u, 0u, 0u, 0u);
+            const float3 local = baseTrace.found ? baseTrace.throughput * reflectedHitRadiance(baseTrace.hit, R, pixel) : float3(0.f);
+            envSpec = (baseTrace.broad + local + baseTrace.distant) * energy.specularAlbedo;
+#else
+            envSpec = Lspec * energy.specularAlbedo;
 #endif
-        const float3 envSpec = Lspec * energy.specularAlbedo;
+        }
+#if SAMPLED_SKY_GGX
+        float coatShare;
+        float3 coatLocal, coatDistant;
+        const float3 coat = sampledCoatRadiance(sd, gEnvSpecLodScale, pixel, 0u, 0u, 0u, coatShare, coatLocal, coatDistant);
+        envSpec = (1.f - coatShare) * envSpec + coat;
+        diffuse *= 1.f - coatShare;
+        ambient *= 1.f - coatShare;
+#endif
         specular += envSpec;
         sSpecular += envSpec;
 #endif
@@ -323,7 +337,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
     else
     {
 #if USE_ENV_BACKGROUND
-        other = gScene.envMap.eval(rayDir);
+        other = sampleSkyDirection(rayDir);
 #endif
     }
 

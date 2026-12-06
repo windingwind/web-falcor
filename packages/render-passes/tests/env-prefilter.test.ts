@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
     FieldType,
+    RenderPassReflection,
     Properties,
     ResourceFormat,
     createPass,
@@ -137,6 +138,10 @@ describe("EnvPrefilterPass CPU contract (A191 / AUDIT P0-1)", () => {
         expect(bentIn!.isOptional()).toBe(true);
         expect(bentIn!.type_).toBe(FieldType.Texture2D);
         expect(bentIn!.format_).toBe(ResourceFormat.RGBA32Float);
+        const obsolete = new RenderPassReflection();
+        obsolete.addInput("bentNormal").texture2D(64, 64).format(ResourceFormat.RGBA32Float);
+        expect(() => dl.compile({} as never, { defaultTexDims: [64, 64], connectedResources: obsolete }))
+            .toThrow(/unknown specular input 'bentNormal'/);
 
         const envMapIn = refl.getField("envMap");
         expect(envMapIn).toBeDefined();
@@ -166,14 +171,26 @@ describe("EnvPrefilterPass CPU contract (A191 / AUDIT P0-1)", () => {
         expect(dlSlang).not.toContain("TEXTURED_ENV_SKY");
         expect(dlSlang).not.toContain("evalSceneEnvGGX");
         expect(dlSlang).toContain("initWorkgroupEnvSH");
-        expect(dlSlang).toContain("evalUnwiredGlossySky");
-        expect(dlSlang).toContain("evalPrefilteredSharpReflection");
+        expect(dlSlang).toContain("SampledSkyGGX.slangh");
+        expect(dlSlang).toContain("resolveSkyLobe(");
         expect(envMapTs).toContain("mipLevels: kMaxPossible");
         expect(envMapTs).toContain("generateMips");
     });
 
+    it("defines the legacy workgroup SH projection only in the shared shader header", () => {
+        const src = fileURLToPath(new URL("../src/", import.meta.url));
+        const owners: string[] = [];
+        for (const file of fs.readdirSync(src, { recursive: true, encoding: "utf8" })) {
+            if (!/\.slangh?$/.test(file)) continue;
+            const shader = fs.readFileSync(path.join(src, file), "utf8");
+            for (const _ of shader.matchAll(/\bvoid\s+initWorkgroupEnvSH\s*\([^)]*\)\s*\{/g)) {
+                owners.push(file);
+            }
+        }
+        expect(owners).toEqual([path.join("RasterLighting", "LegacySkySH.slangh")]);
+    });
+
     it("rejects incompatible formats and resource layouts in compile() on EnvPrefilterPass and DeferredLighting (R7)", async () => {
-        const { RenderPassReflection } = await import("@web-falcor/falcor");
         const dummyCtx = {} as Parameters<EnvPrefilterPass["compile"]>[0];
         const envPass = new EnvPrefilterPass(fakeDevice, new Properties());
 
@@ -230,7 +247,7 @@ describe("EnvPrefilterPass CPU contract (A191 / AUDIT P0-1)", () => {
         expect(() => envPass.compile(dummyCtx, makeEnvCompileData(FieldType.Texture2D, ResourceFormat.RGBA32Float))).not.toThrow();
 
         // DeferredLighting format, type, buffer-size, and paired-connection validation
-        const dl = new DeferredLighting(fakeDevice, new Properties({ shadowMode: "None" }));
+        const dl = new DeferredLighting(fakeDevice, new Properties({ shadowMode: "None", requirePrefiltered: true }));
         const makeDlCompileData = (opts: {
             prefilterType?: FieldType;
             prefilterFmt?: ResourceFormat;
@@ -271,9 +288,7 @@ describe("EnvPrefilterPass CPU contract (A191 / AUDIT P0-1)", () => {
                     connected.addOutput("envIrradianceSH", "sh").rawBuffer(shBytes);
                 }
             }
-            if (opts.skyFmt !== undefined) {
-                connected.addOutput("skyIndirect", "sky").texture2D(64, 64).format(opts.skyFmt);
-            }
+            connected.addOutput("skyIndirect", "sky").texture2D(64, 64).format(opts.skyFmt ?? ResourceFormat.RGBA32Float);
             if (opts.bentFmt !== undefined) {
                 connected.addOutput("bentNormal", "bent").texture2D(64, 64).format(opts.bentFmt);
             }
@@ -307,7 +322,7 @@ describe("EnvPrefilterPass CPU contract (A191 / AUDIT P0-1)", () => {
             /requires connected 'envPrefiltered' and 'envIrradianceSH'/i,
         );
 
-        const dlNoF32 = new DeferredLighting(noFloat32FilterDevice, new Properties({ shadowMode: "None" }));
+        const dlNoF32 = new DeferredLighting(noFloat32FilterDevice, new Properties({ shadowMode: "None", requirePrefiltered: true }));
         expect(() => dlNoF32.compile(dummyCtx, makeDlCompileData({ prefilterFmt: ResourceFormat.RGBA32Float }))).toThrow(
             /filterable/i,
         );

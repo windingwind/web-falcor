@@ -1,0 +1,16 @@
+// GlassTraceV1. Offsets are measured in 16-byte lanes; all addresses are tile-local.
+#pragma once
+static const uint kTileWidth = 64u;
+static const uint kPixelLanes = 6u;
+static const uint kReceiverLanes = 5u;
+static const uint kLobeLanes = 5u;
+static const uint kReceiverStride = kReceiverLanes + 2u * kLobeLanes;
+
+uint pixelAddress(uint pixel, uint rays) { return pixel * (kPixelLanes + 2u * rays * kReceiverStride); }
+uint receiverAddress(uint pixel, uint rays, uint slot) { return pixelAddress(pixel, rays) + kPixelLanes + slot * kReceiverStride; }
+uint lobeAddress(uint receiver, uint lobe) { return receiver + kReceiverLanes + lobe * kLobeLanes; }
+uint lightingAddress(uint pixel, uint rays, uint slot, uint lobe) { return (pixel * 2u * rays + slot) * 2u + lobe; }
+
+// Compact Trace output: six pixel lanes and two lanes per transmission/reflection slot.
+uint hitPixelAddress(uint pixel, uint rays) { return pixel * (kPixelLanes + 4u * rays); }
+uint hitAddress(uint pixel, uint rays, uint slot) { return hitPixelAddress(pixel, rays) + kPixelLanes + 2u * slot; }

@@ -6,13 +6,12 @@
  * `.rgb = irradianceVisible + irradianceBounce`, `.a = visibility`) over a graph edge to `DeferredLighting` / `StyleShade`.
  * Every control is a validated, scriptable pass property (`PropertyReader` + `rejectUnknown`).
  */
+import { DirectionalOcclusion, bindEnvironment, environmentSampler, readEnvironment, reflectEnvironment, validateEnvironment, skyEnvironmentSources } from "./EnvironmentInputs.js";
 import { getVBufferNormalPolicy } from "../GBuffer/GBufferNormalPolicy.js";
 import {
-    Buffer,
     ComputePass,
     FieldFlags,
     LightType,
-    MemoryType,
     Properties,
     RenderData,
     RenderPass,
@@ -22,13 +21,11 @@ import {
     registerRenderPass,
     type CompileData,
     type Device,
-    type EnvMap,
     type RenderContext,
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 
 const kShaderFile = "RenderPasses/RasterLighting/SkyVisibility.cs.slang";
-const kSHShaderFile = "RenderPasses/RasterLighting/EnvSH.cs.slang";
 const kClipBuffer = "clipBuffer";
 const kClipStride = 16;
 
@@ -37,6 +34,9 @@ const kBrdfModels: readonly BrdfModel[] = ["Material", "LambertGGX"];
 const kDefaultGridSize = 8;
 
 export class SkyVisibility extends RenderPass {
+    private directionalOcclusion = DirectionalOcclusion.Legacy;
+    private requirePrefiltered = false;
+    private cubeSampler?: ReturnType<typeof environmentSampler>;
     private gridSize = kDefaultGridSize;
     private brdf: BrdfModel = "LambertGGX";
     private analyticLights = true;
@@ -45,9 +45,6 @@ export class SkyVisibility extends RenderPass {
 
     private pass: ComputePass | null = null;
     private passKey = "";
-    private shPass: ComputePass | null = null;
-    private shBuffer: Buffer | null = null;
-    private shSource: EnvMap | null = null;
 
     constructor(device: Device, props: Properties = new Properties()) {
         super(device);
@@ -67,7 +64,13 @@ export class SkyVisibility extends RenderPass {
         const analyticLights = reader.boolean("analyticLights", this.analyticLights);
         const emissive = reader.boolean("emissive", this.emissive);
         const envLighting = reader.boolean("envLighting", this.envLighting);
+        const directionalOcclusion = reader.enumeration("directionalOcclusion", this.directionalOcclusion, DirectionalOcclusion);
+        const requirePrefiltered = reader.boolean("requirePrefiltered", this.requirePrefiltered);
         reader.rejectUnknown();
+        if (requirePrefiltered !== this.requirePrefiltered) this.requestRecompile();
+        if (directionalOcclusion !== this.directionalOcclusion) this.requestRecompile();
+        this.directionalOcclusion = directionalOcclusion;
+        this.requirePrefiltered = requirePrefiltered;
         this.gridSize = gridSize;
         this.brdf = brdf;
         this.analyticLights = analyticLights;
@@ -77,6 +80,8 @@ export class SkyVisibility extends RenderPass {
 
     override getProperties(): Properties {
         return new Properties({
+            directionalOcclusion: DirectionalOcclusion[this.directionalOcclusion],
+            requirePrefiltered: this.requirePrefiltered,
             gridSize: this.gridSize,
             brdf: this.brdf,
             analyticLights: this.analyticLights,
@@ -85,8 +90,13 @@ export class SkyVisibility extends RenderPass {
         });
     }
 
+    override compile(_ctx: RenderContext, data: CompileData): void {
+        validateEnvironment("SkyVisibility", data, this.device, this.requirePrefiltered);
+    }
+
     override reflect(compileData: CompileData): RenderPassReflection {
         const r = new RenderPassReflection();
+        reflectEnvironment(r, compileData, this.device, this.requirePrefiltered);
         const [w, h] = compileData.defaultTexDims;
         r.addInput("vbuffer", "Packed hit information (V-buffer)").bindFlags(ResourceBindFlags.ShaderResource);
         r.addInput("viewW", "View direction (world)").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
@@ -98,6 +108,11 @@ export class SkyVisibility extends RenderPass {
             .texture2D(w, h)
             .format(ResourceFormat.RGBA32Float)
             .bindFlags(ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource);
+        if (this.directionalOcclusion === DirectionalOcclusion.BentNormal) {
+            r.addOutput("bentNormal", "World-space unit direction of the transmitted cosine-weighted sky")
+                .texture2D(w, h).format(ResourceFormat.RGBA32Float)
+                .bindFlags(ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
+        }
         return r;
     }
 
@@ -105,36 +120,17 @@ export class SkyVisibility extends RenderPass {
         super.setScene(scene);
         this.pass = null;
         this.passKey = "";
-        this.shSource = null;
-    }
-
-    private updateEnvSH(ctx: RenderContext): void {
-        const env = this.scene!.getEnvMap();
-        if (this.shBuffer && this.shSource === env) return;
-        if (!this.shBuffer) {
-            this.shBuffer = new Buffer(this.device, {
-                size: 9 * 16,
-                structSize: 16,
-                bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess,
-                memoryType: MemoryType.DeviceLocal,
-                name: "SkyVisibility::envSH",
-            });
-        }
-        if (!this.shPass) {
-            this.shPass = ComputePass.create(this.device, { path: kSHShaderFile, defines: this.scene!.getSceneDefines() });
-        }
-        const root = this.shPass.getRootVar();
-        this.scene!.bindShaderData(root);
-        root["gSH"] = this.shBuffer;
-        this.shPass.execute(ctx, 64, 1);
-        this.shSource = env;
     }
 
     override execute(ctx: RenderContext, renderData: RenderData): void {
         const dst = renderData.getTexture("skyIndirect")!;
+        const bent = this.directionalOcclusion === DirectionalOcclusion.BentNormal ? renderData.getTexture("bentNormal") : undefined;
+        const envPair = readEnvironment("SkyVisibility", renderData, this.device, this.requirePrefiltered);
+        if (envPair) skyEnvironmentSources(renderData).set(dst, envPair);
         const scene = this.scene;
-        const useEnv = !!scene && this.envLighting && scene.useEnvLight && scene.worldBounds !== null;
+        const useEnv = !!scene && this.envLighting && (envPair?.active ?? scene.useEnvLight) && scene.worldBounds !== null;
         if (!scene || !useEnv) {
+            if (bent) ctx.clearTexture(bent, [0, 0, 0, 0]);
             ctx.clearTexture(dst, [0, 0, 0, 1]);
             return;
         }
@@ -144,38 +140,44 @@ export class SkyVisibility extends RenderPass {
 
         const vbuffer = renderData.getTexture("vbuffer")!;
         const defines = scene.getSceneDefines().addAll({
+            LEGACY_SKY_DIRECTIONS: this.directionalOcclusion === DirectionalOcclusion.Legacy ? 1 : 0,
             BRDF_MODEL: this.brdf === "Material" ? 0 : 1,
             ADJUST_VBUFFER_SHADING_NORMALS: getVBufferNormalPolicy(renderData, vbuffer) ? 1 : 0,
             HAS_FINITE_EMITTERS: scene.activeLights.some((light) => light.type >= LightType.Distant) ? 1 : 0,
             USE_ANALYTIC_LIGHTS: this.analyticLights && scene.useAnalyticLights ? 1 : 0,
             USE_ENV_LIGHT: 1,
             USE_EMISSIVE: this.emissive ? 1 : 0,
+            DIRECTIONAL_SKY: this.directionalOcclusion === DirectionalOcclusion.BentNormal ? 1 : 0,
+            WRITE_BENT_NORMAL: bent ? 1 : 0,
             SKY_VISIBILITY_GRID: this.gridSize,
             is_valid_gViewW: renderData.getTexture("viewW") ? 1 : 0,
         });
+        if (envPair) defines.add("ENV_PREFILTERED_INPUT", 1);
         if (clip) defines.add("INSTANCE_CLIP", 1);
 
+        if (useEnv && !envPair) defines.add("LEGACY_TEXTURED_SH", 1);
         const key = defines.key();
         if (!this.pass || key !== this.passKey) {
             this.pass = ComputePass.create(this.device, { path: kShaderFile, defines });
             this.passKey = key;
         }
-        this.updateEnvSH(ctx);
 
         const root = this.pass.getRootVar();
         scene.bindShaderData(root);
         const cb = root["CB"];
         cb["gFrameDim"] = [dst.width, dst.height];
         const env = scene.getEnvMap();
-        cb["gEnvSpecLodScale"] = env ? Math.max(0, env.texture.mipCount - 1) : 0;
+        cb["gEnvSpecLodScale"] = envPair ? envPair.cube.mipCount - 1 : (env?.texture.mipCount ?? 1) - 1;
         root["gVBuffer"] = vbuffer;
         const viewW = renderData.getTexture("viewW");
         if (viewW) root["gViewW"] = viewW;
-        root["gEnvSH"] = this.shBuffer!;
+        if (envPair) root["gEnvSH"] = envPair.sh;
+        if (envPair) bindEnvironment(root, envPair, this.cubeSampler ??= environmentSampler(this.device));
         if (clip) {
             root["InstanceClipCB"]["gClipCount"] = clipCount;
             root["gInstanceClip"] = clipBuffer!;
         }
+        if (bent) root["gBentNormal"] = bent;
         root["gSkyIndirect"] = dst;
         this.pass.execute(ctx, dst.width, dst.height);
     }

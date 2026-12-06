@@ -1,0 +1,428 @@
+// The broad lobe samples incoming sky and transmittance in the same directions.
+// T and B are the material's tangent axes in the plane of the lobe normal.
+#pragma once
+#include "RenderPasses/RasterLighting/DirectionalSky.slangh"
+#include "RenderPasses/RasterLighting/SkyEnvironment.slangh"
+
+float2 skySampleShift(uint2 pixel, uint seed, uint lobe, uint role, uint instance, uint primitive)
+{
+    uint key = skyHash(pixel.x ^ skyHash(pixel.y));
+    key = skyHash(key ^ seed);
+    key = skyHash(key ^ role);
+    key = skyHash(key ^ instance);
+    key = skyHash(key ^ primitive);
+    key = skyHash(key ^ lobe);
+    return float2(skyHash(key ^ 0x243f6a88u) >> 8u, skyHash(key ^ 0x85a308d3u) >> 8u) / 16777216.f;
+}
+
+float2 skySamplePoint(uint i, uint count, float2 shift)
+{
+    const float midpoint = 0.5f / float(count);
+    return frac(float2(float(reversebits(i)) * 2.3283064365386963e-10f + midpoint,
+                       (float(i) + 0.5f) / float(count)) + shift);
+}
+
+// GGX visible normal by spherical cap sampling in stretched view space.
+// Returns the reflected direction in the material frame and the BRDF*cos/pdf.
+float3 skyGGXDirection(float3 V, float2 alpha, float2 u, float3 F0, float F90, out float3 weight)
+{
+    const float3 stretchedV = float3(alpha * V.xy, V.z);
+    const float smithV = length(stretchedV);
+    const float3 Vh = stretchedV / smithV;
+    const float z = (1.f - u.y) * (1.f + Vh.z) - Vh.z;
+    const float radius = sqrt(max(0.f, 1.f - z*z));
+    const float phi = M_2PI * u.x;
+    const float3 cap = float3(radius*cos(phi), radius*sin(phi), z);
+    const float3 H = normalize((Vh + cap) * float3(alpha, 1.f));
+    const float3 L = reflect(-V, H);
+    weight = float3(0.f);
+    if (L.z > 0.f)
+    {
+        const float smithL = length(float3(alpha * L.xy, L.z));
+        const float smith = L.z * (V.z + smithV) / (L.z * smithV + V.z * smithL);
+        weight = smith * lerp(F0, float3(F90), pow(1.f - saturate(dot(V,H)), 5.f));
+    }
+    return L;
+}
+
+float skyFresnelDielectric(float cosTheta, float eta)
+{
+    const float c = abs(cosTheta);
+    float g = eta * eta - 1.f + c * c;
+    if (g <= 0.f) return 1.f;
+    g = sqrt(g);
+    const float A = (g - c) / (g + c);
+    const float B = (c * (g + c) - 1.f) / (c * (g - c) + 1.f);
+    return 0.5f * A * A * (1.f + B * B);
+}
+
+// Cycles Principled base/coat Fresnel: metal Schlick-5 + dielectric real-Fresnel shape.
+float3 skySpecularFresnel(float metallic, float3 specular, float3 dielectricF0, float F90, float cosThetaH)
+{
+    const float c = saturate(cosThetaH);
+    const float m = saturate(metallic);
+    const float w = pow(1.f - c, 5.f);
+    const float3 metalShare = max(specular - (1.f - m) * dielectricF0, float3(0.f));
+    const float3 metal = metalShare * (1.f - w) + m * F90 * w;
+    const float f0d = max(dielectricF0.r, max(dielectricF0.g, dielectricF0.b));
+    float3 dielectric = float3(0.f);
+    if (f0d > 0.f && m < 1.f)
+    {
+        const float sf0 = sqrt(min(f0d, 0.999f));
+        const float eta = (1.f + sf0) / (1.f - sf0);
+        const float s = saturate((skyFresnelDielectric(c, eta) - f0d) / (1.f - f0d));
+        dielectric = lerp(dielectricF0, float3(F90), s);
+    }
+    return metal + (1.f - m) * dielectric;
+}
+
+float3 skyGGXDirectionPrincipled(float3 V, float2 alpha, float2 u, float metallic, float3 specular, float3 dielectricF0, float F90, out float3 weight)
+{
+    const float3 stretchedV = float3(alpha * V.xy, V.z);
+    const float smithV = length(stretchedV);
+    const float3 Vh = stretchedV / smithV;
+    const float z = (1.f - u.y) * (1.f + Vh.z) - Vh.z;
+    const float radius = sqrt(max(0.f, 1.f - z*z));
+    const float phi = M_2PI * u.x;
+    const float3 cap = float3(radius*cos(phi), radius*sin(phi), z);
+    const float3 H = normalize((Vh + cap) * float3(alpha, 1.f));
+    const float3 L = reflect(-V, H);
+    weight = float3(0.f);
+    if (L.z > 0.f)
+    {
+        const float smithL = length(float3(alpha * L.xy, L.z));
+        const float smith = L.z * (V.z + smithV) / (L.z * smithV + V.z * smithL);
+        weight = smith * skySpecularFresnel(metallic, specular, dielectricF0, F90, dot(V, H));
+    }
+    return L;
+}
+
+struct SkyIntegral
+{
+    float3 numerator;
+    float3 denominator;
+    float3 visibility;
+    uint zeroDenominators;
+    uint clampEvents;
+    uint nonfiniteValues;
+};
+
+SkyIntegral sampledSkyGGX(float3 posW, float3 faceN, float3 N, float3 tangent, float3 bitangent,
+                     float3 viewW, float2 alpha, float3 F0, float F90, uint count, float2 shift)
+{
+    const float3 V = float3(dot(viewW,tangent), dot(viewW,bitangent), dot(viewW,N));
+    SkyIntegral integral = {};
+    if (V.z <= 0.f) return integral;
+    const float3 origin = computeRayOrigin(posW, faceN);
+    float3 A = float3(0.f), occluded = float3(0.f);
+    for (uint i = 0u; i < count; ++i)
+    {
+        float3 weight;
+        const float3 L = skyGGXDirection(V, alpha, skySamplePoint(i,count,shift), F0, F90, weight);
+        if (L.z <= 0.f) continue;
+        const float3 direction = L.x*tangent + L.y*bitangent + L.z*N;
+        const float3 term = sampleSkyDirection(direction) * weight;
+        if (dot(direction,faceN) <= 0.f)
+        {
+            occluded += term;
+            continue;
+        }
+#if SKY_UNIT_VISIBILITY
+        A += term;
+#else
+        bool found;
+        TriangleHit hit;
+        float3 throughput;
+        const float3 T = skyPathTransmittance(origin, direction, found, hit, throughput);
+        A += term * T;
+        occluded += term * (1.f - T);
+#endif
+    }
+    // Build the open integral from nonnegative visible and blocked contributions.
+    // Independent floating-point sums can put the visible sum above the open sum.
+    const float3 B = A + occluded;
+    integral.numerator = A;
+    integral.denominator = B;
+    for (uint c = 0u; c < 3u; ++c)
+    {
+        if (!isfinite(A[c]) || !isfinite(B[c])) integral.nonfiniteValues++;
+        if (B[c] == 0.f)
+        {
+            integral.zeroDenominators++;
+            continue;
+        }
+        const float raw = A[c] == B[c] ? 1.f : A[c] / B[c];
+        integral.visibility[c] = isfinite(raw) ? saturate(raw) : raw;
+        if (!isfinite(raw)) integral.nonfiniteValues++;
+        else if (raw != integral.visibility[c]) integral.clampEvents++;
+    }
+    return integral;
+}
+
+// Project the material tangent into the plane of this lobe. The base and coat
+// can have different normal maps and different GGX axes.
+struct SkyLobeFrame
+{
+    float3 N;
+    float3 T;
+    float3 B;
+    float2 alpha;
+    float strength;
+};
+
+SkyLobeFrame skyLobeFrame(ShadingData sd, float3 N, float roughness, float2 orientation, float strength)
+{
+    float3 T = orientation.x * sd.frame.T + orientation.y * sd.frame.B;
+    T -= N * dot(N, T);
+    if (dot(T, T) == 0.f) T = cross(abs(N.z) < 0.9f ? float3(0,0,1) : float3(0,1,0), N);
+    T = normalize(T);
+    const float aspect = sqrt(1.f - 0.9f * strength);
+    SkyLobeFrame frame = { N, T, cross(N, T), roughness * roughness * float2(1.f / aspect, aspect), strength };
+    return frame;
+}
+
+SkyLobeFrame skyBaseFrame<L : ITextureSampler>(ShadingData sd, float3 N, float roughness, L lod)
+{
+    float strength = 0.f;
+    float2 orientation = float2(1.f, 0.f);
+#ifdef SCENE_HAS_ANISOTROPY
+    if (gScene.materials.isBasicMaterial(sd.materialID))
+    {
+        const BasicMaterialData md = gScene.materials.getBasicMaterialData(sd.materialID);
+        gScene.materials.getAnisotropyExtension(md, gScene.materials.getDefaultTextureSampler(sd.materialID),
+                                                sd.uv, sd.uv1, lod, strength, orientation);
+    }
+#endif
+    return skyLobeFrame(sd, N, roughness, orientation, strength);
+}
+
+float3 skyOpenLobe(SkyLobeFrame frame, float3 viewW, float roughness, float maxLod, out float3 R)
+{
+    float3 lookupN = frame.N;
+    if (frame.strength > 0.f)
+    {
+        const float3 along = cross(cross(frame.B, viewW), frame.B);
+        const float factor = 1.f - frame.strength * (1.f - roughness);
+        if (dot(along, along) > 1e-8f)
+            lookupN = normalize(lerp(normalize(along), frame.N, factor * factor * factor * factor));
+    }
+    R = reflect(-viewW, lookupN);
+    return frame.strength > 0.f ? sampleSkyGlossy(R, roughness, maxLod) : sampleSkyReflection(lookupN, R, roughness, maxLod);
+}
+
+#include "RenderPasses/RasterLighting/SkyLightSample.slangh"
+// One material sample estimates the environment integral at the reflected surface.
+#ifdef GLASS_LIGHTING_ONLY
+float3 shadePreparedReflection(ShadingData sd, IMaterialInstance mi, uint2 pixel)
+#else
+float3 shadePreparedReflection<M : IMaterialInstance>(ShadingData sd, M mi, uint2 pixel)
+#endif
+{
+    float3 result = float3(0.f);
+#if USE_EMISSIVE
+    result += mi.getProperties(sd).emission;
+#endif
+    if (sd.mtl.getActiveLobes() == 0) return result;
+    SampleGenerator sg = SampleGenerator(pixel, 0);
+    const float3 faceN = sd.getOrientedFaceNormal();
+#if USE_ANALYTIC_LIGHTS
+    for (uint i = 0u; i < gScene.getLightCount(); ++i)
+    {
+        const LightData light = gScene.getLight(i);
+        AnalyticLightSample ls;
+        if (!skySecondaryLightSample(sd.posW, light, sampleNext2D(sg), ls)) continue;
+        const float3 side = dot(faceN, ls.dir) >= 0.f ? faceN : -faceN;
+#ifdef GLASS_RAY_QUERIES
+        if (light.shadowDisabled == 0u && traceScenePath(
+            Ray(computeRayOrigin(sd.posW, side), ls.dir, 0.f, ls.distance), SkyRayQuery::SkyShadow).found) continue;
+#else
+        SkyHitFilter filter;
+        uint instance, primitive;
+        float2 barycentrics;
+        float t;
+        if (light.shadowDisabled == 0u && traverseBvhFiltered(
+            Ray(computeRayOrigin(sd.posW, side), ls.dir, 0.f, ls.distance), true, filter,
+            instance, primitive, barycentrics, t)) continue;
+#endif
+        result += mi.eval(sd, ls.dir, sg) * ls.Li;
+    }
+#endif
+    BSDFSample bs;
+    if (mi.sample(sd, sg, bs, true) && bs.pdf > 0.f)
+    {
+        const float3 side = bs.isLobe(LobeType::Transmission) ? -faceN : faceN;
+        if (dot(side, bs.wo) > 0.f)
+        {
+            bool blocked;
+            TriangleHit blocker;
+            float3 throughput;
+            const float3 transmittance = skyPathTransmittance(computeRayOrigin(sd.posW, side), bs.wo, blocked, blocker, throughput);
+            result += bs.weight * transmittance * sampleSkyDirection(bs.wo);
+        }
+    }
+    return result;
+}
+
+float3 reflectedHitRadiance(TriangleHit hit, float3 incoming, uint2 pixel)
+{
+    const uint materialID = gScene.getMaterialID(hit.instanceID);
+    ShadingData sd = gScene.materials.prepareShadingData(gScene.getVertexData(hit), materialID, -incoming);
+    // Cycles faces the hit BSDF toward the incident ray. Preserve the actual
+    // geometric side for IOR and emission. Glass sharp hits use this same entry.
+    if (sd.mtl.getActiveLobes() != 0u)
+    {
+        const bool flip = dot(sd.frame.N, sd.V) < 0.f;
+        if (!sd.frontFacing) sd.mtl.setDoubleSided(flip);
+        else if (flip) sd.frame.N = -sd.frame.N;
+    }
+    let mi = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
+    return shadePreparedReflection(sd, mi, pixel);
+}
+
+// The sharp-hit Lighting node only shades the recorded hit.
+#ifndef GLASS_LIGHTING_ONLY
+struct SkyLobeTrace
+{
+    float3 broad;
+    float3 distant;
+    bool found;
+    TriangleHit hit;
+    float3 throughput;
+    float3 direction;
+};
+
+SkyLobeTrace traceSkyLobe(ShadingData sd, SkyLobeFrame frame, float3 R, float roughness,
+                          float metallic, float3 specular, float3 dielectricF0, float F90,
+                          float3 lobeAlbedo, float3 lobeMultiscatter,
+                          float3 pmrem, uint2 pixel, uint lobe, uint role, uint instance, uint primitive)
+{
+    SkyLobeTrace trace;
+    trace.hit.instanceID.index = 0u;
+    trace.hit.primitiveIndex = 0u;
+    trace.hit.barycentrics = float2(0.f);
+    trace.found = false;
+    trace.direction = R;
+    trace.throughput = trace.broad = trace.distant = float3(0.f);
+    const float w = smoothstep(0.01f, 0.09f, roughness*roughness);
+    if (dot(frame.N, sd.V) <= 0.f) return trace;
+    if (w > 0.f)
+    {
+        const float2 shift = skySampleShift(pixel, gSkySpecularSeed, lobe, role, instance, primitive);
+        const float3 V = float3(dot(sd.V, frame.T), dot(sd.V, frame.B), dot(sd.V, frame.N));
+        if (V.z > 0.f)
+        {
+            const float3 faceN = sd.getOrientedFaceNormal();
+            const float3 origin = computeRayOrigin(sd.posW, faceN);
+            const uint count = max(gSkySpecularSamples, 1u);
+            float3 visibleRadiance = float3(0.f);
+            for (uint i = 0u; i < count; ++i)
+            {
+                float3 weight;
+                const float3 L = skyGGXDirectionPrincipled(V, frame.alpha, skySamplePoint(i, count, shift),
+                                                           metallic, specular, dielectricF0, F90, weight);
+                if (L.z <= 0.f) continue;
+                const float3 direction = L.x * frame.T + L.y * frame.B + L.z * frame.N;
+                if (dot(direction, faceN) <= 0.f) continue;
+                const float3 term = sampleSkyDirection(direction) * weight;
+                if (gSkyUnitVisibility != 0u)
+                {
+                    visibleRadiance += term;
+                }
+                else
+                {
+                    bool found;
+                    TriangleHit hit;
+                    float3 throughput;
+                    const float3 T = skyPathTransmittance(origin, direction, found, hit, throughput);
+                    visibleRadiance += term * T;
+                }
+            }
+            const float invCount = 1.f / float(count);
+            for (uint c = 0u; c < 3u; ++c)
+            {
+                if (lobeAlbedo[c] > 0.f && visibleRadiance[c] > 0.f)
+                    trace.broad[c] = w * (visibleRadiance[c] * invCount * lobeMultiscatter[c]) / lobeAlbedo[c];
+            }
+        }
+    }
+    if (w < 1.f && dot(R,sd.getOrientedFaceNormal()) > 0.f)
+    {
+        bool found;
+        TriangleHit hit;
+        float3 throughput;
+        if (gSkyUnitVisibility != 0u)
+        {
+            trace.distant = (1.f-w) * pmrem;
+        }
+        else
+        {
+            const float3 origin = computeRayOrigin(sd.posW,sd.getOrientedFaceNormal());
+            const float3 T = skyPathTransmittance(origin,R,found,hit,throughput);
+            trace.distant = (1.f-w) * T * pmrem;
+            trace.found = found;
+            trace.hit = hit;
+            trace.throughput = (1.f-w) * throughput;
+        }
+    }
+    return trace;
+}
+
+float3 resolveSkyLobe(ShadingData sd, SkyLobeFrame frame, float3 R, float roughness,
+                      float metallic, float3 specular, float3 dielectricF0, float F90,
+                      float3 lobeAlbedo, float3 lobeMultiscatter,
+                      float3 pmrem, uint2 pixel, uint lobe, out float3 local, out float3 distant)
+{
+    const SkyLobeTrace trace = traceSkyLobe(sd, frame, R, roughness, metallic, specular, dielectricF0, F90,
+                                            lobeAlbedo, lobeMultiscatter,
+                                            pmrem, pixel, lobe, 0u, 0u, 0u);
+    distant = trace.distant;
+    local = trace.found ? trace.throughput * reflectedHitRadiance(trace.hit, R, pixel) : float3(0.f);
+    return trace.broad + local + distant;
+}
+
+import Scene.Material.ShadingUtils;
+
+// Prepare the coat normal, factor and layering share.
+bool prepareSkyCoat(ShadingData sd, out float share, out float coatWeight, out float roughness, out float3 N)
+{
+    share = coatWeight = roughness = 0.f;
+    N = sd.frame.N;
+    if (!gScene.materials.isBasicMaterial(sd.materialID)) return false;
+    const BasicMaterialData md = gScene.materials.getBasicMaterialData(sd.materialID);
+    float weight;
+    bool mapped;
+    float3 encoded;
+    if (!gScene.materials.getClearcoatExtension(md, gScene.materials.getDefaultTextureSampler(sd.materialID),
+        sd.uv, sd.uv1, ExplicitLodTextureSampler(0.f), weight, roughness, mapped, encoded)) return false;
+    N = !sd.frontFacing && (sd.mtl.isDoubleSided() || sd.mtl.isTwoSidedShading()) ? -sd.frame.N : sd.frame.N;
+    if (mapped)
+    {
+        ShadingFrame frame = computeShadingFrameFromNormalMap(sd, NormalMapType::RGB, encoded);
+        flipShadingNormal(sd,frame);
+        N = frame.N;
+    }
+    const float nv = saturate(dot(N,sd.V));
+    coatWeight = weight;
+    share = weight * gScene.materials.bsdfCoatFresnel(nv);
+    return true;
+}
+
+float3 sampledCoatRadiance(ShadingData sd, float maxLod, uint2 pixel, uint role, uint instance, uint primitive,
+                           out float share, out float3 local, out float3 distant)
+{
+    float coatWeight, roughness;
+    float3 N;
+    local = distant = float3(0.f);
+    if (!prepareSkyCoat(sd, share, coatWeight, roughness, N)) return float3(0.f);
+    const float3 R = reflect(-sd.V,N);
+    const float3 open = sampleSkyReflection(N,R,roughness,maxLod);
+    const float coatF = gScene.materials.bsdfCoatFresnel(saturate(dot(N, sd.V)));
+    const SkyLobeFrame coat = skyLobeFrame(sd,N,roughness,float2(1.f,0.f),0.f);
+    const SkyLobeTrace trace = traceSkyLobe(sd,coat,R,roughness,0.f,float3(0.04f),float3(0.04f),1.f,
+                                            float3(coatF),float3(1.f),
+                                            open,pixel,1u,role,instance,primitive);
+    distant = trace.distant;
+    if (trace.found) local = trace.throughput * reflectedHitRadiance(trace.hit, R, pixel);
+    return share * (trace.broad + local + distant);
+}
+#endif

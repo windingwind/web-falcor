@@ -6,13 +6,17 @@
  * shows is tinted by the transmission colour and Beer-Lambert absorption and mixed with reflected light by the exact
  * dielectric Fresnel reflectance.
  *
+ * GlassSurfaceSetup decodes each front interface; GlassTransport records primary intersections. GlassReceiverShading shades the opaque receivers
+ * and records sharp base and coat hits. GlassSharpHitLighting shades those hits
+ * from the same scene snapshot. GlassRefractionResolve combines the base and coat terms in ray order.
+ *
  * Where the background comes from (`backgroundSource`):
  *  - RayTraced (default): the pass traces the refracted ray itself through the scene's software BVH (SceneRayQuery
  *    traversal, as LidarScan and DeferredLighting's ray-traced shadows). Solid glass (no thin-surface flag, Material
  *    model) is followed through its own back faces and refracted out; past the glass the ray skips every transmissive
  *    triangle and the first opaque hit is shaded with the scene's analytic lights (ray-traced shadows, stopped by glass
  *    unless `shadowsThroughGlass`), env light and emission (GlassSceneRadiance.slangh). Rough glass traces a per-pixel
- *    turned cone of `roughRays` rays and a second dispatch (GlassRoughBlur.cs.slang) blurs the traced background by
+ *    turned cone of `roughRays` rays and the GlassRoughBlur graph node blurs the traced background by
  *    roughness * `roughnessBlur` pixels. This needs no glass-free G-buffer, so it works in any graph.
  *  - ScreenSpace: the batch-6 behaviour. The ray's offset is looked up in the `background` image (a glass-free frame
  *    the graph provides, default `color`) and blurred in pixels by roughness.
@@ -38,11 +42,11 @@
  * Outputs: dst (RGBA32Float), transmission (optional R32Float blend weight, 0 = untouched pixel), refractedPixel
  *          (optional RG32Float position in pixels, pixel centres at x + 0.5, of what the glass shows: the background
  *          sample in ScreenSpace, the projected first opaque hit in RayTraced).
- * The pass keeps no state between frames; it caches the env map's SH projection, a pure function of the env map.
+ * EnvPrefilterPass supplies the SH projection and glossy cubemap through the graph's environment inputs.
  */
 
+import { validateHistoricalControl, validateSkyReceiver, reflectSkyClip, bindSkyClip, readSkySampling, readSkyControl, validateSkyControl, type SkyControl, DirectionalOcclusion, bindEnvironment, environmentSampler, readEnvironment, reflectEnvironment, validateEnvironment, type EnvironmentInputs } from "../RasterLighting/EnvironmentInputs.js";
 import {
-    Buffer,
     ComputePass,
     FieldFlags,
     LightType,
@@ -51,11 +55,10 @@ import {
     RenderPassReflection,
     ResourceBindFlags,
     ResourceFormat,
-    MemoryType,
+    RuntimeError,
     SAMPLE_GENERATOR_UNIFORM,
     SampleGenerator,
-    registerRenderPass,
-    type EnvMap,
+    registerRenderPass, createPass, DefineList, FieldType, type PassExpansion,
     type CompileData,
     type Device,
     type RenderContext,
@@ -67,19 +70,10 @@ import { PropertyReader } from "../Utils/PropertyReader.js";
 
 /** Shading model of traced hits, as DeferredLighting's brdf property (render-fix step 8). */
 const kGlassBrdf = { Material: 0, LambertGGX: 1 } as const;
-import { kDefaultEnvOcclusionFade, kDefaultEnvOcclusionMaxRoughness } from "../RasterLighting/DeferredLighting.js";
 
 const kPassName = "GlassRefraction";
-const kShaderFile = "RenderPasses/Glass/GlassRefraction.cs.slang";
-// DeferredLighting's SH9 projection of the env map, reused so a hit behind glass gets the same diffuse sky light as a
-// surface DeferredLighting shades directly. One workgroup of kEnvShThreads threads; 9 float4 coefficients.
-const kEnvShShaderFile = "RenderPasses/RasterLighting/EnvSH.cs.slang";
+const kShaderFile = "RenderPasses/Glass/GlassTransport.cs.slang";
 const kBlurShaderFile = "RenderPasses/Glass/GlassRoughBlur.cs.slang";
-// Intermediate images of the rough-glass blur (GlassRefraction.cs.slang ROUGH_BLUR -> GlassRoughBlur.cs.slang).
-const kBlurTextures = ["gBlurPartial", "gBlurFactor", "gBlurBackground"] as const;
-const kEnvShThreads = 64;
-const kEnvShCoefficients = 9;
-const kEnvShStride = 16;
 
 // Window panes are 3 to 10 mm thick, glass blocks and tabletops a few centimetres; 5 cm shows a visible shift. The
 // limit of 100 scene units only rules out typing errors: the slab model stops being plausible long before.
@@ -109,7 +103,7 @@ const kOptionalOutputs: readonly { name: string; texname: string; format: Resour
     },
 ];
 
-/** Where the light seen through the glass comes from. Values mirror kBackground* in GlassRefraction.cs.slang. */
+/** Where the light seen through the glass comes from. Values mirror kBackground* in GlassTransport.cs.slang. */
 export enum GlassBackgroundSource {
     /** Trace the refracted ray through the scene, skipping glass, and shade the first opaque hit (no extra input). */
     RayTraced = 0,
@@ -125,7 +119,7 @@ export enum GlassReflectionSource {
     EnvMap = 1,
 }
 
-/** How the depth of the glass is modelled. Values mirror kThickness* in GlassRefraction.cs.slang. */
+/** How the depth of the glass is modelled. Values mirror kThickness* in GlassTransport.cs.slang. */
 export enum GlassThicknessModel {
     /** Thin for materials with the thin-surface flag, Slab otherwise. */
     Material = 0,
@@ -144,38 +138,35 @@ export enum OffscreenFallback {
 }
 
 /** See-through glass composite for StandardMaterial glass; see the file comment. */
-export class GlassRefraction extends RenderPass {
-    private mBackgroundSource = GlassBackgroundSource.RayTraced;
-    private mReflectionSource = GlassReflectionSource.RayTraced;
-    private mRoughRays = kDefaultRoughRays;
-    private mThicknessModel = GlassThicknessModel.Material;
-    private mThickness = kDefaultThickness;
-    private mBackgroundDistance = kDefaultBackgroundDistance;
-    private mRoughnessBlur = kDefaultRoughnessBlur;
-    private mOffscreen = OffscreenFallback.Clamp;
-    private mEnvReflection = true;
+abstract class GlassSettings extends RenderPass {
+    protected legacyDiffuseDirections = false;
+    protected skyGridSize = 4;
+    protected envSpecularOcclusion: SkyControl = "On";
+    protected skySampling = { skySpecularSamples: 256, skySpecularSeed: 0 };
+    protected requirePrefiltered = false;
+    protected cubeSampler?: ReturnType<typeof environmentSampler>;
+    protected mBackgroundSource = GlassBackgroundSource.RayTraced;
+    protected mReflectionSource = GlassReflectionSource.RayTraced;
+    protected mRoughRays = kDefaultRoughRays;
+    protected mThicknessModel = GlassThicknessModel.Material;
+    protected mThickness = kDefaultThickness;
+    protected mBackgroundDistance = kDefaultBackgroundDistance;
+    protected mRoughnessBlur = kDefaultRoughnessBlur;
+    protected mOffscreen = OffscreenFallback.Clamp;
+    protected mEnvReflection = true;
     /** Shadow rays of traced hits pass glass (true) or stop there (false, as DeferredLighting and PathTracer). */
-    private mShadowsThroughGlass = false;
+    protected mShadowsThroughGlass = false;
     /** Traced hits scale their SH sky light by the share of four rays that escape (false = unshadowed, as DeferredLighting). */
-    private mSkyVisibility = true;
+    protected mSkyVisibility = true;
     /** Shading model of traced hits (render-fix step 8): DeferredLighting's brdf; "Material" = the scene BSDF. */
-    private mBrdf: "Material" | "LambertGGX" = "Material";
+    protected mBrdf: "Material" | "LambertGGX" = "Material";
     /** Scales every material's transmission weight; 0 bypasses the pass (dst = color bit for bit). */
-    private mStrength = 1;
-    /** Env-specular mirror-occlusion rule of traced hits; the same defaults and meaning as DeferredLighting's. */
-    private mEnvSpecularOcclusionMaxRoughness = kDefaultEnvOcclusionMaxRoughness;
-    private mEnvSpecularOcclusionFade = kDefaultEnvOcclusionFade;
+    protected mStrength = 1;
 
-    private mPass: ComputePass | null = null;
-    private mPassKey = "";
-    private readonly mSampleGenerator: SampleGenerator;
-    private mEnvShPass: ComputePass | null = null;
-    private mEnvShBuffer: Buffer | null = null;
-    /** The env map mEnvShBuffer was projected from; a new env map is projected again. */
-    private mEnvShSource: EnvMap | null = null;
-    private mBlurPass: ComputePass | null = null;
-    /** Intermediate images of the rough-glass blur, in kBlurTextures order; reallocated when the output size changes. */
-    private mBlurTextures: Texture[] = [];
+    protected useReflectionInput = false;
+    protected mPass: ComputePass | null = null;
+    protected mPassKey = "";
+    protected readonly mSampleGenerator: SampleGenerator;
 
     constructor(device: Device, properties: Properties) {
         super(device);
@@ -204,10 +195,30 @@ export class GlassRefraction extends RenderPass {
         const shadowsThroughGlass = reader.boolean("shadowsThroughGlass", this.mShadowsThroughGlass);
         const skyVisibility = reader.boolean("skyVisibility", this.mSkyVisibility);
         const strength = reader.number("strength", this.mStrength, 0, 1);
-        const envSpecularOcclusionMaxRoughness = reader.number("envSpecularOcclusionMaxRoughness", this.mEnvSpecularOcclusionMaxRoughness, 0, 1);
-        const envSpecularOcclusionFade = reader.boolean("envSpecularOcclusionFade", this.mEnvSpecularOcclusionFade);
+        reader.number("envSpecularOcclusionMaxRoughness", 1, 0, 1);
+        reader.boolean("envSpecularOcclusionFade", false);
         const brdf = reader.enumeration("brdf", kGlassBrdf[this.mBrdf], kGlassBrdf) === kGlassBrdf.LambertGGX ? "LambertGGX" : "Material";
+        const importedDirection = reader.enumeration("directionalOcclusion", DirectionalOcclusion.BentNormal, DirectionalOcclusion);
+        const legacyDiffuseDirections = reader.boolean("legacyDiffuseDirections",
+            properties.has("directionalOcclusion") ? importedDirection === DirectionalOcclusion.Legacy : this.legacyDiffuseDirections);
+        const skyGridSize = reader.integer("skyGridSize", this.skyGridSize, 1, 32);
+        const requirePrefiltered = reader.boolean("requirePrefiltered", this.requirePrefiltered);
+        const skySampling = readSkySampling(reader, this.skySampling);
+        const envSpecularOcclusion = readSkyControl("GlassRefraction", reader, properties, this.envSpecularOcclusion);
+        const currentReflectionInput = this.useReflectionInput;
+        const reflectionInput = (this instanceof GlassTransport || this instanceof LegacyGlassTrace) ? reader.boolean("useReflectionInput", currentReflectionInput) : false;
         reader.rejectUnknown();
+        if (this.useReflectionInput !== reflectionInput) this.requestRecompile();
+        this.useReflectionInput = reflectionInput;
+        this.skySampling = skySampling;
+        if (envSpecularOcclusion !== this.envSpecularOcclusion) this.requestRecompile();
+        this.envSpecularOcclusion = envSpecularOcclusion;
+        if (requirePrefiltered !== this.requirePrefiltered) this.requestRecompile();
+        if (legacyDiffuseDirections !== this.legacyDiffuseDirections) this.requestRecompile();
+        this.legacyDiffuseDirections = legacyDiffuseDirections;
+        this.skyGridSize = skyGridSize;
+        this.requirePrefiltered = requirePrefiltered;
+        if (roughRays !== this.mRoughRays || backgroundSource !== this.mBackgroundSource) this.requestRecompile();
         this.mBackgroundSource = backgroundSource;
         this.mReflectionSource = reflectionSource;
         this.mRoughRays = roughRays;
@@ -220,14 +231,17 @@ export class GlassRefraction extends RenderPass {
         this.mShadowsThroughGlass = shadowsThroughGlass;
         this.mSkyVisibility = skyVisibility;
         this.mStrength = strength;
-        this.mEnvSpecularOcclusionMaxRoughness = envSpecularOcclusionMaxRoughness;
-        this.mEnvSpecularOcclusionFade = envSpecularOcclusionFade;
         this.mBrdf = brdf;
     }
 
     /** Every property, enums by name; feeding it back to setProperties is a no-op. */
     override getProperties(): Properties {
         return new Properties({
+            ...this.skySampling,
+            ...(this.legacyDiffuseDirections && { legacyDiffuseDirections: true }),
+            ...(this.envSpecularOcclusion === "Off" && { envSpecularOcclusion: "Off" }),
+            skyGridSize: this.skyGridSize,
+            requirePrefiltered: this.requirePrefiltered,
             backgroundSource: GlassBackgroundSource[this.mBackgroundSource]!,
             reflectionSource: GlassReflectionSource[this.mReflectionSource]!,
             roughRays: this.mRoughRays,
@@ -240,14 +254,24 @@ export class GlassRefraction extends RenderPass {
             shadowsThroughGlass: this.mShadowsThroughGlass,
             skyVisibility: this.mSkyVisibility,
             strength: this.mStrength,
-            envSpecularOcclusionMaxRoughness: this.mEnvSpecularOcclusionMaxRoughness,
-            envSpecularOcclusionFade: this.mEnvSpecularOcclusionFade,
             brdf: this.mBrdf,
         });
     }
 
+    override validateGraph(name: string): void {
+        validateSkyControl("GlassRefraction", name, this.envSpecularOcclusion);
+        if (this.legacyDiffuseDirections) validateHistoricalControl("GlassRefraction", name, "legacyDiffuseDirections");
+    }
+
+    override compile(_ctx: RenderContext, data: CompileData): void {
+        validateSkyReceiver("GlassRefraction", data, this.scene);
+        validateEnvironment("GlassRefraction", data, this.device, this.requirePrefiltered);
+    }
+
     override reflect(compileData: CompileData): RenderPassReflection {
         const reflection = new RenderPassReflection();
+        reflectSkyClip(reflection);
+        reflectEnvironment(reflection, compileData, this.device, this.requirePrefiltered);
         const [width, height] = compileData.defaultTexDims;
         const addInput = (name: string, desc: string, optional: boolean): void => {
             const field = reflection.addInput(name, desc).bindFlags(ResourceBindFlags.ShaderResource);
@@ -278,161 +302,382 @@ export class GlassRefraction extends RenderPass {
         super.setScene(scene);
         this.mPass = null;
         this.mPassKey = "";
-        this.mEnvShPass = null;
-        this.mEnvShSource = null;
+    }
+
+}
+
+const receiverKeys = new Set(["skyVisibility","shadowsThroughGlass","brdf","legacyDiffuseDirections",
+    "directionalOcclusion","skyGridSize","skySpecularSamples","skySpecularSeed","envSpecularOcclusion",
+    "envSpecularOcclusionMaxRoughness","envSpecularOcclusionFade"]);
+function memberSettings(p: Properties, receiver: boolean): Properties {
+    return new Properties(Object.fromEntries(Object.entries(p.toJSON()).filter(([k]) =>
+        k === "requirePrefiltered" || receiverKeys.has(k) === receiver)));
+}
+
+const surfaceKeys = ["thickness","thicknessModel","strength"];
+function selectGlassProperties(p:Properties, keys:readonly string[]): Properties {
+    return new Properties(Object.fromEntries(Object.entries(p.toJSON()).filter(([k])=>keys.includes(k))));
+}
+
+export class GlassRefraction extends GlassSettings {
+    private trace?: GlassTransport;
+    private surface?: GlassSurfaceSetup;
+    private receiver?: GlassReceiverShading;
+
+    override setProperties(properties: Properties): void {
+        super.setProperties(properties);
+        this.trace?.setProperties(memberSettings(properties,false));
+        this.receiver?.setProperties(memberSettings(properties,true));
+    }
+
+    override getProperties(): Properties {
+        if (!this.trace) return super.getProperties();
+        const {useReflectionInput, ...settings} = this.trace.getProperties().toJSON();
+        return new Properties({...this.receiver?.getProperties().toJSON(), ...settings,...this.surface?.getProperties().toJSON()});
+    }
+
+    override validateGraph(name: string): void {
+        if (this.receiver) this.receiver.validateGraph(name);
+        else super.validateGraph(name);
+    }
+
+    override expandGraph(id: string, changed: () => void, imported?: ReadonlyMap<string, RenderPass>): PassExpansion {
+        const surfaceId = id+"__SurfaceSetup";
+        const receiverId = id + "__ReceiverShading";
+        const lightingId = id + "__SharpHitLighting", resolveId = id + "__Resolve", blurId = id + "__RoughBlur";
+        const member = (name: string, type: string, props: Record<string, unknown>) => {
+            const node = name === id && imported?.get(id)?.type === "GlassRefractionTrace" ? undefined : imported?.get(name);
+            if (node && node.type !== type) throw new RuntimeError(`GlassMigrationError: '${name}' must be ${type}.`);
+            return node ?? createPass(this.device, type, props);
+        };
+        const props = this.getProperties();
+        const surface = this.surface = member(surfaceId,"GlassSurfaceSetup",selectGlassProperties(props,surfaceKeys).toJSON()) as GlassSurfaceSetup;
+        const receiver = member(receiverId,"GlassReceiverShading",memberSettings(props,true).toJSON()) as GlassReceiverShading;
+        this.receiver = receiver;
+        const trace = member(id, "GlassTransport", memberSettings(props,false).toJSON()) as GlassTransport;
+        this.trace = trace;
+        trace.surface = surface;
+        trace.receiver = receiver;
+        const settings = () => trace.getProperties();
+        let traced = settings().getOpt("backgroundSource") === "RayTraced";
+        let required = settings().get("requirePrefiltered", false);
+        const lighting = member(lightingId, "GlassSharpHitLighting", {requirePrefiltered:required});
+        const resolve = member(resolveId, "GlassRefractionResolve", {tracedBackground:traced});
+        let blur = imported?.get(blurId);
+        let reflectionConnected: boolean = imported ? trace.getProperties().get("useReflectionInput", false) : false;
+        const spec: PassExpansion = {
+            passes: [], edges: [], inputs: {}, outputs: {},
+            group: {members:[surfaceId,id,receiverId,lightingId,resolveId], extent:[64,64], order:"row-major"},
+            configure: connected => {
+                const state = settings();
+                const background = state.getOpt("backgroundSource") === "RayTraced";
+                const prefiltered = state.get("requirePrefiltered",false);
+                if (traced !== background) resolve.setProperties(new Properties({tracedBackground:background}));
+                if (required !== prefiltered) {
+                    const profile = new Properties({requirePrefiltered:prefiltered});
+                    receiver.setProperties(profile);
+                    lighting.setProperties(profile);
+                }
+                traced = background;
+                required = prefiltered;
+                const reflection = connected.has("reflection");
+                if (reflectionConnected !== reflection) {
+                    trace.setProperties(new Properties({useReflectionInput:reflection}));
+                    reflectionConnected = reflection;
+                }
+                spec.passes = [[surfaceId,surface],[id,trace],[receiverId,receiver],[lightingId,lighting],[resolveId,resolve]];
+                spec.edges = [[surfaceId+".surfaces",id+".surfaces"],[id+".receiverHits",receiverId+".receiverHits"],
+                    [receiverId+".records",lightingId+".records"],[receiverId+".records",resolveId+".records"],
+                    [lightingId+".litHits",resolveId+".litHits"]];
+                if (traced) {
+                    blur ??= member(blurId,"GlassRoughBlur",{});
+                    spec.passes.push([blurId,blur]);
+                    spec.edges.push([resolveId+".dst",blurId+".sharp"]);
+                    for (const field of blurFields) spec.edges.push([resolveId+"."+field,blurId+"."+field]);
+                }
+                for (const port of ["vbuffer","color","background","backgroundPosW","reflection","clipBuffer","envPrefiltered","envIrradianceSH"])
+                    spec.inputs[port] = [id+"."+port];
+                spec.inputs.vbuffer = [surfaceId+".vbuffer"];
+                spec.inputs.color!.push(resolveId+".color");
+                if (!traced && !connected.has("background")) spec.inputs.color!.push(id+".background");
+                for (const port of ["envPrefiltered","envIrradianceSH","clipBuffer"]) spec.inputs[port]!.push(receiverId+"."+port,lightingId+"."+port);
+                spec.outputs = {dst:(traced ? blurId : resolveId)+".dst", transmission:resolveId+".transmission",
+                    refractedPixel:resolveId+".refractedPixel"};
+            },
+        };
+        if (imported?.get(id)?.type === "GlassRefractionTrace") spec.previousLayout = () => {
+            const hasReceiver = imported.has(receiverId);
+            const members = [id,...(hasReceiver?[receiverId]:[]),lightingId,resolveId];
+            const passes: [string,RenderPass][] = [...members,...(traced?[blurId]:[])].map(n=>[n,imported.get(n)!]);
+            const prev: PassExpansion = {...spec,passes, group:{...spec.group,members},
+                inputs:{...spec.inputs,vbuffer:[id+".vbuffer"]},edges:spec.edges.filter(([src])=>src!==surfaceId+".surfaces")};
+            if (!hasReceiver) {
+                prev.inputs = Object.fromEntries(Object.entries(prev.inputs).map(([k,v])=>[k,v.filter(x=>!x.startsWith(receiverId+"."))]));
+                prev.edges = prev.edges.filter(([,dst])=>dst!==receiverId+".receiverHits").map(([src,dst])=>[src===receiverId+".records" ? id+".records" : src,dst]);
+            }
+            return prev;
+        };
+        trace.onTopologyChanged = changed;
+        return spec;
+    }
+
+    override execute(): never { throw new RuntimeError("GlassMigrationError: expand GlassRefraction at graph insertion."); }
+}
+
+const tilePixels = 64 * 64;
+const blurFields = ["blurPartial","blurFactor","blurBackground"] as const;
+const bufferFlags = ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess;
+
+function recordBytes(rays: number): number { return tilePixels * (96 + 480 * rays); }
+function litBytes(rays: number): number { return tilePixels * 64 * rays; }
+
+// A node reuses its parameter block across tiles. Scene data is fixed for one
+// RenderGraph.execute, while the origin and tile-local bindings remain per dispatch.
+function bindGlassScene(scene: Scene, pass: ComputePass, data: RenderData, nodeName: string): void {
+    const key = "GlassSceneBinding:" + nodeName;
+    if (data.executionDictionary.get(key) === pass) return;
+    scene.bindShaderData(pass.getRootVar());
+    data.executionDictionary.set(key, pass);
+}
+
+function checkBufferCapacity(device: Device, field: string, bytes: number): void {
+    const limit = Math.min(device.limits.maxBufferSize,device.limits.maxStorageBufferBindingSize);
+    if (bytes > limit) throw new RuntimeError(`GlassCapacityExceeded: ${field} requires ${bytes} bytes, limit ${limit}.`);
+}
+
+function groupCheck(data: CompileData, id: string, index: number): void {
+    const group = data.tileGroup;
+    if (group?.members.length !== 5 || group.members[index] !== id || group.extent[0] !== 64 || group.extent[1] !== 64)
+        throw new RuntimeError(`GlassTileScopeMismatch: '${id}' requires its 64x64 SurfaceSetup, Transport, ReceiverShading, Lighting, Resolve group.`);
+}
+
+function inputRays(data: CompileData, fieldName: "receiverHits" | "records" = "records"): number {
+    const compact = fieldName === "receiverHits";
+    const field = data.connectedResources?.getField(fieldName);
+    const type = compact ? "GlassTransport" : "GlassReceiverShading";
+    if (!field) throw new RuntimeError(`GlassMissingEdge: required '${fieldName}' from ${type}.`);
+    const rays = (field.width / tilePixels - 96) / (compact ? 64 : 480);
+    if (field.type_ !== FieldType.RawBuffer || !Number.isInteger(rays) || rays < 1 || rays > 16)
+        throw new RuntimeError(`GlassRecordLayoutMismatch: invalid ${fieldName} width ${field.width}.`);
+    const src = data.inputSource?.(fieldName);
+    if (src?.type !== type || src.field !== fieldName || src.owner !== data.tileGroup?.members[compact ? 1 : 2])
+        throw new RuntimeError(`GlassProducerMismatch: ${fieldName} must come from this group's ${type}.`);
+    return rays;
+}
+
+/** Decode the visible glass interface into seven 16-byte lanes per tile pixel. */
+class GlassSurfaceSetup extends RenderPass {
+    private thicknessModel = GlassThicknessModel.Material;
+    private strength = 1;
+    private thickness = kDefaultThickness;
+    private pass?: ComputePass;
+    private key?: string;
+
+    constructor(device: Device, properties: Properties) {
+        super(device);
+        this.setProperties(properties);
+    }
+
+    override setProperties(properties: Properties): void {
+        const reader = new PropertyReader("GlassSurfaceSetup", properties);
+        const model = reader.enumeration("thicknessModel", this.thicknessModel, GlassThicknessModel);
+        const thickness = reader.number("thickness", this.thickness, 0, kMaximumThickness);
+        const strength = reader.number("strength", this.strength, 0, 1);
+        reader.rejectUnknown();
+        this.thicknessModel = model;
+        this.thickness = thickness;
+        this.strength = strength;
+    }
+
+    override getProperties(): Properties {
+        return new Properties({ thicknessModel: GlassThicknessModel[this.thicknessModel], thickness: this.thickness, strength: this.strength });
+    }
+
+    override reflect(): RenderPassReflection {
+        const r = new RenderPassReflection();
+        r.addInput("vbuffer", "Front surface hit and barycentrics").bindFlags(ResourceBindFlags.ShaderResource);
+        r.addOutput("surfaces", "Glass front interface, seven uint4 lanes per tile pixel")
+            .rawBuffer(tilePixels * 112).bindFlags(bufferFlags).flags(FieldFlags.TileLocal);
+        return r;
+    }
+
+    override compile(_ctx: RenderContext, data: CompileData): void {
+        if (data.tileGroup?.extent[0] !== 64 || data.tileGroup.extent[1] !== 64 || data.tileGroup.members[0] !== this.name)
+            throw new RuntimeError("GlassTileScopeMismatch: GlassSurfaceSetup must start its 64x64 tile group.");
+        const front = data.connectedResources?.getField("vbuffer");
+        if (front && (front.type_ !== FieldType.Texture2D || front.format_ !== ResourceFormat.RGBA32Uint ||
+            (front.width !== 0 && front.width !== data.defaultTexDims[0]) ||
+            (front.height !== 0 && front.height !== data.defaultTexDims[1])))
+            throw new RuntimeError("GlassSurfaceSetup: vbuffer must be a frame-sized RGBA32Uint texture.");
+        checkBufferCapacity(this.device, this.name + ".surfaces", tilePixels * 112);
+    }
+
+    override execute(ctx: RenderContext, data: RenderData): void {
+        const tile = data.tile!;
+        const scene = this.scene;
+        const active = scene?.hasSpecularTransmission();
+        const defines = active ? scene!.getSceneDefines() : new DefineList().add("GLASS_EMPTY", 1);
+        const key = defines.key();
+        if (!this.pass || key !== this.key) {
+            this.pass = ComputePass.create(this.device, {path: "RenderPasses/Glass/GlassSurfaceSetup.cs.slang", defines});
+            this.key = key;
+        }
+        const root = this.pass.getRootVar();
+        root["gSurfaces"] = data.getBuffer("surfaces")!;
+        if (active) {
+            bindGlassScene(scene!,this.pass,data,this.name);
+            root["CB"]["gTileOrigin"] = tile.origin;
+            root["CB"]["gFrameDim"] = data.defaultTexDims;
+            root["CB"]["gThicknessModel"] = this.thicknessModel;
+            root["CB"]["gThickness"] = this.thickness;
+            root["CB"]["gStrength"] = this.strength;
+            root["gVBuffer"] = data.getTexture("vbuffer")!;
+        }
+        this.pass.execute(ctx, tile.width, tile.height);
+    }
+}
+
+/** Old exports instantiate this tag before restorePassGroup rewires the graph. */
+class LegacyGlassTrace extends GlassSettings {
+    override compile(): never { throw new RuntimeError("GlassMigrationError: restore the GlassRefraction group before compiling its legacy Trace."); }
+    override execute(): never { throw new RuntimeError("GlassMigrationError: a legacy Trace cannot dispatch."); }
+}
+
+class GlassTransport extends GlassSettings {
+    surface?: GlassSurfaceSetup;
+    receiver?: GlassReceiverShading;
+    override validateGraph(name: string): void {
+        if (this.receiver) this.receiver.validateGraph(name);
+        else super.validateGraph(name);
+    }
+    onTopologyChanged?: () => void;
+    override setProperties(properties: Properties): void {
+        const oldBackground = this.mBackgroundSource, oldProfile = this.requirePrefiltered;
+        super.setProperties(properties);
+        this.surface?.setProperties(selectGlassProperties(properties,surfaceKeys));
+        // Old scripts address the first member by the public glass name.
+        if (this.receiver && Object.keys(properties.toJSON()).some(k=>receiverKeys.has(k)))
+            this.receiver.setProperties(memberSettings(properties,true));
+        if (oldBackground !== this.mBackgroundSource || oldProfile !== this.requirePrefiltered)
+            this.onTopologyChanged?.();
+    }
+
+    override getProperties(): Properties {
+        const authored = memberSettings(super.getProperties(),false).toJSON();
+        for (const key of surfaceKeys) delete authored[key];
+        const p = new Properties(authored);
+        p.set("useReflectionInput",this.useReflectionInput);
+        return p;
+    }
+
+    override reflect(data: CompileData): RenderPassReflection {
+        if (data.inputSource) {
+            const limits = this.device.limits;
+            checkBufferCapacity(this.device,this.name+".receiverHits",tilePixels * (96 + 64 * this.mRoughRays));
+            const groups = 64 * 4 * this.mRoughRays;
+            if (groups > limits.maxComputeWorkgroupsPerDimension)
+                throw new RuntimeError(`GlassCapacityExceeded: ${this.name} needs ${groups} Lighting workgroups.`);
+            if (data.defaultTexDims.some(size => size > limits.maxTextureDimension2D))
+                throw new RuntimeError(`GlassCapacityExceeded: ${this.name} frame exceeds maxTextureDimension2D.`);
+        }
+        const original = super.reflect(data);
+        const r = new RenderPassReflection();
+        for (const field of original.fields) if (field.isInput() && field.name_ !== "vbuffer") r.fields.push(field);
+        r.addInput("surfaces","Decoded front glass interface").rawBuffer(tilePixels*112).bindFlags(ResourceBindFlags.ShaderResource);
+        r.addOutput("receiverHits","Tile-local receiver intersections and primary glass headers")
+            .rawBuffer(tilePixels * (96 + 64 * this.mRoughRays)).bindFlags(bufferFlags).flags(FieldFlags.TileLocal);
+        return r;
+    }
+
+    override compile(ctx: RenderContext, data: CompileData): void {
+        super.compile(ctx,data);
+        groupCheck(data,this.name,1);
+        const src = data.inputSource?.("surfaces");
+        if (src?.owner !== data.tileGroup?.members[0] || src?.type !== "GlassSurfaceSetup" || src.field !== "surfaces")
+            throw new RuntimeError("GlassProducerMismatch: GlassTransport requires its GlassSurfaceSetup.surfaces.");
+        const field = data.connectedResources?.getField("surfaces");
+        if (field?.type_ !== FieldType.RawBuffer || field.width !== tilePixels*112)
+            throw new RuntimeError("GlassRecordLayoutMismatch: GlassTransport requires seven uint4 lanes per tile pixel.");
+        const hasReflection = !!data.connectedResources?.getField("reflection");
+        if (hasReflection !== this.useReflectionInput)
+            throw new RuntimeError(`GlassMissingEdge: ${this.name}.reflection must match useReflectionInput.`);
+        if (this.mBackgroundSource === GlassBackgroundSource.ScreenSpace && !data.connectedResources?.getField("background"))
+            throw new RuntimeError(`GlassMissingEdge: ${this.name}.background requires a source for ScreenSpace.`);
     }
 
     override execute(context: RenderContext, renderData: RenderData): void {
-        const destination = renderData.getTexture("dst");
-        const color = renderData.getTexture("color");
-        const vbuffer = renderData.getTexture("vbuffer");
-        if (!destination || !color || !vbuffer) return;
+        const tile = renderData.tile!;
+        const color = renderData.getTexture("color")!;
+        const shader = kShaderFile;
         const screenSpace = this.mBackgroundSource === GlassBackgroundSource.ScreenSpace;
-        // The background inputs only feed the ScreenSpace lookup; RayTraced leaves them unbound.
-        const background = (screenSpace ? renderData.getTexture("background") : undefined) ?? color;
+        const background = screenSpace ? renderData.getTexture("background")! : color;
         const backgroundPosition = screenSpace ? renderData.getTexture("backgroundPosW") : undefined;
         const reflectionInput = renderData.getTexture("reflection");
-        const outputs = kOptionalOutputs.map((output) => ({ ...output, texture: renderData.getTexture(output.name) }));
-        this.run(context, destination, color, vbuffer, background, backgroundPosition, reflectionInput, outputs);
-    }
-
-    private run(
-        context: RenderContext,
-        destination: Texture,
-        color: Texture,
-        vbuffer: Texture,
-        background: Texture,
-        backgroundPosition: Texture | undefined,
-        reflectionInput: Texture | undefined,
-        outputs: readonly ((typeof kOptionalOutputs)[number] & { texture: Texture | undefined })[],
-    ): void {
-        const screenSpace = this.mBackgroundSource === GlassBackgroundSource.ScreenSpace;
-        const optionalInputs = [backgroundPosition, reflectionInput].filter((input): input is Texture => input !== undefined);
-        validateInputSizes(destination, [color, vbuffer, background, ...optionalInputs]);
-        if (!this.scene) {
-            // Without a scene there is no material to identify glass by: every pixel is opaque.
-            if (color.format === destination.format) context.copyTexture(destination, color);
-            else context.blit(color, destination);
-            return;
-        }
+        const clip = renderData.getBuffer("clipBuffer");
+        const envPair = readEnvironment("GlassTransport", renderData, this.device, this.requirePrefiltered);
+        if (color.width !== renderData.defaultTexDims[0] || color.height !== renderData.defaultTexDims[1])
+            throw new RuntimeError(`GlassTransport: color dimensions must match the graph frame.`);
+        validateInputSizes(color,[background,backgroundPosition,reflectionInput].filter((v): v is Texture => !!v));
         const scene = this.scene;
-        // No transmissive material: every pixel passes through, so copy without running the kernel (byte-identical to the
-        // input, as DeferredLighting was before the glass node; render-fix step 8 node contract).
-        if (!scene.hasSpecularTransmission() && outputs.every((output) => !output.texture)) {
-            if (color.format === destination.format) context.copyTexture(destination, color);
-            else context.blit(color, destination);
+        if (!scene || !scene.hasSpecularTransmission()) {
+            this.mPassKey = "empty";
+            this.empty ??= ComputePass.create(this.device,{path:shader,defines:new DefineList().add("GLASS_EMPTY",1)});
+            const root = this.empty.getRootVar();
+            root["CB"]["gRoughRays"] = this.mRoughRays;
+            root["gReceiverHits"] = renderData.getBuffer("receiverHits")!;
+            this.empty.execute(context,tile.width,tile.height);
             return;
         }
         const environmentMap = scene.getEnvMap();
 
         const tracesScene = !screenSpace || (this.mReflectionSource === GlassReflectionSource.RayTraced && !reflectionInput);
-        // Lights and env light only shade the hits of traced rays; without tracing they stay out of the program.
-        const useEnvLight = tracesScene && environmentMap !== null && scene.useEnvLight;
+        // Primary misses sample the environment here. ReceiverShading binds lights at opaque intersections.
         const defines = scene.getSceneDefines().addAll({
-            // Keep secondary-hit SkyVisibility loops inside GlassRefraction free of the 8-hit BLEND texture-sampling
-            // loop so scenes with both BLEND and transmission (e.g. Scene 20) stay within Vulkan shader-compile budgets;
-            // primary SkyVisibility / DeferredLighting / ForwardAlphaBlend still run with full SCENE_HAS_ALPHA_BLEND.
-            SCENE_HAS_ALPHA_BLEND: 0,
-            USE_ENV_MAP: environmentMap ? 1 : 0,
-            TRACE_SCENE: tracesScene ? 1 : 0,
-            USE_ENV_LIGHT: useEnvLight ? 1 : 0,
-            SKY_VISIBILITY: this.mSkyVisibility ? 1 : 0,
-            USE_ANALYTIC_LIGHTS: tracesScene && scene.useAnalyticLights ? 1 : 0,
-            // render-fix step 8: traced hits shade as DeferredLighting (shared SkyVisibility.slangh).
-            BRDF_MODEL: this.mBrdf === "LambertGGX" ? 1 : 0,
-            USE_EMISSIVE: 1,
-            HAS_FINITE_EMITTERS: scene.activeLights.some((light) => light.type >= LightType.Distant) ? 1 : 0,
+            LEGACY_SKY_DIRECTIONS:0,
+            ...(envPair && { ENV_PREFILTERED_INPUT: 1 }),
+            USE_ENV_MAP:(envPair?.active ?? !!environmentMap) ? 1 : 0,
+            TRACE_SCENE:tracesScene ? 1 : 0,
+            ...(clip && tracesScene && { INSTANCE_CLIP:1 }),
             ROUGH_BLUR: screenSpace ? 0 : 1,
             is_valid_gBackgroundPosW: backgroundPosition ? 1 : 0,
             is_valid_gReflection: reflectionInput ? 1 : 0,
         });
-        for (const output of outputs) defines.add(`is_valid_${output.texname}`, output.texture ? 1 : 0);
+
         defines.addAll(this.mSampleGenerator.getDefines());
         const key = defines.key();
         if (!this.mPass || key !== this.mPassKey) {
-            this.mPass = ComputePass.create(this.device, { path: kShaderFile, defines });
+            this.mPass = ComputePass.create(this.device, { path: shader, defines });
             this.mPassKey = key;
         }
-        if (useEnvLight && environmentMap) this.updateEnvSh(context, scene, environmentMap);
 
         const root = this.mPass.getRootVar();
-        scene.bindShaderData(root);
+        if (tracesScene) bindSkyClip(root,clip);
+        bindGlassScene(scene,this.mPass,renderData,this.name);
         const constants = root["CB"];
-        constants["gFrameDim"] = [destination.width, destination.height];
+        constants["gTileOrigin"] = tile.origin;
+        constants["gFrameDim"] = [color.width, color.height];
         constants["gBackgroundSource"] = this.mBackgroundSource;
         constants["gReflectionSource"] = this.mReflectionSource;
         constants["gRoughRays"] = this.mRoughRays;
-        constants["gThicknessModel"] = this.mThicknessModel;
-        constants["gThickness"] = this.mThickness;
         constants["gBackgroundDistance"] = this.mBackgroundDistance;
         constants["gRoughnessBlur"] = this.mRoughnessBlur;
         constants["gOffscreen"] = this.mOffscreen;
-        constants["gStrength"] = this.mStrength;
         constants["gEnvReflection"] = this.mEnvReflection ? 1 : 0;
-        constants["gShadowsThroughGlass"] = this.mShadowsThroughGlass ? 1 : 0;
-        constants["gSkyVisibility"] = this.mSkyVisibility ? 1 : 0;
-        constants["gEnvSpecOcclusionMaxRoughness"] = this.mEnvSpecularOcclusionMaxRoughness;
-        constants["gEnvSpecOcclusionFade"] = this.mEnvSpecularOcclusionFade ? 1 : 0;
         // As DeferredLighting: roughness 1 reads the env map's coarsest mip.
-        constants["gEnvLodScale"] = environmentMap ? Math.max(0, environmentMap.texture.mipCount - 1) : 0;
-        root["gVBuffer"] = vbuffer;
+        constants["gEnvLodScale"] = envPair ? envPair.cube.mipCount - 1 : (environmentMap?.texture.mipCount ?? 1) - 1;
+        root["gSurfaces"] = renderData.getBuffer("surfaces")!;
         root["gColor"] = color;
         root["gBackground"] = background;
         if (backgroundPosition) root["gBackgroundPosW"] = backgroundPosition;
         if (reflectionInput) root["gReflection"] = reflectionInput;
-        if (useEnvLight) root["gEnvSH"] = this.mEnvShBuffer!;
-        root["gOutput"] = destination;
-        for (const output of outputs) if (output.texture) root[output.texname] = output.texture;
-        const blurTextures = screenSpace ? [] : this.blurTextures(destination.width, destination.height);
-        blurTextures.forEach((texture, i) => (root[kBlurTextures[i]!] = texture));
-        this.mPass.execute(context, destination.width, destination.height);
-        if (!screenSpace) this.executeRoughBlur(context, destination, blurTextures);
+        if (envPair) bindEnvironment(root, envPair, this.cubeSampler ??= environmentSampler(this.device));
+        root["gReceiverHits"] = renderData.getBuffer("receiverHits")!;
+        this.mPass.execute(context,tile.width,tile.height);
     }
-
-    /** The blur's intermediate images at the output size (RGBA32Float, written by the main dispatch). */
-    private blurTextures(width: number, height: number): Texture[] {
-        const current = this.mBlurTextures[0];
-        if (!current || current.width !== width || current.height !== height) {
-            for (const texture of this.mBlurTextures) texture.destroy();
-            const flags = ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess;
-            this.mBlurTextures = kBlurTextures.map(() =>
-                this.device.createTexture2D(width, height, ResourceFormat.RGBA32Float, 1, 1, undefined, flags),
-            );
-        }
-        return this.mBlurTextures;
-    }
-
-    /** Second dispatch: rough glass pixels get their blurred traced background (GlassRoughBlur.cs.slang). */
-    private executeRoughBlur(context: RenderContext, destination: Texture, blurTextures: readonly Texture[]): void {
-        if (!this.mBlurPass) this.mBlurPass = ComputePass.create(this.device, { path: kBlurShaderFile });
-        const root = this.mBlurPass.getRootVar();
-        root["CB"]["gFrameDim"] = [destination.width, destination.height];
-        blurTextures.forEach((texture, i) => (root[kBlurTextures[i]!] = texture));
-        root["gOutput"] = destination;
-        this.mBlurPass.execute(context, destination.width, destination.height);
-    }
-
-    /** Projects the env map onto SH9 (DeferredLighting's EnvSH shader) once per env map. */
-    private updateEnvSh(context: RenderContext, scene: Scene, environmentMap: EnvMap): void {
-        if (this.mEnvShBuffer && this.mEnvShSource === environmentMap) return;
-        if (!this.mEnvShBuffer) {
-            this.mEnvShBuffer = new Buffer(this.device, {
-                size: kEnvShCoefficients * kEnvShStride,
-                structSize: kEnvShStride,
-                bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess,
-                memoryType: MemoryType.DeviceLocal,
-                name: "GlassRefraction::envSH",
-            });
-        }
-        if (!this.mEnvShPass)
-            this.mEnvShPass = ComputePass.create(this.device, { path: kEnvShShaderFile, defines: scene.getSceneDefines() });
-        const root = this.mEnvShPass.getRootVar();
-        scene.bindShaderData(root);
-        root["gSH"] = this.mEnvShBuffer;
-        this.mEnvShPass.execute(context, kEnvShThreads, 1);
-        this.mEnvShSource = environmentMap;
-    }
+    private empty?: ComputePass;
 }
+
+
 
 /** Every input must match the output size: the kernel addresses all of them by the same pixel. */
 function validateInputSizes(destination: Texture, inputs: readonly Texture[]): void {
@@ -448,3 +693,250 @@ function validateInputSizes(destination: Texture, inputs: readonly Texture[]): v
 registerRenderPass(kPassName, (device, properties) => new GlassRefraction(device, properties), {
     desc: "See-through StandardMaterial glass: Snell + slab shift, ray-traced or screen-space background and reflection, Fresnel, Beer-Lambert",
 });
+
+function checkGlassEnvironment(device: Device, data: CompileData, name: string, required: boolean): void {
+    const trace = data.tileGroup!.members[1]!;
+    if (data.passProperties && data.passProperties(trace)?.getOpt("requirePrefiltered") !== required)
+        throw new RuntimeError(`GlassProducerMismatch: ${name}.requirePrefiltered must match ${trace}.requirePrefiltered.`);
+    validateEnvironment(name, data,device,required);
+    for (const port of ["envPrefiltered","envIrradianceSH","clipBuffer"]) {
+        const a = data.inputSource?.(port), b = data.inputSource?.(port,trace);
+        if (a?.owner !== b?.owner || a?.field !== b?.field)
+            throw new RuntimeError(`GlassProducerMismatch: ${name}.${port} must match Trace.${port}.`);
+    }
+}
+
+class GlassReceiverShading extends GlassSettings {
+    override setProperties(p: Properties): void {
+        for (const key of Object.keys(p.toJSON()))
+            if (!receiverKeys.has(key) && key !== "requirePrefiltered")
+                throw new RuntimeError(`GlassReceiverShading: unknown property '${key}'.`);
+        super.setProperties(p);
+    }
+    private rays = 0;
+    override getProperties(): Properties { return memberSettings(super.getProperties(),true); }
+    override reflect(data: CompileData): RenderPassReflection {
+        const r = new RenderPassReflection();
+        reflectEnvironment(r,data,this.device,this.requirePrefiltered);
+        reflectSkyClip(r);
+        r.addInput("receiverHits","Trace receiver intersections").rawBuffer(0).bindFlags(ResourceBindFlags.ShaderResource);
+        const rays = data.inputSource ? inputRays(data,"receiverHits") : 1;
+        if (data.inputSource) checkBufferCapacity(this.device,this.name+".records",recordBytes(rays));
+        r.addOutput("records","Receiver radiance and sharp continuations").rawBuffer(recordBytes(rays))
+            .bindFlags(bufferFlags).flags(FieldFlags.TileLocal);
+        return r;
+    }
+    override compile(_ctx: RenderContext, data: CompileData): void {
+        groupCheck(data,this.name,2);
+        this.rays = inputRays(data,"receiverHits");
+        checkGlassEnvironment(this.device,data,this.name,this.requirePrefiltered);
+    }
+    override execute(ctx: RenderContext, data: RenderData): void {
+        const scene = this.scene;
+        const active = scene?.hasSpecularTransmission();
+        const env = readEnvironment("GlassReceiverShading",data,this.device,this.requirePrefiltered);
+        const clip = data.getBuffer("clipBuffer");
+        const useEnv = env?.active ?? (!!scene?.getEnvMap() && scene.useEnvLight);
+        const defines = scene && active ? scene.getSceneDefines().addAll(this.mSampleGenerator.getDefines()).addAll({
+            LEGACY_SKY_DIRECTIONS:this.legacyDiffuseDirections ? 1 : 0,
+            ...(useEnv && !env && {LEGACY_TEXTURED_SH:1}), ...(env && {ENV_PREFILTERED_INPUT:1}),
+            USE_ENV_LIGHT:useEnv ? 1 : 0, DIRECTIONAL_SKY:this.legacyDiffuseDirections ? 0 : 1,
+            ...(clip && {INSTANCE_CLIP:1}), SAMPLED_SKY_GGX:useEnv ? 1 : 0,
+            SKY_HIT_GRID:this.skyGridSize,
+            SKY_VISIBILITY:this.mSkyVisibility ? 1 : 0, USE_ANALYTIC_LIGHTS:scene.useAnalyticLights ? 1 : 0,
+            BRDF_MODEL:this.mBrdf === "LambertGGX" ? 1 : 0, USE_EMISSIVE:1,
+            HAS_FINITE_EMITTERS:scene.activeLights.some(light=>light.type>=LightType.Distant) ? 1 : 0,
+        }) : new DefineList().add("GLASS_EMPTY",1);
+        if (!this.mPass || this.mPassKey !== defines.key()) {
+            this.mPass = ComputePass.create(this.device,{path:"RenderPasses/Glass/GlassReceiverShading.cs.slang",defines});
+            this.mPassKey = defines.key();
+        }
+        const root = this.mPass.getRootVar(), cb = root["CB"];
+        cb["gFrameDim"] = data.defaultTexDims;
+        cb["gTileOrigin"] = data.tile!.origin;
+        cb["gRoughRays"] = this.rays;
+        if (scene && active) {
+            bindGlassScene(scene,this.mPass,data,this.name);
+            bindSkyClip(root,clip);
+            if (env) bindEnvironment(root,env,this.cubeSampler ??= environmentSampler(this.device));
+            if (useEnv && env) root["gEnvSH"] = env.sh;
+            cb["gSkySpecularSamples"] = this.skySampling.skySpecularSamples;
+            cb["gSkySpecularSeed"] = this.skySampling.skySpecularSeed;
+            cb["gSkyUnitVisibility"] = this.envSpecularOcclusion === "Off" ? 1 : 0;
+            cb["gEnvLodScale"] = (env?.cube.mipCount ?? scene.getEnvMap()?.texture.mipCount ?? 1) - 1;
+            cb["gShadowsThroughGlass"] = this.mShadowsThroughGlass ? 1 : 0;
+            cb["gSkyVisibility"] = this.mSkyVisibility ? 1 : 0;
+        }
+        root["gReceiverHits"] = data.getBuffer("receiverHits")!;
+        root["gRecords"] = data.getBuffer("records")!;
+        this.mPass.execute(ctx,64 * data.tile!.height * 2 * this.rays);
+    }
+}
+
+class GlassSharpHitLighting extends RenderPass {
+    private sampler?: ReturnType<typeof environmentSampler>;
+    private readonly generator: SampleGenerator;
+    private pass?: ComputePass;
+    private key = "";
+    private requirePrefiltered = false;
+    private rays = 0;
+
+    constructor(device: Device, properties: Properties) {
+        super(device);
+        this.generator = SampleGenerator.create(device,SAMPLE_GENERATOR_UNIFORM);
+        this.setProperties(properties);
+    }
+    override setProperties(p: Properties): void {
+        const reader = new PropertyReader("GlassSharpHitLighting",p);
+        const required = reader.boolean("requirePrefiltered",this.requirePrefiltered);
+        reader.rejectUnknown();
+        this.requirePrefiltered = required;
+        this.requestRecompile();
+    }
+    override getProperties(): Properties { return new Properties({requirePrefiltered:this.requirePrefiltered}); }
+    override reflect(data: CompileData): RenderPassReflection {
+        const r = new RenderPassReflection();
+        reflectEnvironment(r,data,this.device,this.requirePrefiltered);
+        reflectSkyClip(r);
+        r.addInput("records","GlassTraceV1").rawBuffer(0).bindFlags(ResourceBindFlags.ShaderResource);
+        const rays = data.inputSource ? inputRays(data) : 1;
+        r.addOutput("litHits","GlassTraceV1 unweighted sharp hit RGB").rawBuffer(litBytes(rays)).bindFlags(bufferFlags).flags(FieldFlags.TileLocal);
+        return r;
+    }
+    override compile(_ctx: RenderContext, data: CompileData): void {
+        groupCheck(data,this.name,3);
+        this.rays = inputRays(data);
+        checkGlassEnvironment(this.device,data,this.name,this.requirePrefiltered);
+    }
+    override execute(ctx: RenderContext, data: RenderData): void {
+        const scene = this.scene;
+        if (!scene || !scene.hasSpecularTransmission()) return;
+        const env = readEnvironment("GlassSharpHitLighting",data,this.device,this.requirePrefiltered);
+        const clip = data.getBuffer("clipBuffer");
+        const active = env?.active ?? (!!scene.getEnvMap() && scene.useEnvLight);
+        if (!active) return; // Trace has no active sharp lobe records in this profile.
+        const defines = scene.getSceneDefines().addAll(this.generator.getDefines()).addAll({
+            USE_ENV_LIGHT:1, USE_ANALYTIC_LIGHTS:scene.useAnalyticLights ? 1 : 0, USE_EMISSIVE:1,
+            HAS_FINITE_EMITTERS:scene.activeLights.some(light=>light.type>=LightType.Distant) ? 1 : 0,
+            BRDF_MODEL:0, SKY_UNIT_VISIBILITY:0,
+            ...(clip && {INSTANCE_CLIP:1}), ...(env && {ENV_PREFILTERED_INPUT:1}),
+        });
+        if (!this.pass || this.key !== defines.key()) {
+            this.pass = ComputePass.create(this.device,{path:"RenderPasses/Glass/GlassSharpHitLighting.cs.slang",defines});
+            this.key = defines.key();
+        }
+        const root = this.pass.getRootVar();
+        bindGlassScene(scene,this.pass,data,this.name);
+        bindSkyClip(root,clip);
+        if (env) bindEnvironment(root,env,this.sampler ??= environmentSampler(this.device));
+        root["CB"]["gFrameDim"] = data.defaultTexDims;
+        root["CB"]["gTileOrigin"] = data.tile!.origin;
+        root["CB"]["gRoughRays"] = this.rays;
+        root["gRecords"] = data.getBuffer("records")!;
+        root["gLitHits"] = data.getBuffer("litHits")!;
+        this.pass.execute(ctx, 64 * data.tile!.height * 4 * this.rays);
+    }
+}
+
+class GlassRefractionResolve extends RenderPass {
+    private traced = true;
+    private rays = 0;
+    private pass?: ComputePass;
+    private key = "";
+    constructor(device: Device, properties: Properties) {
+        super(device);
+        this.setProperties(properties);
+    }
+    override setProperties(p: Properties): void {
+        const reader = new PropertyReader("GlassRefractionResolve",p);
+        const traced = reader.boolean("tracedBackground",this.traced);
+        reader.rejectUnknown();
+        this.traced = traced;
+        this.requestRecompile();
+    }
+    override getProperties(): Properties { return new Properties({tracedBackground:this.traced}); }
+    override reflect(data: CompileData): RenderPassReflection {
+        const r = new RenderPassReflection();
+        for (const port of ["records","litHits"])
+            r.addInput(port,"GlassTraceV1 tile data").rawBuffer(0).bindFlags(ResourceBindFlags.ShaderResource);
+        r.addInput("color","Input frame").texture2D(...data.defaultTexDims).format(ResourceFormat.RGBA32Float).bindFlags(ResourceBindFlags.ShaderResource);
+        for (const port of ["dst",...(this.traced ? blurFields : [])])
+            r.addOutput(port,"Composited glass").texture2D(...data.defaultTexDims).format(ResourceFormat.RGBA32Float).bindFlags(bufferFlags);
+        for (const o of kOptionalOutputs)
+            r.addOutput(o.name,o.desc).texture2D(...data.defaultTexDims).format(o.format).bindFlags(bufferFlags).flags(FieldFlags.Optional);
+        return r;
+    }
+    override compile(_ctx: RenderContext, data: CompileData): void {
+        groupCheck(data,this.name,4);
+        this.rays = inputRays(data);
+        const trace = data.tileGroup!.members[1]!;
+        const color = data.inputSource?.("color"), traceColor = data.inputSource?.("color",trace);
+        if (!color || !traceColor)
+            throw new RuntimeError(`GlassMissingEdge: ${this.name}.color and ${trace}.color require a frame.`);
+        if (color.owner !== traceColor.owner || color.field !== traceColor.field)
+            throw new RuntimeError(`GlassProducerMismatch: ${this.name}.color must match ${trace}.color.`);
+        if (data.passProperties && (data.passProperties(trace)?.getOpt("backgroundSource") === "RayTraced") !== this.traced)
+            throw new RuntimeError(`GlassProducerMismatch: ${this.name}.tracedBackground must match ${trace}.backgroundSource.`);
+        const source = data.inputSource?.("litHits");
+        if (!source) throw new RuntimeError("GlassMissingEdge: required Lighting.litHits.");
+        if (source.owner !== data.tileGroup!.members[3] || source.type !== "GlassSharpHitLighting" || source.field !== "litHits")
+            throw new RuntimeError("GlassProducerMismatch: Resolve.litHits must match its SharpHitLighting.");
+        const field = data.connectedResources?.getField("litHits");
+        if (field?.type_ !== FieldType.RawBuffer || field.width !== litBytes(this.rays))
+            throw new RuntimeError("GlassRecordLayoutMismatch: incompatible litHits size.");
+    }
+    override execute(ctx: RenderContext, data: RenderData): void {
+        const defines = new DefineList().add("ROUGH_BLUR",this.traced ? 1 : 0);
+        for (const o of kOptionalOutputs) defines.add("is_valid_"+o.texname,data.getTexture(o.name) ? 1 : 0);
+        if (!this.pass || this.key !== defines.key()) {
+            this.pass = ComputePass.create(this.device,{path:"RenderPasses/Glass/GlassRefractionResolve.cs.slang",defines});
+            this.key = defines.key();
+        }
+        const root = this.pass.getRootVar();
+        root["CB"]["gFrameDim"] = data.defaultTexDims;
+        root["CB"]["gTileOrigin"] = data.tile!.origin;
+        root["CB"]["gRoughRays"] = this.rays;
+        root["gRecords"] = data.getBuffer("records")!;
+        root["gLitHits"] = data.getBuffer("litHits")!;
+        root["gColor"] = data.getTexture("color")!;
+        root["gOutput"] = data.getTexture("dst")!;
+        for (const o of kOptionalOutputs) {
+            const texture = data.getTexture(o.name);
+            if (texture) root[o.texname] = texture;
+        }
+        if (this.traced) for (const port of blurFields) root["gB"+port.slice(1)] = data.getTexture(port)!;
+        this.pass.execute(ctx,data.tile!.width,data.tile!.height);
+    }
+}
+
+class GlassRoughBlur extends RenderPass {
+    private pass?: ComputePass;
+    constructor(device: Device, properties: Properties) {
+        super(device);
+        new PropertyReader("GlassRoughBlur",properties).rejectUnknown();
+    }
+    override reflect(data: CompileData): RenderPassReflection {
+        const r = new RenderPassReflection();
+        for (const port of ["sharp",...blurFields])
+            r.addInput(port,"Resolved glass frame").texture2D(...data.defaultTexDims).format(ResourceFormat.RGBA32Float).bindFlags(ResourceBindFlags.ShaderResource);
+        r.addOutput("dst","Final glass color").texture2D(...data.defaultTexDims).format(ResourceFormat.RGBA32Float).bindFlags(bufferFlags);
+        return r;
+    }
+    override execute(ctx: RenderContext,data: RenderData): void {
+        this.pass ??= ComputePass.create(this.device,{path:kBlurShaderFile});
+        const root = this.pass.getRootVar();
+        root["CB"]["gFrameDim"] = data.defaultTexDims;
+        root["gSharp"] = data.getTexture("sharp")!;
+        for (const port of blurFields) root["gB"+port.slice(1)] = data.getTexture(port)!;
+        root["gOutput"] = data.getTexture("dst")!;
+        this.pass.execute(ctx,...data.defaultTexDims);
+    }
+}
+
+registerRenderPass("GlassTransport", (d,p)=>new GlassTransport(d,p), {desc:"Traverse and resolve glass paths from decoded front surfaces."});
+registerRenderPass("GlassSurfaceSetup", (d,p)=>new GlassSurfaceSetup(d,p), {desc:"Decode the front glass interface into tile-local surface records."});
+registerRenderPass("GlassRefractionTrace", (d,p)=>new LegacyGlassTrace(d,p), {desc:"Migration tag for previously exported Glass groups."});
+registerRenderPass("GlassReceiverShading", (d,p)=>new GlassReceiverShading(d,p), {desc:"Shade glass receivers and record per-lobe sharp continuations."});
+registerRenderPass("GlassSharpHitLighting", (d,p)=>new GlassSharpHitLighting(d,p), {desc:"Shade secondary sharp hits emitted by GlassReceiverShading."});
+registerRenderPass("GlassRefractionResolve", (d,p)=>new GlassRefractionResolve(d,p), {desc:"Compose glass radiance in ray and lobe order."});
+registerRenderPass("GlassRoughBlur", (d,p)=>new GlassRoughBlur(d,p), {desc:"Recombine rough traced glass after all tiles complete."});

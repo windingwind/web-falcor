@@ -193,6 +193,76 @@ function renderLighting(ir: IR, withScene: boolean, isolateExisting: boolean): E
 type SeqOptions = { width: number; height: number; withScene?: boolean; fps?: number; physics?: PhysicsGeometrySpec };
 type SeqStart = { ok: false; errors: string[] } | { ok: true; buildMs: number; epoch: number };
 
+type StillOptions = { width: number; height: number; frames?: number; warmup?: number; readback?: string[]; withScene?: boolean; time?: number; deformation?: ItemDeformation; physicsStep?: number };
+
+/** Independent still: the scene is posed at `time` (default 0, the load-time pose), so a preceding sequence never leaks its last pose. */
+async function renderStill(ir: IR, o: StillOptions, graphName: string) {
+    if (physicsBusy) throw new Error("Physics is executing.");
+    let lightingPlan: EvaluatedLighting | undefined;
+    let materialPlan: Map<number, ItemMaterialEdit> | undefined;
+    try {
+        lightingPlan = renderLighting(ir, o.withScene !== false, !!seq?.lighting);
+        materialPlan = renderMaterials(ir, o.withScene !== false);
+    } catch (error) {
+        return lightingError(error);
+    }
+    const presets = lightingPlan ? missingEnvironmentPresets(device, lightingPlan) : [];
+    if (presets.length) await loadEnvironmentPresets(device, presets);
+    let lighting: LightingScope | undefined;
+    logs.length = 0;
+    const res: Record<string, unknown> = { ok: false };
+    const ctx = device.renderContext;
+    let errs: string[] = [];
+    device.gpuDevice.pushErrorScope("validation");
+    try {
+        const t0 = performance.now();
+        const g = new RenderGraph(device, graphName);
+        if (scene) {
+            scene.setVertexPoses([]);
+            if (!seq?.lighting) restoreLighting(scene);
+            if (lightingPlan) lighting = installSceneLighting(scene, lightingPlan);
+            if (materialPlan) applyMaterialPlan(scene, materialPlan);
+        }
+        applyFrameDeformation(res, o.deformation, o.time ?? 0, o.withScene !== false);
+        if (scene && o.withScene !== false) res.posed = poseScene(scene, o.time ?? 0, true);
+        lighting?.refreshAnimatedLights();
+        g.onResize(o.width, o.height);
+        const graphSpec = readReplayGraph(ir);
+        for (const p of graphSpec.passes) g.addPass(createPass(device, p.type, p.params ?? {}), p.id);
+        for (const group of graphSpec.tileGroups ?? []) g.addTileGroup(group);
+        for (const e of graphSpec.edges) { const [a, b] = parseEdge(e); g.addEdge(a, b); }
+        const outs = [...new Set([...graphSpec.outputs, ...(o.readback ?? [])])];
+        for (const n of outs) g.markOutput(n);
+        if (scene && o.withScene !== false) g.setScene(scene);
+        sampleStillPhysics(g, o.time, o.physicsStep);
+        res.buildMs = performance.now() - t0;
+        const t1 = performance.now();
+        g.execute(ctx); await ctx.submitAndWait();
+        res.firstFrameMs = performance.now() - t1; // includes Slang->WGSL compile + pipeline creation (+ BVH build)
+        for (let i = 0; i < (o.warmup ?? 3); i++) { g.execute(ctx); ctx.submit(); }
+        await ctx.submitAndWait();
+        const n = o.frames ?? 30;
+        const t2 = performance.now();
+        for (let i = 0; i < n; i++) { g.execute(ctx); ctx.submit(); }
+        await ctx.submitAndWait();
+        const wall = performance.now() - t2;
+        res.frames = n; res.msPerFrame = wall / n; res.fps = (1000 * n) / wall;
+        await new Promise((r) => setTimeout(r, 100)); // profiler timestamps commit asynchronously
+        res.gpuPassMs = Object.fromEntries(profiler.getStats());
+        res.images = await readGraphOutputs(g, o.readback ?? []);
+        res.ok = true;
+    } catch (e) {
+        errs.push(String((e as Error)?.stack ?? e).slice(0, 60000));
+    }
+    lighting?.restore();
+    // A still's deformation belongs to that still only.
+    clearItemDeformation(scene);
+    const ve = await device.gpuDevice.popErrorScope();
+    if (ve) errs.push(`WebGPU validation: ${ve.message.slice(0, 2000)}`);
+    res.errors = errs; res.logs = [...logs];
+    return res;
+}
+
 const V2R = {
     async init() {
         if (physicsBusy) throw new Error("Physics is executing.");
@@ -523,73 +593,11 @@ const V2R = {
         if (clear) pm.clearProgramCache?.();
         return { supported: "programCacheEnabled" in pm, enabled: pm.programCacheEnabled ?? false, size: pm.programCacheSize ?? 0, stats: pm.getCompilationStats() };
     },
-    /** Independent still: the scene is posed at `time` (default 0, the load-time pose), so a preceding sequence never leaks its last pose. */
-    async run(ir: IR, o: { width: number; height: number; frames?: number; warmup?: number; readback?: string[]; withScene?: boolean; time?: number; deformation?: ItemDeformation; physicsStep?: number }) {
-        if (physicsBusy) throw new Error("Physics is executing.");
-        let lightingPlan: EvaluatedLighting | undefined;
-        let materialPlan: Map<number, ItemMaterialEdit> | undefined;
-        try {
-            lightingPlan = renderLighting(ir, o.withScene !== false, !!seq?.lighting);
-            materialPlan = renderMaterials(ir, o.withScene !== false);
-        } catch (error) {
-            return lightingError(error);
-        }
-        const presets = lightingPlan ? missingEnvironmentPresets(device, lightingPlan) : [];
-        if (presets.length) await loadEnvironmentPresets(device, presets);
-        let lighting: LightingScope | undefined;
-        logs.length = 0;
-        const res: Record<string, unknown> = { ok: false };
-        const ctx = device.renderContext;
-        let errs: string[] = [];
-        device.gpuDevice.pushErrorScope("validation");
-        try {
-            const t0 = performance.now();
-            const g = new RenderGraph(device, "V2R");
-            if (scene) {
-                scene.setVertexPoses([]);
-                if (!seq?.lighting) restoreLighting(scene);
-                if (lightingPlan) lighting = installSceneLighting(scene, lightingPlan);
-                if (materialPlan) applyMaterialPlan(scene, materialPlan);
-            }
-            applyFrameDeformation(res, o.deformation, o.time ?? 0, o.withScene !== false);
-            if (scene && o.withScene !== false) res.posed = poseScene(scene, o.time ?? 0, true);
-            lighting?.refreshAnimatedLights();
-            g.onResize(o.width, o.height);
-            const graphSpec = readReplayGraph(ir);
-            for (const pass of graphSpec.passes) {
-                g.addPass(createPass(device, pass.type, pass.params ?? {}), pass.id);
-            }
-            for (const e of graphSpec.edges) { const [a, b] = parseEdge(e); g.addEdge(a, b); }
-            const outs = [...new Set([...ir.outputs, ...(o.readback ?? [])])];
-            for (const n of outs) g.markOutput(n);
-            if (scene && o.withScene !== false) g.setScene(scene);
-            sampleStillPhysics(g, o.time, o.physicsStep);
-            res.buildMs = performance.now() - t0;
-            const t1 = performance.now();
-            g.execute(ctx); await ctx.submitAndWait();
-            res.firstFrameMs = performance.now() - t1; // includes Slang->WGSL compile + pipeline creation (+ BVH build)
-            for (let i = 0; i < (o.warmup ?? 3); i++) { g.execute(ctx); ctx.submit(); }
-            await ctx.submitAndWait();
-            const n = o.frames ?? 30;
-            const t2 = performance.now();
-            for (let i = 0; i < n; i++) { g.execute(ctx); ctx.submit(); }
-            await ctx.submitAndWait();
-            const wall = performance.now() - t2;
-            res.frames = n; res.msPerFrame = wall / n; res.fps = (1000 * n) / wall;
-            await new Promise((r) => setTimeout(r, 100)); // profiler timestamps commit asynchronously
-            res.gpuPassMs = Object.fromEntries(profiler.getStats());
-            res.images = await readGraphOutputs(g, o.readback ?? []);
-            res.ok = true;
-        } catch (e) {
-            errs.push(String((e as Error)?.stack ?? e).slice(0, 60000));
-        }
-        lighting?.restore();
-        // A still's deformation belongs to that still only.
-        clearItemDeformation(scene);
-        const ve = await device.gpuDevice.popErrorScope();
-        if (ve) errs.push(`WebGPU validation: ${ve.message.slice(0, 2000)}`);
-        res.errors = errs; res.logs = [...logs];
-        return res;
+    run(ir: IR, options: StillOptions) {
+        return renderStill(ir, options, "V2R");
+    },
+    runBistroUnitVisibility(ir: IR, options: StillOptions) {
+        return renderStill(ir, options, "BistroUnitVisibility");
     },
 };
 (window as unknown as { V2R: typeof V2R }).V2R = V2R;

@@ -14,7 +14,9 @@ import {
     EnvMap,
     MemoryType,
     Properties,
+    RenderData,
     RenderGraph,
+    type Resource,
     RenderPass,
     RenderPassReflection,
     ResourceBindFlags,
@@ -38,6 +40,16 @@ import { expectEq, gpuTest } from "../harness/registry.js";
 import { bitwiseEqual, read } from "./stylize-helpers.js";
 
 const kSize = 64;
+
+/** Both consumers of a production prefilter must use the same cube and SH projection. */
+function connectPrefilteredSky(graph: RenderGraph, device: Device, brdf: "Material" | "LambertGGX"): void {
+    graph.addPass(createPass(device, "SkyVisibility", { requirePrefiltered: true, brdf, analyticLights: false }), "Sky");
+    graph.addEdge("GB.vbuffer", "Sky.vbuffer");
+    graph.addEdge("GB.viewW", "Sky.viewW");
+    graph.addEdge("Env.envPrefiltered", "Sky.envPrefiltered");
+    graph.addEdge("Env.envIrradianceSH", "Sky.envIrradianceSH");
+    graph.addEdge("Sky.skyIndirect", "DL.skyIndirect");
+}
 
 function strip(cx: number, hx: number, hz: number): { vertices: StaticVertex[]; indices: Uint32Array } {
     const n = new float3(0, 1, 0);
@@ -63,25 +75,42 @@ function latLongTexelDir(x: number, y: number, width: number, height: number): [
     return [sinT * Math.cos(phi), Math.cos(theta), sinT * Math.sin(phi)];
 }
 
-/** Analytical isotropic PMREM GGX cap integral for zenith cap { dir.y >= cosCap } with L_sun inside and L_bg outside. */
+/** Analytical isotropic GGX zenith-cap integral at NoV = 1 blending (1 - w) * PMREM(NoL) + w * directVNDF(Smith). */
 function analyticCapPmrem(perceptualRoughness: number, cosCap: number, lSun: number, lBg: number): number {
     if (perceptualRoughness <= 1e-4) return lSun;
-    const alpha = Math.max(perceptualRoughness * perceptualRoughness, 1e-4);
+    const r2 = perceptualRoughness * perceptualRoughness;
+    const alpha = Math.max(r2, 1e-4);
     const a2 = alpha * alpha;
-    // Integrate over xi in [0, 1): cosThetaH^2 = (1 - xi) / (1 + (a2 - 1) xi), cosThetaL = 2 cosThetaH^2 - 1.
-    const n = 2048;
-    let sumVal = 0;
-    let sumW = 0;
+    const t = Math.min(1, Math.max(0, (r2 - 0.01) / (0.09 - 0.01)));
+    const w = t * t * (3 - 2 * t);
+    const n = 4096;
+    let sumPmrem = 0, sumPmremW = 0;
+    let sumVndf = 0, sumVndfW = 0;
     for (let i = 0; i < n; i++) {
+        // PMREM (D(H) * NoH * NoL): uniform xi on D(H) * NoH
         const xi = (i + 0.5) / n;
         const cosH2 = (1 - xi) / (1 + (a2 - 1) * xi);
         const noL = 2 * cosH2 - 1;
-        if (noL <= 0) continue;
-        const l = noL >= cosCap ? lSun : lBg;
-        sumVal += l * noL;
-        sumW += noL;
+        if (noL > 0) {
+            const l = noL >= cosCap ? lSun : lBg;
+            sumPmrem += l * noL;
+            sumPmremW += noL;
+        }
+        // Direct VNDF at NoV = 1: z = 1 - 2*xi in [-1, 1], H = normalize((a*sqrt(1-z^2), 0, 1+z)), noL_v = 2*H.z^2 - 1
+        const z = 1 - 2 * xi;
+        const r2Cap = Math.max(0, 1 - z * z);
+        const hz2 = ((1 + z) * (1 + z)) / (a2 * r2Cap + (1 + z) * (1 + z));
+        const noLv = 2 * hz2 - 1;
+        if (noLv > 0) {
+            const smith = (2 * noLv) / (noLv + Math.sqrt(a2 + (1 - a2) * noLv * noLv));
+            const lv = noLv >= cosCap ? lSun : lBg;
+            sumVndf += lv * smith;
+            sumVndfW += smith;
+        }
     }
-    return sumW > 0 ? sumVal / sumW : lBg;
+    const pmremVal = sumPmremW > 0 ? sumPmrem / sumPmremW : lBg;
+    const vndfVal = sumVndfW > 0 ? sumVndf / sumVndfW : lBg;
+    return (1 - w) * pmremVal + w * vndfVal;
 }
 
 gpuTest("EnvPrefilterPass.envMapGeneratesFullMipChain", async ({ device }) => {
@@ -141,6 +170,7 @@ gpuTest("EnvPrefilterPass.whiteFurnaceAndShIrradianceExact", async ({ device }) 
     g.addPass(createPass(device, "EnvPrefilterPass", { resolution: 64, mipLevels: 6, sampleCount: 128 }), "Env");
     g.addPass(
         createPass(device, "DeferredLighting", {
+            requirePrefiltered: true,
             brdf: "LambertGGX",
             shadowMode: "None",
             analyticLights: false,
@@ -152,6 +182,7 @@ gpuTest("EnvPrefilterPass.whiteFurnaceAndShIrradianceExact", async ({ device }) 
     g.addEdge("GB.viewW", "DL.viewW");
     g.addEdge("Env.envPrefiltered", "DL.envPrefiltered");
     g.addEdge("Env.envIrradianceSH", "DL.envIrradianceSH");
+    connectPrefilteredSky(g, device, "LambertGGX");
     g.markOutput("DL.color");
     g.markOutput("GB.mask");
     g.markOutput("GB.posW");
@@ -236,6 +267,7 @@ gpuTest("EnvPrefilterPass.roughnessSweepAttenuatesSunPeakMonotonically", async (
         g.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX", analyticLights: false }), "Sky");
         g.addPass(
             createPass(device, "DeferredLighting", {
+                requirePrefiltered: true,
                 brdf: "LambertGGX",
                 shadowMode: "None",
                 analyticLights: false,
@@ -261,7 +293,7 @@ gpuTest("EnvPrefilterPass.roughnessSweepAttenuatesSunPeakMonotonically", async (
     }
 
     const expected = roughnesses.map((r) => analyticCapPmrem(r, cosCap, lSun, lBg));
-    console.error(`# pmrem-sweep: measured=${measured.map((v) => v.toFixed(3)).join(",")} analytic=${expected.map((v) => v.toFixed(3)).join(",")}`);
+    console.error(`# A196 Option-B EnvPrefilterPass.roughnessSweepAttenuatesSunPeakMonotonically: analytical GGX cap reference blends (1-w)*PMREM + w*directVNDF(Smith); measured=${measured.map((v) => v.toFixed(3)).join(",")} analytic=${expected.map((v) => v.toFixed(3)).join(",")}`);
 
     // Strictly monotonic decrease across all 5 roughnesses (fails on old mipLevels=1 where all 5 read ~200).
     for (let i = 0; i + 1 < measured.length; i++) {
@@ -305,10 +337,11 @@ gpuTest("EnvPrefilterPass.propertyEquivalenceRoundTripAndEnvInput", async ({ dev
         const envPass = createPass(device, "EnvPrefilterPass", useSetter ? new Properties() : new Properties(nonDefault));
         if (useSetter) envPass.setProperties(new Properties(nonDefault));
         g.addPass(envPass, "Env");
-        g.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", shadowMode: "None", analyticLights: false }), "DL");
+        g.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, brdf: "LambertGGX", shadowMode: "None", analyticLights: false }), "DL");
         g.addEdge("GB.vbuffer", "DL.vbuffer");
         g.addEdge("Env.envPrefiltered", "DL.envPrefiltered");
         g.addEdge("Env.envIrradianceSH", "DL.envIrradianceSH");
+        connectPrefilteredSky(g, device, "LambertGGX");
         g.markOutput("DL.color");
         return g;
     };
@@ -429,6 +462,7 @@ gpuTest("EnvPrefilterPass.unwiredL2ShMatchesPrefilterShOnAnisotropicSky", async 
         g.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GB");
         g.addPass(
             createPass(device, "DeferredLighting", {
+                requirePrefiltered: wirePrefilter,
                 brdf: "LambertGGX",
                 shadowMode: "None",
                 analyticLights: false,
@@ -442,6 +476,12 @@ gpuTest("EnvPrefilterPass.unwiredL2ShMatchesPrefilterShOnAnisotropicSky", async 
             g.addPass(createPass(device, "EnvPrefilterPass", { resolution: 128, mipLevels: 6, sampleCount: 128 }), "Env");
             g.addEdge("Env.envPrefiltered", "DL.envPrefiltered");
             g.addEdge("Env.envIrradianceSH", "DL.envIrradianceSH");
+            connectPrefilteredSky(g, device, "LambertGGX");
+        } else {
+            g.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX", analyticLights: false }), "Sky");
+            g.addEdge("GB.vbuffer", "Sky.vbuffer");
+            g.addEdge("GB.viewW", "Sky.viewW");
+            g.addEdge("Sky.skyIndirect", "DL.skyIndirect");
         }
         g.markOutput("DL.diffuse");
         g.markOutput("GB.mask");
@@ -552,13 +592,14 @@ gpuTest("EnvPrefilterPass.overrideConsistentWithoutAndWithDifferentSceneEnv", as
     // Also test both RGBA32Float (ovSceneHelper.texture) and RGBA16Float external override textures.
     void overrideTex;
 
-    const runOverride = async (scene: Scene) => {
+    const runOverride = async (scene: Scene, traceSky = false) => {
         const g = new RenderGraph(device, "EnvOverrideSingleSource");
         g.onResize(128, 128);
         g.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GB");
         g.addPass(createPass(device, "EnvPrefilterPass", { resolution: 64, mipLevels: 6, sampleCount: 64 }), "Env");
         g.addPass(
             createPass(device, "DeferredLighting", {
+                requirePrefiltered: true,
                 brdf: "LambertGGX",
                 shadowMode: "None",
                 analyticLights: false,
@@ -571,6 +612,14 @@ gpuTest("EnvPrefilterPass.overrideConsistentWithoutAndWithDifferentSceneEnv", as
         g.addEdge("GB.viewW", "DL.viewW");
         g.addEdge("Env.envPrefiltered", "DL.envPrefiltered");
         g.addEdge("Env.envIrradianceSH", "DL.envIrradianceSH");
+        {
+            g.addPass(createPass(device, "SkyVisibility", { requirePrefiltered: true, gridSize: traceSky ? 4 : 8 }), "Sky");
+            g.addEdge("GB.vbuffer", "Sky.vbuffer");
+            g.addEdge("GB.viewW", "Sky.viewW");
+            g.addEdge("Env.envPrefiltered", "Sky.envPrefiltered");
+            g.addEdge("Env.envIrradianceSH", "Sky.envIrradianceSH");
+            g.addEdge("Sky.skyIndirect", "DL.skyIndirect");
+        }
         g.setInput("Env.envMap", ovSceneHelper.texture);
         g.markOutput("DL.color");
         g.markOutput("DL.diffuse");
@@ -650,6 +699,12 @@ gpuTest("EnvPrefilterPass.overrideConsistentWithoutAndWithDifferentSceneEnv", as
     expectEq(maxGreenWithConflict < 1e-5, true, `zero green leak from conflicting scene.envMap (${maxGreenWithConflict})`);
     expectEq(maxDiffVsNoEnv < 1e-5, true, `override with conflicting scene.envMap matches override without scene.envMap (${maxDiffVsNoEnv})`);
 
+    const traced = await runOverride(sceneNoEnv, true);
+    const tracedConflict = await runOverride(sceneGreenEnv, true);
+    expectEq(bitwiseEqual(traced.color, tracedConflict.color), true, "traced sky uses the selected override at every hit");
+    expectEq(traced.diffuse.some((v, i) => i % 4 === 0 && v > 0.1), true, "traced diffuse receives the red override");
+    expectEq(traced.diffuse.every((v, i) => i % 4 !== 1 || Math.abs(v) < 1e-5), true, "green scene sky stays outside the selected source");
+
     // (c) Direct external DL.envPrefiltered + DL.envIrradianceSH inputs also ignore conflicting scene.envMap.
     const runDirectDlInputs = async (scene: Scene) => {
         const g = new RenderGraph(device, "DirectDlEnvOverride");
@@ -657,6 +712,7 @@ gpuTest("EnvPrefilterPass.overrideConsistentWithoutAndWithDifferentSceneEnv", as
         g.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GB");
         g.addPass(
             createPass(device, "DeferredLighting", {
+                requirePrefiltered: true,
                 brdf: "LambertGGX",
                 shadowMode: "None",
                 analyticLights: false,
@@ -667,6 +723,12 @@ gpuTest("EnvPrefilterPass.overrideConsistentWithoutAndWithDifferentSceneEnv", as
         );
         g.addEdge("GB.vbuffer", "DL.vbuffer");
         g.addEdge("GB.viewW", "DL.viewW");
+        g.addPass(createPass(device, "SkyVisibility", { requirePrefiltered: true, brdf: "LambertGGX", analyticLights: false }), "Sky");
+        g.addEdge("GB.vbuffer", "Sky.vbuffer");
+        g.addEdge("GB.viewW", "Sky.viewW");
+        g.setInput("Sky.envPrefiltered", noSceneEnv.cube);
+        g.setInput("Sky.envIrradianceSH", noSceneEnv.sh);
+        g.addEdge("Sky.skyIndirect", "DL.skyIndirect");
         g.setInput("DL.envPrefiltered", noSceneEnv.cube);
         g.setInput("DL.envIrradianceSH", noSceneEnv.sh);
         g.markOutput("DL.color");
@@ -687,7 +749,7 @@ gpuTest("EnvPrefilterPass.overrideConsistentWithoutAndWithDifferentSceneEnv", as
         gBad.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
         gBad.addPass(createPass(device, "SkyVisibility", new Properties()), "Sky");
         gBad.addPass(createPass(device, "EnvPrefilterPass", { resolution: 64, mipLevels: 5, sampleCount: 32 }), "Env");
-        gBad.addPass(createPass(device, "DeferredLighting", { shadowMode: "None", analyticLights: false }), "DL");
+        gBad.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, shadowMode: "None", analyticLights: false }), "DL");
         gBad.addEdge("GB.vbuffer", "Sky.vbuffer");
         gBad.addEdge("Sky.skyIndirect", "DL.skyIndirect");
         gBad.addEdge("GB.vbuffer", "DL.vbuffer");
@@ -801,8 +863,11 @@ gpuTest("EnvPrefilterPass.rejectsIncompatibleFormatsAtGraphBoundary", async ({ d
         () => {
             const g = new RenderGraph(device, "BadDlExternalCube");
             g.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
-            g.addPass(createPass(device, "DeferredLighting", { shadowMode: "None" }), "DL");
+            g.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, shadowMode: "None" }), "DL");
             g.addEdge("GB.vbuffer", "DL.vbuffer");
+            g.addPass(createPass(device, "SkyVisibility", new Properties()), "Sky");
+            g.addEdge("GB.vbuffer", "Sky.vbuffer");
+            g.addEdge("Sky.skyIndirect", "DL.skyIndirect");
             g.setInput("DL.envPrefiltered", r32uCube);
             g.setInput("DL.envIrradianceSH", validShBuf);
             g.markOutput("DL.color");
@@ -818,8 +883,11 @@ gpuTest("EnvPrefilterPass.rejectsIncompatibleFormatsAtGraphBoundary", async ({ d
             const g = new RenderGraph(device, "BadDlEdgeCube");
             g.addPass(new UintTexProducerPass(device), "Src");
             g.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
-            g.addPass(createPass(device, "DeferredLighting", { shadowMode: "None" }), "DL");
+            g.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, shadowMode: "None" }), "DL");
             g.addEdge("GB.vbuffer", "DL.vbuffer");
+            g.addPass(createPass(device, "SkyVisibility", new Properties()), "Sky");
+            g.addEdge("GB.vbuffer", "Sky.vbuffer");
+            g.addEdge("Sky.skyIndirect", "DL.skyIndirect");
             g.addEdge("Src.badCube", "DL.envPrefiltered");
             g.setInput("DL.envIrradianceSH", validShBuf);
             g.markOutput("DL.color");
@@ -834,8 +902,11 @@ gpuTest("EnvPrefilterPass.rejectsIncompatibleFormatsAtGraphBoundary", async ({ d
         () => {
             const g = new RenderGraph(device, "BadDlTex2D");
             g.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
-            g.addPass(createPass(device, "DeferredLighting", { shadowMode: "None" }), "DL");
+            g.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, shadowMode: "None" }), "DL");
             g.addEdge("GB.vbuffer", "DL.vbuffer");
+            g.addPass(createPass(device, "SkyVisibility", new Properties()), "Sky");
+            g.addEdge("GB.vbuffer", "Sky.vbuffer");
+            g.addEdge("Sky.skyIndirect", "DL.skyIndirect");
             g.setInput("DL.envPrefiltered", f16Tex2D);
             g.setInput("DL.envIrradianceSH", validShBuf);
             g.markOutput("DL.color");
@@ -851,8 +922,11 @@ gpuTest("EnvPrefilterPass.rejectsIncompatibleFormatsAtGraphBoundary", async ({ d
             const g = new RenderGraph(device, "BadDlShSize");
             g.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
             g.addPass(createPass(device, "EnvPrefilterPass", { resolution: 32, mipLevels: 4 }), "Env");
-            g.addPass(createPass(device, "DeferredLighting", { shadowMode: "None" }), "DL");
+            g.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, shadowMode: "None" }), "DL");
             g.addEdge("GB.vbuffer", "DL.vbuffer");
+            g.addPass(createPass(device, "SkyVisibility", new Properties()), "Sky");
+            g.addEdge("GB.vbuffer", "Sky.vbuffer");
+            g.addEdge("Sky.skyIndirect", "DL.skyIndirect");
             g.addEdge("Env.envPrefiltered", "DL.envPrefiltered");
             g.setInput("DL.envIrradianceSH", wrongSizeShBuf);
             g.markOutput("DL.color");
@@ -866,8 +940,11 @@ gpuTest("EnvPrefilterPass.rejectsIncompatibleFormatsAtGraphBoundary", async ({ d
             const g = new RenderGraph(device, "HalfWiredDlEnv");
             g.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
             g.addPass(createPass(device, "EnvPrefilterPass", { resolution: 32, mipLevels: 4 }), "Env");
-            g.addPass(createPass(device, "DeferredLighting", { shadowMode: "None" }), "DL");
+            g.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, shadowMode: "None" }), "DL");
             g.addEdge("GB.vbuffer", "DL.vbuffer");
+            g.addPass(createPass(device, "SkyVisibility", new Properties()), "Sky");
+            g.addEdge("GB.vbuffer", "Sky.vbuffer");
+            g.addEdge("Sky.skyIndirect", "DL.skyIndirect");
             g.addEdge("Env.envPrefiltered", "DL.envPrefiltered");
             g.markOutput("DL.color");
             return g;
@@ -880,10 +957,11 @@ gpuTest("EnvPrefilterPass.rejectsIncompatibleFormatsAtGraphBoundary", async ({ d
     gValid.onResize(32, 32);
     gValid.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
     gValid.addPass(createPass(device, "EnvPrefilterPass", { resolution: 32, mipLevels: 4, sampleCount: 32 }), "Env");
-    gValid.addPass(createPass(device, "DeferredLighting", { shadowMode: "None", analyticLights: false }), "DL");
+    gValid.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, shadowMode: "None", analyticLights: false }), "DL");
     gValid.addEdge("GB.vbuffer", "DL.vbuffer");
     gValid.addEdge("Env.envPrefiltered", "DL.envPrefiltered");
     gValid.addEdge("Env.envIrradianceSH", "DL.envIrradianceSH");
+    connectPrefilteredSky(gValid, device, "Material");
     gValid.setInput("Env.envMap", f16Tex2D);
     gValid.markOutput("DL.color");
     gValid.compile(device.renderContext);
@@ -934,11 +1012,12 @@ gpuTest("EnvPrefilterPass.backgroundPreservesFullSourceResolutionAndEqualRadianc
         g.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GB");
         // Intentionally coarse 32x32 cubemap: if background sampled gEnvPrefiltered mip 0 (B3 bug), stripes would blur together.
         g.addPass(createPass(device, "EnvPrefilterPass", { resolution: 32, mipLevels: 5, sampleCount: 32 }), "Env");
-        g.addPass(createPass(device, "DeferredLighting", { shadowMode: "None", analyticLights: false, envBackground: true }), "DL");
+        g.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, shadowMode: "None", analyticLights: false, envBackground: true }), "DL");
         g.addEdge("GB.vbuffer", "DL.vbuffer");
         g.addEdge("GB.viewW", "DL.viewW");
         g.addEdge("Env.envPrefiltered", "DL.envPrefiltered");
         g.addEdge("Env.envIrradianceSH", "DL.envIrradianceSH");
+        connectPrefilteredSky(g, device, "Material");
         g.markOutput("DL.color");
         g.setScene(s);
         await g.init();
@@ -961,11 +1040,12 @@ gpuTest("EnvPrefilterPass.backgroundPreservesFullSourceResolutionAndEqualRadianc
     gOvFullRes.onResize(128, 128);
     gOvFullRes.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GB");
     gOvFullRes.addPass(createPass(device, "EnvPrefilterPass", { resolution: 32, mipLevels: 5, sampleCount: 32 }), "Env");
-    gOvFullRes.addPass(createPass(device, "DeferredLighting", { shadowMode: "None", analyticLights: false, envBackground: true }), "DL");
+    gOvFullRes.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, shadowMode: "None", analyticLights: false, envBackground: true }), "DL");
     gOvFullRes.addEdge("GB.vbuffer", "DL.vbuffer");
     gOvFullRes.addEdge("GB.viewW", "DL.viewW");
     gOvFullRes.addEdge("Env.envPrefiltered", "DL.envPrefiltered");
     gOvFullRes.addEdge("Env.envIrradianceSH", "DL.envIrradianceSH");
+    connectPrefilteredSky(gOvFullRes, device, "Material");
     gOvFullRes.setInput("Env.envMap", hfEnv.texture);
     gOvFullRes.setInput("DL.envMap", hfEnv.texture);
     gOvFullRes.markOutput("DL.color");
@@ -1012,8 +1092,8 @@ gpuTest("EnvPrefilterPass.backgroundPreservesFullSourceResolutionAndEqualRadianc
         const g = new RenderGraph(device, wirePrefilter ? "Eq1x1Vs2x1Pref" : "Eq1x1Vs2x1Unwired");
         g.onResize(64, 64);
         g.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GB");
-        g.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX", analyticLights: false }), "Sky");
-        g.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", shadowMode: "None", analyticLights: false }), "DL");
+        g.addPass(createPass(device, "SkyVisibility", { requirePrefiltered: wirePrefilter, brdf: "LambertGGX", analyticLights: false }), "Sky");
+        g.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: wirePrefilter, brdf: "LambertGGX", shadowMode: "None", analyticLights: false }), "DL");
         g.addEdge("GB.vbuffer", "Sky.vbuffer");
         g.addEdge("GB.viewW", "Sky.viewW");
         g.addEdge("Sky.skyIndirect", "DL.skyIndirect");
@@ -1021,6 +1101,8 @@ gpuTest("EnvPrefilterPass.backgroundPreservesFullSourceResolutionAndEqualRadianc
         g.addEdge("GB.viewW", "DL.viewW");
         if (wirePrefilter) {
             g.addPass(createPass(device, "EnvPrefilterPass", { resolution: 64, mipLevels: 5, sampleCount: 64 }), "Env");
+            g.addEdge("Env.envPrefiltered", "Sky.envPrefiltered");
+            g.addEdge("Env.envIrradianceSH", "Sky.envIrradianceSH");
             g.addEdge("Env.envPrefiltered", "DL.envPrefiltered");
             g.addEdge("Env.envIrradianceSH", "DL.envIrradianceSH");
         }
@@ -1079,12 +1161,15 @@ gpuTest("EnvPrefilterPass.defaultFactoriesAdoptPrefilterConnectedPath", async ({
     gRef.onResize(64, 64);
     gRef.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
     gRef.addPass(createPass(device, "EnvPrefilterPass", { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" }), "Env");
-    gRef.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
-    gRef.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Lighting");
+    gRef.addPass(createPass(device, "SkyVisibility", { requirePrefiltered: true, directionalOcclusion: "BentNormal", brdf: "Material" }), "Sky");
+    gRef.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, directionalOcclusion: "BentNormal", shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Lighting");
+    gRef.addEdge("Env.envPrefiltered", "Sky.envPrefiltered");
+    gRef.addEdge("Env.envIrradianceSH", "Sky.envIrradianceSH");
     gRef.addEdge("Env.envPrefiltered", "Lighting.envPrefiltered");
     gRef.addEdge("Env.envIrradianceSH", "Lighting.envIrradianceSH");
     gRef.addEdge("GBuffer.vbuffer", "Sky.vbuffer");
     gRef.addEdge("Sky.skyIndirect", "Lighting.skyIndirect");
+    gRef.addEdge("Sky.bentNormal", "Lighting.bentNormal");
     gRef.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
     gRef.markOutput("Lighting.color");
     gRef.setScene(scene);
@@ -1125,4 +1210,78 @@ gpuTest("EnvPrefilterPass.defaultFactoriesAdoptPrefilterConnectedPath", async ({
     expectEq(wideColor[cIdx]! > 3.0 && wideColor[cIdx]! < 14.0, true, `TrueWideAngleProjection default factory uses solid-angle PMREM (${wideColor[cIdx]})`);
     expectEq(Math.abs(wideColor[cIdx]! - refColor[cIdx]!) / refColor[cIdx]! < 0.08, true, "TrueWideAngleProjection center matches connected reference");
     (widePass as { dispose(ctx: unknown): void }).dispose(device.renderContext);
+});
+
+const externalPairMessage = "external envPrefiltered/envIrradianceSH must be a pair produced together by one EnvPrefilterPass.";
+
+function expectPairError(action: () => void, receiver: string): void {
+    let message = "";
+    try { action(); } catch (error) { message = String(error); }
+    expectEq(message.endsWith(receiver + ": " + externalPairMessage), true, message || "expected an environment pair error");
+}
+
+gpuTest("EnvPrefilterPass.externalPairIdentitySurvivesOnlyMatchingBindings", async ({ device }) => {
+    const makeProducer = () => {
+        const graph = new RenderGraph(device, "MakeExternalEnvironment");
+        graph.onResize(4, 4);
+        graph.addPass(createPass(device, "EnvPrefilterPass", { resolution: 32, mipLevels: 4, sampleCount: 32 }), "Env");
+        graph.markOutput("Env.envPrefiltered");
+        graph.markOutput("Env.envIrradianceSH");
+        graph.execute(device.renderContext);
+        return { cube: graph.getOutput("Env.envPrefiltered")!, sh: graph.getOutputResource("Env.envIrradianceSH") as Buffer };
+    };
+    const a = makeProducer(), b = makeProducer();
+    const g = new RenderGraph(device, "CrossGraphEnvironment");
+    g.onResize(4, 4);
+    g.addPass(createPass(device, "GBufferRaster", {}), "GB");
+    const sky = createPass(device, "SkyVisibility", { requirePrefiltered: true });
+    g.addPass(sky, "Sky");
+    g.addEdge("GB.vbuffer", "Sky.vbuffer");
+    g.setInput("Sky.envPrefiltered", a.cube);
+    g.setInput("Sky.envIrradianceSH", a.sh);
+    g.markOutput("Sky.skyIndirect");
+    g.execute(device.renderContext);
+    const dst = g.getOutput("Sky.skyIndirect")!;
+    g.setInput("Sky.envIrradianceSH", b.sh);
+    // Exercise the pass entry before any graph recompile, then the ordinary next frame.
+    const rebound = new RenderData(new Map<string, Resource>([
+        ["envPrefiltered", a.cube], ["envIrradianceSH", b.sh], ["skyIndirect", dst],
+    ]), [4, 4]);
+    expectPairError(() => sky.execute(device.renderContext, rebound), "SkyVisibility");
+    expectPairError(() => g.execute(device.renderContext), "SkyVisibility");
+
+    const mixed = new RenderGraph(device, "MixedExternalEnvironment");
+    mixed.onResize(4, 4);
+    mixed.addPass(createPass(device, "EnvPrefilterPass", { resolution: 32, mipLevels: 4 }), "Env");
+    mixed.addPass(createPass(device, "GBufferRaster", {}), "GB");
+    mixed.addPass(createPass(device, "SkyVisibility", { requirePrefiltered: true }), "Sky");
+    mixed.addEdge("GB.vbuffer", "Sky.vbuffer");
+    mixed.addEdge("Env.envPrefiltered", "Sky.envPrefiltered");
+    mixed.setInput("Sky.envIrradianceSH", a.sh);
+    mixed.markOutput("Sky.skyIndirect");
+    expectPairError(() => mixed.compile(device.renderContext), "SkyVisibility");
+});
+
+async function rejectUnproducedPair(device: Device, receiver: string): Promise<void> {
+    const cube = new Texture(device, { type: ResourceType.TextureCube, format: ResourceFormat.RGBA16Float, width: 4, height: 4 });
+    const sh = new Buffer(device, { size: 144, bindFlags: ResourceBindFlags.ShaderResource, memoryType: MemoryType.DeviceLocal });
+    const data = new RenderData(new Map<string, Resource>([["envPrefiltered", cube], ["envIrradianceSH", sh]]), [4, 4]);
+    const pass = createPass(device, receiver, { requirePrefiltered: true });
+    expectPairError(() => pass.execute(device.renderContext, data), receiver);
+}
+
+gpuTest("EnvPrefilterPass.rejectsUnproducedExternalPairInDeferredLighting", async ({ device }) => {
+    await rejectUnproducedPair(device, "DeferredLighting");
+});
+
+gpuTest("EnvPrefilterPass.rejectsUnproducedExternalPairInForwardAlphaBlend", async ({ device }) => {
+    await rejectUnproducedPair(device, "ForwardAlphaBlend");
+});
+
+gpuTest("EnvPrefilterPass.rejectsUnproducedExternalPairInGlassTransport", async ({ device }) => {
+    await rejectUnproducedPair(device, "GlassTransport");
+});
+
+gpuTest("EnvPrefilterPass.rejectsUnproducedExternalPairInSkyVisibility", async ({ device }) => {
+    await rejectUnproducedPair(device, "SkyVisibility");
 });

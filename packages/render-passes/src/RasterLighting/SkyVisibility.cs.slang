@@ -9,6 +9,7 @@
 
 import Scene.Shading;
 import WebFalcor.Scene.BoundedRayOrigin;
+#include "RenderPasses/RasterLighting/SkyEnvironment.slangh"
 import Scene.RaytracingInline;
 import Utils.Math.MathHelpers;
 import Utils.Geometry.GeometryHelpers;
@@ -33,8 +34,10 @@ cbuffer CB
 
 Texture2D<uint4> gVBuffer;
 Texture2D<float4> gViewW;
-StructuredBuffer<float4> gEnvSH;
 RWTexture2D<float4> gSkyIndirect;
+#if WRITE_BENT_NORMAL
+RWTexture2D<float4> gBentNormal;
+#endif
 
 #if HAS_FINITE_EMITTERS
 uint areaSampleHash(uint v)
@@ -45,15 +48,8 @@ uint areaSampleHash(uint v)
 }
 #endif
 
-float3 shIrradiance(float3 n)
-{
-    const float A0 = M_PI, A1 = 2.f * M_PI / 3.f, A2 = M_PI / 4.f;
-    float3 E = A0 * 0.282095f * gEnvSH[0].rgb;
-    E += A1 * 0.488603f * (n.y * gEnvSH[1].rgb + n.z * gEnvSH[2].rgb + n.x * gEnvSH[3].rgb);
-    E += A2 * (1.092548f * (n.x * n.y * gEnvSH[4].rgb + n.y * n.z * gEnvSH[5].rgb + n.x * n.z * gEnvSH[7].rgb)
-               + 0.315392f * (3.f * n.z * n.z - 1.f) * gEnvSH[6].rgb + 0.546274f * (n.x * n.x - n.y * n.y) * gEnvSH[8].rgb);
-    return max(E, float3(0.f));
-}
+#include "RenderPasses/RasterLighting/SelectedSkySH.slangh"
+float3 shIrradiance(float3 n) { return selectedSkyIrradiance(n); }
 
 float computePrimaryRayConeLod(const uint2 pixel, const HitInfo hit, const ShadingData sd, const float3 rayDir)
 {
@@ -74,6 +70,7 @@ float computePrimaryRayConeLod(const uint2 pixel, const HitInfo hit, const Shadi
     return -64.f;
 }
 
+#define SKY_ENV_LOD_SCALE gEnvSpecLodScale
 #include "RenderPasses/RasterLighting/SkyVisibility.slangh"
 
 ShadingData loadShadingData(const HitInfo hit, const float3 rayDir)
@@ -92,8 +89,11 @@ ShadingData loadShadingData(const HitInfo hit, const float3 rayDir)
 }
 
 [numthreads(16, 16, 1)]
-void main(uint3 dispatchThreadId : SV_DispatchThreadID)
+void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex)
 {
+#ifdef LEGACY_TEXTURED_SH
+    initWorkgroupEnvSH(groupIndex, gEnvSpecLodScale);
+#endif
     const uint2 pixel = dispatchThreadId.xy;
     if (any(pixel >= gFrameDim)) return;
 #ifdef INSTANCE_CLIP
@@ -103,6 +103,9 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     const HitInfo hit = HitInfo(gVBuffer[pixel]);
     if (!hit.isValid())
     {
+#if WRITE_BENT_NORMAL
+        gBentNormal[pixel] = float4(0.f);
+#endif
         gSkyIndirect[pixel] = float4(0.f, 0.f, 0.f, 1.f);
         return;
     }
@@ -121,6 +124,9 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 #if USE_ENV_LIGHT
     const float3 origin = offsetTriangleRayOrigin(sd, sd.getOrientedFaceNormal(), trianglePositionError(hit));
     const SkyVisibilityResult sky = sampleSkyVisibilityGrid(sd, shadingN, pixel, kSkyGrid, origin);
+#if WRITE_BENT_NORMAL
+    gBentNormal[pixel] = float4(sky.bentNormal, 0.f);
+#endif
     gSkyIndirect[pixel] = float4(sky.irradianceVisible + sky.irradianceBounce, sky.visibility);
 #else
     gSkyIndirect[pixel] = float4(0.f, 0.f, 0.f, 1.f);

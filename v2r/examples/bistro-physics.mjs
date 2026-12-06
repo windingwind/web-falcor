@@ -181,7 +181,6 @@ export function bistroDemo(kind, solver) {
         lightScale: 0.065,
         sky: [2.8, 2.3, 1.9],
         exposureCompensation: -2.7,
-        ...(kind === "cloth" && { lightOptions: { envSpecularOcclusionMaxRoughness: 0.75 } }),
     };
 }
 

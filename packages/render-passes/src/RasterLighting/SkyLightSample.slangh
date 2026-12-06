@@ -1,0 +1,12 @@
+#pragma once
+/** Light sample at a secondary point. Area and distant lights take the per-ray stratified u (unbiased over the rays). */
+bool skySecondaryLightSample(const float3 posW, const LightData light, const float2 u, out AnalyticLightSample ls)
+{
+#if HAS_FINITE_EMITTERS
+    if (light.type == uint(LightType::Rect)) return sampleRectAreaLight(posW, light, u, ls);
+    if (light.type == uint(LightType::Disc)) return sampleDiscAreaLight(posW, light, u, ls);
+    if (light.type == uint(LightType::Sphere)) return sampleSphereAreaLight(posW, light, u, ls);
+    if (light.type == uint(LightType::Distant)) return sampleDistantLight(posW, light, u, ls);
+#endif
+    return evalLightApproximate(posW, light, ls);
+}

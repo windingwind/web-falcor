@@ -1,0 +1,34 @@
+// One selected source for sharp sky rays and rough reflections at every shading point.
+#pragma once
+#include "RenderPasses/RasterLighting/EnvPrefilter.slangh"
+#ifdef ENV_PREFILTERED_INPUT
+TextureCube<float4> gEnvPrefiltered;
+SamplerState gEnvPrefilteredSampler;
+#endif
+
+float3 sampleSkyDirection(const float3 direction)
+{
+#ifdef ENV_PREFILTERED_INPUT
+    return gEnvPrefiltered.SampleLevel(gEnvPrefilteredSampler, direction, 0.f).rgb;
+#else
+    return gScene.envMap.eval(direction, 0.f);
+#endif
+}
+
+float3 sampleSkyGlossy(const float3 direction, const float roughness, const float maxLod)
+{
+#ifdef ENV_PREFILTERED_INPUT
+    return evalEnvPrefiltered(gEnvPrefiltered, gEnvPrefilteredSampler, direction, roughness, maxLod);
+#else
+    return gScene.envMap.eval(direction, roughness * maxLod);
+#endif
+}
+
+float3 sampleSkyReflection(const float3 N, const float3 R, const float roughness, const float maxLod)
+{
+#ifdef ENV_PREFILTERED_INPUT
+    return sampleSkyGlossy(envSpecularDominantDirection(N, R, roughness), roughness, maxLod);
+#else
+    return sampleSkyGlossy(R, roughness, maxLod);
+#endif
+}

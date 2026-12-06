@@ -7,7 +7,7 @@
  *  3. Constant sky: the SH9 diffuse irradiance gives albedo * L exactly on an unoccluded plane (Material model, whose
  *     env diffuse is the material's diffuse reflection albedo; LambertGGX layers it under the specular, see 7).
  *  4. Env specular occlusion: Auto is on in every shadow mode when the scene has an env map; the occluded ground
- *     pixels match a CPU mirror-ray / occluder-quad intersection.
+ *     pixels are compared with the independently integrated physical GGX reference.
  *  5. Without an env map, envSpecularOcclusion changes nothing (bitwise, every shadow mode).
  *  6. Rough walls (ground roughness 0.9 and 1.0, default occlusion properties): the mirror-blocked ground pixels are
  *     darkened and the open ones are unchanged. #44's test (4.) uses roughness 0.5 only, below the 0.6 cutoff that
@@ -89,19 +89,30 @@ function addSkyVisibility(graph: RenderGraph, device: Device, lightingProps: Rec
     graph.addPass(createPass(device, "SkyVisibility", {
         brdf: lightingProps["brdf"] ?? "Material",
         analyticLights: lightingProps["analyticLights"] ?? true,
+        requirePrefiltered: lightingProps["requirePrefiltered"] ?? false,
     }), "Sky");
     graph.addEdge("GBuffer.vbuffer", "Sky.vbuffer");
     graph.addEdge("GBuffer.viewW", "Sky.viewW");
     graph.addEdge("Sky.skyIndirect", "Lighting.skyIndirect");
 }
 
-async function renderLighting(device: Device, scene: Scene, lightingProps: Record<string, unknown>, outputs: string[], withRef = false, withPosW = false, withSky = false, gbufferOutputs: string[] = []) {
+async function renderLighting(device: Device, scene: Scene, lightingProps: Record<string, unknown>, outputs: string[], withRef = false, withPosW = false, withSky = false, extra: string[] | boolean = []) {
+    const wired = extra === true;
+    const gbufferOutputs = Array.isArray(extra) ? extra : [];
     const graph = new RenderGraph(device, "RasterLightingTest");
     graph.onResize(size, size);
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
     graph.addPass(createPass(device, "CascadedShadowMap", { cascadeCount: 2, mapSize: 1024 }), "CSM");
     graph.addPass(createPass(device, "DeferredLighting", lightingProps), "Lighting");
     if (lightingProps["envLighting"] !== false) addSkyVisibility(graph, device, lightingProps);
+    if (wired) {
+        graph.addPass(createPass(device, "EnvPrefilterPass", {resolution: 32, mipLevels: 6, sampleCount: 64}), "Env");
+        for (const id of ["Sky", "Lighting"]) {
+            graph.addEdge("Env.envPrefiltered", id + ".envPrefiltered");
+            graph.addEdge("Env.envIrradianceSH", id + ".envIrradianceSH");
+        }
+    }
+
     graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
     graph.addEdge("GBuffer.viewW", "Lighting.viewW");
     graph.addEdge("CSM.shadowMap", "Lighting.shadowMap");
@@ -238,7 +249,7 @@ gpuTest("DeferredLighting.envSpecOcclusionAutoInEveryShadowMode", async ({ devic
         expectEq(bitwiseDiff(spec[`${mode}/Off`]!, spec["RayTraced/Off"]!), 0, `${mode}: Off independent of shadow mode`);
         expectEq(bitwiseDiff(spec[`${mode}/Auto`]!, spec["RayTraced/Auto"]!), 0, `${mode}: Auto independent of shadow mode`);
     }
-    expectBroadLobeOcclusion(ground!, spec["ShadowMap/Off"]!, 0.5, "Auto");
+    await expectBroadLobeOcclusion(ground!, spec["ShadowMap/Off"]!, 0.5, "Auto");
 });
 
 gpuTest("DeferredLighting.envSpecOcclusionWithoutEnvMapIsNoOp", async ({ device }) => {
@@ -254,36 +265,61 @@ gpuTest("DeferredLighting.envSpecOcclusionWithoutEnvMapIsNoOp", async ({ device 
 
 gpuTest("DeferredLighting.roughSurfaceDoesNotUseASingleMirrorRay", async ({ device }) => {
     const scene = makeScene(device, [0.4, 0.5, 0.6]);
-    const common = { brdf: "LambertGGX", analyticLights: false, shadowMode: "None" };
-    const requested = ["specular"];
-    const on = await renderLighting(device, scene, { ...common, envSpecularOcclusion: "On" }, requested);
-    const off = await renderLighting(device, scene, { ...common, envSpecularOcclusion: "Off" }, requested);
-    const limited = await renderLighting(device, scene, {
-        ...common, envSpecularOcclusion: "On", envSpecularOcclusionMaxRoughness: 0,
-    }, requested);
-    expectEq(bitwiseDiff(on["specular"]!, off["specular"]!) > 0, true);
-    expectEq(bitwiseDiff(limited["specular"]!, off["specular"]!), 0);
+    const common = { brdf: "LambertGGX", analyticLights: false, requirePrefiltered: true, shadowMode: "ShadowMap" };
+    const measure = (mode: string, extra: Record<string, unknown> = {}) =>
+        renderLighting(device, scene, { ...common, envSpecularOcclusion: mode, ...extra }, ["specular"], false, true, true, true);
+    const on = await measure("On"), auto = await measure("Auto"), off = await measure("Off");
+    const imported = await measure("On", { envSpecularOcclusionMaxRoughness: 0 });
+    expectEq(bitwiseDiff(on.specular!, off.specular!) > 0, true);
+    expectEq(bitwiseDiff(imported.specular!, on.specular!), 0, "historical cutoff maps to On");
+    expectEq(bitwiseDiff(auto.specular!, on.specular!), 0, "Auto and On select the same visibility");
+    const saved = createPass(device, "DeferredLighting", { ...common, envSpecularOcclusionMaxRoughness: 0 }).getProperties();
+    expectEq(saved.has("envSpecularOcclusionMaxRoughness") || saved.has("envSpecularOcclusionFade"), false);
+    await expectBroadLobeOcclusion(on, off.specular!, 0.5, "prefiltered rough On");
+    await expectBroadLobeOcclusion(auto, off.specular!, 0.5, "prefiltered rough Auto");
 });
 
-function expectBroadLobeOcclusion(
+// Deviation "approximation replacement, A196". Uni-review's final fix44 ruling sets these
+// max and mean linear-RGB limits to the measured error + 3 x largest reference SE.
+// The physical reference uses energy-preserving real-Fresnel GGX with analytic blocker visibility.
+const fix44Limits = new Map([
+    [0.5, {max: 0.0023409514, mean: 0.0004598313}],
+    [0.9, {max: 0.0026993065, mean: 0.0004870971}],
+    [1.0, {max: 0.0030645621, mean: 0.0005105425}],
+]);
+
+async function expectBroadLobeOcclusion(
     on: Record<string, Float32Array>, off: Float32Array, roughness: number, tag: string,
-): void {
-    const { specular, sky, posW, mask } = on;
-    let ground = 0, attenuated = 0, maxError = 0;
-    for (let i = 0; i < size * size; i++) {
+): Promise<void> {
+    const limits = fix44Limits.get(roughness);
+    if (!limits) throw new Error(`No fix44 reference for roughness ${roughness}`);
+    const response = await fetch(`/tests/gpu/assets/fix44/reference-${roughness}.bin`);
+    if (!response.ok) throw new Error(`Missing fix44 reference: HTTP ${response.status}`);
+    // Each seven-double row stores the pixel index, reference RGB and RGB standard errors.
+    const reference = new Float64Array(await response.arrayBuffer());
+    expectEq(reference.length, 2302 * 7, "complete registered reference");
+    const {specular, sky, posW, mask} = on;
+    let ground = 0, attenuated = 0, receivers = 0, maxError = 0, errorSum = 0;
+    for (let i = 0; i < size * size; ++i) {
         const offset = i * 4;
         if (mask![i] !== 1 || Math.abs(posW![offset + 1]!) > 1e-4) continue;
         ground++;
-        const noV = 2.2 / Math.hypot(0.8 - posW![offset]!, 2.2, 2.4 - posW![offset + 2]!);
-        const visibility = sky![offset + 3]!;
-        const factor = Math.min(1, Math.max(0, (noV + visibility) ** (2 ** (-16 * roughness * roughness - 1)) - 1 + visibility));
-        if (visibility < 0.95 && factor < 1 && specular![offset + 1]! > 0 && specular![offset + 1]! < off[offset + 1]!) attenuated++;
-        for (let c = 0; c < 3; c++) {
-            maxError = Math.max(maxError, Math.abs(specular![offset + c]! - off[offset + c]! * factor));
+        if (!(sky![offset + 3]! < 0.95)) continue;
+        const row = receivers * 7;
+        expectEq(reference[row], i, `${tag}: registered ground pixel`);
+        if (specular![offset + 1]! > 0 && specular![offset + 1]! < off[offset + 1]!) attenuated++;
+        for (let c = 0; c < 3; ++c) {
+            const error = Math.abs(specular![offset + c]! - reference[row + 1 + c]!);
+            errorSum += error;
+            maxError = Math.max(maxError, error);
         }
+        receivers++;
     }
+    const meanError = errorSum / (3 * receivers);
+    expectEq(receivers, 2302, `${tag}: all registered pixels`);
     expectEq(ground > 1000 && attenuated > 200, true, `${tag}: ground ${ground}, partially attenuated ${attenuated}`);
-    expectEq(maxError < 1e-4, true, `${tag}: specular agrees with the CPU broad-lobe reference (max error ${maxError})`);
+    expectEq(maxError <= limits.max, true, `${tag}: maximum physical-reference error ${maxError} exceeds ${limits.max}`);
+    expectEq(meanError <= limits.mean, true, `${tag}: mean physical-reference error ${meanError} exceeds ${limits.mean}`);
 }
 
 gpuTest("DeferredLighting.envSpecOcclusionDarkensRoughWalls", async ({ device }) => {
@@ -293,69 +329,30 @@ gpuTest("DeferredLighting.envSpecOcclusionDarkensRoughWalls", async ({ device })
             const common = { brdf: "LambertGGX", analyticLights: false, shadowMode: mode };
             const on = await renderLighting(device, scene, { ...common, envSpecularOcclusion: "Auto" }, ["specular"], false, true, true);
             const off = await renderLighting(device, scene, { ...common, envSpecularOcclusion: "Off" }, ["specular"]);
-            expectBroadLobeOcclusion(on, off["specular"]!, roughness, `roughness ${roughness}, ${mode}`);
+            await expectBroadLobeOcclusion(on, off["specular"]!, roughness, `roughness ${roughness}, ${mode}`);
         }
     }
 });
-
-async function renderPrefilteredLighting(
-    device: Device,
-    scene: Scene,
-    lightingProps: Record<string, unknown>,
-    outputs: string[],
-    withPosW = false,
-    withSky = false,
-) {
-    const graph = new RenderGraph(device, "RasterPrefilteredLightingTest");
-    graph.onResize(size, size);
-    graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
-    graph.addPass(createPass(device, "CascadedShadowMap", { cascadeCount: 2, mapSize: 1024 }), "CSM");
-    graph.addPass(
-        createPass(device, "EnvPrefilterPass", { resolution: 64, mipLevels: 6, sampleCount: 128, updatePolicy: "OnChange" }),
-        "Env",
-    );
-    graph.addPass(createPass(device, "DeferredLighting", lightingProps), "Lighting");
-    if (lightingProps["envLighting"] !== false) addSkyVisibility(graph, device, lightingProps);
-    graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
-    graph.addEdge("GBuffer.viewW", "Lighting.viewW");
-    graph.addEdge("CSM.shadowMap", "Lighting.shadowMap");
-    graph.addEdge("CSM.cascadeData", "Lighting.cascadeData");
-    graph.addEdge("Env.envPrefiltered", "Lighting.envPrefiltered");
-    graph.addEdge("Env.envIrradianceSH", "Lighting.envIrradianceSH");
-    for (const o of outputs) graph.markOutput(`Lighting.${o}`);
-    graph.markOutput("GBuffer.mask");
-    if (withSky) graph.markOutput("Sky.skyIndirect");
-    if (withPosW) graph.markOutput("GBuffer.posW");
-    graph.setScene(scene);
-    await graph.init();
-    const ctx = device.renderContext;
-    graph.execute(ctx);
-    const read = async (name: string) => new Float32Array((await ctx.readTextureSubresource(graph.getOutput(name)!)).buffer);
-    const out: Record<string, Float32Array> = {};
-    for (const o of outputs) out[o] = await read(`Lighting.${o}`);
-    out["mask"] = await read("GBuffer.mask");
-    if (withSky) out["sky"] = await read("Sky.skyIndirect");
-    if (withPosW) out["posW"] = await read("GBuffer.posW");
-    return out;
-}
 
 gpuTest("DeferredLighting.envSpecOcclusionAutoWithPrefilteredEnv", async ({ device }) => {
     // (a) Active prefiltered environment (EnvPrefilterPass -> DeferredLighting): Auto == On bitwise, Off != On,
     // independent of shadow mode, and matching the broad-lobe attenuation reference.
     const activeScene = makeScene(device, [0.4, 0.5, 0.6]);
-    const base = { brdf: "LambertGGX", analyticLights: false };
+    const base = { brdf: "LambertGGX", analyticLights: false, requirePrefiltered: true };
     const spec: Record<string, Float32Array> = {};
     let ground: Record<string, Float32Array> | undefined;
     for (const mode of ["ShadowMap", "None", "RayTraced"]) {
         for (const eo of ["Auto", "On", "Off"]) {
             const measure = mode === "ShadowMap" && eo === "Auto";
-            const r = await renderPrefilteredLighting(
+            const r = await renderLighting(
                 device,
                 activeScene,
                 { ...base, shadowMode: mode, envSpecularOcclusion: eo },
                 ["specular"],
+                false,
                 measure,
                 measure,
+                true,
             );
             spec[`${mode}/${eo}`] = r["specular"]!;
             if (measure) ground = r;
@@ -367,7 +364,7 @@ gpuTest("DeferredLighting.envSpecOcclusionAutoWithPrefilteredEnv", async ({ devi
         expectEq(bitwiseDiff(spec[`${mode}/Off`]!, spec["RayTraced/Off"]!), 0, `prefiltered ${mode}: Off independent of shadow mode`);
         expectEq(bitwiseDiff(spec[`${mode}/Auto`]!, spec["RayTraced/Auto"]!), 0, `prefiltered ${mode}: Auto independent of shadow mode`);
     }
-    expectBroadLobeOcclusion(ground!, spec["ShadowMap/Off"]!, 0.5, "Prefiltered Auto");
+    await expectBroadLobeOcclusion(ground!, spec["ShadowMap/Off"]!, 0.5, "Prefiltered Auto");
 
     // (b) Inactive prefiltered environment (no scene EnvMap or zero-intensity EnvMap -> prefilterInfo.active === false):
     // Auto == Off and On == Off bitwise across color and specular in every shadow mode (analogue of WithoutEnvMapIsNoOp).
@@ -384,18 +381,20 @@ gpuTest("DeferredLighting.envSpecOcclusionAutoWithPrefilteredEnv", async ({ devi
     ];
     for (const [label, inactiveScene] of inactiveScenes) {
         for (const mode of ["ShadowMap", "None", "RayTraced"]) {
-            const ref = await renderPrefilteredLighting(
+            const ref = await renderLighting(
                 device,
                 inactiveScene,
-                { brdf: "LambertGGX", shadowMode: mode, envSpecularOcclusion: "Off" },
+                { brdf: "LambertGGX", requirePrefiltered: true, shadowMode: mode, envSpecularOcclusion: "Off" },
                 ["color", "specular"],
+                false, false, false, true,
             );
             for (const eo of ["Auto", "On"]) {
-                const r = await renderPrefilteredLighting(
+                const r = await renderLighting(
                     device,
                     inactiveScene,
-                    { brdf: "LambertGGX", shadowMode: mode, envSpecularOcclusion: eo },
+                    { brdf: "LambertGGX", requirePrefiltered: true, shadowMode: mode, envSpecularOcclusion: eo },
                     ["color", "specular"],
+                    false, false, false, true,
                 );
                 expectEq(
                     bitwiseDiff(r["color"]!, ref["color"]!) + bitwiseDiff(r["specular"]!, ref["specular"]!),
@@ -570,4 +569,36 @@ gpuTest("DeferredLighting.shadowMapSpotlightHonorsOcclusionAndKhrSpecular", asyn
     expectEq(bitwiseDiff(sm["color"]!, rt["color"]!), 0, "ShadowMap spotlight equals RayTraced bitwise");
     expectEq(shadowed > 200 && unshadowedLitOnShadowed === shadowed, true, `occluder shadows spotlight (${shadowed} px blocked in ShadowMap, lit in None)`);
     expectEq(openCount > 500 && specRatio > 0.15 && specRatio < 0.45, true, `KHR_materials_specular factor 0.25 attenuates spotlight specular (ratio ${specRatio.toFixed(4)})`);
+});
+
+gpuTest("DeferredLighting.broadSkyOcclusionOnBothEnvironmentSources", async ({device}) => {
+    for (const wired of [false, true]) {
+        for (const active of [false, true]) {
+            const scene = makeScene(device, active ? [0.4, 0.5, 0.6] : null, 1);
+            let first: Float32Array | undefined;
+            for (const shadowMode of ["ShadowMap", "None", "RayTraced"]) {
+                const props = {brdf:"LambertGGX", analyticLights:false, requirePrefiltered:wired, shadowMode};
+                const draw = (envSpecularOcclusion: string) => renderLighting(device, scene,
+                    {...props, envSpecularOcclusion}, ["specular"], false, true, false, wired);
+                const auto = await draw("Auto"), on = await draw("On"), off = await draw("Off");
+                const spec = auto.specular!;
+                expectEq(bitwiseDiff(spec, on.specular!), 0, "Auto and On agree");
+                if (first) expectEq(bitwiseDiff(spec, first), 0, "sky specular is independent of shadow mode");
+                first = spec;
+                if (!active) {
+                    expectEq(bitwiseDiff(spec, off.specular!), 0, "inactive environment leaves specular unchanged");
+                    continue;
+                }
+                let ground = 0, attenuated = 0;
+                for (let i=0; i<size*size; ++i) {
+                    if (auto.mask![i] !== 1 || Math.abs(auto.posW![4*i+1]!) > 1e-4) continue;
+                    ground++;
+                    const green = spec[4*i+1]!;
+                    if (green > 0 && green < off.specular![4*i+1]!) attenuated++;
+                }
+                expectEq(ground > 1000 && attenuated > 200, true,
+                    `roughness 1: wired=${wired} ${shadowMode} ground=${ground} attenuated=${attenuated}`);
+            }
+        }
+    }
 });

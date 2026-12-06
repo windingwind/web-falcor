@@ -1,0 +1,17 @@
+// Diffuse irradiance for the selected environment in units of radiance times steradians.
+#pragma once
+#ifdef ENV_PREFILTERED_INPUT
+StructuredBuffer<float4> gEnvSH;
+#elif defined(LEGACY_TEXTURED_SH)
+#include "RenderPasses/RasterLighting/LegacySkySH.slangh"
+#endif
+float3 selectedSkyIrradiance(float3 n)
+{
+#ifdef ENV_PREFILTERED_INPUT
+    return evalEnvIrradianceSH(gEnvSH, n);
+#elif defined(LEGACY_TEXTURED_SH)
+    return legacySkyIrradiance(n);
+#else
+    return M_PI * sampleSkyDirection(n);
+#endif
+}

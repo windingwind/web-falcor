@@ -29,8 +29,8 @@ const kGraph = {
     passes: [
         { id: "G", type: "GBufferRaster", params: { alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" } },
         { id: "Env", type: "EnvPrefilterPass", params: { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" } },
-        { id: "Sky", type: "SkyVisibility", params: { brdf: "Material" } },
-        { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced" } },
+        { id: "Sky", type: "SkyVisibility", params: { requirePrefiltered: true, directionalOcclusion: "BentNormal", brdf: "Material" } },
+        { id: "Light", type: "DeferredLighting", params: { requirePrefiltered: true, skySpecularSamples: 256, skySpecularSeed: 0, shadowMode: "RayTraced" } },
         { id: "Opaque", type: "SceneColorPyramid" },
         { id: "Translucency", type: "ForwardTranslucency", params: { shadowMode: "RayTraced", skyLighting: "SkyVisibility" } },
         {
@@ -66,10 +66,11 @@ const kGraph = {
         { id: "Display", type: "DisplayTransform", params: { display: "sRGB" } },
     ],
     edges: [
+        "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
+        "Env.envPrefiltered -> Sky.envPrefiltered", "Env.envIrradianceSH -> Sky.envIrradianceSH",
         "Env.envPrefiltered -> Light.envPrefiltered", "Env.envIrradianceSH -> Light.envIrradianceSH",
         "Light.color -> Opaque.color", "Opaque.pyramid -> Translucency.color",
         "G.depth -> Translucency.depth", "Sky.skyIndirect -> Translucency.skyIndirect",
-        "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
         "G.vbuffer -> Light.vbuffer",
         "G.viewW -> Light.viewW",
         "Physics.records -> Draw.records",

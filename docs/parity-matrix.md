@@ -269,6 +269,8 @@ data. It uses a box shutter and holds lens parameters at their current values.
 |---|---|---|---|
 | `PathTracer.useRussianRoulette` | `false` (off) | `true` (on; `rrStartBounce: 3`, `rrMaxSurvival: 0.95`) | Reference priority is Cycles (12-05 N2 ruling, A262 ruling (a): Cycles defaults Russian roulette on; native-oracle tests keep `useRussianRoulette: false` pinned explicitly) |
 
+SkyVisibility.blockedSharpReflectionShowsTheHit: Cycles governs here (A196 S0=(b)); one-sample real-hit estimate of a flipped back face is mean-unbiased, per-pixel zeros expected; main's never-black came from the retired receiver-V approximation.
+
 1. **Async boundaries.** Device creation, shader compilation, buffer readback and
    screenshot capture are `async` on the web (native Falcor blocks). APIs that are
    synchronous in Falcor and *cannot* be async-hidden return Promises; graph execution

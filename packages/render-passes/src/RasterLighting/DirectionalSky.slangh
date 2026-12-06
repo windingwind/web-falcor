@@ -1,0 +1,209 @@
+// Directional visibility at a world-space receiver, shared by raster and compute lighting nodes.
+#pragma once
+static const uint kSkyMaxInterfaces = 8u;
+
+/** PCG-style integer hash (the area-light sampler's); seeds use pixel and stratum only, no frame clock. */
+uint skyHash(uint v)
+{
+    const uint state = v * 747796405u + 2891336453u;
+    const uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+/** Alpha mask (and the same optional instance clipping as the receiver's other visibility rays). */
+struct SkyHitFilter : ITriangleHitFilter
+{
+    bool accept(const uint instance, const uint primitive, const float2 barycentrics, const float t)
+    {
+#ifdef INSTANCE_CLIP
+        GeometryInstanceID id;
+        id.index = instance;
+        const uint3 vi = gScene.getIndices(id, primitive);
+        const float3 posObj = gScene.getVertex(vi.x).position * (1.f - barycentrics.x - barycentrics.y)
+            + gScene.getVertex(vi.y).position * barycentrics.x + gScene.getVertex(vi.z).position * barycentrics.y;
+        if (isInstanceClipped(instance, gClipPixel, posObj)) return false;
+#endif
+        AlphaTestHitFilter alpha = { true };
+        return alpha.accept(instance, primitive, barycentrics, t);
+    }
+};
+
+/** Unpolarised dielectric Fresnel reflectance at an interface of relative index eta (exact; 0 for eta = 1). */
+float skyDielectricFresnel(const float eta, const float cosI)
+{
+    const float sin2T = (1.f - cosI * cosI) / (eta * eta);
+    if (sin2T >= 1.f) return 1.f;
+    const float cosT = sqrt(1.f - sin2T);
+    const float rs = (cosI - eta * cosT) / (cosI + eta * cosT);
+    const float rp = (eta * cosI - cosT) / (eta * cosI + cosT);
+    return 0.5f * (rs * rs + rp * rp);
+}
+
+// Advance through one interface, returning true when it is opaque.
+bool skyOpaqueInterface(TriangleHit hit, float hitT, float3 direction, inout float3 rayOrigin, inout float3 throughput)
+{
+    const uint materialID = gScene.getMaterialID(hit.instanceID);
+    const MaterialHeader header = gScene.materials.getMaterialHeader(materialID);
+#ifdef SCENE_HAS_ALPHA_BLEND
+    if (header.isAlphaBlend())
+    {
+        const VertexData vertex = gScene.getVertexData(hit);
+        const float alpha = gScene.materials.getBaseColorAlpha(vertex, materialID, ExplicitLodTextureSampler(0.f));
+        throughput *= (1.f - alpha);
+
+        const float3 stepN = dot(vertex.faceNormalW, direction) >= 0.f ? vertex.faceNormalW : -vertex.faceNormalW;
+        rayOrigin = computeRayOrigin(rayOrigin + direction * hitT, stepN);
+        return false;
+    }
+#endif
+    if (header.getMaterialType() != MaterialType::Standard) return true;
+    const BasicMaterialData data = gScene.materials.getBasicMaterialData(materialID);
+    const VertexData vertex = gScene.getVertexData(hit);
+    let lod = ExplicitLodTextureSampler(0.f);
+    const float weight = saturate(gScene.materials.getSpecularTransmission(data,
+        gScene.materials.getDefaultTextureSampler(materialID), vertex.texC, vertex.getTexC1(), lod));
+    if (!(weight > 0.f)) return true;
+    const float3 tint = saturate(gScene.materials.getTransmissionColor(data,
+        gScene.materials.getDefaultTextureSampler(materialID), vertex.texC, vertex.getTexC1(), lod));
+    const float ior = max(1.f, float(header.getIoR()));
+
+    const float3 Ng = normalize(vertex.faceNormalW);
+    const float cosIncident = saturate(abs(dot(direction, Ng)));
+    const float fresnel = skyDielectricFresnel(ior, cosIncident); // exact: 0 at ior 1 (Schlick is not)
+    throughput *= weight * tint * (1.f - fresnel);
+
+    rayOrigin = computeRayOrigin(rayOrigin + direction * hitT, direction);
+    return false;
+}
+
+enum SkyRayQuery
+{
+    SkyPath,
+#ifdef GLASS_RAY_QUERIES
+    Closest, ClosestOpaque, GlassShadow, OpaqueShadow, SkyShadow,
+#endif
+};
+
+// All rays issued by this Glass invocation use the same BVH traversal. Only
+// sky rays integrate interface throughput and use instance clipping.
+struct SkyPathFilter : ITriangleHitFilter
+{
+    SkyRayQuery query;
+    bool accept(uint instance, uint primitive, float2 barycentrics, float t)
+    {
+#ifdef GLASS_RAY_QUERIES
+        if (query == SkyRayQuery::ClosestOpaque || query == SkyRayQuery::OpaqueShadow)
+        {
+            TriangleHit hit;
+            hit.instanceID.index = instance;
+            hit.primitiveIndex = primitive;
+            hit.barycentrics = barycentrics;
+            if (isTransmissiveHit(hit)) return false;
+        }
+        if (query != SkyRayQuery::SkyPath && query != SkyRayQuery::SkyShadow)
+        {
+            AlphaTestHitFilter alpha = { true };
+            return alpha.accept(instance, primitive, barycentrics, t);
+        }
+#endif
+        SkyHitFilter sky;
+        return sky.accept(instance, primitive, barycentrics, t);
+    }
+};
+
+struct SkyRayResult
+{
+    bool found;
+    TriangleHit hit;
+    float t;
+    float3 toSky;
+    float3 toHit;
+};
+
+SkyRayResult skyPathTransmittance(Ray ray, SkyPathFilter filter, bool anyHit, uint flags)
+{
+    SkyRayResult result;
+    result.hit.instanceID.index = 0u;
+    result.hit.primitiveIndex = 0u;
+    result.hit.barycentrics = float2(0.f);
+    result.found = false;
+    result.t = 0.f;
+    result.toSky = result.toHit = float3(0.f);
+    float3 throughput = float3(1.f);
+    for (uint layer = 0u; layer < kSkyMaxInterfaces; ++layer)
+    {
+        uint instance, primitive;
+        float2 barycentrics;
+        float hitT;
+        const bool found = traverseBvhFiltered(ray, anyHit, filter, instance, primitive, barycentrics, hitT,
+                                               flags);
+        result.t = hitT;
+        if (!found)
+        {
+            result.toSky = throughput;
+            return result;
+        }
+        TriangleHit hit;
+        hit.instanceID.index = instance;
+        hit.primitiveIndex = primitive;
+        hit.barycentrics = barycentrics;
+        if (filter.query != SkyRayQuery::SkyPath)
+        {
+            result.hit = hit;
+            result.found = true;
+            return result;
+        }
+        if (skyOpaqueInterface(hit, hitT, ray.dir, ray.origin, throughput))
+        {
+            result.hit = hit;
+            result.found = true;
+            result.toHit = throughput;
+            return result;
+        }
+        if (all(throughput <= float3(1e-5f))) return result;
+    }
+    return result;
+}
+
+SkyRayResult traceScenePath(Ray ray, SkyRayQuery query)
+{
+    SkyPathFilter filter = { query };
+#ifdef GLASS_RAY_QUERIES
+    const bool endSearch = query == SkyRayQuery::GlassShadow || query == SkyRayQuery::OpaqueShadow;
+    const bool anyHit = endSearch || query == SkyRayQuery::SkyShadow;
+#else
+    const bool anyHit = false, endSearch = false;
+#endif
+    return skyPathTransmittance(ray, filter, anyHit, endSearch ? RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH : 0u);
+}
+
+// Keep the hit and throughput together across all sky queries. Inline the
+// output adapter so Slang cannot clone the walk for each set of out parameters.
+[ForceInline]
+float3 skyPathTransmittance(float3 origin, float3 direction, out bool hitFound, out TriangleHit hit, out float3 throughput)
+{
+    const SkyRayResult result = traceScenePath(Ray(origin, direction, 0.f, FLT_MAX), SkyRayQuery::SkyPath);
+    hitFound = result.found;
+    hit = result.hit;
+    throughput = result.toHit;
+    return result.toSky;
+}
+
+float3 skyCosineDirection(float3 normal, float2 u)
+{
+    const float3 axis = abs(normal.z) < 0.999f ? float3(0,0,1) : float3(0,1,0);
+    const float3 tangent = normalize(cross(axis, normal));
+    const float phi = M_2PI * u.y;
+    return sqrt(u.x) * (cos(phi) * tangent + sin(phi) * cross(normal, tangent)) + sqrt(1.f-u.x) * normal;
+}
+
+float skyTransmissionWeight(float3 transmission)
+{
+    return dot(transmission, float3(0.2126f, 0.7152f, 0.0722f));
+}
+
+float3 skyMomentNormal(float3 moment, float3 normal)
+{
+    const float lengthSquared = dot(moment, moment);
+    return lengthSquared > 0.f ? moment * rsqrt(lengthSquared) : normal;
+}

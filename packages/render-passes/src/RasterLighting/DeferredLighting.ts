@@ -21,9 +21,9 @@
  * lights project it over the cone. Without a bound cookie the pass compiles and runs exactly as before.
  */
 
+import { readEnvironment, validateEnvironmentProducer, validateSkyReceiver, readSkySampling, readSkyControl, validateSkyControl, type SkyControl, DirectionalOcclusion, validateEnvironmentProfile, skyEnvironmentSources } from "./EnvironmentInputs.js";
 import { getVBufferNormalPolicy } from "../GBuffer/GBufferNormalPolicy.js";
 import {
-    Buffer,
     ComputePass,
     FieldFlags,
     FieldType,
@@ -52,7 +52,6 @@ import {
 import { kCascadeDataBytes, kCascadeDataField } from "./CascadedShadowMap.js";
 import {
     defaultEnvTextureFormat,
-    getEnvPrefilterSourceInfo,
     isSupportedEnvTextureFormat,
     kEnvIrradianceSHBytes,
     validateEnvTextureField,
@@ -77,16 +76,6 @@ const kSkyLightingModes = ["SkyVisibility", "Off"] as const;
 type BrdfModel = (typeof kBrdfModels)[number];
 type ShadowMode = (typeof kShadowModes)[number];
 type SkyLightingMode = (typeof kSkyLightingModes)[number];
-/**
- * Auto = on whenever the scene has an env map and geometry (i.e. a BVH to trace the reflection ray against), in every
- * shadow mode; the env specular visibility does not depend on how the analytic lights are shadowed. On / Off force it.
- */
-const kEnvOcclusionModes = ["Auto", "On", "Off"] as const;
-type EnvOcclusionMode = (typeof kEnvOcclusionModes)[number];
-/** Default max roughness for environment specular occlusion. */
-export const kDefaultEnvOcclusionMaxRoughness = 1;
-/** Whether the occlusion strength fades out toward the maximum roughness. */
-export const kDefaultEnvOcclusionFade = false;
 // A1c back-face shading normal: always on since render-fix step 5 (old `backFaceShadingNormal` property accepted, ignored).
 // Transmission (glass seen through) is the GlassRefraction graph node after this pass (render-fix step 8, conductor rule
 // 12-01: no pass inside a pass); the old `transmission` property is accepted and ignored.
@@ -110,9 +99,13 @@ const kOptionalOutputs = [
     { name: "visibility", texname: "gVisibility", format: ResourceFormat.R32Float, desc: "Visibility of the shadowed light (1 = lit)" },
     { name: "diffuse", texname: "gDiffuse", format: ResourceFormat.RGBA32Float, desc: "Direct diffuse radiance (Material model: whole analytic-light BSDF term)" },
     { name: "specular", texname: "gSpecular", format: ResourceFormat.RGBA32Float, desc: "Direct specular radiance" },
+    { name: "sharpLocal", texname: "gSharpLocal", format: ResourceFormat.RGBA32Float, desc: "Weighted sharp reflections of shaded surfaces" },
+    { name: "sharpDistant", texname: "gSharpDistant", format: ResourceFormat.RGBA32Float, desc: "Weighted sharp reflections of the distant environment" },
 ];
 
 export class DeferredLighting extends RenderPass {
+    private skySampling = { skySpecularSamples: 256, skySpecularSeed: 0 };
+    private requirePrefiltered = false;
     private pass: ComputePass | null = null;
     private passKey = "";
     private envCubeSampler: Sampler | null = null;
@@ -128,9 +121,7 @@ export class DeferredLighting extends RenderPass {
     private analyticLights = true;
     private emissive = true;
     private envBackground = true;
-    private envSpecularOcclusion: EnvOcclusionMode = "Auto";
-    private envSpecularOcclusionMaxRoughness: number = kDefaultEnvOcclusionMaxRoughness;
-    private envSpecularOcclusionFade = kDefaultEnvOcclusionFade;
+    private envSpecularOcclusion: SkyControl = "On";
     /** Constant shadow depth bias in world units. */
     private depthBias = 0.002;
     /** Normal offset in shadow texels. */
@@ -185,14 +176,8 @@ export class DeferredLighting extends RenderPass {
         const analyticLights = reader.boolean("analyticLights", this.analyticLights);
         const emissive = reader.boolean("emissive", this.emissive);
         const envBackground = reader.boolean("envBackground", this.envBackground);
-        const envSpecularOcclusion = reader.structured<EnvOcclusionMode>("envSpecularOcclusion", this.envSpecularOcclusion, (value) => {
-            if (typeof value !== "string" || !(kEnvOcclusionModes as readonly string[]).includes(value)) {
-                throw new Error(`unknown envSpecularOcclusion '${String(value)}' (${kEnvOcclusionModes.join(", ")})`);
-            }
-            return value as EnvOcclusionMode;
-        });
-        const envSpecularOcclusionMaxRoughness = reader.number("envSpecularOcclusionMaxRoughness", this.envSpecularOcclusionMaxRoughness, 0, 1);
-        const envSpecularOcclusionFade = reader.boolean("envSpecularOcclusionFade", this.envSpecularOcclusionFade);
+        reader.number("envSpecularOcclusionMaxRoughness", 1, 0, 1);
+        reader.boolean("envSpecularOcclusionFade", false);
         const depthBias = reader.number("depthBias", this.depthBias, -Infinity, Infinity);
         const normalBias = reader.number("normalBias", this.normalBias, -Infinity, Infinity);
         const pcfRadius = reader.roundedInteger("pcfRadius", this.pcfRadius, 0, 16);
@@ -207,7 +192,14 @@ export class DeferredLighting extends RenderPass {
             }
             return [value[0] as number, value[1] as number];
         });
+        reader.enumeration("directionalOcclusion", DirectionalOcclusion.BentNormal, DirectionalOcclusion);
+        const requirePrefiltered = reader.boolean("requirePrefiltered", this.requirePrefiltered);
+        const skySampling = readSkySampling(reader, this.skySampling);
+        const envSpecularOcclusion = readSkyControl("DeferredLighting", reader, props, this.envSpecularOcclusion);
         reader.rejectUnknown();
+        this.skySampling = skySampling;
+        if (requirePrefiltered !== this.requirePrefiltered) this.requestRecompile();
+        this.requirePrefiltered = requirePrefiltered;
         this.brdf = brdf;
         this.shadowMode = shadowMode;
         this.shadowTerminatorGeometryOffset = shadowTerminatorGeometryOffset;
@@ -217,9 +209,8 @@ export class DeferredLighting extends RenderPass {
         this.analyticLights = analyticLights;
         this.emissive = emissive;
         this.envBackground = envBackground;
+        if (envSpecularOcclusion !== this.envSpecularOcclusion) this.requestRecompile();
         this.envSpecularOcclusion = envSpecularOcclusion;
-        this.envSpecularOcclusionMaxRoughness = envSpecularOcclusionMaxRoughness;
-        this.envSpecularOcclusionFade = envSpecularOcclusionFade;
         this.depthBias = depthBias;
         this.normalBias = normalBias;
         this.pcfRadius = pcfRadius;
@@ -231,6 +222,8 @@ export class DeferredLighting extends RenderPass {
 
     override getProperties(): Properties {
         return new Properties({
+            ...this.skySampling,
+            requirePrefiltered: this.requirePrefiltered,
             brdf: this.brdf,
             shadowMode: this.shadowMode,
             ...(this.shadowTerminatorGeometryOffset !== 0.1 ? { shadowTerminatorGeometryOffset: this.shadowTerminatorGeometryOffset } : {}),
@@ -239,11 +232,7 @@ export class DeferredLighting extends RenderPass {
             analyticLights: this.analyticLights,
             emissive: this.emissive,
             envBackground: this.envBackground,
-            envSpecularOcclusion: this.envSpecularOcclusion,
-            ...(this.envSpecularOcclusionMaxRoughness !== kDefaultEnvOcclusionMaxRoughness && {
-                envSpecularOcclusionMaxRoughness: this.envSpecularOcclusionMaxRoughness,
-            }),
-            ...(this.envSpecularOcclusionFade !== kDefaultEnvOcclusionFade && { envSpecularOcclusionFade: this.envSpecularOcclusionFade }),
+            ...(this.envSpecularOcclusion === "Off" && { envSpecularOcclusion: "Off" }),
             depthBias: this.depthBias,
             normalBias: this.normalBias,
             pcfRadius: this.pcfRadius,
@@ -260,7 +249,6 @@ export class DeferredLighting extends RenderPass {
         ui.checkbox("Analytic lights", this.analyticLights, (v) => (this.analyticLights = v));
         ui.checkbox("Emission", this.emissive, (v) => (this.emissive = v));
         ui.checkbox("Env background", this.envBackground, (v) => (this.envBackground = v));
-        ui.dropdown("Env specular occlusion", [...kEnvOcclusionModes], this.envSpecularOcclusion, (v) => (this.envSpecularOcclusion = v as EnvOcclusionMode));
         ui.slider("Depth bias (world)", this.depthBias, 0, 0.1, 0.0005, (v) => (this.depthBias = v));
         ui.slider("Normal bias (texels)", this.normalBias, 0, 8, 0.1, (v) => (this.normalBias = v));
         ui.slider("PCF radius", this.pcfRadius, 0, 4, 1, (v) => (this.pcfRadius = Math.round(v)));
@@ -269,17 +257,16 @@ export class DeferredLighting extends RenderPass {
     override reflect(compileData: CompileData): RenderPassReflection {
         const r = new RenderPassReflection();
         const [w, h] = compileData.defaultTexDims;
-        const connSky = compileData.connectedResources?.getField("skyIndirect");
-        const skyFmt =
-            connSky && (connSky.format_ === ResourceFormat.RGBA16Float || connSky.format_ === ResourceFormat.RGBA32Float)
-                ? connSky.format_
-                : ResourceFormat.RGBA32Float;
         const connBent = compileData.connectedResources?.getField("bentNormal");
         const bentFmt =
             connBent && (connBent.format_ === ResourceFormat.RGBA16Float || connBent.format_ === ResourceFormat.RGBA32Float)
                 ? connBent.format_
                 : ResourceFormat.RGBA32Float;
         const connPrefilter = compileData.connectedResources?.getField("envPrefiltered");
+        const connSH = compileData.connectedResources?.getField("envIrradianceSH");
+        // Diagnose a partial pair before graph allocation reports just the missing individual port.
+        if (Boolean(connPrefilter) !== Boolean(connSH))
+            validateEnvironmentProfile("DeferredLighting", this.requirePrefiltered, Boolean(connPrefilter), Boolean(connSH));
         const prefilterFmt =
             connPrefilter && isSupportedEnvTextureFormat(connPrefilter.format_, this.device)
                 ? connPrefilter.format_
@@ -300,10 +287,10 @@ export class DeferredLighting extends RenderPass {
         r.addInput("cookie", "Light cookie (rgb multiplier projected from `cookieLight`)").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
         // Optional: unconnected graphs use the cooperative L2 SH + directional glossy sky path.
         r.addInput("skyIndirect", "SkyVisibility.skyIndirect (.rgb = irradianceVisible + bounce, .a = visibility)")
-            .format(skyFmt)
+            .format(ResourceFormat.RGBA32Float)
             .bindFlags(ResourceBindFlags.ShaderResource)
-            .flags(FieldFlags.Optional);
-        r.addInput("bentNormal", "Open-sky bent normal (.xyz = unit world-space bent normal, from SkyVisibility.bentNormal or SSAO.bentNormal)")
+            .flags(this.requirePrefiltered && this.skyLighting === "SkyVisibility" ? FieldFlags.None : FieldFlags.Optional);
+        r.addInput("bentNormal", "SSAO.bentNormal (.xyz = unit world-space bent normal for SH sky AO)")
             .format(bentFmt)
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
@@ -311,11 +298,11 @@ export class DeferredLighting extends RenderPass {
             .textureCube(0, 0, 0)
             .format(prefilterFmt)
             .bindFlags(ResourceBindFlags.ShaderResource)
-            .flags(FieldFlags.Optional);
+            .flags(this.requirePrefiltered ? FieldFlags.None : FieldFlags.Optional);
         r.addInput("envIrradianceSH", "EnvPrefilterPass.envIrradianceSH (144 B = 9 x float4 L2 SH coefficients)")
             .rawBuffer(kEnvIrradianceSHBytes)
             .bindFlags(ResourceBindFlags.ShaderResource)
-            .flags(FieldFlags.Optional);
+            .flags(this.requirePrefiltered ? FieldFlags.None : FieldFlags.Optional);
         r.addInput("envMap", "Optional full-resolution lat-long environment texture for background when overriding Scene.envMap")
             .texture2D(0, 0, 1, 0)
             .format(envMapFmt)
@@ -358,6 +345,10 @@ export class DeferredLighting extends RenderPass {
         }
     }
 
+    override validateGraph(name: string): void {
+        validateSkyControl("DeferredLighting", name, this.envSpecularOcclusion);
+    }
+
     override compile(_ctx: RenderContext, compileData: CompileData): void {
         const connected = compileData.connectedResources;
         if (connected?.getField("ao")) {
@@ -368,6 +359,14 @@ export class DeferredLighting extends RenderPass {
                 throw new RuntimeError("DeferredLighting: 'ao' requires SH sky lighting. Enable sky lighting or disconnect 'ao'.");
             }
         }
+        this.validateFloat4Tex2DField("skyIndirect", compileData.connectedResources?.getField("skyIndirect"));
+        this.validateFloat4Tex2DField("bentNormal", compileData.connectedResources?.getField("bentNormal"));
+        if (connected?.getField("bentNormal") && !connected.getField("ao")) {
+            throw new RuntimeError(
+                "DeferredLighting: unknown specular input 'bentNormal'; connect 'ao' for SSAO SH bent normals or remove the obsolete edge.",
+            );
+        }
+        validateSkyReceiver("DeferredLighting", compileData, this.scene);
         // Explicit shadow mode (P9 / A345): ShadowMap requires both shadowMap and cascadeData edges; never silently fall back.
         if (this.shadowMode === "ShadowMap") {
             if (!compileData.connectedResources?.getField("shadowMap")) {
@@ -382,6 +381,11 @@ export class DeferredLighting extends RenderPass {
                 );
             }
         }
+        const connBent = compileData.connectedResources?.getField("bentNormal");
+        const bentFmt =
+            connBent && (connBent.format_ === ResourceFormat.RGBA16Float || connBent.format_ === ResourceFormat.RGBA32Float)
+                ? connBent.format_
+                : ResourceFormat.RGBA32Float;
         const connPrefilter = compileData.connectedResources?.getField("envPrefiltered");
         const connSH = compileData.connectedResources?.getField("envIrradianceSH");
         const connEnvMap = compileData.connectedResources?.getField("envMap");
@@ -394,31 +398,21 @@ export class DeferredLighting extends RenderPass {
                 );
             }
         }
-        if (Boolean(connPrefilter) !== Boolean(connSH)) {
-            throw new RuntimeError(
-                "DeferredLighting: 'envPrefiltered' and 'envIrradianceSH' must be connected together so diffuse and specular environment lighting share a single source.",
-            );
-        }
         if (connEnvMap && (!connPrefilter || !connSH)) {
             throw new RuntimeError(
                 "DeferredLighting: 'envMap' background override requires connected 'envPrefiltered' and 'envIrradianceSH' inputs so lighting and background share a single source.",
             );
         }
-        this.validateFloat4Tex2DField("skyIndirect", compileData.connectedResources?.getField("skyIndirect"));
-        this.validateFloat4Tex2DField("bentNormal", compileData.connectedResources?.getField("bentNormal"));
+        validateEnvironmentProfile("DeferredLighting", this.requirePrefiltered, Boolean(connPrefilter), Boolean(connSH));
+        validateEnvironmentProducer("DeferredLighting", compileData);
+        if (this.requirePrefiltered && this.skyLighting === "SkyVisibility" && !compileData.connectedResources?.getField("skyIndirect"))
+            throw new RuntimeError("DeferredLighting: the prefiltered SkyVisibility diffuse profile requires skyIndirect.");
     }
 
     override setScene(scene: typeof this.scene): void {
         super.setScene(scene);
         this.pass = null;
         this.passKey = "";
-    }
-
-
-    /** Whether the env specular term traces its visibility ray (see kEnvOcclusionModes). */
-    private useEnvSpecOcclusion(hasEnvSource: boolean): boolean {
-        if (this.envSpecularOcclusion !== "Auto") return this.envSpecularOcclusion === "On";
-        return !!this.scene && hasEnvSource && this.scene.worldBounds !== null;
     }
 
     /** Index of the cookie light among the active lights, or -1 when there is none. */
@@ -430,6 +424,7 @@ export class DeferredLighting extends RenderPass {
 
     override execute(ctx: RenderContext, renderData: RenderData): void {
         const color = renderData.getTexture("color")!;
+        const prefilterInfo = readEnvironment("DeferredLighting", renderData, this.device, this.requirePrefiltered)?.info;
         if (!this.scene) {
             ctx.clearTexture(color, [0, 0, 0, 0]);
             return;
@@ -456,18 +451,13 @@ export class DeferredLighting extends RenderPass {
                 `DeferredLighting: input 'envIrradianceSH' must be ${kEnvIrradianceSHBytes} bytes, got ${envIrradianceSH.size}.`,
             );
         }
-        if (Boolean(envPrefiltered) !== Boolean(envIrradianceSH)) {
-            throw new RuntimeError(
-                "DeferredLighting: 'envPrefiltered' and 'envIrradianceSH' must be connected together.",
-            );
-        }
+        validateEnvironmentProfile("DeferredLighting", this.requirePrefiltered, Boolean(envPrefiltered), Boolean(envIrradianceSH));
         const hasPrefilteredPair = envPrefiltered !== undefined && envIrradianceSH !== undefined;
         if (envMapOverride && !hasPrefilteredPair) {
             throw new RuntimeError(
                 "DeferredLighting: 'envMap' background override requires connected 'envPrefiltered' and 'envIrradianceSH' inputs.",
             );
         }
-        const prefilterInfo = hasPrefilteredPair ? getEnvPrefilterSourceInfo(renderData, envPrefiltered!) : undefined;
         if (envMapOverride && prefilterInfo) {
             if (!prefilterInfo.isOverride) {
                 throw new RuntimeError(
@@ -480,9 +470,11 @@ export class DeferredLighting extends RenderPass {
                 );
             }
         }
-        const hasEnvLightSource = hasPrefilteredPair ? (prefilterInfo ? prefilterInfo.active : true) : scene.useEnvLight;
-        const hasEnvBgSource = hasPrefilteredPair ? (prefilterInfo ? prefilterInfo.active : true) : scene.useEnvBackground;
-        const isEnvOverride = hasPrefilteredPair && (prefilterInfo ? prefilterInfo.isOverride : true);
+        if (prefilterInfo?.irradianceSH && prefilterInfo.irradianceSH !== envIrradianceSH)
+            throw new RuntimeError("DeferredLighting: environment inputs come from different projections.");
+        const hasEnvLightSource = prefilterInfo ? prefilterInfo.active : scene.useEnvLight;
+        const hasEnvBgSource = prefilterInfo ? prefilterInfo.active : scene.useEnvBackground;
+        const isEnvOverride = prefilterInfo?.isOverride ?? false;
 
         const useEnv = this.skyLighting === "SkyVisibility" && hasEnvLightSource;
         const useEnvBg = this.envBackground && hasEnvBgSource;
@@ -490,9 +482,12 @@ export class DeferredLighting extends RenderPass {
         if (skyIndirect && (skyIndirect.type !== ResourceType.Texture2D || (skyIndirect.format !== ResourceFormat.RGBA32Float && skyIndirect.format !== ResourceFormat.RGBA16Float))) {
             throw new RuntimeError(`DeferredLighting: input 'skyIndirect' requires a Texture2D with RGBA32Float or RGBA16Float format.`);
         }
-        if (skyIndirect && isEnvOverride) {
+        if (this.requirePrefiltered && this.skyLighting === "SkyVisibility" && !skyIndirect)
+            throw new RuntimeError("DeferredLighting: skyIndirect is missing from the prefiltered SkyVisibility diffuse profile.");
+        const skySource = skyIndirect ? skyEnvironmentSources(renderData).get(skyIndirect) : undefined;
+        if (skyIndirect && (skySource ? skySource.cube !== envPrefiltered || skySource.sh !== envIrradianceSH : isEnvOverride)) {
             throw new RuntimeError(
-                "DeferredLighting: cannot combine 'skyIndirect' (which integrates Scene.envMap) with an overridden environment input on 'envPrefiltered'/'envIrradianceSH'; set Scene.envMap so all passes share one environment or disconnect 'skyIndirect'.",
+                "DeferredLighting: cannot combine 'skyIndirect' (from another environment) with the selected environment input on 'envPrefiltered'/'envIrradianceSH'; set Scene.envMap so all passes share one environment or disconnect 'skyIndirect'.",
             );
         }
         const useSkyIndirect = useEnv && skyIndirect !== undefined;
@@ -506,8 +501,7 @@ export class DeferredLighting extends RenderPass {
         }
         const outputs = kOptionalOutputs.map((o) => ({ ...o, tex: renderData.getTexture(o.name) }));
 
-        const envOcclusion = useEnv && this.useEnvSpecOcclusion(hasEnvLightSource);
-        const legacyEnvSpecOcc = envOcclusion && !useSkyIndirect;
+        const sampled = useEnv;
         const vbuffer = renderData.getTexture("vbuffer")!;
         const defines = scene.getSceneDefines().addAll({
             BRDF_MODEL: this.brdf === "Material" ? 0 : 1,
@@ -528,11 +522,8 @@ export class DeferredLighting extends RenderPass {
         const cookieLight = cookie && this.analyticLights && scene.useAnalyticLights ? this.resolveCookieLight() : -1;
         if (cookieLight >= 0) defines.add("USE_LIGHT_COOKIE", 1);
         // Production raster factories wire EnvPrefilterPass -> {envPrefiltered, envIrradianceSH}.
-        // The unwired Scene.envMap path (in-kernel L2 SH + 64-sample UNWIRED_DIRECTIONAL_GLOSSY) is a transitional
-        // compatibility profile for serialized/legacy graphs and tests, scheduled for retirement in A196 step (d).
         const env = scene.getEnvMap();
-        const useSkySpecOcc = useSkyIndirect && envOcclusion && scene.worldBounds !== null;
-        const needShIrradiance = useSkySpecOcc || (useEnv && !useSkyIndirect);
+        const needShIrradiance = useEnv && !useSkyIndirect;
         const useEnvBgMap = useEnvBg && envMapOverride !== undefined;
         const useEnvBgPrefiltered = useEnvBg && isEnvOverride && !envMapOverride;
         const useEnvPrefiltered = (useEnv || useEnvBgPrefiltered) && hasPrefilteredPair;
@@ -541,31 +532,24 @@ export class DeferredLighting extends RenderPass {
         if (useSkyIndirect) defines.add("SKY_INDIRECT_INPUT", 1);
         else if (useEnv) {
             defines.add("LEGACY_SKY_FALLBACK", 1);
-            if (!useEnvPrefiltered && this.brdf !== "Material" && env && (env.texture.width > 1 || env.texture.height > 1)) {
-                defines.add("UNWIRED_DIRECTIONAL_GLOSSY", 1);
-            }
         }
         if (useEnvPrefiltered) defines.add("ENV_PREFILTERED_INPUT", 1);
         if (useEnvIrradianceSH) defines.add("ENV_IRRADIANCE_SH_INPUT", 1);
         if (useEnvBgMap) defines.add("ENV_BACKGROUND_MAP_INPUT", 1);
         if (useEnvBgPrefiltered) defines.add("ENV_BACKGROUND_PREFILTERED", 1);
-        if (legacyEnvSpecOcc) defines.add("ENV_SPEC_OCCLUSION", 1);
         // render-fix P9: in ShadowMap mode (with CSM edge connected, enforced at compile()), lights not covered by the
         // cascaded shadow map get ray-traced visibility when a BVH is present.
         const rtLights = this.shadowMode === "ShadowMap" && !!shadowMap && scene.worldBounds !== null && this.analyticLights && scene.useAnalyticLights;
         if (rtLights) defines.add("RT_LIGHT_VISIBILITY", 1);
-        const useSkyBentNormal = useSkySpecOcc && bentNormalTex !== undefined;
         const useAoBentNormal = !useSkyIndirect && useEnv && ao !== undefined && bentNormalTex !== undefined;
-        const useBentNormal = useSkyBentNormal || useAoBentNormal;
-        if (useSkyBentNormal) defines.add("SKY_BENT_NORMAL_INPUT", 1);
         if (useAoBentNormal) defines.add("AO_BENT_NORMAL_INPUT", 1);
+        if (sampled) defines.add("SAMPLED_SKY_GGX", 1);
         const clipBuffer = renderData.getBuffer(kClipBuffer);
         const clipCount = clipBuffer ? Math.floor(clipBuffer.size / kClipStride) : 0;
-        const clip = clipBuffer !== undefined && clipCount > 0 && (shadowMode === 2 || rtLights || legacyEnvSpecOcc || useSkySpecOcc);
+        const clip = clipBuffer !== undefined && clipCount > 0 && (shadowMode === 2 || rtLights || sampled);
         if (clip) defines.add("INSTANCE_CLIP", 1);
         defines.add("D90_PRODUCTION_FRAME", 1); // D90 always on (render-fix step 7)
         if (useCsmBuffer) defines.add("USE_CSM_BUFFER", 1);
-        if (useSkySpecOcc) defines.add("SKY_SPECULAR_OCCLUSION", 1);
         defines.addAll(this.sampleGenerator.getDefines());
         const key = defines.key();
         if (!this.pass || key !== this.passKey) {
@@ -576,6 +560,9 @@ export class DeferredLighting extends RenderPass {
         const root = this.pass.getRootVar();
         scene.bindShaderData(root);
         const cb = root["CB"];
+        cb["gSkySpecularSamples"] = this.skySampling.skySpecularSamples;
+        cb["gSkySpecularSeed"] = this.skySampling.skySpecularSeed;
+        cb["gSkyUnitVisibility"] = this.envSpecularOcclusion === "Off" ? 1 : 0;
         cb["gFrameDim"] = [color.width, color.height];
         const cam = scene.camera;
         const p = cam.getPosition(), t = cam.getTarget();
@@ -584,10 +571,6 @@ export class DeferredLighting extends RenderPass {
         cb["gCamForward"] = fwd.map((x) => x / len);
         cb["gEnvSpecLodScale"] = !useEnvPrefiltered && env ? Math.max(0, env.texture.mipCount - 1) : 0;
         cb["gEnvPrefilteredMaxLod"] = useEnvPrefiltered ? Math.max(0, envPrefiltered!.mipCount - 1) : 0;
-        if (useSkySpecOcc || legacyEnvSpecOcc) {
-            cb["gEnvSpecOcclusionMaxRoughness"] = this.envSpecularOcclusionMaxRoughness;
-            cb["gEnvSpecOcclusionFade"] = this.envSpecularOcclusionFade ? 1 : 0;
-        }
         if (useShadowMap) {
             root["gCascadeData"] = cascadeBuf!;
             cb["gDepthBias"] = this.depthBias;
@@ -601,7 +584,7 @@ export class DeferredLighting extends RenderPass {
             cb["gCascadeCount"] = 0;
         }
         if (useSkyIndirect) root["gSkyIndirect"] = skyIndirect!;
-        if (useBentNormal) root["gBentNormal"] = bentNormalTex!;
+        if (useAoBentNormal) root["gBentNormal"] = bentNormalTex!;
         if (useEnvPrefiltered) {
             this.envCubeSampler ??= new Sampler(this.device, {
                 magFilter: TextureFilteringMode.Linear,

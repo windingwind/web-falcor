@@ -1,0 +1,77 @@
+{
+  "scene": "v2r/examples/glass-wavefront/plate.glb",
+  "views": [
+    {
+      "name": "plate",
+      "origin": [
+        1.0,
+        0.15,
+        3.8
+      ],
+      "target": [
+        0,
+        0,
+        0
+      ],
+      "up": [
+        0,
+        1,
+        0
+      ],
+      "fov": 41
+    }
+  ],
+  "graph": {
+    "json": {
+      "passes": [
+        {
+          "id": "G",
+          "type": "GBufferRaster",
+          "params": {}
+        },
+        {
+          "id": "L",
+          "type": "DeferredLighting",
+          "params": {
+            "shadowMode": "None"
+          }
+        },
+        {
+          "id": "Glass",
+          "type": "GlassRefraction",
+          "params": {
+            "roughRays": 4,
+            "thicknessModel": "Material"
+          }
+        },
+        {
+          "id": "Tone",
+          "type": "ToneMapper",
+          "params": {
+            "autoExposure": false,
+            "operator": "Aces"
+          }
+        }
+      ],
+      "edges": [
+        "G.vbuffer -> L.vbuffer",
+        "G.viewW -> L.viewW",
+        "G.vbuffer -> Glass.vbuffer",
+        "L.color -> Glass.color",
+        "Glass.dst -> Tone.src"
+      ],
+      "outputs": [
+        "Tone.dst",
+        "Glass.dst",
+        "Glass.transmission",
+        "Glass.refractedPixel"
+      ]
+    }
+  },
+  "render": {
+    "width": 192,
+    "height": 128,
+    "frames": 4,
+    "warmup": 1
+  }
+}

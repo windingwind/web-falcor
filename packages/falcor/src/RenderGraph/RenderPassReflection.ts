@@ -20,6 +20,7 @@ export enum FieldFlags {
     Optional = 1 << 0,
     /** Resource must survive between execute() calls (web: also kept across recompiles while its description is unchanged). */
     Persistent = 1 << 1,
+    TileLocal = 1 << 2,
 }
 
 /** Mirrors RenderPassReflection::Field::Type. */

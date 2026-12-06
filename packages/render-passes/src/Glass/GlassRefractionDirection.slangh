@@ -1,0 +1,14 @@
+#pragma once
+bool refractDirection(const float3 incident, const float3 normal, const float cosIncident, const float eta, out float3 transmitted,
+                      out float cosTransmitted)
+{
+    transmitted = incident;
+    cosTransmitted = cosIncident;
+    if (eta == 1.f) return true;
+    const float sinTransmittedSquared = eta * eta * (1.f - cosIncident * cosIncident);
+    if (sinTransmittedSquared > 1.f) return false;
+    cosTransmitted = sqrt(1.f - sinTransmittedSquared);
+    transmitted = eta * incident + (eta * cosIncident - cosTransmitted) * normal;
+    return true;
+}
+

@@ -1,0 +1,64 @@
+#pragma once
+#include "Utils/Math/MathConstants.slangh"
+
+import Scene.RaytracingInline;
+import Utils.Geometry.GeometryHelpers;
+import Utils.Sampling.SampleGenerator;
+import Rendering.Lights.LightHelpers;
+
+/** Mirrors kGoldenAngle in GlassOptics.ts: pi (3 - sqrt 5), the Vogel spiral's turn per ray. */
+static const float kGoldenAngle = 2.39996322972865332f;
+
+/** How traced hits are shaded. */
+struct GlassTraceSettings
+{
+    float envLodScale;        ///< Env map lod = roughness * scale for the hit's specular term (DeferredLighting's gEnvSpecLodScale).
+    bool shadowsThroughGlass; ///< true = shadow rays pass transmissive triangles; false = glass blocks analytic light.
+    bool skyVisibility;       ///< true = the SH sky light is scaled by the share of kSkyVisibilityRays that escape.
+    uint2 pixel;                        ///< Seed of the shared sky rays at hits (render-fix step 8).
+};
+
+// Sky-visibility rays per traced hit: four cosine-distributed directions (a 2 x 2 stratified pattern) tell a room's
+// walls (no sky, or sky through its windows) from open ground; more rays only refine the share.
+static const uint kSkyVisibilityRays = 4;
+
+/**
+ * True for glass at a triangle hit: a StandardMaterial whose specular transmission weight at the hit's uv is > 0 (the test
+ * GlassRefraction uses for its pixels). The weight is MaterialSystem::getSpecularTransmission, so the opaque texels of a
+ * transmissionTexture are not glass; materials without one never sample (the constant decides).
+ */
+bool isTransmissiveHit(const TriangleHit hit)
+{
+    const uint materialID = gScene.getMaterialID(hit.instanceID);
+    const MaterialHeader header = gScene.materials.getMaterialHeader(materialID);
+    if (header.getMaterialType() != MaterialType::Standard) return false;
+    const BasicMaterialData data = gScene.materials.getBasicMaterialData(materialID);
+    if (!(float(data.specularTransmission) > 0.f)) return false;
+    const VertexData v = gScene.getVertexData(hit);
+    SamplerState s = gScene.materials.getTextureSampler(header.getDefaultTextureSamplerID());
+    let lod = ExplicitLodTextureSampler(0.f);
+    return gScene.materials.getSpecularTransmission(data, s, v.texC, v.getTexC1(), lod) > 0.f;
+}
+
+#define GLASS_RAY_QUERIES 1
+#include "RenderPasses/RasterLighting/DirectionalSky.slangh"
+
+bool traceFilteredRay(Ray ray, bool skipGlass, out TriangleHit hit, out float hitT)
+{
+    const SkyRayResult result = traceScenePath(ray, skipGlass ? SkyRayQuery::ClosestOpaque : SkyRayQuery::Closest);
+    hit = result.hit;
+    hitT = result.t;
+    return result.found;
+}
+
+/** Closest opaque triangle along the ray (glass skipped); false on a miss. */
+bool traceOpaqueRay(const Ray ray, out TriangleHit hit, out float hitT)
+{
+    return traceFilteredRay(ray, true, hit, hitT);
+}
+
+/** Closest triangle of any material along the ray, glass included; false on a miss. */
+bool traceAnyRay(const Ray ray, out TriangleHit hit, out float hitT)
+{
+    return traceFilteredRay(ray, false, hit, hitT);
+}

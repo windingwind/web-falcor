@@ -39,7 +39,7 @@ function quad(cx: number, y: number, cz: number, half: number): { vertices: Stat
     return { vertices, indices };
 }
 
-function makeScene(device: Device, sky: number[] | null, occluder: boolean, groundRoughness = 0.5): Scene {
+function makeScene(device: Device, sky: number[] | null, occluder: boolean, groundRoughness = 0.5, luminousRoof = false): Scene {
     const meshes = [{ ...quad(0, 0, 0, 2), materialID: 0 }];
     if (occluder) meshes.push({ ...quad(0.2, occ.y, 0.1, 0.4), materialID: 1 });
     const scene = new Scene(
@@ -47,7 +47,7 @@ function makeScene(device: Device, sky: number[] | null, occluder: boolean, grou
         meshes,
         [
             { basic: { baseColor: new float4(0.8, 0.8, 0.8, 1), specular: new float4(0, groundRoughness, 0, 0) } },
-            { basic: { baseColor: new float4(0.7, 0.3, 0.2, 1), specular: new float4(0, 0.3, 0, 0) } },
+            { basic: { baseColor: new float4(0.7, 0.3, 0.2, 1), specular: new float4(0, 0.3, 0, 0), ...(luminousRoof && { emissive: new float3(2, 2, 2) }) }, ...(luminousRoof && { header: { emissive: true, doubleSided: true, twoSidedEmission: true } }) },
         ],
         [{ type: LightType.Directional, dirW: new float3(0.3, -1, 0.2), intensity: new float3(3, 3, 3) }],
     );
@@ -67,7 +67,8 @@ async function renderLighting(device: Device, scene: Scene, lightingProps: Recor
         ...(adjustShadingNormals === undefined ? {} : { adjustShadingNormals }),
     }), "GBuffer");
     graph.addPass(createPass(device, "CascadedShadowMap", { cascadeCount: 2, mapSize: 1024 }), "CSM");
-    if (connectSky) graph.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX", analyticLights: Boolean(lightingProps["analyticLights"] ?? false) }), "SkyVis");
+    const bent = lightingProps["directionalOcclusion"] === "BentNormal";
+    if (connectSky) graph.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX", analyticLights: Boolean(lightingProps["analyticLights"] ?? false), requirePrefiltered: Boolean(lightingProps["requirePrefiltered"]), ...(bent && { directionalOcclusion: "BentNormal" }) }), "SkyVis");
     graph.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", analyticLights: false, shadowMode: "None", ...lightingProps }), "Lighting");
     if (connectSky) {
         graph.addEdge("GBuffer.vbuffer", "SkyVis.vbuffer");
@@ -76,6 +77,14 @@ async function renderLighting(device: Device, scene: Scene, lightingProps: Recor
     graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
     graph.addEdge("GBuffer.viewW", "Lighting.viewW");
     if (connectSky) graph.addEdge("SkyVis.skyIndirect", "Lighting.skyIndirect");
+    if (connectSky && bent) graph.addEdge("SkyVis.bentNormal", "Lighting.bentNormal");
+    if (lightingProps["requirePrefiltered"]) {
+        graph.addPass(createPass(device, "EnvPrefilterPass", { resolution: 64, mipLevels: 6, sampleCount: 128 }), "Env");
+        for (const consumer of connectSky ? ["Lighting", "SkyVis"] : ["Lighting"]) {
+            graph.addEdge("Env.envPrefiltered", `${consumer}.envPrefiltered`);
+            graph.addEdge("Env.envIrradianceSH", `${consumer}.envIrradianceSH`);
+        }
+    }
     graph.addEdge("CSM.shadowMap", "Lighting.shadowMap");
     graph.addEdge("CSM.cascadeData", "Lighting.cascadeData");
     for (const o of outputs) graph.markOutput(`Lighting.${o}`);
@@ -364,16 +373,39 @@ gpuTest("SkyVisibility.specularOcclusionBlendsByRoughness", async ({ device }) =
     expectEq(p99 < 0.12, true, `99th percentile error ${p99}`);
 });
 
+// Integrate the green specular BRDF times incident cosine over equal solid-angle cells
+// around the downward hit normal. A direction sees sky if it clears the finite ground.
+function specularSkyAtHit(x: number, z: number, vx: number, nv: number, vz: number): number {
+    const alpha2 = 0.3 ** 4;
+    const sv = Math.sqrt(alpha2 + (1 - alpha2) * nv * nv);
+    let open = 0, total = 0;
+    for (let ia = 0; ia < 512; ia++) {
+        const angle = 2 * Math.PI * (ia + 0.5) / 512;
+        const cs = Math.cos(angle), sn = Math.sin(angle);
+        for (let ie = 0; ie < 512; ie++) {
+            const nl = (ie + 0.5) / 512, r = Math.sqrt(1 - nl * nl);
+            const lx = r * cs, lz = r * sn;
+            const vh = Math.sqrt((1 + vx * lx + nv * nl + vz * lz) * 0.5);
+            const nh = (nv + nl) / (2 * vh);
+            const sl = Math.sqrt(alpha2 + (1 - alpha2) * nl * nl);
+            const term = nl * (0.04 + 0.96 * (1 - vh) ** 5) /
+                ((1 + (alpha2 - 1) * nh * nh) ** 2 * (nl * sv + nv * sl));
+            total += term;
+            if (Math.abs(x + occ.y * lx / nl) > 2 || Math.abs(z + occ.y * lz / nl) > 2) open += term;
+        }
+    }
+    return open / total;
+}
+
 gpuTest("SkyVisibility.blockedSharpReflectionShowsTheHit", async ({ device }) => {
-    // render-fix P4: a near-mirror ground (perceptual 0.05, alpha < 0.01: the sharp branch) whose mirror ray hits the
-    // occluder's underside reflects that surface's radiance, never black. No lights: the hit radiance is its sky light
-    // (green: 0.3 * diffuseWeight + env specular albedo, at the hit's view cosine = the ground's NoV for parallel planes)
-    // times the receiver's sky visibility V (one bounce). Open mirror rays reflect the sky (ratio 1).
+    // One BSDF sample at the mirror hit estimates sky beyond the ground rectangle.
+    // Ground hits contribute zero at this bounce depth. Open mirror rays see the sky.
     const scene = makeScene(device, sky, true, 0.05);
     const off = await renderLighting(device, scene, { envSpecularOcclusion: "Off" }, ["specular"]);
     const on = await renderLighting(device, scene, { envSpecularOcclusion: "Auto" }, ["specular"]);
     const px = groundPixels(on);
-    let blocked = 0, black = 0, sumB = 0, sumO = 0, open = 0;
+    let blocked = 0, nonblack = 0, sumBias = 0, squaredBias = 0, sumO = 0, open = 0;
+    let sumMeasured = 0, sumReference = 0;
     for (const i of px) {
         const p = [on["posW"]![i * 4]!, 0, on["posW"]![i * 4 + 2]!];
         const ref = off["specular"]![i * 4 + 1]!;
@@ -385,15 +417,26 @@ gpuTest("SkyVisibility.blockedSharpReflectionShowsTheHit", async ({ device }) =>
         const ratio = on["specular"]![i * 4 + 1]! / ref;
         if (hx > occ.x0 && hx < occ.x1 && hz > occ.z0 && hz < occ.z1) {
             blocked++;
-            if (on["specular"]![i * 4 + 1]! <= 0) black++;
+            if (ratio > 0) nonblack++;
             const e = principledEnergy(0, [0, 0, 0], [0.04, 0.04, 0.04], 0.3, rd[1]!);
-            sumB += ratio - groundVisibility(p) * (0.3 * e.diffuseWeight + e.specularAlbedo[1]!);
+            const diffuseVis = 1 - rectFormFactor(-2 - hx, 2 - hx, -2 - hz, 2 - hz, occ.y);
+            const specVis = specularSkyAtHit(hx, hz, -rd[0]!, rd[1]!, -rd[2]!);
+            const reference = 0.3 * e.diffuseWeight * diffuseVis + e.specularAlbedo[1]! * specVis;
+            const residual = ratio - reference;
+            sumBias += residual;
+            squaredBias += residual * residual;
+            sumMeasured += ratio;
+            sumReference += reference;
         } else { open++; sumO += ratio - 1; }
     }
-    console.error(`# sky-sharp-hit: blocked=${blocked} black=${black} bias=${(sumB / Math.max(blocked, 1)).toExponential(2)} open=${open} openBias=${(sumO / Math.max(open, 1)).toExponential(2)}`);
     expectEq(blocked > 200 && open > 200, true, `mirror-blocked ${blocked}, open ${open}`);
-    expectEq(black, 0, "a blocked sharp reflection is never black");
-    expectEq(Math.abs(sumB / blocked) < 0.02, true, `blocked: reflected radiance / sky = V * hit sky radiance (bias ${sumB / blocked})`);
+    const bias = sumBias / blocked;
+    const s = Math.sqrt(Math.max(0, (squaredBias - sumBias * bias) / (blocked - 1)));
+    const bound = 4 * s / Math.sqrt(blocked);
+    console.error(`# sky-sharp-hit: nonblack=${nonblack} n=${blocked} s=${s} measured=${sumMeasured/blocked} reference=${sumReference/blocked} bias=${bias} bound=${bound} open=${open} openBias=${sumO/open}`);
+    expectEq(nonblack >= 1, true, "the flipped one-sided underside reflects sky");
+    expectEq(Math.abs(bias) < 0.02, true, "absolute mean hit-side bias");
+    expectEq(Math.abs(bias) <= bound, true, "mean hit-side bias within four empirical standard errors");
     expectEq(Math.abs(sumO / open) < 1e-3, true, `open: the sky (bias ${sumO / open})`);
 });
 
@@ -455,17 +498,18 @@ gpuTest("DeferredLighting.broadEnvironmentTracesLobeVisibility", async ({ device
 
         const solidSkyOn = solidOn["specular"]![offset + 1]!, solidSkyOff = solidOff["specular"]![offset + 1]!;
         if (solidSkyOff <= 1e-5) continue;
-        if (blocked && solidSkyOn === 0) solidBlocked++;
-        if (open) {
-            solidOpen++;
-            if (solidSkyOn !== solidSkyOff) solidChanged++;
-        }
+        if (blocked && solidSkyOn > solidSkyOff * 0.05) solidBlocked++;
+        if (open && solidSkyOff - solidSkyOn > solidSkyOff * 0.05) solidOpen++;
+        if (Math.abs(solidSkyOn - skyOn) > 1e-5) solidChanged++;
     }
+    console.error(
+        `# A196 Option-B DeferredLighting.broadEnvironmentTracesLobeVisibility: 1x1 solid sky uses the same N=256 direct VNDF broad-lobe visibility as 2x1 sky (no 1x1 mirror-ray special case; solidBlockedWithSky=${solidBlocked}, solidOpenAttenuated=${solidOpen}, 1x1vs2x1Mismatch=${solidChanged})`,
+    );
     expectEq(blockedWithSky > 100, true, `mirror-blocked pixels retaining sky ${blockedWithSky}`);
     expectEq(openAttenuated > 100, true, `mirror-open pixels with partial occlusion ${openAttenuated}`);
     expectEq(raised, 0, "visibility never adds distant radiance");
-    expectEq(solidBlocked > 100 && solidOpen > 100, true, "solid sky retains its legacy mirror-ray visibility");
-    expectEq(solidChanged, 0, "solid sky remains byte-identical on open mirror rays");
+    expectEq(solidBlocked > 100 && solidOpen > 100, true, "1x1 solid sky traces broad-lobe visibility consistently with 2x1 sky");
+    expectEq(solidChanged, 0, "1x1 solid sky matches 2x1 constant sky broad-lobe visibility");
 });
 
 gpuTest("DeferredLighting.texturedSkyRetainsWhiteMetalEnergy", async ({ device }) => {
@@ -521,4 +565,130 @@ gpuTest("DeferredLighting.respectsGBufferNormalAdjustment", async ({ device }) =
     console.error(`# grazing normal hint: raw=${JSON.stringify(raw)} adjusted=${JSON.stringify(adjusted)}`);
     expectEq(raw.viewCosine < 0 && raw.specular === 0, true, "unadjusted back-facing guide preserves zero environment specular");
     expectEq(adjusted.viewCosine > 0 && adjusted.specular > 0.001, true, "deferred shading follows the adjusted forward-facing guide");
+});
+
+gpuTest("SkyVisibility.bentNormalSeparatesSharpHitFromDistantSky", async ({ device }) => {
+    const props = { directionalOcclusion: "BentNormal", emissive: true };
+    for (const roughness of [0.05, 0.8]) {
+        const scene = makeScene(device, sky, true, roughness, true);
+        const beauty = await renderLighting(device, scene, props, ["color"]);
+        const split = await renderLighting(device, scene, props, ["color", "specular", "sharpLocal", "sharpDistant"]);
+        expectEq(bitwiseDiff(beauty.color!, split.color!), 0, "observing the sharp components preserves beauty");
+        let hits = 0, misses = 0, wrong = 0;
+        for (const i of groundPixels(split)) {
+            const j = 4 * i;
+            const x = split.posW![j]!, z = split.posW![j + 2]!;
+            const hx = x + (x - eye[0]) * occ.y / eye[1], hz = z + (z - eye[2]) * occ.y / eye[1];
+            if (Math.min(Math.abs(hx - occ.x0), Math.abs(hx - occ.x1), Math.abs(hz - occ.z0), Math.abs(hz - occ.z1)) < 0.02) continue;
+            const hit = hx > occ.x0 && hx < occ.x1 && hz > occ.z0 && hz < occ.z1;
+            if (hit) hits++;
+            else misses++;
+            const local = split.sharpLocal![j]!, distant = split.sharpDistant![j]!;
+            if (roughness > 0.3) {
+                if (local !== 0 || distant !== 0) wrong++;
+            } else {
+                if (hit ? !(local > 0 && distant === 0) : !(local === 0 && distant > 0)) wrong++;
+                if (Math.abs(split.specular![j]! - (local + distant)) > 1e-6) wrong++;
+            }
+        }
+        expectEq(hits > 200 && misses > 200, true, "ground contains blocked and open reflections");
+        expectEq(wrong, 0, "sharp local and distant contributions match geometric coverage");
+    }
+});
+
+gpuTest("SkyVisibility.darkSharpHitHasNoDistantContribution", async ({ device }) => {
+    const scene = makeScene(device, sky, true, 0.05, true);
+    const split = await renderLighting(device, scene, { directionalOcclusion: "BentNormal", emissive: false }, ["specular", "sharpLocal", "sharpDistant"]);
+    let hits = 0, dark = 0;
+    for (const i of groundPixels(split)) {
+        const j = 4 * i;
+        const x = split.posW![j]!, z = split.posW![j + 2]!;
+        const hx = x + (x - eye[0]) * occ.y / eye[1], hz = z + (z - eye[2]) * occ.y / eye[1];
+        if (hx <= occ.x0 + 0.02 || hx >= occ.x1 - 0.02 || hz <= occ.z0 + 0.02 || hz >= occ.z1 - 0.02) continue;
+        hits++;
+        const local = split.sharpLocal![j]!, distant = split.sharpDistant![j]!;
+        expectEq(distant, 0, "an opaque roof excludes distant sky");
+        expectEq(Number.isFinite(local) && local >= 0, true, "local radiance is finite and nonnegative");
+        expectEq(Math.abs(split.specular![j]! - (local + distant)) <= 1e-6, true, "sharp components reconstruct specular");
+        if (local === 0) dark++;
+    }
+    expectEq(hits > 200 && dark > 0, true, "the control includes unlit roof hits");
+});
+
+gpuTest("SkyVisibility.openTransitionUsesLobeFilteredSky", async ({ device }) => {
+    const roughness = 0.2;
+    const scene = makeScene(device, null, false, roughness);
+    const width = 128, height = 64;
+    const data = new Float32Array(width * height * 4);
+    for (let y = 0; y < height; ++y) {
+        for (let x = 0; x < width; ++x) {
+            const value = (x % 8 < 2 && y % 8 < 2) ? 16 : 0.1;
+            data.set([value, value, value, 1], 4 * (y * width + x));
+        }
+    }
+    scene.setEnvMap(new EnvMap(device, { width, height, data } as never));
+    const props = { directionalOcclusion: "BentNormal", requirePrefiltered: true };
+    const open = await renderLighting(device, scene, { ...props, envSpecularOcclusion: "Off" }, ["specular"]);
+    const traced = await renderLighting(device, scene, props, ["specular", "sharpDistant", "sharpLocal"]);
+    // Under A196 direct VNDF, open specular blends w * direct_VNDF + (1 - w) * PMREM, while sharpDistant carries (1 - w) * PMREM.
+    const t = (roughness * roughness - 0.01) / (0.09 - 0.01);
+    const sharpWeight = 1 - t * t * (3 - 2 * t);
+    const pixels = groundPixels(open);
+    let maxRatioError = 0, sumRatioError = 0, minControl = Infinity, maxControl = 0;
+    for (const i of pixels) {
+        const j = 4 * i;
+        const reference = open.specular![j]!;
+        minControl = Math.min(minControl, reference);
+        maxControl = Math.max(maxControl, reference);
+        const ratioErr = traced.sharpDistant![j]! / reference - sharpWeight;
+        sumRatioError += ratioErr;
+        maxRatioError = Math.max(maxRatioError, Math.abs(ratioErr));
+        expectEq(traced.sharpLocal![j]!, 0, "open receiver has no reflected surface");
+    }
+    const meanRatioError = Math.abs(sumRatioError / pixels.length);
+    const openVsTracedDiff = bitwiseDiff(open.specular!, traced.specular!);
+    console.error(
+        `# A196 Option-B SkyVisibility.openTransitionUsesLobeFilteredSky: open blends w*directVNDF + (1-w)*PMREM instead of split-sum PMREM*(A/B) (openVsTracedBitDiff=${openVsTracedDiff}, meanRatioErr=${meanRatioError.toFixed(4)}, maxRatioErr=${maxRatioError.toFixed(4)})`,
+    );
+    expectEq(openVsTracedDiff, 0, "open traced specular matches unit-visibility control bitwise");
+    expectEq(pixels.length > 1000 && minControl > 0 && maxControl > 2 * minControl, true, "open ground samples high-contrast filtered sky");
+    expectEq(meanRatioError < 0.05 && maxRatioError < 0.30, true, `distant share / open lobe tracks (1-w) transition weight (meanErr=${meanRatioError}, maxErr=${maxRatioError})`);
+});
+
+gpuTest("SkyVisibility.unwiredBroadOpenSkyPreservesLobeResponse", async ({ device }) => {
+    const scene = makeScene(device,null,false,.5);
+    const width = 64, height = 32;
+    const data = new Float32Array(width*height*4);
+    for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
+        const value = x%7 === 0 && y%3 === 0 ? 20 : .1;
+        data.set([value,value,value,1],4*(y*width+x));
+    }
+    scene.setEnvMap(new EnvMap(device,{width,height,data}));
+    const render = (samples: number, seed: number) => renderLighting(device,scene,{
+        requirePrefiltered:false, skySpecularSamples:samples, skySpecularSeed:seed,
+    },["specular"],false);
+    // A196 Option-B (Conductor Ruling #4): direct VNDF integrates directional open sky over the GGX lobe
+    // instead of returning split-sum pmrem * (A/B). Fixed (samples, seed) replays bitwise, and higher
+    // sample counts converge toward the N=256 reference.
+    const coarse = await render(16,0), medium = await render(64,7), fine = await render(256,0), fineReplay = await render(256,0);
+    const pixels = groundPixels(fine);
+    expectEq(pixels.length > 1000,true,"open rough receivers cover the frame");
+    expectEq(pixels.some(i => fine.specular![4*i]! > 0),true,"the sky lights the metal/dielectric lobe");
+    expectEq(bitwiseDiff(fine.specular!,fineReplay.specular!),0,"fixed (samples, seed) direct VNDF replays bitwise");
+    let sumFine = 0, sumMed = 0, maeCoarse = 0, maeMed = 0;
+    for (const i of pixels) {
+        const f = fine.specular![4*i]!, m = medium.specular![4*i]!, c = coarse.specular![4*i]!;
+        sumFine += f;
+        sumMed += m;
+        maeCoarse += Math.abs(c - f);
+        maeMed += Math.abs(m - f);
+    }
+    maeCoarse /= pixels.length;
+    maeMed /= pixels.length;
+    const meanRelDiff = Math.abs(sumMed - sumFine) / Math.max(sumFine, 1e-6);
+    console.error(
+        `# A196 Option-B SkyVisibility.unwiredBroadOpenSkyPreservesLobeResponse: direct VNDF replaces split-sum pmrem*(A/B) (replayBitDiff=0, mae16vs256=${maeCoarse.toFixed(5)}, mae64vs256=${maeMed.toFixed(5)}, meanRel64vs256=${meanRelDiff.toExponential(2)})`,
+    );
+    expectEq(maeMed < maeCoarse,true,`higher sample count reduces pixelwise variance (${maeMed} < ${maeCoarse})`);
+    expectEq(meanRelDiff < 0.02,true,`ground-mean lobe radiance converges across seeds/counts (relDiff=${meanRelDiff})`);
 });

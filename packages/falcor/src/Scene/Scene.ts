@@ -4078,6 +4078,11 @@ export class Scene {
         this.invalidateSDFResources();
     }
 
+    /** Buffers required by a material-aware triangle visibility query. */
+    hasTriangleVisibilityData(): boolean {
+        return !!this.buffers["bvhNodes"] && !!this.buffers["materialData"] && this.worldBounds !== null;
+    }
+
     getGeometryInstanceCount(): number {
         return this.instanceCount;
     }

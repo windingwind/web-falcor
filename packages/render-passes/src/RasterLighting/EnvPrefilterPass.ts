@@ -160,22 +160,30 @@ export interface EnvPrefilterSourceInfo {
     readonly active: boolean;
     readonly isOverride: boolean;
     readonly sourceTexture?: Texture;
+    readonly irradianceSH: Buffer;
 }
 
 const kEnvPrefilterSourceKey = "envPrefilterSourceInfo";
 
-export function setEnvPrefilterSourceInfo(renderData: RenderData, envPrefiltered: Texture, info: EnvPrefilterSourceInfo): void {
+const producedEnvironment = new WeakMap<Texture, EnvPrefilterSourceInfo>();
+
+export function attestedEnvPair(cube: Texture, sh: Buffer): boolean {
+    return producedEnvironment.get(cube)?.irradianceSH === sh;
+}
+
+function setEnvPrefilterSourceInfo(renderData: RenderData, envPrefiltered: Texture, info: EnvPrefilterSourceInfo): void {
     let map = renderData.executionDictionary.get(kEnvPrefilterSourceKey) as WeakMap<Texture, EnvPrefilterSourceInfo> | undefined;
     if (!map) {
         map = new WeakMap<Texture, EnvPrefilterSourceInfo>();
         renderData.executionDictionary.set(kEnvPrefilterSourceKey, map);
     }
     map.set(envPrefiltered, info);
+    producedEnvironment.set(envPrefiltered, info);
 }
 
 export function getEnvPrefilterSourceInfo(renderData: RenderData, envPrefiltered: Texture): EnvPrefilterSourceInfo | undefined {
     const map = renderData.executionDictionary.get(kEnvPrefilterSourceKey) as WeakMap<Texture, EnvPrefilterSourceInfo> | undefined;
-    return map?.get(envPrefiltered);
+    return map?.get(envPrefiltered) ?? producedEnvironment.get(envPrefiltered);
 }
 
 const kUpdatePolicies = ["OnChange", "Always"] as const;
@@ -385,6 +393,7 @@ export class EnvPrefilterPass extends RenderPass {
             active: hasEnv,
             isOverride: envInput !== undefined,
             sourceTexture: envInput,
+            irradianceSH: envIrradianceSH,
         });
 
         const cacheKey = envInput

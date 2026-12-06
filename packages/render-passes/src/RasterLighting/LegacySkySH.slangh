@@ -1,0 +1,69 @@
+// Transitional projection for graphs without environment inputs. Requires a 16 by 16 workgroup.
+#pragma once
+#define NEED_WORKGROUP_ENV_SH 1
+groupshared float3 sShReduce[256];
+groupshared float3 sWorkgroupSH[9];
+
+/** Cooperative 256-thread order-2 SH projection over 64x32 exact solid-angle latitude-longitude cells of gScene.envMap. */
+void initWorkgroupEnvSH(const uint groupIndex, const float maxLod)
+{
+    const float shLod = max(0.f, maxLod - 6.f);
+    float3 c0 = float3(0.f), c1 = float3(0.f), c2 = float3(0.f);
+    float3 c3 = float3(0.f), c4 = float3(0.f), c5 = float3(0.f);
+    float3 c6 = float3(0.f), c7 = float3(0.f), c8 = float3(0.f);
+    for (uint k = 0u; k < 8u; ++k)
+    {
+        const uint idx = groupIndex + k * 256u;
+        const uint ix = idx & 63u;
+        const uint iy = idx >> 6u;
+        const float phi = M_2PI * ((float(ix) + 0.5f) * (1.f / 64.f));
+        const float theta0 = M_PI * (float(iy) * (1.f / 32.f));
+        const float theta1 = M_PI * (float(iy + 1u) * (1.f / 32.f));
+        const float theta = 0.5f * (theta0 + theta1);
+        const float dOmega = (M_2PI * (1.f / 64.f)) * (cos(theta0) - cos(theta1));
+        const float st = sin(theta);
+        const float3 dir = float3(st * cos(phi), cos(theta), st * sin(phi));
+        const float3 Lw = max(gScene.envMap.eval(dir, shLod), float3(0.f)) * dOmega;
+        c0 += Lw * 0.28209479f;
+        c1 += Lw * (0.48860251f * dir.y);
+        c2 += Lw * (0.48860251f * dir.z);
+        c3 += Lw * (0.48860251f * dir.x);
+        c4 += Lw * (1.09254843f * dir.x * dir.y);
+        c5 += Lw * (1.09254843f * dir.y * dir.z);
+        c6 += Lw * (0.31539157f * (3.f * dir.z * dir.z - 1.f));
+        c7 += Lw * (1.09254843f * dir.x * dir.z);
+        c8 += Lw * (0.54627422f * (dir.x * dir.x - dir.y * dir.y));
+    }
+
+    const float3 coeffs[9] = { c0, c1, c2, c3, c4, c5, c6, c7, c8 };
+    for (uint b = 0u; b < 9u; ++b)
+    {
+        sShReduce[groupIndex] = coeffs[b];
+        GroupMemoryBarrierWithGroupSync();
+        if (groupIndex < 64u)
+            sShReduce[groupIndex] += sShReduce[groupIndex + 64u] + sShReduce[groupIndex + 128u] + sShReduce[groupIndex + 192u];
+        GroupMemoryBarrierWithGroupSync();
+        if (groupIndex < 8u)
+        {
+            sShReduce[groupIndex] += sShReduce[groupIndex + 8u] + sShReduce[groupIndex + 16u] + sShReduce[groupIndex + 24u]
+                + sShReduce[groupIndex + 32u] + sShReduce[groupIndex + 40u] + sShReduce[groupIndex + 48u] + sShReduce[groupIndex + 56u];
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (groupIndex == 0u)
+        {
+            sWorkgroupSH[b] = sShReduce[0] + sShReduce[1] + sShReduce[2] + sShReduce[3]
+                + sShReduce[4] + sShReduce[5] + sShReduce[6] + sShReduce[7];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+}
+
+float3 legacySkyIrradiance(float3 n)
+{
+    const float A0 = M_PI, A1 = 2.f * M_PI / 3.f, A2 = M_PI / 4.f;
+    float3 E = A0 * 0.28209479f * sWorkgroupSH[0];
+    E += A1 * 0.48860251f * (n.y * sWorkgroupSH[1] + n.z * sWorkgroupSH[2] + n.x * sWorkgroupSH[3]);
+    E += A2 * (1.09254843f * (n.x * n.y * sWorkgroupSH[4] + n.y * n.z * sWorkgroupSH[5] + n.x * n.z * sWorkgroupSH[7])
+               + 0.31539157f * (3.f * n.z * n.z - 1.f) * sWorkgroupSH[6] + 0.54627422f * (n.x * n.x - n.y * n.y) * sWorkgroupSH[8]);
+    return max(E, float3(0.f));
+}

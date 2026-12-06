@@ -24,6 +24,7 @@ cbuffer CB
 Texture2D<float4> gBlurPartial;     ///< rgb = dst without the transmitted term, a = color alpha.
 Texture2D<float4> gBlurFactor;      ///< rgb = weight of the background in dst, a = blur sigma in pixels (0 = keep).
 Texture2D<float4> gBlurBackground;  ///< rgb = traced background radiance, a = 1 on glass pixels.
+Texture2D<float4> gSharp;
 RWTexture2D<float4> gOutput;
 
 [numthreads(16, 16, 1)]
@@ -33,7 +34,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
     if (any(pixel >= gFrameDim)) return;
     const float4 factor = gBlurFactor[pixel];
     const float sigma = factor.a;
-    if (!(sigma > 0.f)) return;
+    if (!(sigma > 0.f)) { gOutput[pixel] = gSharp[pixel]; return; }
 
     const int reach = int(ceil(kBlurReachSigmas * sigma));
     const int stride = max(1, (reach + kMaxTapsPerSide - 1) / kMaxTapsPerSide);

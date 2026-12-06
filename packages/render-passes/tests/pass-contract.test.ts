@@ -9,14 +9,17 @@
  *     - forbid RenderPass subclasses from directly instantiating another RenderPass subclass (catches V1;
  *       the pre-existing DeferredLighting -> GlassRefraction V1 violation is explicitly tracked until V1 lands);
  *     - forbid module-level Map/WeakMap GPU resource caches shared across pass instances;
+ *     - Reviewed exception: EnvPrefilterPass provenance registry (metadata only, weak keys, no resource reuse; A196 P1-r2).
  *     - forbid render-passes source files from referencing Falcor/Source/ directly.
  */
 
+import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { Properties, RenderPassReflection, ResourceFormat, createPass, type CompileData, type Device, type PropertyValue, type RenderContext } from "@web-falcor/falcor";
+import ts from "typescript";
+import { Properties, RenderGraph, RenderPassReflection, ResourceFormat, createPass, initScripting, runGraphScript, type CompileData, type Device, type PropertyValue, type RenderContext } from "@web-falcor/falcor";
 import "../src/index.js";
 
 const kStubDevice = {
@@ -74,6 +77,7 @@ const kContractCases: readonly PassContractCase[] = [
     {
         type: "SkyVisibility",
         nonDefault: {
+            directionalOcclusion: "BentNormal",
             gridSize: 4,
             brdf: "Material",
             analyticLights: false,
@@ -420,25 +424,111 @@ describe("DeferredLighting sky dependency", () => {
     });
 });
 
+describe.each(["SkyVisibility", "DeferredLighting", "ForwardAlphaBlend", "StyleShade", "GlassRefraction"])(
+    "%s environment source contract", (type) => {
+        it("exports the legacy default and imports both explicit profiles", async () => {
+            await initScripting(path.dirname(createRequire(import.meta.url).resolve("pyodide/package.json")));
+            const graph = new RenderGraph(kStubDevice, "EnvironmentProfile");
+            const pass = createPass(kStubDevice, type);
+            graph.addPass(pass, "Consumer");
+            expect(pass.getProperties().get("requirePrefiltered")).toBe(false);
+            for (const required of [false, true]) {
+                pass.setProperties(new Properties({ requirePrefiltered: required }));
+                const script = graph.exportScript();
+                const [imported] = await runGraphScript(kStubDevice, script);
+                const owners = type === "GlassRefraction" ? ["Consumer","Consumer__ReceiverShading","Consumer__SharpHitLighting"] : ["Consumer"];
+                for (const owner of owners)
+                    expect(imported!.getPass(owner)!.getProperties().get("requirePrefiltered")).toBe(required);
+                expect(imported!.exportScript()).toBe(script);
+            }
+        });
+
+        it("rejects invalid properties atomically and enforces the selected pair", () => {
+            const props = new Properties({ requirePrefiltered: true });
+            if (type === "DeferredLighting" || type === "ForwardAlphaBlend") props.set("shadowMode", "None");
+            const pass = createPass(kStubDevice, type, props);
+            const before = pass.getProperties().toJSON();
+            for (const update of [{ requirePrefiltered: 1 }, { requirePrefiltered: false, unexpected: true }]) {
+                expect(() => pass.setProperties(new Properties(update))).toThrow();
+                expect(pass.getProperties().toJSON()).toEqual(before);
+            }
+            const connected = new RenderPassReflection();
+            const check = () => pass.compile({} as RenderContext, { defaultTexDims: [4, 4], connectedResources: connected });
+            expect(check).toThrow(/envPrefiltered.*envIrradianceSH.*connected together/);
+            const shOnly = new RenderPassReflection();
+            shOnly.addInput("envIrradianceSH").rawBuffer(144);
+            expect(() => pass.compile({} as RenderContext, { defaultTexDims: [4, 4], connectedResources: shOnly }))
+                .toThrow(/envPrefiltered.*envIrradianceSH.*connected together/);
+            connected.addInput("envPrefiltered").textureCube(4, 4, 3).format(ResourceFormat.RGBA16Float);
+            expect(check).toThrow(/envPrefiltered.*envIrradianceSH.*connected together/);
+            connected.addInput("envIrradianceSH").rawBuffer(144);
+            if (type === "DeferredLighting" || type === "StyleShade")
+                connected.addInput("skyIndirect").texture2D(4, 4).format(ResourceFormat.RGBA32Float);
+            expect(check).not.toThrow();
+            pass.setProperties(new Properties({ requirePrefiltered: false }));
+            expect(check).toThrow(/set requirePrefiltered to true/);
+        });
+    },
+);
+
+it("SkyVisibility exposes bentNormal only when it samples the guide-normal hemisphere", () => {
+    const sky = createPass(kStubDevice, "SkyVisibility");
+    const bent = () => sky.reflect({ defaultTexDims: [4, 4] }).getField("bentNormal");
+    expect(bent()).toBeUndefined();
+    sky.setProperties(new Properties({ directionalOcclusion: "BentNormal" }));
+    expect(bent()?.format_).toBe(ResourceFormat.RGBA32Float);
+    sky.setProperties(new Properties({ directionalOcclusion: "Off" }));
+    expect(bent()).toBeUndefined();
+});
+
+describe.each(["StyleShade", "DeferredLighting"])("%s directional sky inputs", (type) => {
+    it("requires production diffuse irradiance and rejects the obsolete specular edge", () => {
+        const props = new Properties({ skyLighting: "SkyVisibility", requirePrefiltered: true, directionalOcclusion: "BentNormal" });
+        if (type === "DeferredLighting") props.set("shadowMode", "None");
+        const pass = createPass(kStubDevice, type, props);
+        const connectedResources = new RenderPassReflection();
+        const check = () => pass.compile({} as RenderContext, { defaultTexDims: [4, 4], connectedResources });
+        connectedResources.addInput("envPrefiltered").textureCube(4,4,3).format(ResourceFormat.RGBA16Float);
+        connectedResources.addInput("envIrradianceSH").rawBuffer(144);
+        expect(check).toThrow(/skyIndirect/);
+        connectedResources.addInput("skyIndirect").texture2D(4, 4).format(ResourceFormat.RGBA32Float);
+        expect(check).not.toThrow();
+        connectedResources.addInput("bentNormal").texture2D(4, 4).format(ResourceFormat.RGBA32Float);
+        expect(check).toThrow(/unknown specular input 'bentNormal'/);
+        expect(pass.getProperties().has("directionalOcclusion")).toBe(false);
+    });
+});
+
 describe("ForwardAlphaBlend sky and shadow dependency (A189 B1)", () => {
-    it("throws at compile() when skyLighting 'SkyVisibility' lacks a skyIndirect edge, and passes once wired or switched", () => {
+    it("rejects an opaque sky edge in fragment-local mode", () => {
+        const pass = createPass(kStubDevice, "ForwardAlphaBlend", {
+            shadowMode: "None", skyLighting: "SkyVisibility", directionalOcclusion: "BentNormal",
+        });
+        const connectedResources = new RenderPassReflection();
+        connectedResources.addInput("skyIndirect").texture2D(4, 4).format(ResourceFormat.RGBA32Float);
+        expect(() => pass.compile({} as RenderContext, { defaultTexDims: [4, 4], connectedResources }))
+            .toThrow(/disconnect skyIndirect/);
+    });
+
+    it("requires the opaque sky edge only for the historical diffuse profile", () => {
         const ctx = {} as RenderContext;
         const pass = createPass(kStubDevice, "ForwardAlphaBlend", {
             shadowMode: "None",
-            skyLighting: "SkyVisibility",
+            skyLighting: "SkyVisibility", directionalOcclusion: "Legacy",
         });
 
         expect(() => pass.compile(ctx, { defaultTexDims: [4, 4], connectedResources: new RenderPassReflection() })).toThrow(
-            /skyLighting 'SkyVisibility' requires a connected 'skyIndirect' edge/i,
+            /skyLighting 'LegacySkyIndirect' requires a connected 'skyIndirect' edge/i,
         );
 
         const connected = new RenderPassReflection();
         connected.addInput("skyIndirect").format(ResourceFormat.RGBA32Float);
         expect(() => pass.compile(ctx, { defaultTexDims: [4, 4], connectedResources: connected })).not.toThrow();
 
-        for (const mode of ["SH", "Off"] as const) {
+        for (const mode of ["SkyVisibility", "SH", "Off"] as const) {
             pass.setProperties(new Properties({ skyLighting: mode }));
             expect(() => pass.compile(ctx, { defaultTexDims: [4, 4], connectedResources: new RenderPassReflection() })).not.toThrow();
+            expect(() => pass.compile(ctx, { defaultTexDims: [4,4], connectedResources: connected })).toThrow(/disconnect skyIndirect/);
             expect(pass.getProperties().get("skyLighting")).toBe(mode);
         }
 
@@ -572,6 +662,10 @@ describe("ArchConformance CPU: static source guards (R2, R5)", () => {
             "Stylize/DitherV2.ts: const kBlueCache = new WeakMap<Device, Texture>();",
             "Stylize/StyleCommon.ts: const kDummies = new WeakMap<Device, Map<string, Texture>>();",
         ]);
+        // A196 P1-r2 permits this producer-owned metadata registry.
+        const reviewedProvenanceRegistries = new Set<string>([
+            "RasterLighting/EnvPrefilterPass.ts: const producedEnvironment = new WeakMap<Texture, EnvPrefilterSourceInfo>();",
+        ]);
         const violations: string[] = [];
         for (const file of files) {
             const relative = path.relative(srcRoot, file).split(path.sep).join("/");
@@ -579,12 +673,66 @@ describe("ArchConformance CPU: static source guards (R2, R5)", () => {
             for (const match of text.matchAll(topLevelMapRe)) {
                 const line = match[0]!;
                 const entry = `${relative}: ${line.trim()}`;
-                if (gpuResourceRe.test(line) && !knownImmutableDeviceCaches.has(entry)) {
+                if (gpuResourceRe.test(line) && !knownImmutableDeviceCaches.has(entry) && !reviewedProvenanceRegistries.has(entry)) {
                     violations.push(entry);
                 }
             }
         }
         expect(violations).toEqual([]);
+    });
+
+    it("keeps the environment pair registry private to its producer and two exported readers", () => {
+        const owner = path.join(srcRoot, "RasterLighting/EnvPrefilterPass.ts");
+        const uses: string[] = [];
+        for (const file of files) {
+            const text = fs.readFileSync(file, "utf8");
+            if (!/\b(producedEnvironment|setEnvPrefilterSourceInfo)\b/.test(text)) continue;
+            expect(file).toBe(owner);
+            const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+            function visit(node: ts.Node): void {
+                if (ts.isIdentifier(node) && node.text === "setEnvPrefilterSourceInfo") {
+                    const parent = node.parent;
+                    if (ts.isFunctionDeclaration(parent) && parent.name === node) {
+                        expect(parent.modifiers?.length ?? 0).toBe(0);
+                    } else {
+                        // Reject re-exports, aliases and calls outside the producer's execute method.
+                        expect(ts.isCallExpression(parent) && parent.expression === node).toBe(true);
+                        let method: ts.Node = parent;
+                        while (method.parent && !ts.isMethodDeclaration(method)) method = method.parent;
+                        expect(ts.isMethodDeclaration(method) && method.name.getText() === "execute" &&
+                            ts.isClassDeclaration(method.parent) && method.parent.name?.text === "EnvPrefilterPass").toBe(true);
+                        uses.push("producer call");
+                    }
+                }
+                if (ts.isIdentifier(node) && node.text === "producedEnvironment") {
+                    const parent = node.parent;
+                    if (ts.isVariableDeclaration(parent) && parent.name === node) {
+                        const statement = parent.parent.parent;
+                        expect(ts.isVariableStatement(statement) && !statement.modifiers?.length).toBe(true);
+                        uses.push("private declaration");
+                    } else {
+                        // Only direct method calls are allowed: exporting or aliasing the map fails.
+                        if (!ts.isPropertyAccessExpression(parent) || parent.expression !== node ||
+                            !ts.isCallExpression(parent.parent) || parent.parent.expression !== parent)
+                            throw new Error("Unexpected environment registry access: " + parent.getText());
+                        let scope: ts.Node = parent;
+                        while (scope.parent && !ts.isFunctionDeclaration(scope)) scope = scope.parent;
+                        if (!ts.isFunctionDeclaration(scope)) throw new Error("Registry access outside its owning functions");
+                        const exported = scope.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword);
+                        uses.push([exported ? "exported" : "private", scope.name?.text, parent.name.text].join(" "));
+                    }
+                }
+                ts.forEachChild(node, visit);
+            }
+            visit(source);
+        }
+        expect(uses.sort()).toEqual([
+            "exported attestedEnvPair get",
+            "exported getEnvPrefilterSourceInfo get",
+            "private declaration",
+            "private setEnvPrefilterSourceInfo set",
+            "producer call",
+        ]);
     });
 
     it("forbids render-passes sources from importing or patching Falcor/Source/ directly", () => {

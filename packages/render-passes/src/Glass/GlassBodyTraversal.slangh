@@ -1,0 +1,42 @@
+#pragma once
+uint traceGlassBody(const float3 posW, const float3 faceNormalW, const float eta, const float3 transmitted, out float3 position, out float3 direction,
+                    out float pathLength, out TriangleHit opaqueHit)
+{
+    float3 origin = computeRayOrigin(posW, -faceNormalW);
+    direction = transmitted;
+    position = origin;
+    pathLength = 0.f;
+    // TriangleHit has no default constructor; a defined value for the outcomes that carry no opaque hit.
+    opaqueHit.instanceID.index = 0;
+    opaqueHit.primitiveIndex = 0;
+    opaqueHit.barycentrics = float2(0.f);
+    for (uint segment = 0; segment < kMaxBodySegments; segment++)
+    {
+        TriangleHit hit;
+        float hitT;
+        // A first segment that meets nothing has no back face (open sheet); a later one leaves through a gap.
+        if (!traceAnyRay(Ray(origin, direction, 0.f, FLT_MAX), hit, hitT)) return segment == 0 ? kBodyOpen : kBodyExit;
+        pathLength += hitT;
+        position = origin + direction * hitT;
+        if (!isTransmissiveHit(hit))
+        {
+            opaqueHit = hit;
+            return kBodyOpaque;
+        }
+        const VertexData vertex = gScene.getVertexData(hit);
+        const float3 normal = dot(vertex.normalW, direction) <= 0.f ? vertex.normalW : -vertex.normalW;
+        const float3 faceNormal = dot(vertex.faceNormalW, direction) <= 0.f ? vertex.faceNormalW : -vertex.faceNormalW;
+        const float cosIncident = max(-dot(normal, direction), kMinCosine);
+        float3 outgoing;
+        float cosOutgoing;
+        if (refractDirection(direction, normal, cosIncident, 1.f / eta, outgoing, cosOutgoing))
+        {
+            position = computeRayOrigin(position, -faceNormal);
+            direction = outgoing;
+            return kBodyExit;
+        }
+        direction = reflect(direction, normal);
+        origin = computeRayOrigin(position, faceNormal);
+    }
+    return kBodyTrapped;
+}

@@ -20,6 +20,7 @@ export type GraphSpec = {
     passes: PassSpec[];
     edges: (string | { src: string; dst: string })[];
     outputs: string[];
+    tileGroups?: { members: string[]; extent: [number, number]; order: "row-major" }[];
 };
 
 export function buildGraph(device: Device, spec: GraphSpec, name: string, width: number, height: number): RenderGraph {
@@ -29,6 +30,7 @@ export function buildGraph(device: Device, spec: GraphSpec, name: string, width:
     for (const pass of resolved.passes) {
         graph.addPass(createPass(device, pass.type, pass.params ?? {}), pass.id);
     }
+    for (const group of resolved.tileGroups ?? []) graph.addTileGroup(group);
     for (const edge of resolved.edges) {
         const [src, dst] = typeof edge === "string" ? edge.split(/\s*(?:->|→)\s*/) : [edge.src, edge.dst];
         if (!src || !dst) throw new Error("Malformed graph edge.");

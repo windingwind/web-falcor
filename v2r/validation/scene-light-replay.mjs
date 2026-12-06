@@ -13,16 +13,17 @@ const graph = {
     passes: [
         { id: "G", type: "GBufferRaster", params: { alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" } },
         { id: "Env", type: "EnvPrefilterPass", params: { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" } },
-        { id: "Sky", type: "SkyVisibility", params: { brdf: "LambertGGX" } },
-        { id: "Light", type: "DeferredLighting", params: { shadowMode: "RayTraced", brdf: "LambertGGX" } },
+        { id: "Sky", type: "SkyVisibility", params: { requirePrefiltered: true, directionalOcclusion: "BentNormal", brdf: "LambertGGX" } },
+        { id: "Light", type: "DeferredLighting", params: { requirePrefiltered: true, skySpecularSamples: 256, skySpecularSeed: 0, shadowMode: "RayTraced", brdf: "LambertGGX" } },
         { id: "Opaque", type: "SceneColorPyramid" },
         { id: "Translucency", type: "ForwardTranslucency", params: { shadowMode: "RayTraced", skyLighting: "SkyVisibility" } },
     ],
-    edges: ["Env.envPrefiltered -> Light.envPrefiltered", "Env.envIrradianceSH -> Light.envIrradianceSH",
+    edges: ["G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
+        "Env.envPrefiltered -> Sky.envPrefiltered", "Env.envIrradianceSH -> Sky.envIrradianceSH",
+        "Env.envPrefiltered -> Light.envPrefiltered", "Env.envIrradianceSH -> Light.envIrradianceSH",
+        "G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW",
         "Light.color -> Opaque.color", "Opaque.pyramid -> Translucency.color",
-        "G.depth -> Translucency.depth", "Sky.skyIndirect -> Translucency.skyIndirect",
-        "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
-        "G.vbuffer -> Light.vbuffer", "G.viewW -> Light.viewW"],
+        "G.depth -> Translucency.depth", "Sky.skyIndirect -> Translucency.skyIndirect"],
     outputs,
 };
 const camera = { origin: [2.25, 3.25, 3.7], target: [0, 0, 0], fov: 57 };

@@ -685,7 +685,7 @@ function mirrorScene(device: Device): Scene {
     return scene;
 }
 
-function glassMaterialDesc(glass: GlassMaterial): Record<string, unknown> {
+function glassMaterialDesc(glass: GlassMaterial) {
     return {
         name: "glass",
         header: { materialType: MaterialType.Standard, ior: glass.ior, thinSurface: glass.thinSurface ?? false },
@@ -871,14 +871,27 @@ async function deferredFrame(device: Device, scene: Scene): Promise<Float32Array
     return read(device, graph.getOutput("L.color")!);
 }
 
-gpuTest("GlassRefraction.preservesLampEmission", async ({ device }) => {
+async function checkLampEmission(device: Device, wired: boolean) {
     const scene = await GltfImporter.importFromUrl(device, "/tests/gpu/assets/glass-lamp-emission.gltf");
     scene.camera.setAspectRatio(1);
+    if (wired) scene.setEnvMap(new EnvMap(device, {
+        width: 1, height: 1, data: new Float32Array([0, 0, 0, 1]),
+    }));
     const graph = new RenderGraph(device, "GlassLampEmission");
     graph.onResize(kSize, kSize);
     graph.addPass(createGBuffer(device), "G");
-    graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "None", envLighting: false }), "L");
-    graph.addPass(new GlassRefraction(device, new Properties({})), "Glass");
+    graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "None", envLighting: wired, requirePrefiltered: wired }), "L");
+    graph.addPass(new GlassRefraction(device, new Properties({requirePrefiltered: wired})), "Glass");
+    if (wired) {
+        graph.addPass(createPass(device, "EnvPrefilterPass", {resolution: 32, mipLevels: 6, sampleCount: 64}), "Env");
+        graph.addPass(createPass(device, "SkyVisibility", {requirePrefiltered: true}), "Sky");
+        for (const id of ["L", "Sky", "Glass"]) {
+            graph.addEdge("Env.envPrefiltered", id + ".envPrefiltered");
+            graph.addEdge("Env.envIrradianceSH", id + ".envIrradianceSH");
+        }
+        graph.addEdge("G.vbuffer", "Sky.vbuffer");
+        graph.addEdge("Sky.skyIndirect", "L.skyIndirect");
+    }
     graph.addEdge("G.vbuffer", "L.vbuffer");
     graph.addEdge("G.vbuffer", "Glass.vbuffer");
     graph.addEdge("L.color", "Glass.color");
@@ -912,7 +925,10 @@ gpuTest("GlassRefraction.preservesLampEmission", async ({ device }) => {
         log(`${name}: mean linear RGB ${mean.map(value => (value / pixels).toFixed(4)).join(", ")}`);
         expectEq(error < 0.01, true, `${name} matches expected radiance (max error ${error})`);
     }
-});
+}
+
+gpuTest("GlassRefraction.preservesLampEmission", ({device}) => checkLampEmission(device, false));
+gpuTest("GlassRefraction.wiredLampRadiance", ({device}) => checkLampEmission(device, true));
 
 gpuTest("GlassRefraction.seeThroughShadesLikeDeferredLighting", async ({ device }) => {
     // Index-matched thin glass bends nothing and reflects nothing, so each glass pixel shows the traced ground point
@@ -1242,4 +1258,215 @@ gpuTest("GlassRefraction.seeThroughRoughGlassIsSmooth", async ({ device }) => {
     expectEq(blurred.rows >= kMinimumProfileRows, true, "the line is seen through the rough glass in enough rows");
     expectEq(blurred.multiPeak, 0, "rough glass shows one band per row: no copies, no grain peaks");
     expectEq(grainy.multiPeak > 0, true, "control: the cone alone (no blur) leaves several peaks");
+});
+
+gpuTest("SkyVisibility.sampledGGXConsumerBeauty", async ({ device }) => {
+    // Transmission and BLEND in the same scene exercise the Glass hit shader and the forward draw.
+    const scene = new Scene(device, [
+        horizontalQuad(0, 3, 0), horizontalQuad(.3, 1.2, 1), horizontalQuad(.5, .65, 2),
+    ], [
+        { basic: { baseColor: new float4(.8,.7,.2,1), specular: new float4(0,.45,0,0) } },
+        glassMaterialDesc({ ior: 1, roughness: 0, tint: [1,1,1], absorption: [0,0,0], thinSurface: true }),
+        { header: { alphaBlend: true, doubleSided: true },
+          basic: { baseColor: new float4(.4,.6,.8,.5), specular: new float4(0,.4,.7,0) } },
+    ]);
+    setCamera(scene, kSlabCamera);
+    scene.setEnvMap(new EnvMap(device, {width: 1, height: 1, data: new Float32Array([...kSkyColor,1])}));
+    expectEq(scene.hasAlphaBlend(), true, "fixture draws transparent geometry");
+
+    for (const opaque of ["DeferredLighting","StyleShade"]) {
+        const render = async (diagnostics: boolean) => {
+            const graph = new RenderGraph(device,"SampledGGXConsumerBeauty");
+            graph.onResize(32,32);
+            graph.addPass(createGBuffer(device),"G");
+            graph.addPass(createPass(device,"EnvPrefilterPass",{resolution: 32, mipLevels: 6, sampleCount: 64}),"Env");
+            graph.addPass(createPass(device,"SkyVisibility",{requirePrefiltered:true}),"Sky");
+            graph.addPass(createPass(device,opaque,{requirePrefiltered:true,
+                ...(opaque === "DeferredLighting" && {shadowMode:"None"})}),"L");
+            graph.addPass(createPass(device,"GlassRefraction",{requirePrefiltered:true, thicknessModel:"Thin"}),"Glass");
+            graph.addPass(createPass(device,"ForwardAlphaBlend",{
+                requirePrefiltered:true, shadowMode:"None", skyLighting:"SkyVisibility",
+            }),"Blend");
+            for (const id of ["Sky","L","Glass","Blend"]) {
+                for (const edge of ["envPrefiltered","envIrradianceSH"]) graph.addEdge("Env."+edge,id+"."+edge);
+            }
+            for (const id of ["Sky","L","Glass"]) graph.addEdge("G.vbuffer",id+".vbuffer");
+            graph.addEdge("Sky.skyIndirect","L.skyIndirect");
+            graph.addEdge("L.color","Glass.color");
+            graph.addEdge("Glass.dst","Blend.color");
+            graph.addEdge("G.depth","Blend.depth");
+            graph.markOutput("Blend.dst");
+            if (diagnostics) {
+                for (const name of ["L.specular","L.diffuse","Glass.transmission","Glass.refractedPixel"]) graph.markOutput(name);
+                if (opaque === "DeferredLighting") {
+                    graph.markOutput("L.sharpLocal");
+                    graph.markOutput("L.sharpDistant");
+                }
+            }
+            graph.setScene(scene);
+            graph.execute(device.renderContext);
+            if (diagnostics) {
+                const trans = await read(device,graph.getOutput("Glass.transmission")!);
+                expectEq(trans.some(v => v > 0),true,"transmitted receivers exercised");
+                const spec = await read(device,graph.getOutput("L.specular")!);
+                expectEq(spec.some((v,i) => i%4 !== 3 && v > 0),true,"opaque sky specular exercised");
+            }
+            return read(device,graph.getOutput("Blend.dst")!);
+        };
+        const beauty = await render(false);
+        expectEq(beauty.every(Number.isFinite),true,opaque+" finite beauty");
+        expectEq(bitwiseEqual(beauty,await render(true)),true,opaque+" transparent beauty with diagnostics");
+    }
+});
+
+gpuTest("GlassRefraction.wavefrontLobesMatchInlineReceiver", async ({device}) => {
+    const { inlineReceiver } = await import("./glass-inline-reference.js");
+    const width = 32, height = 32;
+    const scene = new Scene(device, [
+        horizontalQuad(0,4,0), horizontalQuad(kSlabTop,kGlassHalfSize,1),
+        quad([[-.7,1,-1.7],[.7,1,-1.7],[.7,1,-.4],[-.7,1,-.4]],2,[0,-1,0]),
+    ], [
+        { basic: {baseColor:new float4(.6,.4,.3,1),specular:new float4(0,.2,0,0)},
+          extension:{clearcoat:{factor:.8,roughness:.2},anisotropy:{strength:.25,rotation:.1}} },
+        glassMaterialDesc({...kClearGlass,ior:1,thinSurface:true}),
+        {header:{emissive:true},basic:{emissive:new float3(.75,.4,.2),baseColor:new float4(.2,.3,.4,1)}},
+    ]);
+    scene.setEnvMap(new EnvMap(device,{width:1,height:1,data:new Float32Array([...kSkyColor,1])}));
+    setCamera(scene,kSlabCamera);
+    const color = device.createTexture2D(width,height,ResourceFormat.RGBA32Float,1,1,
+        new Float32Array(width*height*4),ResourceBindFlags.ShaderResource);
+    const manager = device.programManager;
+    const original = manager.getSourceProvider();
+    const render = async () => {
+        const g = new RenderGraph(device,"GlassWavefrontParity");
+        g.onResize(width,height);
+        g.addPass(createGBuffer(device),"G");
+        g.addPass(createPass(device,"GlassRefraction",{roughRays:1,thicknessModel:"Thin",
+            reflectionSource:"EnvMap",requirePrefiltered:false}),"Glass");
+        g.addEdge("G.vbuffer","Glass.vbuffer");
+        g.setInput("Glass.color",color);
+        g.markOutput("Glass.dst");
+        g.setScene(scene);
+        try {
+            g.execute(device.renderContext);
+            const records = g.getOutputResource("Glass__ReceiverShading.records") as import("@web-falcor/falcor").Buffer;
+            const lit = g.getOutputResource("Glass__SharpHitLighting.litHits") as import("@web-falcor/falcor").Buffer;
+            const recordData = await records.getBlob();
+            const litData = await lit.getBlob();
+            return {words:new Uint32Array(recordData.buffer,recordData.byteOffset,recordData.byteLength/4),
+                rgb:new Float32Array(recordData.buffer,recordData.byteOffset,recordData.byteLength/4),
+                lit:new Float32Array(litData.buffer,litData.byteOffset,litData.byteLength/4),
+                beauty:await read(device,g.getOutput("Glass.dst")!)};
+        } finally { g.releaseResources(device.renderContext); }
+    };
+    const close = (actual:number, expected:number, label:string) => {
+        if (!Number.isFinite(actual) || !Number.isFinite(expected) ||
+            Math.abs(actual-expected)>2e-6+2e-5*Math.max(Math.abs(actual),Math.abs(expected)))
+            throw Error(label+" actual="+actual+" expected="+expected);
+    };
+    try {
+        const split = await render();
+        const path = "RenderPasses/Glass/GlassSceneRadiance.slangh";
+        const source = original.resolveSource(path)!;
+        const start = source.indexOf("float3 shadeOpaqueHit(");
+        const end = source.length;
+        if (start<0 || end<start) throw Error("Glass inline reference has no receiver entry point");
+        manager.addShaderFiles({[path]:source.slice(0,start)+inlineReceiver+"\n"+source.slice(end)});
+        const reference = await render();
+        const hits = [0,0], misses = [0,0];
+        for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
+            const pixel = y*64+x, rec = pixel*36*4;
+            for (let i=0;i<4;i++) expectEq(split.words[rec+i],reference.words[rec+i],"glass path counts");
+            if (!split.words[rec+1]) continue;
+            const receiver = rec+6*4;
+            if (split.words[receiver+4*4+3]!<2) continue;
+            for (let lobe=0;lobe<2;lobe++) {
+                const addr = receiver+(5+5*lobe)*4;
+                const found = split.words[addr+7];
+                expectEq(found,reference.words[addr+7],"hit validity");
+                if (found) {
+                    hits[lobe]!++;
+                    for (let i=0;i<7;i++) expectEq(split.words[addr+i],reference.words[addr+i],"hit ID, barycentrics and direction");
+                } else misses[lobe]!++;
+                for (let c=0;c<3;c++) {
+                    if (found) {
+                        close(split.lit[(pixel*4+lobe)*4+c]!,reference.rgb[receiver+(lobe+1)*4+c]!,"sharp hit RGB");
+                        close(split.rgb[addr+8+c]!,reference.rgb[addr+8+c]!,"throughput");
+                    }
+                    close(split.rgb[addr+12+c]!,reference.rgb[addr+12+c]!,"broad");
+                    close(split.rgb[addr+16+c]!,reference.rgb[addr+16+c]!,"distant");
+                }
+            }
+        }
+        for (let lobe=0;lobe<2;lobe++) {
+            expectEq(hits[lobe]!>0,true,"sharp hits for lobe "+lobe);
+            expectEq(misses[lobe]!>0,true,"open sky for lobe "+lobe);
+        }
+        for (let i=0;i<split.beauty.length;i++) close(split.beauty[i]!,reference.beauty[i]!,"composited channel "+i);
+    } finally { manager.reloadAllPrograms(original); color.destroy(); }
+});
+
+gpuTest("GlassRefraction.tileOriginsSurviveQueueSubmission", async ({device}) => {
+    const {ComputePass, RenderPass: Stage, RenderPassReflection} = await import("@web-falcor/falcor");
+    const graph = new RenderGraph(device,"GlassTileOrigins");
+    graph.onResize(65,1);
+    const samples = device.createBuffer(8*4,ResourceBindFlags.UnorderedAccess);
+    const names = ["Trace","Receiver","Lighting","Resolve"];
+    let builds = 0;
+    for (const [index,name] of names.entries()) {
+        graph.addPass(new class extends Stage {
+            pipeline?: import("@web-falcor/falcor").ComputePass;
+            reflect() { return new RenderPassReflection(); }
+            execute(ctx: import("@web-falcor/falcor").RenderContext, data: import("@web-falcor/falcor").RenderData) {
+                if (!this.pipeline) {
+                    const source = `cbuffer CB {uint origin;}; RWStructuredBuffer<uint> samples;
+                        [numthreads(1,1,1)] void main() {
+                            samples[(origin/64u)*4u + ${index}u] = 100u + origin + ${index}u;
+                        }`;
+                    this.pipeline = ComputePass.create(device,{modules:[{sources:[{string:source,path:"Tests/"+name+".cs.slang"}]}]});
+                    builds++;
+                }
+                const root = this.pipeline.getRootVar();
+                root["CB"]["origin"] = data.tile!.origin[0];
+                root["samples"] = samples;
+                this.pipeline.execute(ctx,1);
+            }
+        }(device),name);
+    }
+    graph.addTileGroup({members:names,extent:[64,64],order:"row-major"});
+    try {
+        graph.execute(device.renderContext);
+        const blob = await samples.getBlob();
+        const actual = new Uint32Array(blob.buffer,blob.byteOffset,8);
+        for (const [i,value] of [100,101,102,103,164,165,166,167].entries())
+            expectEq(actual[i],value,"GPU tile origin and member "+i);
+        expectEq(builds,4,"one pipeline per member over both tiles");
+    } finally { samples.destroy(); graph.releaseResources(device.renderContext); }
+});
+
+gpuTest("GlassRefraction.emptyTileClearsReusedReceiverHeader", async ({device}) => {
+    const {ComputePass, DefineList} = await import("@web-falcor/falcor");
+    const flags = ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess;
+    const hits = device.createBuffer(160,flags);
+    const records = device.createBuffer(576,flags);
+    const header = new Uint32Array(24).fill(17);
+    header[0] = 1;
+    const pass = ComputePass.create(device,{path:"RenderPasses/Glass/GlassReceiverShading.cs.slang",
+        defines:new DefineList().add("GLASS_EMPTY",1)});
+    const root = pass.getRootVar();
+    root["CB"]["gRoughRays"] = 1;
+    root["gReceiverHits"] = hits;
+    root["gRecords"] = records;
+    try {
+        for (const origin of [0,64]) {
+            root["CB"]["gFrameDim"] = [origin+1,1];
+            if (origin === 64) header.fill(0,0,4); // Trace invalidates only the counts lane.
+            hits.setBlob(header);
+            root["CB"]["gTileOrigin"] = [origin,0];
+            pass.execute(device.renderContext,2);
+            const blob = await records.getBlob();
+            const words = new Uint32Array(blob.buffer,blob.byteOffset,24);
+            for (let i=0;i<24;i++) expectEq(words[i],origin === 0 ? header[i] : 0,"reused header "+i);
+        }
+    } finally { records.destroy(); hits.destroy(); }
 });

@@ -14,12 +14,14 @@ import { Buffer } from "../Core/API/Buffer.js";
 import type { Resource } from "../Core/API/Resource.js";
 import { MemoryType, ResourceBindFlags } from "../Core/API/Types.js";
 import { ResourceFormat } from "../Core/API/Formats.js";
-import { RenderPass, RenderData, createPass, type CompileData } from "./RenderPass.js";
+import { RenderPass, RenderData, createPass, type CompileData, type PassExpansion } from "./RenderPass.js";
 import type { Properties } from "../Utils/Properties.js";
-import { Field, FieldType, RenderPassReflection, resourceTypeToFieldType } from "./RenderPassReflection.js";
+import { Field, FieldFlags, FieldType, RenderPassReflection, resourceTypeToFieldType } from "./RenderPassReflection.js";
 import { ArgumentError, RuntimeError } from "../Core/Error.js";
 import { Logger } from "../Utils/Logger.js";
 import { pyRepr } from "../Utils/Scripting/ScriptWriter.js";
+
+import { frameTiles, readTileGroup, type TileGroup, type RenderTile } from "./TileGroup.js";
 
 /** One graph edge, srcPass.srcField -> dstPass.dstField (native: RenderGraph::EdgeData). */
 export interface RenderGraphEdge {
@@ -60,6 +62,12 @@ function toPlainDict(d: unknown): Record<string, unknown> {
 }
 
 export class RenderGraph {
+    private readonly aliases = new Map<string,{pass: RenderPass; spec: PassExpansion; connected: Set<string>}>();
+    private readonly tileGroups: TileGroup[] = [];
+    private authoredEdges: RenderGraphEdge[] = [];
+    private authoredOutputs: {pass:string; field:string; masks:Set<number>}[] = [];
+    private authoredInputs = new Map<string,Resource>();
+    private invalidated(): void { this.compiled = null; }
     private passes = new Map<string, RenderPass>();
     private edges: RenderGraphEdge[] = [];
     private outputs: { pass: string; field: string; masks: Set<number> }[] = [];
@@ -120,31 +128,267 @@ export class RenderGraph {
         Logger.info(this.exportScript());
     }
 
+    /** An explicit schedule over ordinary graph nodes; no pipeline is created by the group. */
+    addTileGroup(value: unknown): void {
+        const group = readTileGroup(toPlainDict(value), this.passes);
+        if (group.members.some(n => this.tileGroups.some(g => g.members.includes(n))))
+            throw new RuntimeError("GlassTileScopeMismatch: overlapping tile groups.");
+        this.tileGroups.push(group);
+        this.invalidated();
+    }
+
+    /** Reconnect the public legacy alias after importing its visible member nodes. */
+    restorePassGroup(id: string, type: string, props: unknown, connected: unknown): void {
+        const first = this.passes.get(id);
+        if (!first) throw new RuntimeError(`GlassMigrationError: missing owner '${id}'.`);
+        const macro = createPass(this.device,type,toPlainDict(props));
+        const values = Array.isArray(connected) ? connected : (connected as {toJs?(): unknown})?.toJs?.();
+        if (!Array.isArray(values) || values.some(v => typeof v !== "string"))
+            throw new RuntimeError("GlassMigrationError: expected a list of connected public input names.");
+        const current = macro.expandGraph?.(id, () => this.configureGroup(id), this.passes);
+        current?.configure(new Set(values));
+        if (!current) throw new RuntimeError(`GlassMigrationError: '${type}' has no expansion.`);
+        const matches = (layout: PassExpansion) =>
+            this.tileGroups.findIndex(g => JSON.stringify(g) === JSON.stringify(layout.group));
+        const spec = matches(current) >= 0 ? current : current.previousLayout?.() ?? current;
+        const members = new Set(spec.passes.map(([name]) => name));
+        const groupIndex = this.tileGroups.findIndex(g => JSON.stringify(g) === JSON.stringify(spec.group));
+        const incoming = new Map<string,string>();
+        const outgoing = new Map<string,string>();
+        for (const [port,refs] of Object.entries(spec.inputs)) {
+            if (values.includes(port)) for (const ref of refs) incoming.set(ref,id+"."+port);
+        }
+        for (const [port,ref] of Object.entries(spec.outputs)) outgoing.set(ref,id+"."+port);
+        const mappedEdges: RenderGraphEdge[] = [];
+        const seen = new Set<string>();
+        const attached = new Map<string, Set<string>>();
+        const internal = new Set(spec.edges.map(e=>JSON.stringify(e)));
+        if (groupIndex < 0 || spec.passes.some(([name,p]) => {
+            const member = this.passes.get(name);
+            return member !== p;
+        }))
+            throw new RuntimeError(`GlassMigrationError: member layout of '${id}' differs from its export.`);
+        for (const e of this.authoredEdges) {
+            let src = e.srcField ? e.srcPass+"."+e.srcField : e.srcPass;
+            let dst = e.dstField ? e.dstPass+"."+e.dstField : e.dstPass;
+            if (members.has(e.srcPass) && members.has(e.dstPass)) {
+                if (!internal.delete(JSON.stringify([src,dst]))) throw new RuntimeError(`GlassMigrationError: unexpected internal edge ${src} -> ${dst}.`);
+                continue;
+            }
+            if (members.has(e.srcPass)) src = !e.srcField ? id : outgoing.get(src) ?? "";
+            if (members.has(e.dstPass)) {
+                const exact = dst;
+                dst = !e.dstField ? id : incoming.get(dst) ?? "";
+                if (e.dstField && dst) {
+                    const k = JSON.stringify([src,dst]);
+                    if (!attached.has(k)) attached.set(k,new Set());
+                    attached.get(k)!.add(exact);
+                }
+            }
+            if (!src || !dst) throw new RuntimeError(`GlassMigrationError: unknown public port on '${id}'.`);
+            const key = JSON.stringify([src,dst]);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const [srcPass,srcField] = splitFieldRef(src), [dstPass,dstField] = splitFieldRef(dst);
+            mappedEdges.push({srcPass,srcField,dstPass,dstField});
+        }
+        for (const [k,ports] of attached) {
+            const [,target] = JSON.parse(k) as [string,string];
+            const port = splitFieldRef(target)[1];
+            if (spec.inputs[port]?.some(ref => !ports.has(ref)))
+                throw new RuntimeError(`GlassMissingEdge: incomplete imported fan-out for ${target}.`);
+        }
+        if (internal.size) throw new RuntimeError(`GlassMissingEdge: missing internal edge on '${id}'.`);
+        const outputs = this.authoredOutputs.map(o => {
+            if (!members.has(o.pass)) return o;
+            const publicRef = outgoing.get(o.pass+"."+o.field);
+            if (!publicRef) throw new RuntimeError(`GlassTileScopeMismatch: marked member output '${o.pass}.${o.field}'.`);
+            const [pass,field] = splitFieldRef(publicRef);
+            return {pass,field,masks:o.masks};
+        });
+        if (spec !== current) {
+            for (const [name,node] of current.passes) {
+                if (members.has(name) && this.passes.get(name) === node) continue;
+                if (this.passes.has(name) && !(name === id && members.has(id) && this.passes.get(id)?.type === "GlassRefractionTrace")) throw new RuntimeError(`GlassMigrationError: member collision at '${name}'.`);
+                node.name = name;
+                if (this.scene) node.setScene(this.scene);
+                this.passes.set(name,node);
+            }
+            this.tileGroups[groupIndex] = current.group;
+        }
+        this.authoredEdges = mappedEdges;
+        this.authoredOutputs = outputs;
+        this.aliases.set(id,{pass:macro,spec:current,connected:new Set(values)});
+        this.syncRoutes();
+    }
+
+    private mapPort(ref: string, input: boolean): string[] {
+        const [id,port] = splitFieldRef(ref);
+        const alias = this.aliases.get(id);
+        if (!alias) return [ref];
+        const spec = alias.spec;
+        if (!port) return [input ? spec.group.members[0]! : spec.passes[spec.passes.length-1]![0]];
+        if (input) return spec.inputs[port] ?? [ref];
+        return [spec.outputs[port] ?? ref];
+    }
+
+    /** Only an authoring edit can change the expanded nodes or their wiring. */
+    private configureGroup(id: string): void {
+        const alias = this.aliases.get(id);
+        if (!alias) return;
+        const previous = new Map(alias.spec.passes);
+        const connected = new Set(this.authoredEdges.filter(e=>e.dstPass===id && e.dstField).map(e=>e.dstField));
+        for (const ref of this.authoredInputs.keys()) {
+            const [owner,port] = splitFieldRef(ref);
+            if (owner === id) connected.add(port);
+        }
+        alias.connected = connected;
+        alias.spec.configure(connected);
+        for (const [name,node] of alias.spec.passes) {
+            const existing = this.passes.get(name);
+            if (existing && existing !== node)
+                throw new RuntimeError(`GlassMigrationError: '${id}' cannot allocate member '${name}'.`);
+            previous.delete(name);
+        }
+        for (const name of previous.keys()) this.passes.delete(name);
+        for (const [name,node] of alias.spec.passes) {
+            if (this.passes.has(name)) continue;
+            node.name = name;
+            if (this.scene) node.setScene(this.scene);
+            this.passes.set(name,node);
+        }
+        this.syncRoutes();
+    }
+
+    /** Materialize the legacy port aliases onto the graph's registered pass instances. */
+    private syncRoutes(): void {
+        const edge = (src:string,dst:string): RenderGraphEdge => {
+            const [srcPass,srcField] = splitFieldRef(src), [dstPass,dstField] = splitFieldRef(dst);
+            return {srcPass,srcField,dstPass,dstField};
+        };
+        this.edges = [];
+        for (const {spec} of this.aliases.values())
+            for (const [src,dst] of spec.edges) this.edges.push(edge(src,dst));
+        for (const e of this.authoredEdges) {
+            const src = this.mapPort(e.srcField ? e.srcPass+"."+e.srcField : e.srcPass,false)[0]!;
+            const dest = e.dstField ? e.dstPass+"."+e.dstField : e.dstPass;
+            for (const dst of this.mapPort(dest,true)) this.edges.push(edge(src,dst));
+        }
+        this.outputs = this.authoredOutputs.map(o=>{
+            const [pass,field] = splitFieldRef(this.mapPort(o.pass+"."+o.field,false)[0]!);
+            return {pass,field,masks:o.masks};
+        });
+        this.externalInputs.clear();
+        for (const [ref,resource] of this.authoredInputs)
+            for (const port of this.mapPort(ref,true)) this.externalInputs.set(port,resource);
+        this.invalidated();
+    }
+
+    /** An explicit structural edit takes ownership of the visible nodes and edges. */
+    private detachGroup(id: string): void {
+        const alias = this.aliases.get(id)!;
+        const physicalEdges: RenderGraphEdge[] = [];
+        const physicalEdge = (src:string,dst:string) => {
+            const [srcPass,srcField] = splitFieldRef(src), [dstPass,dstField] = splitFieldRef(dst);
+            physicalEdges.push({srcPass,srcField,dstPass,dstField});
+        };
+        for (const [src,dst] of alias.spec.edges) physicalEdge(src,dst);
+        for (const e of this.authoredEdges) {
+            const src = e.srcField ? e.srcPass+"."+e.srcField : e.srcPass;
+            const dst = e.dstField ? e.dstPass+"."+e.dstField : e.dstPass;
+            for (const ref of e.dstPass === id ? this.mapPort(dst,true) : [dst])
+                physicalEdge(e.srcPass === id ? this.mapPort(src,false)[0]! : src,ref);
+        }
+        this.authoredEdges = physicalEdges;
+        this.authoredOutputs = this.authoredOutputs.map(o=>{
+            if (o.pass !== id) return o;
+            const [pass,field] = splitFieldRef(this.mapPort(id+"."+o.field,false)[0]!);
+            return {pass,field,masks:o.masks};
+        });
+        for (const [ref,resource] of [...this.authoredInputs]) {
+            if (splitFieldRef(ref)[0] !== id) continue;
+            this.authoredInputs.delete(ref);
+            for (const port of this.mapPort(ref,true)) this.authoredInputs.set(port,resource);
+        }
+        this.aliases.delete(id);
+        this.syncRoutes();
+    }
+
+    private memberOwner(name: string): string | undefined {
+        for (const [id,{spec}] of this.aliases)
+            if (spec.passes.some(([member])=>member===name)) return id;
+        return undefined;
+    }
+
     /** Mirrors RenderGraph::addPass. */
     addPass(pass: RenderPass, name: string): RenderPass {
-        if (this.passes.has(name)) throw new ArgumentError(`Pass '${name}' already exists`);
+        if (this.passes.has(name)) {
+            if ([...this.aliases.values()].some(a=>a.spec.passes.some(([n])=>n===name)))
+                throw new RuntimeError(`GlassMigrationError: generated member '${name}' already exists.`);
+            throw new ArgumentError(`Pass '${name}' already exists`);
+        }
+        if (pass.expandGraph) {
+            const spec = pass.expandGraph(name, () => this.configureGroup(name));
+            pass.name = name;
+            this.aliases.set(name,{pass,spec,connected:new Set()});
+            try {
+                this.configureGroup(name);
+                this.addTileGroup(spec.group);
+            } catch (error) {
+                this.aliases.delete(name);
+                throw error;
+            }
+            return pass;
+        }
         this.passes.set(name, pass);
         pass.name = name;
         if (this.scene) pass.setScene(this.scene);
-        this.compiled = null;
+        this.invalidated();
         return pass;
     }
 
     /** Mirrors RenderGraph::updatePass: recreates the pass from `props` alone (unset properties revert to defaults). */
     updatePass(name: string, props: Properties | Record<string, unknown>): void {
+        const alias = this.aliases.get(name);
+        if (alias) {
+            const fresh = createPass(this.device,alias.pass.type || alias.pass.constructor.name,props);
+            const spec = fresh.expandGraph!(name, () => this.configureGroup(name));
+            const replaced = new Map(alias.spec.passes);
+            spec.configure(alias.connected);
+            for (const [id] of spec.passes)
+                if (this.passes.has(id) && !replaced.has(id))
+                    throw new RuntimeError(`GlassMigrationError: '${name}' cannot allocate member '${id}'.`);
+            fresh.name = name;
+            for (const [id] of replaced) this.passes.delete(id);
+            this.aliases.set(name,{pass:fresh,spec,connected:alias.connected});
+            this.configureGroup(name);
+            return;
+        }
+        const owner = this.memberOwner(name);
+        if (owner) this.detachGroup(owner);
         const old = this.passes.get(name);
         if (!old) throw new ArgumentError(`Can't update render pass '${name}'. Pass doesn't exist.`);
         const pass = createPass(this.device, old.type || old.constructor.name, props);
         pass.name = name;
         this.passes.set(name, pass);
         if (this.scene) pass.setScene(this.scene);
-        this.compiled = null;
+        this.invalidated();
     }
 
     removePass(name: string): void {
-        this.passes.delete(name);
-        this.edges = this.edges.filter((e) => e.srcPass !== name && e.dstPass !== name);
-        this.compiled = null;
+        const alias = this.aliases.get(name);
+        const owner = this.memberOwner(name);
+        if (!alias && owner) this.detachGroup(owner);
+        const removed = new Set(alias ? alias.spec.passes.map(([id])=>id) : [name]);
+        this.aliases.delete(name);
+        for (const id of removed) this.passes.delete(id);
+        const group = this.tileGroups.find(g=>g.members.some(id=>removed.has(id)));
+        if (group) this.tileGroups.splice(this.tileGroups.indexOf(group),1);
+        this.authoredEdges = this.authoredEdges.filter(e=>!removed.has(e.srcPass) && !removed.has(e.dstPass));
+        this.authoredOutputs = this.authoredOutputs.filter(o=>!removed.has(o.pass));
+        for (const key of this.authoredInputs.keys()) if (removed.has(splitFieldRef(key)[0])) this.authoredInputs.delete(key);
+        for (const id of this.aliases.keys()) this.configureGroup(id);
+        this.syncRoutes();
     }
 
     getPass(name: string): RenderPass | undefined {
@@ -165,20 +409,36 @@ export class RenderGraph {
     addEdge(src: string, dst: string): void {
         const [srcPass, srcField] = splitFieldRef(src);
         const [dstPass, dstField] = splitFieldRef(dst);
+        if (Boolean(srcField) !== Boolean(dstField)) throw new ArgumentError("addEdge: an execution edge requires two node names.");
         if (!this.passes.has(srcPass)) throw new ArgumentError(`addEdge: unknown source pass '${srcPass}'`);
         if (!this.passes.has(dstPass)) throw new ArgumentError(`addEdge: unknown destination pass '${dstPass}'`);
-        this.edges.push({ srcPass, srcField, dstPass, dstField });
-        this.compiled = null;
+        // Old sky graphs routed the diffuse AOV to a specular cone input.
+        if (srcField === "bentNormal" && dstField === "bentNormal" &&
+            this.passes.get(srcPass)!.type === "SkyVisibility" &&
+            ["DeferredLighting", "StyleShade"].includes(this.passes.get(dstPass)!.type)) {
+            Logger.info(`RenderGraph '${this.name}': migrated obsolete sky specular edge '${src}' -> '${dst}'.`);
+            return;
+        }
+        this.authoredEdges.push({srcPass,srcField,dstPass,dstField});
+        if (this.aliases.has(dstPass)) this.configureGroup(dstPass);
+        else this.syncRoutes();
     }
 
     /** Mirrors RenderGraph::removeEdge(src, dst). */
     removeEdge(src: string, dst: string): void {
         const [srcPass, srcField] = splitFieldRef(src);
         const [dstPass, dstField] = splitFieldRef(dst);
-        this.edges = this.edges.filter(
+        const matches = (e:RenderGraphEdge) => e.srcPass===srcPass && e.srcField===srcField &&
+            e.dstPass===dstPass && e.dstField===dstField;
+        if (!this.authoredEdges.some(matches) && this.edges.some(matches)) {
+            for (const owner of new Set([this.memberOwner(srcPass),this.memberOwner(dstPass)]))
+                if (owner) this.detachGroup(owner);
+        }
+        this.authoredEdges = this.authoredEdges.filter(
             (e) => !(e.srcPass === srcPass && e.srcField === srcField && e.dstPass === dstPass && e.dstField === dstField),
         );
-        this.compiled = null;
+        if (this.aliases.has(dstPass)) this.configureGroup(dstPass);
+        else this.syncRoutes();
     }
 
     /**
@@ -192,13 +452,14 @@ export class RenderGraph {
             return;
         }
         const [pass, field] = splitFieldRef(ref);
-        const existing = this.outputs.find((o) => o.pass === pass && o.field === field);
+        if (!field) throw new ArgumentError("markOutput requires a pass.field reference");
+        const existing = this.authoredOutputs.find((o) => o.pass === pass && o.field === field);
         if (existing) {
-            existing.masks.add(mask); // already generated: no recompile
+            existing.masks.add(mask);
             return;
         }
-        this.outputs.push({ pass, field, masks: new Set([mask]) });
-        this.compiled = null;
+        this.authoredOutputs.push({ pass, field, masks: new Set([mask]) });
+        this.syncRoutes();
     }
 
     /** Mirrors RenderGraph::getOutputMasks (by output index, in mark order). */
@@ -211,7 +472,7 @@ export class RenderGraph {
         const out: string[] = [];
         for (const [name, pass] of this.passes) {
             const compileData: CompileData = { defaultTexDims: this.defaultDims, defaultTexFormat: this.defaultFormat, connectedResources: new RenderPassReflection() };
-            for (const f of pass.reflect(compileData).fields) if (f.isOutput()) out.push(`${name}.${f.name_}`);
+            for (const f of pass.reflect(compileData).fields) if (f.isOutput() && !(f.flags_ & FieldFlags.TileLocal)) out.push(`${name}.${f.name_}`);
         }
         return out;
     }
@@ -219,8 +480,8 @@ export class RenderGraph {
     /** Mirrors RenderGraph::unmarkOutput. */
     unmarkOutput(ref: string): void {
         const [pass, field] = splitFieldRef(ref);
-        this.outputs = this.outputs.filter((o) => !(o.pass === pass && o.field === field));
-        this.compiled = null;
+        this.authoredOutputs = this.authoredOutputs.filter((o) => !(o.pass === pass && o.field === field));
+        this.syncRoutes();
     }
 
     /**
@@ -235,22 +496,28 @@ export class RenderGraph {
         const fn = `render_graph_${varName}`;
         const lines = ["from falcor import *", "", `def ${fn}():`, `    g = RenderGraph(${pyRepr(this.name)})`];
         for (const [name, pass] of this.passes) {
+            pass.validateGraph(this.name);
             const live = pass.getProperties();
             const props = [...live.entries()].length > 0 ? live : pass.creationProps;
             lines.push(`    g.addPass(createPass(${pyRepr(pass.type || pass.constructor.name)}, ${pyRepr(props?.toJSON() ?? {})}), ${pyRepr(name)})`);
         }
-        for (const e of this.edges) lines.push(`    g.addEdge(${pyRepr(`${e.srcPass}.${e.srcField}`)}, ${pyRepr(`${e.dstPass}.${e.dstField}`)})`);
+        for (const group of this.tileGroups) lines.push(`    g.addTileGroup(${pyRepr(group)})`);
+        for (const e of this.edges) lines.push(`    g.addEdge(${pyRepr(e.srcField ? `${e.srcPass}.${e.srcField}` : e.srcPass)}, ${pyRepr(e.dstField ? `${e.dstPass}.${e.dstField}` : e.dstPass)})`);
         for (const o of this.outputs)
             for (const mask of o.masks) lines.push(`    g.markOutput(${pyRepr(`${o.pass}.${o.field}`)}${mask === kChannelsRGB ? "" : `, ${kChannelNames[mask] ?? mask}`})`);
+        for (const [id,alias] of this.aliases) lines.push(`    g.restorePassGroup(${pyRepr(id)}, ${pyRepr(alias.pass.type || alias.pass.constructor.name)}, ${pyRepr(alias.pass.getProperties().toJSON())}, ${pyRepr([...alias.connected].sort())})`);
         lines.push("    return g", "", `${varName} = ${fn}()`, `try: m.addGraph(${varName})`, "except NameError: None", "");
         return lines.join("\n");
     }
 
     /** Mirrors RenderGraph::setInput: binds an external resource to an unconnected input. */
     setInput(ref: string, resource: Resource): void {
-        if (this.externalInputs.get(ref) === resource) return;
-        this.externalInputs.set(ref, resource);
-        this.compiled = null;
+        const [id,port] = splitFieldRef(ref);
+        if (!port) throw new ArgumentError("setInput requires a pass.field reference");
+        if (this.authoredInputs.get(ref) === resource) return;
+        this.authoredInputs.set(ref,resource);
+        if (this.aliases.has(id)) this.configureGroup(id);
+        else this.syncRoutes();
     }
 
     private scene: import("../Scene/Scene.js").Scene | null = null;
@@ -259,7 +526,7 @@ export class RenderGraph {
     setScene(scene: import("../Scene/Scene.js").Scene | null): void {
         this.scene = scene;
         for (const pass of this.passes.values()) pass.setScene(scene);
-        this.compiled = null;
+        this.invalidated();
     }
 
     /** Mirrors RenderGraph::renderOverlayUI: each executed pass draws its overlay (none before compile). */
@@ -271,43 +538,53 @@ export class RenderGraph {
     onResize(width: number, height: number, format?: ResourceFormat): void {
         this.defaultDims = [width, height];
         if (format !== undefined && format !== ResourceFormat.Unknown) this.defaultFormat = format;
-        this.compiled = null;
+        this.invalidated();
     }
 
     /** Mirrors RenderGraph::getOutput (texture outputs; see getOutputResource for buffers). */
     getOutput(ref: string): Texture | undefined {
-        const r = this.allocated.get(ref);
+        const r = this.allocated.get(this.mapPort(ref,false)[0]!);
         return r instanceof Texture ? r : undefined;
     }
 
     getOutputResource(ref: string): Resource | undefined {
-        return this.allocated.get(ref);
+        return this.allocated.get(this.mapPort(ref,false)[0]!);
     }
 
     /** Marked output refs ("Pass.field"), in mark order (RenderGraph::getOutputName). */
     getOutputNames(): string[] {
-        return this.outputs.map((o) => `${o.pass}.${o.field}`);
+        return this.authoredOutputs.map((o) => `${o.pass}.${o.field}`);
     }
 
     /** Topological order over pass dependencies (RenderGraphCompiler::sortPasses). */
     private sortPasses(): string[] {
         const inDegree = new Map<string, number>();
         const adj = new Map<string, Set<string>>();
+        const groups = new Map<string,TileGroup>();
+        for (const group of this.tileGroups) for (const member of group.members) groups.set(member,group);
+        const unit = (id: string) => groups.get(id)?.members[0] ?? id;
         for (const name of this.passes.keys()) {
-            inDegree.set(name, 0);
-            adj.set(name, new Set());
+            inDegree.set(unit(name), 0);
+            adj.set(unit(name), new Set());
         }
         for (const e of this.edges) {
-            if (!adj.get(e.srcPass)!.has(e.dstPass)) {
-                adj.get(e.srcPass)!.add(e.dstPass);
-                inDegree.set(e.dstPass, inDegree.get(e.dstPass)! + 1);
+            const a = unit(e.srcPass), b = unit(e.dstPass);
+            if (a === b && groups.has(a)) {
+                const members = groups.get(a)!.members;
+                if (members.indexOf(e.srcPass) >= members.indexOf(e.dstPass))
+                    throw new RuntimeError("GlassTileScopeMismatch: backward edge inside tile group.");
+                continue;
+            }
+            if (!adj.get(a)!.has(b)) {
+                adj.get(a)!.add(b);
+                inDegree.set(b, inDegree.get(b)! + 1);
             }
         }
-        const queue = [...this.passes.keys()].filter((n) => inDegree.get(n) === 0);
+        const queue = [...inDegree.keys()].filter((n) => inDegree.get(n) === 0);
         const order: string[] = [];
         while (queue.length) {
             const n = queue.shift()!;
-            order.push(n);
+            order.push(...(groups.get(n)?.members ?? [n]));
             for (const m of adj.get(n)!) {
                 inDegree.set(m, inDegree.get(m)! - 1);
                 if (inDegree.get(m) === 0) queue.push(m);
@@ -322,10 +599,30 @@ export class RenderGraph {
     setRawBufferBudget(bytes: number): void {
         if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new RuntimeError("Invalid graph buffer budget.");
         this.rawBufferBudget = bytes;
-        this.compiled = null;
+        this.invalidated();
     }
 
     compile(ctx: RenderContext): void {
+        if (!this.tileGroups.length) return this.compilePasses(ctx);
+
+        // A tile graph can allocate both record buffers before a later texture allocation fails.
+        const previous = this.ownedResources();
+        const allocated = new Map(this.allocated);
+        const persistent = new Map(this.persistent);
+        try {
+            this.compilePasses(ctx);
+        } catch (error) {
+            for (const resource of this.ownedResources()) if (!previous.has(resource)) resource.destroy();
+            this.allocated = allocated;
+            this.persistent = persistent;
+            throw error;
+        }
+        const current = this.ownedResources();
+        if (previous.size) ctx.submit();
+        for (const resource of previous) if (!current.has(resource)) resource.destroy();
+    }
+
+    private compilePasses(ctx: RenderContext): void {
         const order = this.sortPasses();
         this.allocated.clear();
 
@@ -352,8 +649,27 @@ export class RenderGraph {
                 }
             }
             const compileData: CompileData = { defaultTexDims: this.defaultDims, defaultTexFormat: this.defaultFormat, connectedResources: connected };
+            compileData.inputSource = (field, pass = name) => {
+                const external = this.externalInputs.get(`${pass}.${field}`);
+                if (external) return { owner: external, type: "External", field: "" };
+                const edge = this.edges.find(e => e.dstPass === pass && e.dstField === field);
+                return edge && { owner: edge.srcPass, type: this.passes.get(edge.srcPass)!.type, field: edge.srcField };
+            };
+            this.passes.get(name)!.validateGraph(this.name);
+            compileData.passProperties = id => this.passes.get(id)?.getProperties();
+            compileData.tileGroup = this.tileGroups.find(g => g.members.includes(name));
             compileDatas.set(name, compileData);
             reflections.set(name, this.passes.get(name)!.reflect(compileData));
+        }
+
+        for (const [name,r] of reflections) {
+            for (const f of r.fields) {
+                if (!(f.flags_ & FieldFlags.TileLocal)) continue;
+                const group = compileDatas.get(name)?.tileGroup;
+                if (!group || this.outputs.some(o => o.pass === name && o.field === f.name_)
+                    || this.edges.some(e => e.srcPass === name && e.srcField === f.name_ && !group.members.includes(e.dstPass)))
+                    throw new RuntimeError(`GlassTileScopeMismatch: '${name}.${f.name_}' is tile-local.`);
+            }
         }
 
         if (this.rawBufferBudget !== undefined) {
@@ -420,7 +736,8 @@ export class RenderGraph {
                         continue;
                     }
                     if (!field.isOptional()) {
-                        throw new RuntimeError(`Required input '${key}' is not connected`);
+                        const prefix = compileDatas.get(name)?.tileGroup ? "GlassMissingEdge: " : "";
+                        throw new RuntimeError(`${prefix}Required input '${key}' is not connected`);
                     }
                     continue;
                 }
@@ -512,7 +829,7 @@ export class RenderGraph {
         for (const resource of owned) resource.destroy();
         this.allocated.clear();
         this.persistent.clear();
-        this.compiled = null;
+        this.invalidated();
     }
 
     /** Graph-default-dependent part of a field's allocation (size-0 dims, Unknown format). */
@@ -563,7 +880,7 @@ export class RenderGraph {
      */
     async init(): Promise<void> {
         await Promise.all([...this.passes.values()].map((p) => p.initAsync()));
-        this.compiled = null; // reflection may depend on loaded assets (e.g. ImageLoader size)
+        this.invalidated(); // reflection may depend on loaded assets (e.g. ImageLoader size)
     }
 
     /** Graph-wide pass dictionary (mirrors InternalDictionary; persists across frames). */
@@ -575,7 +892,7 @@ export class RenderGraph {
         for (const pass of this.passes.values()) {
             if (pass.recompileRequested) {
                 pass.recompileRequested = false;
-                this.compiled = null;
+                this.invalidated();
             }
         }
         // Mirrors IScene::UpdateFlags::RenderSettingsChanged -> passes recreate their
@@ -596,11 +913,22 @@ export class RenderGraph {
         const executionDictionary = new Map<string, unknown>();
         gExecuteDepth++;
         try {
-            for (const { pass, resources } of this.compiled!) {
+            const run = ({ pass, resources }: CompiledPass, tile?: RenderTile) => {
                 const label = pass.name || pass.constructor.name;
                 profiler?.startEvent(label);
-                pass.execute(ctx, new RenderData(resources, this.defaultDims, this.passDictionary, executionDictionary));
+                pass.execute(ctx, new RenderData(resources, this.defaultDims, this.passDictionary, executionDictionary, tile));
                 profiler?.endEvent(label);
+            };
+            for (let i = 0; i < this.compiled!.length;) {
+                const step = this.compiled![i]!;
+                const group = this.tileGroups.find(g => g.members[0] === step.name);
+                if (!group) { run(step); ++i; continue; }
+                for (const tile of frameTiles(this.defaultDims, group.extent)) {
+                    for (let j = 0; j < group.members.length; ++j) run(this.compiled![i+j]!, tile);
+                    // Submit before queue.writeBuffer updates any member's tile origin again.
+                    ctx.submit();
+                }
+                i += group.members.length;
             }
         } finally {
             gExecuteDepth--;
@@ -614,6 +942,7 @@ export class RenderGraph {
 /** Python literal for a property value (vectors as floatN(...) factory calls). */
 function splitFieldRef(ref: string): [string, string] {
     const idx = ref.lastIndexOf(".");
-    if (idx <= 0) throw new ArgumentError(`Invalid field reference '${ref}' (expected "pass.field")`);
+    if (idx === -1 && ref.length) return [ref, ""];
+    if (idx <= 0 || idx === ref.length-1) throw new ArgumentError(`Invalid field reference '${ref}' (expected "pass.field")`);
     return [ref.slice(0, idx), ref.slice(idx + 1)];
 }
