@@ -445,6 +445,9 @@ export function deserializeScene(bytes: Uint8Array): CacheableScene {
     // Older rows contain rounded edge vectors. Rebuild from the cached geometry
     // so the original shared vertex positions match across triangles.
     const bvh = version === kVersion ? cachedBvh : undefined;
+    if (cachedBvh && !bvh) {
+        Logger.info(`A317 SceneCache v${version}→v${kVersion}: discarded the cached edge-vector BVH; rebuilding from cached geometry on scene load.`);
+    }
 
     const textures = header.textures.map((meta) => ({ png: takeBytes(meta.byteLength), srgb: meta.srgb, dds: meta.dds, ktx2: meta.ktx2 }));
     let envMap: CacheableScene["envMap"];

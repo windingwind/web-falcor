@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { deserializeScene, serializeScene, type CacheableScene } from "../src/Scene/SceneCache.js";
 import { float2, float3, float4 } from "../src/Utils/Math/Vector.js";
 import { float4x4 } from "../src/Utils/Math/Matrix.js";
@@ -6,6 +6,7 @@ import { quatf } from "../src/Utils/Math/Quaternion.js";
 import { AnimationBehavior } from "../src/Scene/Animation/SceneAnimation.js";
 import { MaterialType } from "../src/Scene/Material/MaterialData.js";
 import { LightType, SpotFalloff } from "../src/Scene/SceneData.js";
+import { Logger } from "../src/Utils/Logger.js";
 
 /** One of every v4 scene class with distinctive payloads. */
 function makeScene(): CacheableScene {
@@ -118,13 +119,22 @@ describe("SceneCache v5 serialization", () => {
             order: new Uint32Array([0]), nodeCount: 1, buildArea: 1,
         };
         const bytes = serializeScene(scene);
-        expect(deserializeScene(bytes).bvh?.order).toEqual(scene.bvh.order);
+        const log = vi.spyOn(Logger, "info").mockImplementation(() => {});
+        try {
+            expect(deserializeScene(bytes).bvh?.order).toEqual(scene.bvh.order);
+            expect(log).not.toHaveBeenCalled();
 
-        new DataView(bytes.buffer).setUint32(4, 13, true);
-        const legacy = deserializeScene(bytes);
-        expect(legacy.bvh).toBeUndefined();
-        expect(legacy.materials[0]!.extension?.volumeThickness?.factor).toBe(0.375);
-        expect(legacy.meshes[0]!.indices).toEqual(scene.meshes[0]!.indices);
-        expect(legacy.textures[0]!.png).toEqual(scene.textures[0]!.png);
+            new DataView(bytes.buffer).setUint32(4, 13, true);
+            const legacy = deserializeScene(bytes);
+            expect(log).toHaveBeenCalledExactlyOnceWith(
+                "A317 SceneCache v13→v14: discarded the cached edge-vector BVH; rebuilding from cached geometry on scene load.",
+            );
+            expect(legacy.bvh).toBeUndefined();
+            expect(legacy.materials[0]!.extension?.volumeThickness?.factor).toBe(0.375);
+            expect(legacy.meshes[0]!.indices).toEqual(scene.meshes[0]!.indices);
+            expect(legacy.textures[0]!.png).toEqual(scene.textures[0]!.png);
+        } finally {
+            log.mockRestore();
+        }
     });
 });
