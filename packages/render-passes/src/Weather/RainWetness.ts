@@ -184,7 +184,7 @@ export class RainWetness extends RenderPass {
             ? this.scene!.getSceneDefines().add("WET_SKY_OCCLUSION", 1).add("VIS_MODE", 2)
             : skyOcclusionMap
                 ? { WET_SKY_OCCLUSION: 0, RAIN_USE_OCCLUSION_MAP: 1 }
-                : { WET_SKY_OCCLUSION: 0 };
+                : { WET_SKY_OCCLUSION: 0, RAIN_USE_OCCLUSION_MAP: 0 };
         this.cp ??= ComputePass.create(this.device, { path: kShaderFile, csEntry: "main", defines });
         const root = this.cp.getRootVar();
         if (skyOcclusionRT) this.scene!.bindShaderData(root);
