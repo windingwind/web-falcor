@@ -44,9 +44,24 @@
 #include "Utils/Math/MathConstants.slangh"
 
 import Scene.Scene;
+import WebFalcor.Scene.BoundedRayOrigin;
 __exported import Scene.Lights.LightCollection;
 import Utils.Math.MathHelpers;
 import Rendering.Lights.EmissiveLightSamplerInterface;
+
+/** Reconstruct the sampling error in world space using the same barycentrics as sampleTriangle. */
+float3 getOffsetEmissiveSamplePosition(const TriangleLightSample ls, const float3 receiver, out uint2 endpoint)
+{
+    const EmissiveTriangle triangle = gScene.lightCollection.getTriangle(ls.triangleIndex);
+    const MeshLightData mesh = gScene.lightCollection.meshData[triangle.lightIdx];
+    endpoint = uint2(mesh.instanceID, ls.triangleIndex - mesh.triangleOffset);
+    const float3 weights = sample_triangle(ls.uv);
+    const float3 p0 = triangle.getPosition(float3(1.f, 0.f, 0.f));
+    const float3 p1 = triangle.getPosition(float3(0.f, 1.f, 0.f));
+    const float3 p2 = triangle.getPosition(float3(0.f, 0.f, 1.f));
+    const float3 error = positionGamma(7.f) * (abs(p0 * weights.x) + abs(p1 * weights.y) + abs(p2 * weights.z));
+    return offsetBoundedRayOrigin(ls.posW, ls.normalW, receiver - ls.posW, error);
+}
 
 /** Samples an emissive triangle uniformly by area and evaluates the probability density function.
     \param[in] posW Shading point in world space.

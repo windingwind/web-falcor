@@ -32,6 +32,7 @@
 import Scene.Shading;
 #if ENV_SPEC_OCCLUSION || defined(SKY_SPECULAR_OCCLUSION)
 import Scene.RaytracingInline;
+import WebFalcor.Scene.BoundedRayOrigin;
 import Utils.Geometry.GeometryHelpers;
 #endif
 import Utils.Math.MathHelpers;
@@ -314,10 +315,10 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID)
         float3 Lspec = gScene.envMap.eval(R, props.roughness * gEnvSpecLodScale);
         if (dot(N, sd.V) <= kMinCosTheta) Lspec = float3(0.f); // DeferredLighting's view-hemisphere rule
 #ifdef SKY_SPECULAR_OCCLUSION
-        Lspec = skyReflection(sd, R, Lspec, NoV, props.roughness, skyVis, skyHash(pixel.x ^ skyHash(pixel.y ^ 0x2545f491u)));
+        Lspec = skyReflection(sd, R, Lspec, NoV, props.roughness, skyVis, skyHash(pixel.x ^ skyHash(pixel.y ^ 0x2545f491u)), trianglePositionError(hit));
 #elif ENV_SPEC_OCCLUSION
         {
-            const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, R) >= 0.f ? sd.faceN : -sd.faceN);
+            const float3 origin = offsetTriangleRayOrigin(sd, R, trianglePositionError(hit));
             SceneRayQuery<1> query;
             const Ray ray = Ray(origin, R, 0.f, FLT_MAX);
             if (!query.traceVisibilityRay(ray, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xff)) Lspec = float3(0.f);

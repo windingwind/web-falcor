@@ -38,7 +38,8 @@ const kMagic = 0x43534657; // 'WFSC'
 // v4 animation, skin/morph, SDF and grids; v5 camera list; v6 DDS and metadata; v7 keyframes;
 // v8 triangle BVH; v9 packed vertices; v10 static BVH of animated scenes; v11 KTX2 flags;
 // v12 glTF camera and image import extensions (A332); v13 authored glTF volume thickness (A217).
-const kVersion = 13;
+const kLegacyEdgeBvhVersion = 13;
+const kVersion = 14; // BVH rows store the original world-space vertices.
 const kFloatsPerVertex = 13; // pos3 + normal3 + tangent4 + texCrd2 + curveRadius
 
 export interface SceneCameraPose {
@@ -324,7 +325,10 @@ export function serializeScene(cached: CacheableScene): Uint8Array {
 
 export function deserializeScene(bytes: Uint8Array): CacheableScene {
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    if (dv.getUint32(0, true) !== kMagic || dv.getUint32(4, true) !== kVersion) throw new RuntimeError("SceneCache: bad magic/version");
+    const version = dv.getUint32(4, true);
+    if (dv.getUint32(0, true) !== kMagic || (version !== kVersion && version !== kLegacyEdgeBvhVersion)) {
+        throw new RuntimeError("SceneCache: bad magic/version");
+    }
     const jsonLen = dv.getUint32(8, true);
     const header = JSON.parse(new TextDecoder().decode(bytes.subarray(12, 12 + jsonLen))) as {
         meshes: MeshMeta[];
@@ -437,7 +441,10 @@ export function deserializeScene(bytes: Uint8Array): CacheableScene {
         ops: r.ops.map((op) => (op.kind === "values" ? { kind: op.kind, gridWidth: op.gridWidth, values: takeF32(op.valueCount) } : op)),
     }));
     const b = header.bvh;
-    const bvh: BvhBuildResult | undefined = b && { nodes: takeF32(b.nodeFloats), tris: takeF32(b.triFloats), order: takeU32(b.orderCount), nodeCount: b.nodeCount, buildArea: b.buildArea };
+    const cachedBvh: BvhBuildResult | undefined = b && { nodes: takeF32(b.nodeFloats), tris: takeF32(b.triFloats), order: takeU32(b.orderCount), nodeCount: b.nodeCount, buildArea: b.buildArea };
+    // Older rows contain rounded edge vectors. Rebuild from the cached geometry
+    // so the original shared vertex positions match across triangles.
+    const bvh = version === kVersion ? cachedBvh : undefined;
 
     const textures = header.textures.map((meta) => ({ png: takeBytes(meta.byteLength), srgb: meta.srgb, dds: meta.dds, ktx2: meta.ktx2 }));
     let envMap: CacheableScene["envMap"];

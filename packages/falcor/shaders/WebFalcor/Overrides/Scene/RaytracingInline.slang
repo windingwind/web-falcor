@@ -14,6 +14,7 @@
  * recorded in the parity matrix).
  */
 #include "Scene/SceneDefines.slangh"
+#include "Utils/Math/MathConstants.slangh"
 
 __exported import Scene.Shading;
 __exported import Scene.SceneRayQueryInterface;
@@ -23,30 +24,24 @@ import Rendering.Materials.TexLODHelpers;
 #ifdef MAX_TRANSPARENT_BOUNCES
 import Utils.Sampling.SampleGenerator;
 #endif
+import Utils.Geometry.IntersectionHelpers;
 #if SCENE_SDF_GRID_COUNT > 0 || SCENE_HAS_GEOMETRY_TYPE(GEOMETRY_TYPE_CURVE) || SCENE_HAS_GEOMETRY_TYPE(GEOMETRY_TYPE_DISPLACED_TRIANGLE_MESH)
 import Scene.Intersection;
 #endif
 
-/** Moller-Trumbore against a precomputed (v0, e1, e2) triangle. */
-bool intersectTriangle(const float3 origin, const float3 dir, const float tMin, const float tMax,
-                       const float3 v0, const float3 e1, const float3 e2,
+/** Intersect original packed vertices and keep the hit inside the caller's ray interval. */
+bool intersectTriangle(const float3 origin, const WatertightTriangleRay setup, const float tMin, const float tMax,
+                       const float3 v0, const float3 v1, const float3 v2,
                        out float t, out float2 barycentrics)
 {
-    t = 0.f;
     barycentrics = float2(0.f);
-    const float3 pvec = cross(dir, e2);
-    const float det = dot(e1, pvec);
-    if (abs(det) < 1e-9f) return false;
-    const float invDet = 1.f / det;
-    const float3 tvec = origin - v0;
-    const float u = dot(tvec, pvec) * invDet;
-    if (u < 0.f || u > 1.f) return false;
-    const float3 qvec = cross(tvec, e1);
-    const float v = dot(dir, qvec) * invDet;
-    if (v < 0.f || u + v > 1.f) return false;
-    t = dot(e2, qvec) * invDet;
-    if (t < tMin || t > tMax) return false;
-    barycentrics = float2(u, v);
+    t = 0.f;
+    if (all(cross(v1 - v0, v2 - v0) == float3(0.f))) return false;
+    float3 weights;
+    float tError;
+    if (!intersectPreparedRayTriangle(origin, setup, v0, v1, v2, tMin, tMax, weights, t, tError)) return false;
+    if (!(t > tError)) return false;
+    barycentrics = weights.yz;
     return true;
 }
 
@@ -56,11 +51,42 @@ bool intersectAabb(const float3 origin, const float3 invDir, const float tMin, c
 {
     const float3 t0 = (bbMin - origin) * invDir;
     const float3 t1 = (bbMax - origin) * invDir;
-    const float3 tSmall = min(t0, t1);
-    const float3 tBig = max(t0, t1);
+    float3 tSmall = min(t0, t1);
+    float3 tBig = max(t0, t1);
+    // A ray parallel to a slab can start on its boundary (0 * inf).
+    // Remove that interval only if the origin is in the slab.
+    for (uint axis = 0; axis < 3u; ++axis)
+    {
+        if (!isinf(invDir[axis])) continue;
+        if (origin[axis] < bbMin[axis] || origin[axis] > bbMax[axis]) return false;
+        tSmall[axis] = tMin;
+        tBig[axis] = tMax;
+    }
+    // PBRT-v4 §6.8.2 expands the far endpoint by two gamma(3).
+    tBig = max(tBig, tBig * (1.f + 3.5762793e-7f));
     const float tEnter = max(max(tSmall.x, tSmall.y), max(tSmall.z, tMin));
     const float tExit = min(min(tBig.x, tBig.y), min(tBig.z, tMax));
     return tEnter <= tExit;
+}
+
+// Prepare signs and parallel axes once. A finite reciprocal avoids 0 * inf
+// on a slab plane; parallel axes are handled explicitly, not approximated.
+bool intersectPreparedTriangleAabb(float3 origin, float3 invDir, bool3 negative,
+                                   bool3 parallel, float tMin, float tMax,
+                                   float3 bbMin, float3 bbMax)
+{
+    if (any(parallel & ((origin < bbMin) | (origin > bbMax))))
+        return false;
+    const float3 nearCorner = select(negative, bbMax, bbMin);
+    const float3 farCorner = select(negative, bbMin, bbMax);
+    const float3 nearT = select(parallel, float3(tMin), (nearCorner - origin) * invDir);
+    const float3 farT = select(parallel, float3(tMax), (farCorner - origin) * invDir);
+    const float entry = max(tMin, max(nearT.x, max(nearT.y, nearT.z)));
+    // Padding is monotone, so reducing the selected endpoints first gives
+    // the same clipped exit, including an endpoint selected from tMax.
+    const float exitBeforePadding = min(farT.x, min(farT.y, farT.z));
+    const float exit = min(tMax, max(exitBeforePadding, exitBeforePadding * (1.f + 3.5762793e-7f)));
+    return entry <= exit;
 }
 
 /** Candidate triangle filter; the software stand-in for an any-hit shader (false = IgnoreHit). */
@@ -100,9 +126,13 @@ bool traverseBvh(const Ray ray, const bool anyHit, const bool useAlphaTest,
     return traverseBvhFiltered(ray, anyHit, filter, hitInstance, hitPrimitive, hitBarycentrics, hitT, rayFlags);
 }
 
+// Ray queries without an emissive triangle payload must keep all candidate identities eligible.
+static const uint2 kNoEmissiveVisibilityEndpoint = uint2(0xffffffffu);
+
 /** Software BVH traversal with a caller-supplied candidate filter. */
 bool traverseBvhFiltered<F : ITriangleHitFilter>(const Ray ray, const bool anyHit, F filter,
-                 out uint hitInstance, out uint hitPrimitive, out float2 hitBarycentrics, out float hitT, const uint rayFlags = RAY_FLAG_NONE)
+                 out uint hitInstance, out uint hitPrimitive, out float2 hitBarycentrics, out float hitT,
+                 const uint rayFlags = RAY_FLAG_NONE, const uint2 endpoint = kNoEmissiveVisibilityEndpoint)
 {
     const uint cullFlags = rayFlags & (RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_CULL_FRONT_FACING_TRIANGLES);
     hitInstance = 0;
@@ -111,7 +141,12 @@ bool traverseBvhFiltered<F : ITriangleHitFilter>(const Ray ray, const bool anyHi
     hitT = ray.tMax;
     bool found = false;
 
-    const float3 invDir = float3(1.f) / ray.dir;
+    WatertightTriangleRay triangleRay;
+    if (!prepareWatertightTriangleRay(ray.dir, triangleRay)) return false;
+    const float3 invDirUnclamped = float3(1.f) / ray.dir;
+    const bool3 parallelAxes = isinf(invDirUnclamped);
+    const bool3 negativeAxes = invDirUnclamped < 0.f;
+    const float3 invDir = clamp(invDirUnclamped, float3(-FLT_MAX), float3(FLT_MAX));
 
     uint stack[32];
     uint stackSize = 0;
@@ -123,7 +158,7 @@ bool traverseBvhFiltered<F : ITriangleHitFilter>(const Ray ray, const bool anyHi
     {
         const float4 n0 = gScene.webfalcorBvhNodes[node * 2];
         const float4 n1 = gScene.webfalcorBvhNodes[node * 2 + 1];
-        if (intersectAabb(ray.origin, invDir, ray.tMin, hitT, n0.xyz, n1.xyz))
+        if (intersectPreparedTriangleAabb(ray.origin, invDir, negativeAxes, parallelAxes, ray.tMin, hitT, n0.xyz, n1.xyz))
         {
             const uint leftFirst = asuint(n0.w);
             const uint triCount = asuint(n1.w);
@@ -136,15 +171,19 @@ bool traverseBvhFiltered<F : ITriangleHitFilter>(const Ray ray, const bool anyHi
                     const float4 t0 = gScene.webfalcorBvhNodes[gScene.webfalcorBvhTrisOffset + tri * 3];
                     const float4 t1 = gScene.webfalcorBvhNodes[gScene.webfalcorBvhTrisOffset + tri * 3 + 1];
                     const float4 t2 = gScene.webfalcorBvhNodes[gScene.webfalcorBvhTrisOffset + tri * 3 + 2];
+                    // The sampled triangle's plane is the terminal surface, so it cannot block its own sample.
+                    if (all(uint2(asuint(t0.w), asuint(t1.w)) == endpoint)) continue;
                     float t;
                     float2 uv;
-                    if (intersectTriangle(ray.origin, ray.dir, ray.tMin, hitT, t0.xyz, t1.xyz, t2.xyz, t, uv))
+                    if (intersectTriangle(ray.origin, triangleRay, ray.tMin, hitT, t0.xyz, t1.xyz, t2.xyz, t, uv))
                     {
                         // DXR facing: counter-clockwise from the ray in BLAS space is front; t2.w bit 0 marks
                         // instanced triangles whose transform flips the winding into world space.
                         if (cullFlags != 0)
                         {
-                            const bool frontFacing = (dot(t1.xyz, cross(ray.dir, t2.xyz)) > 0.f) != ((asuint(t2.w) & 1u) != 0);
+                            const float3 e1 = t1.xyz - t0.xyz;
+                            const float3 e2 = t2.xyz - t0.xyz;
+                            const bool frontFacing = (dot(e1, cross(ray.dir, e2)) > 0.f) != ((asuint(t2.w) & 1u) != 0);
                             if (frontFacing ? (cullFlags & RAY_FLAG_CULL_FRONT_FACING_TRIANGLES) != 0 : (cullFlags & RAY_FLAG_CULL_BACK_FACING_TRIANGLES) != 0) continue;
                         }
                         if (filter.accept(asuint(t0.w), asuint(t1.w), uv, t))
@@ -524,14 +563,15 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
     }
 
     /** Apply a custom material filter to triangle candidates, preserving other geometry queries. */
-    HitInfo traceRayFiltered<F : ITriangleHitFilter>(const Ray ray, F filter, out float hitT, uint rayFlags = RAY_FLAG_NONE)
+    HitInfo traceRayFiltered<F : ITriangleHitFilter>(const Ray ray, F filter, out float hitT, uint rayFlags = RAY_FLAG_NONE,
+                                                    const uint2 endpoint = kNoEmissiveVisibilityEndpoint)
     {
         uint instance, primitive;
         float2 barycentrics;
         float t;
         HitInfo hit = {};
         hitT = 0.f;
-        if (traverseBvhFiltered(ray, false, filter, instance, primitive, barycentrics, t, rayFlags))
+        if (traverseBvhFiltered(ray, false, filter, instance, primitive, barycentrics, t, rayFlags, endpoint))
         {
             TriangleHit triangleHit;
             triangleHit.instanceID.index = instance;
@@ -601,10 +641,16 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
 
     bool traceVisibilityRay(const Ray ray, uint rayFlags = RAY_FLAG_NONE, uint instanceInclusionMask = 0xff)
     {
+        return traceVisibilityRayTo(ray, kNoEmissiveVisibilityEndpoint, rayFlags);
+    }
+
+    bool traceVisibilityRayTo(const Ray ray, const uint2 endpoint, uint rayFlags = RAY_FLAG_NONE)
+    {
         uint instance, primitive;
         float2 barycentrics;
         float t;
-        if (traverseBvh(ray, true, UseAlphaTest != 0, instance, primitive, barycentrics, t, rayFlags)) return false;
+        AlphaTestHitFilter filter = { UseAlphaTest != 0 };
+        if (traverseBvhFiltered(ray, true, filter, instance, primitive, barycentrics, t, rayFlags, endpoint)) return false;
 #if SCENE_SDF_GRID_COUNT > 0
         if (intersectSdfGridsAny(ray)) return false;
 #endif
@@ -644,14 +690,15 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
     }
 
     /** Direct-light transmittance for alpha-blended surfaces. Opaque-only scenes keep the any-hit query. */
-    float traceAlphaTransmittance(Ray ray, const uint maxTransparentBounces)
+    float traceAlphaTransmittance(Ray ray, const uint maxTransparentBounces, const uint2 endpoint)
     {
 #ifdef SCENE_HAS_ALPHA_BLEND
         float transmittance = 1.f;
+        AlphaTestHitFilter filter = { UseAlphaTest != 0 };
         for (uint layer = 0u; ray.tMin <= ray.tMax; ++layer)
         {
             float hitT;
-            const HitInfo hit = traceRay(ray, hitT);
+            const HitInfo hit = traceRayFiltered(ray, filter, hitT, RAY_FLAG_NONE, endpoint);
             if (!hit.isValid()) break;
             if (layer >= maxTransparentBounces) return 0.f;
             transmittance *= 1.f - alphaBlendOpacity(hit);
@@ -660,7 +707,7 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
         }
         return transmittance;
 #else
-        return traceVisibilityRay(ray) ? 1.f : 0.f;
+        return traceVisibilityRayTo(ray, endpoint) ? 1.f : 0.f;
 #endif
     }
 #endif

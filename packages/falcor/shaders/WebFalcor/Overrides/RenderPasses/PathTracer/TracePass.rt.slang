@@ -151,10 +151,10 @@ struct VisibilityQuery : IVisibilityQuery
 #endif
 
     [mutating]
-    float evalVisibilityTransmittance(const Ray ray)
+    float evalVisibilityTransmittance(const Ray ray, const uint2 endpoint)
     {
         SceneRayQuery<kUseAlphaTest> sceneRayQuery;
-        const float surfaceT = sceneRayQuery.traceAlphaTransmittance(ray, transparentBudget);
+        const float surfaceT = sceneRayQuery.traceAlphaTransmittance(ray, transparentBudget, endpoint);
 #if TRACE_GRID_VOLUMES
         if (surfaceT == 0.f) return 0.f;
         return PathTracedGridVolume::sampleVisibility(ray.origin, ray.dir, ray.tMin, ray.tMax, volumeSampler) ? surfaceT : 0.f;
@@ -285,7 +285,7 @@ struct Scheduler
                     logTraceRay(PixelStatsRayType::Visibility);
                     SceneRayQuery<kUseAlphaTest> sceneRayQuery;
                     const uint remaining = MAX_TRANSPARENT_BOUNCES - path.getBounces(kTransparentBounceType);
-                    const float surfaceT = sceneRayQuery.traceAlphaTransmittance(ray, remaining);
+                    const float surfaceT = sceneRayQuery.traceAlphaTransmittance(ray, remaining, ls.emissiveEndpoint);
                     if (surfaceT > 0.f)
                     {
                         const float transmittance = PathTracedGridVolume::evalTransmittance(ray.origin, ray.dir, ray.tMin, ray.tMax, path.sg);

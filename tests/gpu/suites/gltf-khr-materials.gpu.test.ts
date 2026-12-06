@@ -1,10 +1,10 @@
 /** Rendered behaviour of the glTF material-extension mappings (CPU tests cover the material descriptions). */
 import { encode } from "fast-png";
-import { EnvMap, LightType, Scene, TextureManager, float2, float3, float4, type Device, type SceneMaterialDesc } from "@web-falcor/falcor";
+import { EnvMap, LightType, Properties, Scene, TextureManager, float2, float3, float4, type Device, type SceneMaterialDesc } from "@web-falcor/falcor";
 import { decodeGltfTextureImage } from "../../../packages/falcor/src/Scene/Importer/GltfTextureImage.js";
 import { buildGltfMaterials, type GltfMaterialInput } from "../../../packages/falcor/src/Scene/Importer/GltfMaterialTextures.js";
 import samples from "../../../packages/falcor/tests/fixtures/khronos/materials.json" with { type: "json" };
-import { gpuTest, expectEq } from "../harness/registry.js";
+import { gpuTest, expectClose, expectEq } from "../harness/registry.js";
 import { buildGraph, type PassDecl } from "./fx-helpers.js";
 import { readOutput } from "./gltf-finite-read.js";
 import { principledEnergy, sheenAlbedo } from "./principled-energy-ref.js";
@@ -662,13 +662,15 @@ gpuTest("GltfKhrMaterials.blendShadowTransmittance", async ({ device }) => {
         })),
         indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
     });
-    const measure = async (withBlocker: boolean, shadowMode: "RayTraced" | "ShadowMap") => {
+    const measure = async (blockerMaterials: readonly number[], shadowMode: "RayTraced" | "ShadowMap") => {
         const manager = new TextureManager();
         const materials = await buildGltfMaterials([
             { alphaMode: "OPAQUE", pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 1], metallicFactor: 0, roughnessFactor: 1 } },
             { alphaMode: "BLEND", pbrMetallicRoughness: { baseColorFactor: [0.2, 0.2, 0.2, 0.5], metallicFactor: 0, roughnessFactor: 1 } },
+            { alphaMode: "MASK", alphaCutoff: 0.5, pbrMetallicRoughness: { baseColorFactor: [0.2, 0.2, 0.2, 0.25] } },
+            { alphaMode: "MASK", alphaCutoff: 0.5, pbrMetallicRoughness: { baseColorFactor: [0.2, 0.2, 0.2, 0.75] } },
         ], [], manager);
-        const meshes = withBlocker ? [quadAt(0, 2, 0), quadAt(0.5, 2, 1)] : [quadAt(0, 2, 0)];
+        const meshes = [quadAt(0, 2, 0), ...blockerMaterials.map((material, i) => quadAt(0.5 + 0.125 * i, 2, material))];
         const scene = await sceneWith(device, meshes, materials, [{ type: LightType.Directional, dirW: new float3(0, 0, -1), intensity: new float3(4, 4, 4) }], manager);
         scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([0, 0, 0, 1]) } as never));
         // Camera looks at receiver (z=0) from z=0.25 (in front of receiver, behind blocker at z=0.5).
@@ -687,8 +689,50 @@ gpuTest("GltfKhrMaterials.blendShadowTransmittance", async ({ device }) => {
         return color[kCenter]!;
     };
     for (const mode of ["RayTraced", "ShadowMap"] as const) {
-        const open = await measure(false, mode);
-        const through = await measure(true, mode);
+        const open = await measure([], mode);
+        const through = await measure([1], mode);
         expectEq(open > 0.1 && Math.abs(through / open - 0.5) < 0.02, true, `${mode}: 50% BLEND shadow transmittance ${through / open} (open ${open}, through ${through})`);
+        if (mode === "RayTraced") {
+            const layers = await measure([1, 2, 1, 1, 1, 1], mode);
+            expectClose(layers / open, 0.5 ** 5, 0.003, "five BLEND layers transmit once each through a cut-out MASK");
+            const opaque = await measure([1, 0], mode);
+            expectClose(opaque / open, 0, 0.003, "an OPAQUE blocker stops a partially transmitted ray");
+            const mask = await measure([1, 3], mode);
+            expectClose(mask / open, 0, 0.003, "a passing MASK blocker stops a partially transmitted ray");
+        }
+    }
+});
+
+gpuTest("GltfKhrMaterials.blendTerminatorShiftsOnlyDiffuse", async ({ device }) => {
+    for (const metallicFactor of [0, 1]) {
+        const manager = new TextureManager();
+        const materials = await buildGltfMaterials([{
+            alphaMode: "BLEND",
+            pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 0.5], metallicFactor, roughnessFactor: 0.4 },
+        }], [], manager);
+        const sun = { type: LightType.Directional, dirW: new float3(-Math.sqrt(0.75), 0, -0.5), intensity: new float3(8, 8, 8) };
+        const scene = new Scene(device, [panel()], materials, [sun], manager);
+        scene.camera.setPosition(new float3(0, 0, 3));
+        scene.camera.setTarget(new float3(0, 0, 0));
+        scene.camera.setAspectRatio(1);
+        try {
+            const graph = buildGraph(device, scene, [
+                ["DeferredLighting", "Light", { shadowMode: "None", skyLighting: "Off", envBackground: false }],
+                ["ForwardAlphaBlend", "Blend", { shadowMode: "None", skyLighting: "Off" }],
+            ], [["G.vbuffer", "Light.vbuffer"], ["Light.color", "Blend.color"], ["G.depth", "Blend.depth"]],
+            ["Blend.dst"], kSize, kSize);
+            const measure = async (offset: number) => {
+                graph.getPass("Blend")!.setProperties(new Properties({ shadowTerminatorShadingOffset: offset }));
+                graph.execute(device.renderContext);
+                return (await readOutput(device, graph, "Blend.dst"))[kCenter]!;
+            };
+            const neutral = await measure(0);
+            const shifted = await measure(0.5);
+            expectEq(neutral > 1e-4, true, `lit control (metallic=${metallicFactor})`);
+            if (metallicFactor === 1) expectEq(shifted, neutral, "metal reflection is unchanged");
+            else expectEq(shifted < neutral * 0.9, true, "cutoff attenuates the dielectric's diffuse reflection");
+        } finally {
+            scene.destroy();
+        }
     }
 });

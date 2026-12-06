@@ -354,6 +354,7 @@
     "SanityCompute.cs.slang",
     "SceneSmoke.cs.slang",
     "TangentQueryTest.cs.slang",
+    "WebFalcor/A217BlendEndpointTest.cs.slang",
     "WebFalcor/BSDFEvalProbe.cs.slang",
     "WebFalcor/Debug/AutodiffProbe.cs.slang",
     "WebFalcor/Debug/BsdfFurnace.cs.slang",
@@ -487,10 +488,13 @@
     "WebFalcor/ReloadTest.cs.slang",
     "WebFalcor/Rendering/Materials/BsdfEnergyLut.slangh",
     "WebFalcor/SHTest.cs.slang",
+    "WebFalcor/Scene/BoundedRayOrigin.slang",
     "WebFalcor/Scene/GpuBvhRefit.cs.slang",
+    "WebFalcor/Scene/ShadowTerminator.slang",
     "WebFalcor/SeededNoise.slang",
     "WebFalcor/SeededNoiseTest.cs.slang",
-    "WebFalcor/SobolTest.cs.slang"
+    "WebFalcor/SobolTest.cs.slang",
+    "WebFalcor/WatertightShadowTest.cs.slang"
   ],
   "testFiles": [
     "Tests/Core/AftermathTests.cs.slang",

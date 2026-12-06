@@ -303,6 +303,8 @@ export class PathTracer extends RenderPass {
     private sampleClampDirect = 0;
     /** A343: 0 = off (native has no clamp). The A206 default of 10 clipped legitimate emitter light seen through glass (vertex >= 3) and biased the energy low. */
     private sampleClampIndirect = 0;
+    /** Pass-wide Cycles geometry cutoff in [0, 1]. Cycles authors it per object. */
+    private shadowTerminatorGeometryOffset = 0.1;
     private useNEE = true;
     private useMIS = true;
     private misHeuristic = 0; // Balance
@@ -379,6 +381,7 @@ export class PathTracer extends RenderPass {
             rouletteMode: readEnumIndex(reader, "rouletteMode", this.rouletteMode, kRouletteModes),
             sampleClampDirect: reader.number("sampleClampDirect", this.sampleClampDirect, 0, kMaxFloat32),
             sampleClampIndirect: reader.number("sampleClampIndirect", this.sampleClampIndirect, 0, kMaxFloat32),
+            shadowTerminatorGeometryOffset: reader.number("shadowTerminatorGeometryOffset", this.shadowTerminatorGeometryOffset, 0, 1),
             useNEE: reader.boolean("useNEE", this.useNEE),
             useMIS: reader.boolean("useMIS", this.useMIS),
             useAlphaTest: reader.boolean("useAlphaTest", this.useAlphaTest),
@@ -569,6 +572,7 @@ export class PathTracer extends RenderPass {
             rouletteMode: kRouletteModes[this.rouletteMode]!,
             sampleClampDirect: this.sampleClampDirect,
             sampleClampIndirect: this.sampleClampIndirect,
+            ...(this.shadowTerminatorGeometryOffset !== 0.1 ? { shadowTerminatorGeometryOffset: this.shadowTerminatorGeometryOffset } : {}),
             useNEE: this.useNEE,
             useMIS: this.useMIS,
             misHeuristic: kMISHeuristics[this.misHeuristic]!,
@@ -716,6 +720,7 @@ export class PathTracer extends RenderPass {
             ADJUST_SHADING_NORMALS: this.adjustShadingNormals ? 1 : 0,
             USE_BSDF_SAMPLING: this.useBSDFSampling ? 1 : 0,
             USE_NEE: this.useNEE ? 1 : 0,
+            PATH_SHADOW_TERMINATOR_GEOMETRY_OFFSET: this.shadowTerminatorGeometryOffset,
             USE_MIS: this.useMIS ? 1 : 0,
             USE_RUSSIAN_ROULETTE: this.useRussianRoulette ? 1 : 0,
             ROULETTE_MODE: this.rouletteMode,

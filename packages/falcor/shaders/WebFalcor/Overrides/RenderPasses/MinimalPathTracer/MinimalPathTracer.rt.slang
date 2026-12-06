@@ -71,6 +71,12 @@ import Scene.RaytracingInline; // WebFalcor: software ray queries replace the RT
 import Scene.Intersection;
 import Utils.Math.MathHelpers;
 import Utils.Geometry.GeometryHelpers;
+import WebFalcor.Scene.BoundedRayOrigin;
+import WebFalcor.Scene.ShadowTerminator;
+
+#ifndef SHADOW_TERMINATOR_GEOMETRY_OFFSET
+#define SHADOW_TERMINATOR_GEOMETRY_OFFSET 0.1
+#endif
 import Utils.Sampling.SampleGenerator;
 import Rendering.Lights.LightHelpers;
 
@@ -227,7 +233,7 @@ float traceShadowRay(float3 origin, float3 dir, float distance, uint transparent
     // WebFalcor: shadow ray via software BVH visibility query.
     SceneRayQuery<1> query; // native anyHit shaders alpha-test
     const Ray ray = Ray(origin, dir, 0.f, distance);
-    return query.traceAlphaTransmittance(ray, transparentBudget);
+    return query.traceAlphaTransmittance(ray, transparentBudget, kNoEmissiveVisibilityEndpoint);
 }
 
 /**
@@ -272,7 +278,7 @@ void traceScatterRay(inout ScatterRayData rayData)
  * @param[in,out] sg SampleGenerator object.
  * @return Outgoing radiance in view direction.
  */
-float3 evalDirectAnalytic(const ShadingData sd, const IMaterialInstance mi, inout SampleGenerator sg, uint transparentBudget)
+float3 evalDirectAnalytic(const HitInfo hit, const ShadingData sd, const IMaterialInstance mi, inout SampleGenerator sg, uint transparentBudget)
 {
     const uint lightCount = gScene.getLightCount();
     if (lightCount == 0)
@@ -296,11 +302,11 @@ float3 evalDirectAnalytic(const ShadingData sd, const IMaterialInstance mi, inou
     if ((NdotL <= kMinCosTheta && !hasTransmission) || (NdotL >= -kMinCosTheta && !hasReflection))
         return float3(0.f);
 
-    // Get origin with offset applied in direction of the geometry normal to avoid self-intersection.
-    const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, ls.dir) >= 0.f ? sd.faceN : -sd.faceN);
+    const Ray shadow = boundedAnalyticShadowRay(sd.posW, sd.faceN, ls.dir, ls.distance, trianglePositionError(hit));
+    const Ray shadowRay = applyShadowTerminatorGeometry(shadow, hit, sd, SHADOW_TERMINATOR_GEOMETRY_OFFSET, ls.distance == FLT_MAX);
 
     // Test visibility by tracing a shadow ray.
-    const float transmittance = light.shadowDisabled != 0u ? 1.f : traceShadowRay(origin, ls.dir, ls.distance, transparentBudget);
+    const float transmittance = light.shadowDisabled != 0u ? 1.f : traceShadowRay(shadowRay.origin, shadowRay.dir, shadowRay.tMax, transparentBudget);
     if (transmittance == 0.f)
         return float3(0.f);
 
@@ -381,7 +387,7 @@ void handleHit(const HitInfo hit, inout ScatterRayData rayData)
     if (kUseAnalyticLights)
     {
         const uint remaining = MAX_TRANSPARENT_BOUNCES - rayData.transparentBounces;
-        const float3 Lr = evalDirectAnalytic(sd, mi, rayData.sg, remaining);
+        const float3 Lr = evalDirectAnalytic(hit, sd, mi, rayData.sg, remaining);
         rayData.radiance += rayData.thp * Lr;
     }
 
@@ -466,7 +472,7 @@ float3 tracePath(const uint2 pixel, const uint2 frameDim)
 
             // Add contribution of direct light from analytic lights.
             // Light probe and mesh lights are handled by the scatter ray hit/miss shaders.
-            outColor += kUseAnalyticLights ? evalDirectAnalytic(sd, mi, sg, MAX_TRANSPARENT_BOUNCES - transparentBounces) : float3(0.f);
+            outColor += kUseAnalyticLights ? evalDirectAnalytic(hit, sd, mi, sg, MAX_TRANSPARENT_BOUNCES - transparentBounces) : float3(0.f);
         }
 
         // Prepare ray payload.

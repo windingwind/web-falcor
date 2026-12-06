@@ -8,6 +8,7 @@
 #include "Utils/Math/MathConstants.slangh"
 
 import Scene.Shading;
+import WebFalcor.Scene.BoundedRayOrigin;
 import Scene.RaytracingInline;
 import Utils.Math.MathHelpers;
 import Utils.Geometry.GeometryHelpers;
@@ -118,7 +119,8 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     const float3 shadingN = props.guideNormal;
 
 #if USE_ENV_LIGHT
-    const SkyVisibilityResult sky = sampleSkyVisibility(sd, shadingN, pixel);
+    const float3 origin = offsetTriangleRayOrigin(sd, sd.getOrientedFaceNormal(), trianglePositionError(hit));
+    const SkyVisibilityResult sky = sampleSkyVisibilityGrid(sd, shadingN, pixel, kSkyGrid, origin);
     gSkyIndirect[pixel] = float4(sky.irradianceVisible + sky.irradianceBounce, sky.visibility);
 #else
     gSkyIndirect[pixel] = float4(0.f, 0.f, 0.f, 1.f);

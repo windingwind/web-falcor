@@ -17,6 +17,7 @@
 #pragma once
 #include "Utils/Math/MathConstants.slangh"
 import Scene.RaytracingInline;
+import WebFalcor.Scene.BoundedRayOrigin;
 import Utils.Geometry.GeometryHelpers;
 
 // The env specular LOD scale (DeferredLighting / StyleShade: gEnvSpecLodScale; GlassRefraction: gEnvLodScale).
@@ -111,18 +112,20 @@ float3 skyPathTransmittance(const float3 origin, const float3 direction, out boo
 #ifdef SCENE_HAS_ALPHA_BLEND
         if (header.isAlphaBlend())
         {
-            const VertexData vertex = gScene.getVertexData(hit);
+            StaticVertexData vertices[3];
+            const VertexData vertex = gScene.getVertexData(hit, vertices);
             const float alpha = gScene.materials.getBaseColorAlpha(vertex, materialID, ExplicitLodTextureSampler(0.f));
             throughput *= (1.f - alpha);
             if (all(throughput <= float3(1e-5f))) return float3(0.f);
-            const float3 stepN = dot(vertex.faceNormalW, direction) >= 0.f ? vertex.faceNormalW : -vertex.faceNormalW;
-            rayOrigin = computeRayOrigin(rayOrigin + direction * hitT, stepN);
+            rayOrigin = offsetBoundedRayOrigin(vertex.posW, vertex.faceNormalW, direction,
+                trianglePositionErrorFromVertices(hit, vertices[0].position, vertices[1].position, vertices[2].position));
             continue;
         }
 #endif
         if (header.getMaterialType() != MaterialType::Standard) { hitFound = true; opaqueHit = hit; throughputToHit = throughput; return float3(0.f); }
         const BasicMaterialData data = gScene.materials.getBasicMaterialData(materialID);
-        const VertexData vertex = gScene.getVertexData(hit);
+        StaticVertexData vertices[3];
+        const VertexData vertex = gScene.getVertexData(hit, vertices);
         let lod = ExplicitLodTextureSampler(0.f);
         const float weight = saturate(gScene.materials.getSpecularTransmission(data,
             gScene.materials.getDefaultTextureSampler(materialID), vertex.texC, vertex.getTexC1(), lod));
@@ -136,7 +139,8 @@ float3 skyPathTransmittance(const float3 origin, const float3 direction, out boo
         const float fresnel = skyDielectricFresnel(ior, cosIncident); // exact: 0 at ior 1 (Schlick is not)
         throughput *= weight * tint * (1.f - fresnel);
         if (all(throughput <= float3(1e-5f))) return float3(0.f);
-        rayOrigin = computeRayOrigin(rayOrigin + direction * hitT, direction);
+        rayOrigin = offsetBoundedRayOrigin(vertex.posW, vertex.faceNormalW, direction,
+            trianglePositionErrorFromVertices(hit, vertices[0].position, vertices[1].position, vertices[2].position));
     }
     return float3(0.f);
 }
@@ -166,14 +170,14 @@ void skyEvalLambertGGX(const BSDFProperties p, const float3 N, const float3 V, c
 
 /** Shadow test of a secondary shading point (fast 1-hit alpha-tested visibility; avoids nested 8-hit BLEND loops
     inside GlassRefraction's sky-ray bounce kernel, which exceeded the L40S watchdog on Scene 20 in NEMO 8979629). */
-float skySecondaryVisibility(const float3 posW, const float3 faceN, const float3 dir, const float distance)
+float skySecondaryVisibility(const ShadingData sd, const AnalyticLightSample ls, const float3 positionError)
 {
     SkyHitFilter filter;
     uint instance, primitive;
     float2 barycentrics;
     float t;
-    const float3 origin = computeRayOrigin(posW, dot(faceN, dir) >= 0.f ? faceN : -faceN);
-    return !traverseBvhFiltered(Ray(origin, dir, 0.f, distance), true, filter, instance, primitive, barycentrics, t) ? 1.f : 0.f;
+    const Ray ray = boundedAnalyticShadowRay(sd.posW, sd.faceN, ls.dir, ls.distance, positionError);
+    return !traverseBvhFiltered(ray, true, filter, instance, primitive, barycentrics, t) ? 1.f : 0.f;
 }
 
 /** Light sample at a secondary point. Area and distant lights take the per-ray stratified u (unbiased over the rays). */
@@ -231,6 +235,7 @@ void shadeSecondaryHit(const TriangleHit hit, const float3 rayDir, const uint se
     const float3 multiscatter = float3(1.f), specularAlbedo = p.specularReflectionAlbedo;
 #endif
 #if USE_ANALYTIC_LIGHTS
+    const float3 positionError = trianglePositionError(HitInfo(hit));
     const uint lightCount = gScene.getLightCount();
     const bool all = lightCount <= kSkySecondaryAllLights;
     const uint first = all ? 0u : seed % lightCount;
@@ -242,7 +247,7 @@ void shadeSecondaryHit(const TriangleHit hit, const float3 rayDir, const uint se
         AnalyticLightSample ls;
         if (!skySecondaryLightSample(sh.posW, light, u, ls)) continue;
         if (dot(faceN, ls.dir) <= kMinCosTheta) continue;
-        const float vis = light.shadowDisabled == 0u ? skySecondaryVisibility(sh.posW, faceN, ls.dir, ls.distance) : 1.f;
+        const float vis = light.shadowDisabled == 0u ? skySecondaryVisibility(sh, ls, positionError) : 1.f;
         if (vis <= 0.f) continue;
         float3 fd, fs;
         skyEvalLambertGGX(p, N, sh.V, ls.dir, fd, fs);
@@ -253,20 +258,14 @@ void shadeSecondaryHit(const TriangleHit hit, const float3 rayDir, const uint se
         + gScene.envMap.eval(reflect(-sh.V, N), p.roughness * SKY_ENV_LOD_SCALE) * specularAlbedo;
 }
 
-/** Integrate the shading-normal hemisphere, restricted to the geometric face's oriented side. */
-SkyVisibilityResult sampleSkyVisibility(const ShadingData sd, const float3 shadingN, const uint2 pixel)
-{
-    return sampleSkyVisibilityGrid(sd, shadingN, pixel, kSkyGrid);
-}
-
-/** As sampleSkyVisibility with grid x grid rays (render-fix: fewer at hits seen through glass, which nest them). */
-SkyVisibilityResult sampleSkyVisibilityGrid(const ShadingData sd, const float3 shadingN, const uint2 pixel, const uint grid)
+/** Integrate the shading-normal hemisphere from a caller-selected geometric origin. */
+SkyVisibilityResult sampleSkyVisibilityGrid(const ShadingData sd, const float3 shadingN, const uint2 pixel,
+                                            const uint grid, const float3 origin)
 {
     const uint rayCount = grid * grid;
     SkyVisibilityResult result = { float3(0.f), float3(0.f), float3(0.f), 0.f };
     float3 bounceDirect = float3(0.f), bounceSky = float3(0.f);
     const float3 faceN = sd.getOrientedFaceNormal();
-    const float3 origin = computeRayOrigin(sd.posW, faceN);
     float visible = 0.f;
     // One jittered sample in every stratum of the (u, v) square, jitter hashed from pixel and stratum: deterministic,
     // and decorrelated across pixels (a fixed cell-centre set would trace the same directions everywhere).
@@ -329,7 +328,7 @@ float3 skyReflectionBroad(const float3 Lenv, const float NoV, const float percep
     return Lenv * saturate(pow(NoV + visibility, exp2(-16.f * alpha - 1.f)) - 1.f + visibility);
 }
 
-float3 skyReflection(const ShadingData sd, const float3 R, const float3 Lenv, const float NoV, const float perceptualRoughness, const float visibility, const uint seed)
+float3 skyReflection(const ShadingData sd, const float3 R, const float3 Lenv, const float NoV, const float perceptualRoughness, const float visibility, const uint seed, const float3 positionError)
 {
     const float alpha = perceptualRoughness * perceptualRoughness;
     const float t = smoothstep(0.01f, 0.09f, alpha);
@@ -341,8 +340,7 @@ float3 skyReflection(const ShadingData sd, const float3 R, const float3 Lenv, co
     }
     if (t < 1.f)
     {
-        const float3 faceN = sd.getOrientedFaceNormal();
-        const float3 origin = computeRayOrigin(sd.posW, dot(faceN, R) >= 0.f ? faceN : -faceN);
+        const float3 origin = offsetTriangleRayOrigin(sd, R, positionError);
         bool hitFound;
         TriangleHit hit;
         float3 throughputToHit;
@@ -367,7 +365,7 @@ float3 skyReflection(const ShadingData sd, const float3 R, const float3 Lenv, co
  */
 interface ISkyLightVisibility
 {
-    bool visible(const float3 posW, const float3 faceN, const float3 dir, const float distance);
+    bool visible(const Ray ray);
 }
 
 float3 shadeHitLikePrimary<V : ISkyLightVisibility>(const TriangleHit hit, const float3 rayDir, const uint2 pixel, V lightVisible)
@@ -375,6 +373,7 @@ float3 shadeHitLikePrimary<V : ISkyLightVisibility>(const TriangleHit hit, const
     const VertexData v = gScene.getVertexData(hit);
     const uint materialID = gScene.getMaterialID(hit.instanceID);
     const ShadingData sd = gScene.materials.prepareShadingData(v, materialID, -rayDir);
+    const float3 positionError = trianglePositionError(HitInfo(hit));
     let lod = ExplicitLodTextureSampler(0.f);
     let mi = gScene.materials.getMaterialInstance(sd, lod);
     BSDFProperties p = mi.getProperties(sd);
@@ -409,7 +408,11 @@ float3 shadeHitLikePrimary<V : ISkyLightVisibility>(const TriangleHit hit, const
         if (!skySecondaryLightSample(sd.posW, gScene.getLight(i), float2(0.5f), ls)) continue;
         const float cosLight = dot(faceN, ls.dir);
         if ((cosLight <= kMinCosTheta && !hasTransmission) || (cosLight >= -kMinCosTheta && !hasReflection)) continue;
-        if (gScene.getLight(i).shadowDisabled == 0u && !lightVisible.visible(sd.posW, sd.faceN, ls.dir, ls.distance)) continue;
+        if (gScene.getLight(i).shadowDisabled == 0u)
+        {
+            const Ray ray = boundedAnalyticShadowRay(sd.posW, sd.faceN, ls.dir, ls.distance, positionError);
+            if (!lightVisible.visible(ray)) continue;
+        }
 #if BRDF_MODEL == 0
         diffuse += mi.eval(sd, ls.dir, sg) * ls.Li;
 #else
@@ -422,7 +425,8 @@ float3 shadeHitLikePrimary<V : ISkyLightVisibility>(const TriangleHit hit, const
 #endif
 #if USE_ENV_LIGHT
     const float NoV = saturate(dot(N, sd.V));
-    const SkyVisibilityResult sky = sampleSkyVisibilityGrid(sd, N, pixel, SKY_HIT_GRID);
+    const float3 origin = offsetTriangleRayOrigin(sd, sd.getOrientedFaceNormal(), positionError);
+    const SkyVisibilityResult sky = sampleSkyVisibilityGrid(sd, N, pixel, SKY_HIT_GRID, origin);
     diffuse += p.diffuseReflectionAlbedo * (sky.irradianceVisible + sky.irradianceBounce) * M_1_PI;
     const float3 R = reflect(-sd.V, N);
     float3 Lspec = gScene.envMap.eval(R, p.roughness * SKY_ENV_LOD_SCALE);

@@ -34,6 +34,7 @@ const kContractCases: readonly PassContractCase[] = [
         nonDefault: {
             brdf: "LambertGGX",
             shadowMode: "RayTraced",
+            shadowTerminatorGeometryOffset: 0.2,
             areaLightGrid: 4,
             envLighting: false,
             analyticLights: false,
@@ -84,6 +85,8 @@ const kContractCases: readonly PassContractCase[] = [
         type: "ForwardAlphaBlend",
         nonDefault: {
             shadowMode: "RayTraced",
+            shadowTerminatorGeometryOffset: 0.2,
+            shadowTerminatorShadingOffset: 0.4,
             useAnalyticLights: false,
             skyLighting: "SkyVisibility",
             twoSidedSort: false,
@@ -366,6 +369,7 @@ const kContractCases: readonly PassContractCase[] = [
         type: "PathTracer",
         nonDefault: {
             samplesPerPixel: 2,
+            shadowTerminatorGeometryOffset: 0.2,
             maxSurfaceBounces: 4,
             maxDiffuseBounces: 2,
             maxSpecularBounces: 2,
@@ -386,6 +390,7 @@ const kContractCases: readonly PassContractCase[] = [
         type: "MinimalPathTracer",
         nonDefault: {
             maxBounces: 4,
+            shadowTerminatorGeometryOffset: 0.2,
             maxTransmissionBounces: 12,
             maxTransparentBounces: 3,
             computeDirect: false,

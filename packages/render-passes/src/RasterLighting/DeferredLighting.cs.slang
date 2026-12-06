@@ -39,6 +39,12 @@
 #include "Utils/Math/MathConstants.slangh"
 
 import Scene.Shading;
+import WebFalcor.Scene.BoundedRayOrigin;
+import WebFalcor.Scene.ShadowTerminator;
+
+#ifndef SHADOW_TERMINATOR_GEOMETRY_OFFSET
+#define SHADOW_TERMINATOR_GEOMETRY_OFFSET 0.1
+#endif
 #if SHADOW_MODE == 2 || ENV_SPEC_OCCLUSION || defined(SKY_SPECULAR_OCCLUSION) || RT_LIGHT_VISIBILITY
 import Scene.RaytracingInline;
 #endif
@@ -338,13 +344,16 @@ float traceAlphaBlendVisibility(const float3 origin, const float3 dir, const flo
         const uint materialID = gScene.getMaterialID(hit.instanceID);
         const MaterialHeader header = gScene.materials.getMaterialHeader(materialID);
         if (!header.isAlphaBlend()) return blendOnly ? transmittance : 0.f;
-        const VertexData vertex = gScene.getVertexData(hit);
+        StaticVertexData vertices[3];
+        const VertexData vertex = gScene.getVertexData(hit, vertices);
         const float alpha = gScene.materials.getBaseColorAlpha(vertex, materialID, ExplicitLodTextureSampler(0.f));
         transmittance *= (1.f - alpha);
         if (transmittance <= 1e-5f) return 0.f;
-        const float3 stepN = dot(vertex.faceNormalW, dir) >= 0.f ? vertex.faceNormalW : -vertex.faceNormalW;
-        rayOrigin = computeRayOrigin(rayOrigin + dir * hitT, stepN);
-        remaining -= hitT;
+        const float3 next = offsetBoundedRayOrigin(vertex.posW, vertex.faceNormalW, dir,
+            trianglePositionErrorFromVertices(hit, vertices[0].position, vertices[1].position, vertices[2].position));
+        remaining -= dot(next - rayOrigin, dir);
+        rayOrigin = next;
+        if (remaining <= 0.f) return transmittance;
     }
     return 0.f;
 }
@@ -352,14 +361,14 @@ float traceAlphaBlendVisibility(const float3 origin, const float3 dir, const flo
 
 #if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY
 /** Ray-traced visibility of a light sample (same ray setup as MinimalPathTracer's shadow rays). */
-float traceLightVisibility(const ShadingData sd, const AnalyticLightSample ls)
+float traceLightVisibility(const ShadingData sd, const AnalyticLightSample ls, const HitInfo hit)
 {
-    const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, ls.dir) >= 0.f ? sd.faceN : -sd.faceN);
+    const Ray shadow = boundedAnalyticShadowRay(sd.posW, sd.faceN, ls.dir, ls.distance, trianglePositionError(hit));
+    const Ray ray = applyShadowTerminatorGeometry(shadow, hit, sd, SHADOW_TERMINATOR_GEOMETRY_OFFSET, ls.distance == FLT_MAX);
 #ifdef SCENE_HAS_ALPHA_BLEND
-    return traceAlphaBlendVisibility(origin, ls.dir, ls.distance, false);
+    return traceAlphaBlendVisibility(ray.origin, ray.dir, ray.tMax, false);
 #else
     SceneRayQuery<1> query;
-    const Ray ray = Ray(origin, ls.dir, 0.f, ls.distance);
 #ifdef INSTANCE_CLIP
     return traceClippedVisibilityRay(ray) ? 1.f : 0.f;
 #else
@@ -369,7 +378,7 @@ float traceLightVisibility(const ShadingData sd, const AnalyticLightSample ls)
 }
 #endif
 
-float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint lightIndex)
+float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint lightIndex, const HitInfo hit)
 {
 #if SHADOW_MODE == 1
     if (int(lightIndex) == csmLightIndex())
@@ -378,8 +387,8 @@ float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint li
 #if defined(SCENE_HAS_ALPHA_BLEND) && (RT_LIGHT_VISIBILITY || defined(SKY_SPECULAR_OCCLUSION))
         if (vis > 0.f)
         {
-            const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, ls.dir) >= 0.f ? sd.faceN : -sd.faceN);
-            vis *= traceAlphaBlendVisibility(origin, ls.dir, ls.distance, true);
+            const Ray ray = boundedAnalyticShadowRay(sd.posW, sd.faceN, ls.dir, ls.distance, trianglePositionError(hit));
+            vis *= traceAlphaBlendVisibility(ray.origin, ray.dir, ray.tMax, true);
         }
 #endif
         return vis;
@@ -387,14 +396,14 @@ float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint li
 #if RT_LIGHT_VISIBILITY
     // render-fix P9: the lights the cascaded shadow map does not cover (point, spot, area, further suns) are shadowed by
     // a ray, as Cycles (the COMPAT oracle) shadows every light; before, they shone through walls and lamp housings.
-    return traceLightVisibility(sd, ls);
+    return traceLightVisibility(sd, ls, hit);
 #else
     return 1.f;
 #endif
 #elif SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY
     // SHADOW_MODE 0 with RT_LIGHT_VISIBILITY: ShadowMap was requested but the shadow map covers no light (no
     // directional light): every light is ray traced (P9).
-    return traceLightVisibility(sd, ls);
+    return traceLightVisibility(sd, ls, hit);
 #else
     return 1.f;
 #endif
@@ -635,10 +644,9 @@ ShadingData loadShadingData(const HitInfo hit, const float3 rayDir)
 #ifdef ENV_PREFILTERED_INPUT
 /** Sharp mirror reflection path substituting gEnvPrefiltered + gEnvIrradianceSH for gScene.envMap on secondary hits. */
 float3 evalPrefilteredSharpReflection(const ShadingData sd, const float3 R, const float3 Lenv,
-                                      const float visibility, const uint seed, out float3 sharpDistant)
+                                      const float visibility, const uint seed, const float3 positionError, out float3 sharpDistant)
 {
-    const float3 faceN = sd.getOrientedFaceNormal();
-    const float3 origin = computeRayOrigin(sd.posW, dot(faceN, R) >= 0.f ? faceN : -faceN);
+    const float3 origin = offsetTriangleRayOrigin(sd, R, positionError);
     bool hitFound;
     TriangleHit hit;
     float3 throughputToHit;
@@ -679,6 +687,7 @@ float3 evalPrefilteredSharpReflection(const ShadingData sd, const float3 R, cons
             const float3 multiscatter = float3(1.f), specularAlbedo = p.specularReflectionAlbedo;
 #endif
 #if USE_ANALYTIC_LIGHTS
+            const float3 hitPositionError = trianglePositionError(HitInfo(hit));
             const uint lightCount = gScene.getLightCount();
             const bool allLights = lightCount <= kSkySecondaryAllLights;
             const uint first = allLights ? 0u : seed % lightCount;
@@ -690,7 +699,7 @@ float3 evalPrefilteredSharpReflection(const ShadingData sd, const float3 R, cons
                 AnalyticLightSample ls;
                 if (!skySecondaryLightSample(sh.posW, light, float2(0.5f), ls)) continue;
                 if (dot(hitFaceN, ls.dir) <= kMinCosTheta) continue;
-                const float lvis = light.shadowDisabled == 0u ? skySecondaryVisibility(sh.posW, hitFaceN, ls.dir, ls.distance) : 1.f;
+                const float lvis = light.shadowDisabled == 0u ? skySecondaryVisibility(sh, ls, hitPositionError) : 1.f;
                 if (lvis <= 0.f) continue;
                 float3 fd, fs;
                 skyEvalLambertGGX(p, hitN, sh.V, ls.dir, fd, fs);
@@ -709,7 +718,7 @@ float3 evalPrefilteredSharpReflection(const ShadingData sd, const float3 R, cons
 
 float3 occludeSkyReflection(const ShadingData sd, const float3 direction, const float3 radiance,
                             const float NoV, const float roughness, const float skyVisibility,
-                            const uint seed, const float3 bentNormal)
+                            const uint seed, const float3 bentNormal, const float3 positionError)
 {
     const float weight = envSpecOcclusionWeight(roughness, gEnvSpecOcclusionMaxRoughness, gEnvSpecOcclusionFade != 0);
     if (!(weight > 0.f)) return radiance;
@@ -727,7 +736,7 @@ float3 occludeSkyReflection(const ShadingData sd, const float3 direction, const 
     if (t < 1.f)
     {
         float3 unusedSharpDistant;
-        sharp = evalPrefilteredSharpReflection(sd, direction, radiance, skyVisibility, seed, unusedSharpDistant);
+        sharp = evalPrefilteredSharpReflection(sd, direction, radiance, skyVisibility, seed, positionError, unusedSharpDistant);
     }
     const float3 occluded = lerp(sharp, broad, t);
 #elif defined(SKY_BENT_NORMAL_INPUT)
@@ -736,9 +745,9 @@ float3 occludeSkyReflection(const ShadingData sd, const float3 direction, const 
     const float3 broad = radiance * evalEnvBentNormalSpecularVisibility(direction, bentNormal, roughness, skyVisibility);
     const float3 occluded = t >= 1.f
         ? broad
-        : lerp(skyReflection(sd, direction, radiance, NoV, 0.f, skyVisibility, seed), broad, t);
+        : lerp(skyReflection(sd, direction, radiance, NoV, 0.f, skyVisibility, seed, positionError), broad, t);
 #else
-    const float3 occluded = skyReflection(sd, direction, radiance, NoV, roughness, skyVisibility, seed);
+    const float3 occluded = skyReflection(sd, direction, radiance, NoV, roughness, skyVisibility, seed, positionError);
 #endif
     return weight >= 1.f ? occluded : lerp(radiance, occluded, weight);
 }
@@ -746,11 +755,11 @@ float3 occludeSkyReflection(const ShadingData sd, const float3 direction, const 
 
 #if ENV_SPEC_OCCLUSION
 // Pre-A125 mirror-ray visibility for graphs without an explicit sky input.
-float envReflectionVisibility(const ShadingData sd, const float3 direction, const float roughness)
+float envReflectionVisibility(const ShadingData sd, const float3 direction, const float roughness, const float3 positionError)
 {
     const float weight = envSpecOcclusionWeight(roughness, gEnvSpecOcclusionMaxRoughness, gEnvSpecOcclusionFade != 0);
     if (!(weight > 0.f)) return 1.f;
-    const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, direction) >= 0.f ? sd.faceN : -sd.faceN);
+    const float3 origin = offsetTriangleRayOrigin(sd, direction, positionError);
     const Ray ray = Ray(origin, direction, 0.f, FLT_MAX);
 #ifdef INSTANCE_CLIP
     const bool open = traceClippedVisibilityRay(ray);
@@ -779,7 +788,7 @@ float envRadicalInverseVdC(uint bits)
  * or unweighted lat-long box-mip silhouette bleed.
  */
 float3 integrateUnwiredGlossySky(const ShadingData sd, const float3 N, const float roughness,
-                                 const float3 F0, const float F90)
+                                 const float3 F0, const float F90, const float3 positionError)
 {
     const float NoV = dot(N, sd.V);
     if (NoV <= kMinCosTheta) return float3(0.f);
@@ -809,7 +818,7 @@ float3 integrateUnwiredGlossySky(const ShadingData sd, const float3 N, const flo
         const float weight = L.z * (NoV + smithV) / (L.z * smithV + NoV * smithL);
         const float3 fresnel = lerp(F0, float3(F90), pow(1.f - saturate(dot(V, H)), 5.f));
 #if ENV_SPEC_OCCLUSION
-        const float visibility = envReflectionVisibility(sd, direction, roughness);
+        const float visibility = envReflectionVisibility(sd, direction, roughness, positionError);
 #else
         const float visibility = 1.f;
 #endif
@@ -819,7 +828,7 @@ float3 integrateUnwiredGlossySky(const ShadingData sd, const float3 N, const flo
 }
 
 float3 evalUnwiredGlossySky(const ShadingData sd, const float3 N, const float3 R, const float roughness,
-                            const float3 F0, const float F90, const float3 directionalAlbedo, const float3 multiscatter)
+                            const float3 F0, const float F90, const float3 directionalAlbedo, const float3 multiscatter, const float3 positionError)
 {
     const float broadWeight = smoothstep(0.01f, 0.09f, roughness * roughness);
     float3 sharp = float3(0.f);
@@ -827,12 +836,12 @@ float3 evalUnwiredGlossySky(const ShadingData sd, const float3 N, const float3 R
     {
         sharp = max(gScene.envMap.eval(R, 0.f), float3(0.f)) * directionalAlbedo;
 #if ENV_SPEC_OCCLUSION
-        sharp *= envReflectionVisibility(sd, R, roughness);
+        sharp *= envReflectionVisibility(sd, R, roughness, positionError);
 #endif
     }
     if (broadWeight <= 0.f) return sharp;
 
-    const float3 broad = integrateUnwiredGlossySky(sd, N, roughness, F0, F90);
+    const float3 broad = integrateUnwiredGlossySky(sd, N, roughness, F0, F90, positionError);
     return lerp(sharp, broad * multiscatter, broadWeight);
 }
 #endif
@@ -1029,7 +1038,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #endif
                 const float NdotL = dot(orientedFaceN, ls.dir);
                 if ((NdotL <= kMinCosTheta && !hasTransmission) || (NdotL >= -kMinCosTheta && !hasReflection)) continue;
-                const float vis = light.shadowDisabled != 0u ? 1.f : evalVisibility(sd, ls, i);
+                const float vis = light.shadowDisabled != 0u ? 1.f : evalVisibility(sd, ls, i, hit);
                 if (int(i) == csmLightIndex()) visOut = vis;
                 if (vis <= 0.f) continue;
 #if BRDF_MODEL == 0
@@ -1051,6 +1060,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #if USE_ENV_LIGHT
         // A connected SkyVisibility pass supplies the explicit path. Unconnected
         // graphs use the same SH irradiance as before A125.
+        const float3 positionError = trianglePositionError(hit);
         const float3 N = shadingN;
         const float NoV = saturate(dot(N, sd.V));
 #ifdef SKY_INDIRECT_INPUT
@@ -1121,7 +1131,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         {
             if (frontEnvLobe)
                 envSpecular = evalUnwiredGlossySky(sd, N, R, props.roughness, props.specularReflectance, envSpecF90,
-                                                   envAlbedo, energy.multiscatter);
+                                                   envAlbedo, energy.multiscatter, positionError);
         }
         else
 #endif
@@ -1129,9 +1139,9 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             float3 radiance = frontEnvLobe ? sampleEnvSpecularRadiance(envSpecN, R, props.roughness, anisoEnvLobe) : float3(0.f);
 #ifdef SKY_SPECULAR_OCCLUSION
             const uint reflectionSeed = skyHash(pixel.x ^ skyHash(pixel.y ^ 0x2545f491u));
-            radiance = occludeSkyReflection(sd, R, radiance, NoV, props.roughness, skyVis, reflectionSeed, skyBentN);
+            radiance = occludeSkyReflection(sd, R, radiance, NoV, props.roughness, skyVis, reflectionSeed, skyBentN, positionError);
 #elif ENV_SPEC_OCCLUSION
-            radiance *= envReflectionVisibility(sd, R, props.roughness);
+            radiance *= envReflectionVisibility(sd, R, props.roughness, positionError);
 #endif
             envSpecular = radiance * envAlbedo;
         }
@@ -1152,14 +1162,14 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             if (dot(shadingN, sd.V) > kMinCosTheta)
             {
 #ifdef UNWIRED_DIRECTIONAL_GLOSSY
-                coatEnv = evalUnwiredGlossySky(sd, coatN, coatR, coatRoughness, float3(0.04f), 1.f, float3(coatFresnel), float3(1.f));
+                coatEnv = evalUnwiredGlossySky(sd, coatN, coatR, coatRoughness, float3(0.04f), 1.f, float3(coatFresnel), float3(1.f), positionError);
 #else
                 float3 coatRadiance = sampleEnvSpecularRadiance(coatN, coatR, coatRoughness, false);
 #ifdef SKY_SPECULAR_OCCLUSION
                 coatRadiance = occludeSkyReflection(sd, coatR, coatRadiance, coatNoV, coatRoughness, skyVis,
-                                                    skyHash(pixel.y ^ skyHash(pixel.x ^ 0x68bc21ebu)), skyBentN);
+                                                    skyHash(pixel.y ^ skyHash(pixel.x ^ 0x68bc21ebu)), skyBentN, positionError);
 #elif ENV_SPEC_OCCLUSION
-                coatRadiance *= envReflectionVisibility(sd, coatR, coatRoughness);
+                coatRadiance *= envReflectionVisibility(sd, coatR, coatRoughness, positionError);
 #endif
                 coatEnv = coatRadiance * coatFresnel;
 #endif

@@ -29,7 +29,7 @@ function makeScene(): CacheableScene {
             },
             { vertices: [vert(3), vert(4), vert(5)], indices: new Uint32Array([2, 1, 0]), materialID: 0, transform: new float4x4(new Float32Array([2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1])) },
         ],
-        materials: [{ name: "m", header: { materialType: MaterialType.Standard, ior: 1.5 }, basic: { baseColor: new float4(0.3, 0.8, 0.9, 1) } }] as CacheableScene["materials"],
+        materials: [{ name: "m", header: { materialType: MaterialType.Standard, ior: 1.5 }, basic: { baseColor: new float4(0.3, 0.8, 0.9, 1) }, extension: { volumeThickness: { factor: 0.375 } } }] as CacheableScene["materials"],
         lights: [{ type: LightType.Point, name: "l", spotFalloff: SpotFalloff.Khronos, openingAngle: 0.8, penumbraAngle: 0.25, posW: new float3(0, 2, 0), dirW: new float3(0, -1, 0), intensity: new float3(3, 3, 3) }] as CacheableScene["lights"],
         nodes: [
             { parent: -1, t: new float3(0, 0, 0), r: new quatf(0, 0, 0, 1), s: new float3(1, 1, 1) },
@@ -109,5 +109,22 @@ describe("SceneCache v5 serialization", () => {
         const bytes = serializeScene(makeScene());
         new DataView(bytes.buffer).setUint32(4, 3, true);
         expect(() => deserializeScene(bytes)).toThrow(/magic\/version/);
+    });
+
+    it("reads legacy geometry and skips the cached edge-vector BVH", () => {
+        const scene = makeScene();
+        scene.bvh = {
+            nodes: new Float32Array(8), tris: new Float32Array(12),
+            order: new Uint32Array([0]), nodeCount: 1, buildArea: 1,
+        };
+        const bytes = serializeScene(scene);
+        expect(deserializeScene(bytes).bvh?.order).toEqual(scene.bvh.order);
+
+        new DataView(bytes.buffer).setUint32(4, 13, true);
+        const legacy = deserializeScene(bytes);
+        expect(legacy.bvh).toBeUndefined();
+        expect(legacy.materials[0]!.extension?.volumeThickness?.factor).toBe(0.375);
+        expect(legacy.meshes[0]!.indices).toEqual(scene.meshes[0]!.indices);
+        expect(legacy.textures[0]!.png).toEqual(scene.textures[0]!.png);
     });
 });

@@ -10,11 +10,11 @@
  *     [min.xyz, bits(leftFirst)], [max.xyz, bits(triCount)]
  *   triCount > 0 => leaf (leftFirst = first triangle), else inner
  *   (left child = nodeIndex + 1, right child = leftFirst).
- * - tris: 3x float4 per triangle (Moller-Trumbore precomputed):
- *     [v0.xyz, bits(instanceIndex)], [e1.xyz, bits(primitiveIndex)], [e2.xyz, 0]
+ * - tris: 3x float4 per triangle with the original world-space vertex positions:
+ *     [v0.xyz, bits(instanceIndex)], [v1.xyz, bits(primitiveIndex)], [v2.xyz, bits(flags)]
  */
 
-import { float3, sub3 } from "../../Utils/Math/Vector.js";
+import { float3 } from "../../Utils/Math/Vector.js";
 
 export interface BvhTriangle {
     v0: float3;
@@ -65,18 +65,16 @@ function totalArea(nodes: Float32Array, nodeCount: number): number {
     return area;
 }
 
-/** Writes the Moller-Trumbore data of triangles[order[i]] into slot i. */
+/** Writes the packed world vertices of triangles[order[i]] into slot i. */
 function writeTris(tris: Float32Array, triangles: BvhTriangle[], order: Uint32Array): void {
     const trisU32 = new Uint32Array(tris.buffer, tris.byteOffset, tris.length);
     for (let i = 0; i < order.length; i++) {
         const t = triangles[order[i]!]!;
-        const e1 = sub3(t.v1, t.v0);
-        const e2 = sub3(t.v2, t.v0);
         tris[i * 12 + 0] = t.v0.x; tris[i * 12 + 1] = t.v0.y; tris[i * 12 + 2] = t.v0.z;
         trisU32[i * 12 + 3] = t.instanceIndex;
-        tris[i * 12 + 4] = e1.x; tris[i * 12 + 5] = e1.y; tris[i * 12 + 6] = e1.z;
+        tris[i * 12 + 4] = t.v1.x; tris[i * 12 + 5] = t.v1.y; tris[i * 12 + 6] = t.v1.z;
         trisU32[i * 12 + 7] = t.primitiveIndex;
-        tris[i * 12 + 8] = e2.x; tris[i * 12 + 9] = e2.y; tris[i * 12 + 10] = e2.z;
+        tris[i * 12 + 8] = t.v2.x; tris[i * 12 + 9] = t.v2.y; tris[i * 12 + 10] = t.v2.z;
         trisU32[i * 12 + 11] = t.flags ?? 0;
     }
 }
@@ -134,8 +132,8 @@ export function refitBvhIndexed(prev: BvhBuildResult, verts: Float64Array, triVe
         const [a, b, c] = [triVerts[k]! * 3, triVerts[k + 1]! * 3, triVerts[k + 2]! * 3];
         const o = i * 12;
         tris[o] = verts[a]!; tris[o + 1] = verts[a + 1]!; tris[o + 2] = verts[a + 2]!;
-        tris[o + 4] = verts[b]! - verts[a]!; tris[o + 5] = verts[b + 1]! - verts[a + 1]!; tris[o + 6] = verts[b + 2]! - verts[a + 2]!;
-        tris[o + 8] = verts[c]! - verts[a]!; tris[o + 9] = verts[c + 1]! - verts[a + 1]!; tris[o + 10] = verts[c + 2]! - verts[a + 2]!;
+        tris[o + 4] = verts[b]!; tris[o + 5] = verts[b + 1]!; tris[o + 6] = verts[b + 2]!;
+        tris[o + 8] = verts[c]!; tris[o + 9] = verts[c + 1]!; tris[o + 10] = verts[c + 2]!;
     }
     for (let i = nodeCount - 1; i >= 0; i--) {
         const o = i * 8;
@@ -446,7 +444,7 @@ function finishBvh(triangles: BvhTriangles, tree: BvhSubtree): BvhBuildResult {
 
 /**
  * Triangles already in the builder's flat layout (see PackedBvhTriangleWriter): large scenes skip one object and
- * three float3 per triangle. `packed` holds each input triangle's final 12-float row (v0, inst, e1, prim, e2, flags).
+ * three float3 per triangle. `packed` holds each input triangle's final 12-float row (v0, inst, v1, prim, v2, flags).
  */
 export interface PackedBvhTriangles {
     input: BvhInput;
@@ -483,8 +481,8 @@ export class PackedBvhTriangleWriter {
         }
         const o = i * 12;
         p[o] = ax; p[o + 1] = ay; p[o + 2] = az; this.u32[o + 3] = instance;
-        p[o + 4] = bx - ax; p[o + 5] = by - ay; p[o + 6] = bz - az; this.u32[o + 7] = primitive;
-        p[o + 8] = cx - ax; p[o + 9] = cy - ay; p[o + 10] = cz - az; this.u32[o + 11] = flags;
+        p[o + 4] = bx; p[o + 5] = by; p[o + 6] = bz; this.u32[o + 7] = primitive;
+        p[o + 8] = cx; p[o + 9] = cy; p[o + 10] = cz; this.u32[o + 11] = flags;
     }
 }
 

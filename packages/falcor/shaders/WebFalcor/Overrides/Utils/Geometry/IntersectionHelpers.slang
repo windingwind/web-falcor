@@ -125,73 +125,155 @@ float webfalcorDiffOfProducts(float a, float b, float c, float d)
     return dop + err;
 }
 
-bool intersectRayTriangle(const float3 rayOrigin, const float3 rayDir, const float3 vertices[3], out float3 barycentrics, out float t)
+float2 webfalcorShearTriangleVertex(float3 vertex, float3 direction, float inverseDominant)
+{
+    // Divide after cancellation. A rounded slope followed by a fused multiply
+    // and subtract can move a vertex on the ray off the projected origin.
+    return float2(
+        webfalcorDiffOfProducts(vertex.x, direction.z, vertex.z, direction.x),
+        webfalcorDiffOfProducts(vertex.y, direction.z, vertex.z, direction.y)) * inverseDominant;
+}
+
+// A zero edge is uncertain until the compensated path evaluates it.
+float symmetricTriangleEdge(float2 a, float2 b, float ma, float mb)
+{
+    const float p = a.x * b.y;
+    const float q = a.y * b.x;
+    const float magnitude = max(p, q) - min(p, q);
+    const float bound = (32.f * 5.960464477539063e-8f) * ma * mb;
+    if (magnitude > bound && bound > 0.f && isfinite(magnitude))
+        return p > q ? magnitude : -magnitude;
+    return 0.f;
+}
+
+float compensateTriangleEdge(float3 va, float3 vb, float3 direction, float inverseDominant)
+{
+    const bool reverse = va.x > vb.x || (va.x == vb.x &&
+        (va.y > vb.y || (va.y == vb.y && va.z > vb.z)));
+    const float2 first = webfalcorShearTriangleVertex(reverse ? vb : va, direction, inverseDominant);
+    const float2 second = webfalcorShearTriangleVertex(reverse ? va : vb, direction, inverseDominant);
+    const float determinant = webfalcorDiffOfProducts(first.x, second.y, first.y, second.x);
+    return reverse ? -determinant : determinant;
+}
+
+struct WatertightTriangleRay
+{
+    uint dominantAxis;
+    bool reverseWinding;
+    float2 slope;
+    float3 shearDir;
+    float inverseDominant;
+    float inverseDirectionZ;
+};
+
+float3 permuteTriangleVertex(float3 vertex, uint dominantAxis, bool reverseWinding)
+{
+    const float3 rotated = dominantAxis == 0u ? vertex.yzx :
+                           dominantAxis == 1u ? vertex.zxy : vertex;
+    return reverseWinding ? rotated.yxz : rotated;
+}
+
+bool prepareWatertightTriangleRay(const float3 rayDir, out WatertightTriangleRay setup)
+{
+    setup = {};
+    const float3 absDir = abs(rayDir);
+    uint kz = absDir.y > absDir.x ? 1u : 0u;
+    if (absDir.z > absDir[kz]) kz = 2u;
+    if (absDir[kz] == 0.f) return false;
+    const bool reverseWinding = rayDir[kz] < 0.f;
+    const float3 direction = permuteTriangleVertex(rayDir, kz, reverseWinding);
+
+    // Scale by a power of two before forming products so an unnormalized ray
+    // does not magnify or shrink the intermediate values. The scale cancels.
+    const uint dominantExponent = asuint(absDir[kz]) >> 23u;
+    const float directionScale = asfloat((254u - clamp(dominantExponent, 1u, 253u)) << 23u);
+    const float3 shearDir = direction * directionScale;
+    const float inverseDominant = 1.f / shearDir.z;
+    const float Sz = 1.f / rayDir[kz];
+
+    setup = { kz, reverseWinding, shearDir.xy * inverseDominant, shearDir, inverseDominant, Sz };
+    return true;
+}
+
+bool intersectPreparedRayTriangle(const float3 rayOrigin, const WatertightTriangleRay setup,
+                                  float3 v0, float3 v1, float3 v2, float tMin, float tMax,
+                                  out float3 barycentrics, out float t, out float tError)
 {
     barycentrics = {};
     t = {};
+    tError = 0.f;
+    const float3 va = permuteTriangleVertex(v0 - rayOrigin, setup.dominantAxis, setup.reverseWinding);
+    const float3 vb = permuteTriangleVertex(v1 - rayOrigin, setup.dominantAxis, setup.reverseWinding);
+    const float3 vc = permuteTriangleVertex(v2 - rayOrigin, setup.dominantAxis, setup.reverseWinding);
+    const float2 a = va.xy - va.z * setup.slope;
+    const float2 b = vb.xy - vb.z * setup.slope;
+    const float2 c = vc.xy - vc.z * setup.slope;
+    const float ma = max(abs(va.x), abs(va.y)) + abs(va.z);
+    const float mb = max(abs(vb.x), abs(vb.y)) + abs(vb.z);
+    const float mc = max(abs(vc.x), abs(vc.y)) + abs(vc.z);
+    float U = symmetricTriangleEdge(c, b, mc, mb);
+    float V = symmetricTriangleEdge(a, c, ma, mc);
+    float W = symmetricTriangleEdge(b, a, mb, ma);
 
-    const float3 absDir = abs(rayDir);
-    uint axis = 0;
-    if (absDir.y > absDir.x && absDir.y > absDir.z)
-        axis = 1;
-    if (absDir.z > absDir.x && absDir.z > absDir.y)
-        axis = 2;
-
-    uint kz = axis;
-    uint kx = (kz + 1) % 3;
-    uint ky = (kx + 1) % 3;
-    if (rayDir[kz] < 0.f)
-    {
-        uint swap = kx;
-        kx = ky;
-        ky = swap;
-    }
-
-    float Sx = rayDir[kx] / rayDir[kz];
-    float Sy = rayDir[ky] / rayDir[kz];
-    float Sz = 1.f / rayDir[kz];
-
-    const float3 A = vertices[0] - rayOrigin;
-    const float3 B = vertices[1] - rayOrigin;
-    const float3 C = vertices[2] - rayOrigin;
-
-    const float Ax = A[kx] - Sx * A[kz];
-    const float Ay = A[ky] - Sy * A[kz];
-    const float Bx = B[kx] - Sx * B[kz];
-    const float By = B[ky] - Sy * B[kz];
-    const float Cx = C[kx] - Sx * C[kz];
-    const float Cy = C[ky] - Sy * C[kz];
-
-    float U = Cx * By - Cy * Bx;
-    float V = Ax * Cy - Ay * Cx;
-    float W = Bx * Ay - By * Ax;
-
+    // Rejected signs are certified independent of any remaining uncertain edge.
+    if (min(U, min(V, W)) < 0.f && max(U, max(V, W)) > 0.f)
+        return false;
     if (U == 0.f || V == 0.f || W == 0.f)
     {
-        // WebFalcor: WGSL has no fp64; the Kahan difference-of-products (fma)
-        // replaces the double-precision edge-function tiebreak (docs §9).
-        U = webfalcorDiffOfProducts(Cx, By, Cy, Bx);
-        V = webfalcorDiffOfProducts(Ax, Cy, Ay, Cx);
-        W = webfalcorDiffOfProducts(Bx, Ay, By, Ax);
+        if (U == 0.f) U = compensateTriangleEdge(vc, vb, setup.shearDir, setup.inverseDominant);
+        if (V == 0.f) V = compensateTriangleEdge(va, vc, setup.shearDir, setup.inverseDominant);
+        if (W == 0.f) W = compensateTriangleEdge(vb, va, setup.shearDir, setup.inverseDominant);
+        if (min(U, min(V, W)) < 0.f && max(U, max(V, W)) > 0.f)
+            return false;
     }
-
-    if ((U < 0.f || V < 0.f || W < 0.f) && (U > 0.f || V > 0.f || W > 0.f))
-        return false;
-
-    float det = U + V + W;
+    const float det = U + V + W;
     if (det == 0.f)
         return false;
 
-    const float Az = Sz * A[kz];
-    const float Bz = Sz * B[kz];
-    const float Cz = Sz * C[kz];
+    const float Az = setup.inverseDirectionZ * va.z;
+    const float Bz = setup.inverseDirectionZ * vb.z;
+    const float Cz = setup.inverseDirectionZ * vc.z;
     const float T = U * Az + V * Bz + W * Cz;
     const float rcpDet = 1.f / det;
 
     t = T * rcpDet;
+    if (!(t >= tMin && t <= tMax)) return false;
     barycentrics = float3(U, V, W) * rcpDet;
 
+    // See PBRT-v4 §6.8.4 for the conservative error on the hit distance after shearing.
+    const float eps = 5.960464477539063e-8f;
+    const float gamma2 = (2.f * eps) / (1.f - 2.f * eps);
+    const float gamma3 = (3.f * eps) / (1.f - 3.f * eps);
+    const float gamma5 = (5.f * eps) / (1.f - 5.f * eps);
+    const float maxZ = max(abs(Az), max(abs(Bz), abs(Cz)));
+    const float maxX = max(abs(a.x), max(abs(b.x), abs(c.x)));
+    const float maxY = max(abs(a.y), max(abs(b.y), abs(c.y)));
+    const float maxE = max(abs(U), max(abs(V), abs(W)));
+    const float errorZ = gamma3 * maxZ;
+    const float coordinateError = gamma5 * max(ma, max(mb, mc));
+    const float errorX = coordinateError;
+    const float errorY = coordinateError;
+    const float errorE = 2.f * (gamma2 * maxX * maxY + errorY * maxX + errorX * maxY);
+    tError = 3.f * (gamma3 * maxE * maxZ + errorE * maxZ + errorZ * maxE) * abs(rcpDet);
     return true;
+}
+
+bool intersectRayTriangleWithError(const float3 rayOrigin, const float3 rayDir, const float3 vertices[3],
+                                   out float3 barycentrics, out float t, out float tError)
+{
+    WatertightTriangleRay setup;
+    if (prepareWatertightTriangleRay(rayDir, setup))
+        return intersectPreparedRayTriangle(rayOrigin, setup, vertices[0], vertices[1], vertices[2], asfloat(0xff800000u), asfloat(0x7f800000u), barycentrics, t, tError);
+    barycentrics = {};
+    t = 0.f;
+    tError = 0.f;
+    return false;
+}
+
+bool intersectRayTriangle(const float3 rayOrigin, const float3 rayDir, const float3 vertices[3], out float3 barycentrics, out float t)
+{
+    float tError;
+    return intersectRayTriangleWithError(rayOrigin, rayDir, vertices, barycentrics, t, tError);
 }
 
 /**

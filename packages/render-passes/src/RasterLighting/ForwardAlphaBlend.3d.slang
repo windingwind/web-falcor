@@ -15,6 +15,15 @@
 
 import Scene.Raster;
 import Scene.Shading;
+import WebFalcor.Scene.BoundedRayOrigin;
+import WebFalcor.Scene.ShadowTerminator;
+
+#ifndef SHADOW_TERMINATOR_GEOMETRY_OFFSET
+#define SHADOW_TERMINATOR_GEOMETRY_OFFSET 0.1
+#endif
+#ifndef SHADOW_TERMINATOR_SHADING_OFFSET
+#define SHADOW_TERMINATOR_SHADING_OFFSET 0.0
+#endif
 import Scene.Material.ShadingUtils;
 import Rendering.Lights.LightHelpers;
 import Rendering.Materials.TexLODHelpers;
@@ -165,6 +174,7 @@ struct PullVSOut
     nointerpolation uint instanceIdx : INSTANCE_IDX;
     nointerpolation uint materialID : MATERIAL_ID;
     nointerpolation uint triangleIndex : TRI_INDEX;
+    float2 barycentrics : TRI_BARYCENTRICS;
     float4 posH : SV_POSITION;
 };
 
@@ -197,6 +207,7 @@ PullVSOut vsMain(PullVSIn vsIn)
     vsOut.normalW = mul(gScene.getInverseTransposeWorldMatrix(instanceID), v.normal);
     vsOut.tangentW = float4(mul((float3x3)worldMat, v.tangent.xyz), v.tangent.w);
     vsOut.triangleIndex = triangleIndex;
+    vsOut.barycentrics = float2(corner == 1u ? 1.f : 0.f, corner == 2u ? 1.f : 0.f);
     return vsOut;
 }
 
@@ -304,13 +315,16 @@ float traceBlendShadow(const float3 origin, const float3 dir, const float distan
         const uint materialID = gScene.getMaterialID(hit.instanceID);
         const MaterialHeader header = gScene.materials.getMaterialHeader(materialID);
         if (!header.isAlphaBlend()) return blendOnly ? transmittance : 0.f;
-        const VertexData vertex = gScene.getVertexData(hit);
+        StaticVertexData vertices[3];
+        const VertexData vertex = gScene.getVertexData(hit, vertices);
         const float alpha = gScene.materials.getBaseColorAlpha(vertex, materialID, ExplicitLodTextureSampler(0.f));
         transmittance *= (1.f - alpha);
         if (transmittance <= 1e-5f) return 0.f;
-        const float3 stepN = dot(vertex.faceNormalW, dir) >= 0.f ? vertex.faceNormalW : -vertex.faceNormalW;
-        rayOrigin = computeRayOrigin(rayOrigin + dir * hitT, stepN);
-        remaining -= hitT;
+        const float3 next = offsetBoundedRayOrigin(vertex.posW, vertex.faceNormalW, dir,
+            trianglePositionErrorFromVertices(hit, vertices[0].position, vertices[1].position, vertices[2].position));
+        remaining -= dot(next - rayOrigin, dir);
+        rayOrigin = next;
+        if (remaining <= 0.f) return transmittance;
     }
     return 0.f;
 }
@@ -319,7 +333,7 @@ float traceBlendShadow(const float3 origin, const float3 dir, const float distan
 #if ENV_SPEC_OCCLUSION
 #if SKY_LIGHTING_MODE == 2
 /** SkyVisibility mode: blends exact mirror ray (sharp lobes) into Lagarde sky-cone AO from `gSkyIndirect.a` (broad lobes). */
-float envReflectionVisibility(const ShadingData sd, const float3 direction, const float NoV, const float roughness, const float skyVis)
+float envReflectionVisibility(const ShadingData sd, const float3 direction, const float NoV, const float roughness, const float skyVis, const float3 positionError)
 {
     const float weight = envSpecOcclusionWeight(roughness, gEnvSpecOcclusionMaxRoughness, gEnvSpecOcclusionFade != 0u);
     if (!(weight > 0.f)) return 1.f;
@@ -333,7 +347,7 @@ float envReflectionVisibility(const ShadingData sd, const float3 direction, cons
     }
     if (t < 1.f)
     {
-        const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, direction) >= 0.f ? sd.faceN : -sd.faceN);
+        const float3 origin = offsetTriangleRayOrigin(sd, direction, positionError);
         const float mirrorOpen = traceBlendShadow(origin, direction, FLT_MAX, false);
         occluded += (1.f - t) * mirrorOpen;
     }
@@ -341,18 +355,18 @@ float envReflectionVisibility(const ShadingData sd, const float3 direction, cons
 }
 #else
 /** SH mode: single mirror-ray occlusion weighted by `envSpecOcclusionWeight`, matching DeferredLighting's non-SkyVis path. */
-float envReflectionVisibility(const ShadingData sd, const float3 direction, const float roughness)
+float envReflectionVisibility(const ShadingData sd, const float3 direction, const float roughness, const float3 positionError)
 {
     const float weight = envSpecOcclusionWeight(roughness, gEnvSpecOcclusionMaxRoughness, gEnvSpecOcclusionFade != 0u);
     if (!(weight > 0.f)) return 1.f;
-    const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, direction) >= 0.f ? sd.faceN : -sd.faceN);
+    const float3 origin = offsetTriangleRayOrigin(sd, direction, positionError);
     const float open = traceBlendShadow(origin, direction, FLT_MAX, false);
     return lerp(1.f, open, weight);
 }
 #endif
 #endif
 
-float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint lightIndex)
+float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint lightIndex, const float3 positionError, const HitInfo hit)
 {
 #if SHADOW_MODE == 1
     if (int(lightIndex) == csmLightIndex())
@@ -361,21 +375,17 @@ float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint li
 #if RT_LIGHT_VISIBILITY
         if (vis > 0.f)
         {
-            const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, ls.dir) >= 0.f ? sd.faceN : -sd.faceN);
-            vis *= traceBlendShadow(origin, ls.dir, ls.distance, true);
+            const Ray ray = boundedAnalyticShadowRay(sd.posW, sd.faceN, ls.dir, ls.distance, positionError);
+            vis *= traceBlendShadow(ray.origin, ray.dir, ray.tMax, true);
         }
 #endif
         return vis;
     }
-#if RT_LIGHT_VISIBILITY
-    const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, ls.dir) >= 0.f ? sd.faceN : -sd.faceN);
-    return traceBlendShadow(origin, ls.dir, ls.distance, false);
-#else
-    return 1.f;
 #endif
-#elif SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY
-    const float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, ls.dir) >= 0.f ? sd.faceN : -sd.faceN);
-    return traceBlendShadow(origin, ls.dir, ls.distance, false);
+#if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY
+    const Ray shadow = boundedAnalyticShadowRay(sd.posW, sd.faceN, ls.dir, ls.distance, positionError);
+    const Ray ray = applyShadowTerminatorGeometry(shadow, hit, sd, SHADOW_TERMINATOR_GEOMETRY_OFFSET, ls.distance == FLT_MAX);
+    return traceBlendShadow(ray.origin, ray.dir, ray.tMax, false);
 #else
     return 1.f;
 #endif
@@ -469,6 +479,11 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
 
     const float3 viewDir = normalize(gScene.camera.getPosition() - v.posW);
     const ShadingData sd = gScene.materials.prepareShadingData(v, pIn.materialID, viewDir);
+    TriangleHit hit;
+    hit.instanceID = instanceID;
+    hit.primitiveIndex = pIn.triangleIndex;
+    hit.barycentrics = pIn.barycentrics;
+    const float3 positionError = trianglePositionError(HitInfo(hit));
     if (faceMode == 1u && sd.frontFacing) discard;
     if (faceMode == 2u && !sd.frontFacing) discard;
 
@@ -561,14 +576,15 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
             AnalyticLightSample ls;
             if (!evalLightApproximate(sd.posW, light, ls)) continue;
             if (dot(orientedFaceN, ls.dir) <= kMinCosTheta) continue;
-            const float vis = light.shadowDisabled != 0u ? 1.f : evalVisibility(sd, ls, i);
+            const float vis = light.shadowDisabled != 0u ? 1.f : evalVisibility(sd, ls, i, positionError, HitInfo(hit));
             if (vis <= 0.f) continue;
             float3 fd, fs;
             if (hasAnisotropy) evalLambertGGXAnisotropic(props, shadingN, anisotropyT, anisotropyB, sd.V, ls.dir, specularF90, anisotropyAlphas, fd, fs);
             else evalLambertGGX(props, shadingN, sd.V, ls.dir, specularF90, fd, fs);
             if (hasCoat) coatSpecular += evalCoatGGX(coatN, sd.V, ls.dir, coatRoughness) * ls.Li * vis;
             if (hasSheen) sheenLight += sheenWeight * principledSheenEval(sheen, ls.dir) * ls.Li * vis;
-            diffuse += fd * ls.Li * vis;
+            const float diffuseWeight = shadowTerminatorDiffuseWeight(dot(shadingN, ls.dir), SHADOW_TERMINATOR_SHADING_OFFSET);
+            diffuse += fd * diffuseWeight * ls.Li * vis;
             specular += fs * energy.multiscatter * ls.Li * vis;
         }
 #endif
@@ -602,9 +618,9 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
         float3 Lspec = dot(shadingN, sd.V) > kMinCosTheta ? gScene.envMap.eval(R, props.roughness * gEnvSpecLodScale) : float3(0.f);
 #if ENV_SPEC_OCCLUSION
 #if SKY_LIGHTING_MODE == 2
-        if (any(Lspec > 0.f)) Lspec *= envReflectionVisibility(sd, R, NoV, props.roughness, skyVis);
+        if (any(Lspec > 0.f)) Lspec *= envReflectionVisibility(sd, R, NoV, props.roughness, skyVis, positionError);
 #else
-        if (any(Lspec > 0.f)) Lspec *= envReflectionVisibility(sd, R, props.roughness);
+        if (any(Lspec > 0.f)) Lspec *= envReflectionVisibility(sd, R, props.roughness, positionError);
 #endif
 #endif
         specular += Lspec * forwardSpecularAlbedo * materialSpecAO;
@@ -623,9 +639,9 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
                 coatEnv = gScene.envMap.eval(coatR, coatRoughness * gEnvSpecLodScale) * coatFresnel;
 #if ENV_SPEC_OCCLUSION
 #if SKY_LIGHTING_MODE == 2
-                coatEnv *= envReflectionVisibility(sd, coatR, coatNoV, coatRoughness, skyVis);
+                coatEnv *= envReflectionVisibility(sd, coatR, coatNoV, coatRoughness, skyVis, positionError);
 #else
-                coatEnv *= envReflectionVisibility(sd, coatR, coatRoughness);
+                coatEnv *= envReflectionVisibility(sd, coatR, coatRoughness, positionError);
 #endif
 #endif
 #if SKY_LIGHTING_MODE == 1

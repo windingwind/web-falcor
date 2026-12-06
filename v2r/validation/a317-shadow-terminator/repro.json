@@ -1,0 +1,3 @@
+{
+  "test": "watertight-shadow.gpu.test.ts::WatertightShadow.terminatorGeometryLift"
+}

@@ -40,6 +40,8 @@ export class MinimalPathTracer extends RenderPass {
     private useImportanceSampling = true;
     private maxTransparentBounces = kDefaultMaxTransparentBounces;
     private computeDirect = true;
+    /** Pass-wide Cycles geometry cutoff in [0, 1]. Cycles authors it per object. */
+    private shadowTerminatorGeometryOffset = 0.1;
     private sampleGenerator: SampleGenerator;
 
     constructor(device: Device, props: Properties) {
@@ -56,12 +58,14 @@ export class MinimalPathTracer extends RenderPass {
         const maxTransparentBounces = reader.integer("maxTransparentBounces", this.maxTransparentBounces, 0, kMaxBounceLimit);
         const computeDirect = reader.boolean("computeDirect", this.computeDirect);
         const useImportanceSampling = reader.boolean("useImportanceSampling", this.useImportanceSampling);
+        const shadowTerminatorGeometryOffset = reader.number("shadowTerminatorGeometryOffset", this.shadowTerminatorGeometryOffset, 0, 1);
         reader.rejectUnknown();
         this.maxBounces = maxBounces;
         this.maxTransmissionBounces = maxTransmissionBounces;
         this.maxTransparentBounces = maxTransparentBounces;
         this.computeDirect = computeDirect;
         this.useImportanceSampling = useImportanceSampling;
+        this.shadowTerminatorGeometryOffset = shadowTerminatorGeometryOffset;
         this.pass = null;
     }
 
@@ -91,6 +95,7 @@ export class MinimalPathTracer extends RenderPass {
             ...(this.maxTransparentBounces === kDefaultMaxTransparentBounces ? {} : { maxTransparentBounces: this.maxTransparentBounces }),
             computeDirect: this.computeDirect,
             useImportanceSampling: this.useImportanceSampling,
+            ...(this.shadowTerminatorGeometryOffset !== 0.1 ? { shadowTerminatorGeometryOffset: this.shadowTerminatorGeometryOffset } : {}),
             ...(this.maxTransmissionBounces === kDefaultMaxTransmissionBounces ? {} : { maxTransmissionBounces: this.maxTransmissionBounces }),
         });
     }
@@ -114,6 +119,7 @@ export class MinimalPathTracer extends RenderPass {
         if (!this.pass) {
             const defines = this.scene.getSceneDefines().addAll({
                 MAX_BOUNCES: this.maxBounces,
+                SHADOW_TERMINATOR_GEOMETRY_OFFSET: this.shadowTerminatorGeometryOffset,
                 MAX_TRANSMISSION_BOUNCES: this.maxTransmissionBounces,
                 MAX_TRANSPARENT_BOUNCES: this.maxTransparentBounces,
                 COMPUTE_DIRECT: this.computeDirect ? 1 : 0,

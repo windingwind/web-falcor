@@ -87,13 +87,11 @@ function buildBvhReference(triangles: BvhTriangle[]): { nodes: Float32Array; tri
     const trisU32 = new Uint32Array(tris.buffer);
     orderedTris.forEach((triIndex, i) => {
         const t = triangles[triIndex]!;
-        const e1 = sub3(t.v1, t.v0);
-        const e2 = sub3(t.v2, t.v0);
         tris[i * 12 + 0] = t.v0.x; tris[i * 12 + 1] = t.v0.y; tris[i * 12 + 2] = t.v0.z;
         trisU32[i * 12 + 3] = t.instanceIndex;
-        tris[i * 12 + 4] = e1.x; tris[i * 12 + 5] = e1.y; tris[i * 12 + 6] = e1.z;
+        tris[i * 12 + 4] = t.v1.x; tris[i * 12 + 5] = t.v1.y; tris[i * 12 + 6] = t.v1.z;
         trisU32[i * 12 + 7] = t.primitiveIndex;
-        tris[i * 12 + 8] = e2.x; tris[i * 12 + 9] = e2.y; tris[i * 12 + 10] = e2.z;
+        tris[i * 12 + 8] = t.v2.x; tris[i * 12 + 9] = t.v2.y; tris[i * 12 + 10] = t.v2.z;
         trisU32[i * 12 + 11] = 0;
     });
 
@@ -257,7 +255,9 @@ function traceZ(bvh: BvhBuildResult, x: number, y: number): { t: number; prim: n
         }
         for (let k = u[o + 3]!; k < u[o + 3]! + count; k++) {
             const T = bvh.tris.subarray(k * 12, k * 12 + 12);
-            const [v0, e1, e2] = [[T[0]!, T[1]!, T[2]!], [T[4]!, T[5]!, T[6]!], [T[8]!, T[9]!, T[10]!]];
+            const v0 = [T[0]!, T[1]!, T[2]!];
+            const e1 = [T[4]! - v0[0]!, T[5]! - v0[1]!, T[6]! - v0[2]!];
+            const e2 = [T[8]! - v0[0]!, T[9]! - v0[1]!, T[10]! - v0[2]!];
             const d = [0, 0, 1];
             const p = [d[1]! * e2[2]! - d[2]! * e2[1]!, d[2]! * e2[0]! - d[0]! * e2[2]!, d[0]! * e2[1]! - d[1]! * e2[0]!];
             const det = e1[0]! * p[0]! + e1[1]! * p[1]! + e1[2]! * p[2]!;

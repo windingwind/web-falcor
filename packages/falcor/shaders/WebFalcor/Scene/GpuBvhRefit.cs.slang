@@ -47,8 +47,8 @@ void refit(uint3 thread : SV_DispatchThreadID)
             const float3 c = positionW(triangle.z, triangle.w);
             const uint address = gTriangleOffset + i * 3u;
             gTree[address] = uint4(asuint(a), gTree[address].w);
-            gTree[address + 1u] = uint4(asuint(b - a), gTree[address + 1u].w);
-            gTree[address + 2u] = uint4(asuint(c - a), gTree[address + 2u].w);
+            gTree[address + 1u] = uint4(asuint(b), gTree[address + 1u].w);
+            gTree[address + 2u] = uint4(asuint(c), gTree[address + 2u].w);
             low = min(low, min(a, min(b, c)));
             high = max(high, max(a, max(b, c)));
         }

@@ -35,6 +35,8 @@ import Rendering.Lights.EnvMapSampler;
 import Rendering.Lights.EmissiveLightSampler;
 import Rendering.Lights.EmissiveLightSamplerHelpers;
 import Rendering.Lights.LightHelpers;
+import WebFalcor.Scene.BoundedRayOrigin;
+import WebFalcor.Scene.ShadowTerminator;
 import Rendering.Materials.IsotropicGGX;
 import Rendering.Materials.InteriorListHelpers;
 import Rendering.Volumes.HomogeneousVolumeSampler;
@@ -53,6 +55,10 @@ import NRDHelpers;
 __exported import PathState;
 __exported import Params;
 import Rendering.RTXDI.RTXDI;
+
+#ifndef PATH_SHADOW_TERMINATOR_GEOMETRY_OFFSET
+#define PATH_SHADOW_TERMINATOR_GEOMETRY_OFFSET 0.1
+#endif
 
 #if USE_PATH_LIGHT_DISTRIBUTION
 import WebFalcor.PathLightDistribution;
@@ -117,7 +123,7 @@ interface IVisibilityQuery
         \param[in] ray Ray.
         \return Transmittance between the ray endpoints.
     */
-    [mutating] float evalVisibilityTransmittance(const Ray ray);
+    [mutating] float evalVisibilityTransmittance(const Ray ray, const uint2 endpoint);
 };
 
 /** Path tracer.
@@ -189,6 +195,7 @@ struct PathTracer
 
         bool shadowDisabled = false;
         bool isMisEligible = false;
+        uint2 emissiveEndpoint = uint2(0xffffffffu); ///< Scene instance and local primitive, for emissive NEE only.
 
         Ray getVisibilityRay() { return Ray(origin, dir, 0.f, distance); }
     };
@@ -200,6 +207,7 @@ struct PathTracer
         uint index;         ///< Vertex index (0 = camera, 1 = primary hit, 2 = secondary hit, etc.).
         float3 pos;         ///< Vertex position.
         float3 faceNormal;  ///< Geometry normal at the vertex (zero if not on a surface).
+        float3 positionError; ///< Conservative world-space hit error.
         bool frontFacing;   ///< True if path vertex is on the front-facing side (if on a surface).
 
         /** Initializes a path vertex.
@@ -208,12 +216,13 @@ struct PathTracer
             \param[in] faceNormal Geometry normal.
             \param[in] frontFacing Front-facing flag.
         */
-        __init(uint index, float3 pos, float3 faceNormal = float3(0.f), bool frontFacing = true)
+        __init(uint index, float3 pos, float3 faceNormal = float3(0.f), bool frontFacing = true, float3 positionError = float3(0.f))
         {
             this.index = index;
             this.pos = pos;
             this.faceNormal = faceNormal;
             this.frontFacing = frontFacing;
+            this.positionError = positionError;
         }
 
         /** Get position with offset applied in direction of the geometry normal to avoid self-intersection
@@ -223,7 +232,7 @@ struct PathTracer
         */
         float3 getRayOrigin(float3 rayDir)
         {
-            return computeRayOrigin(pos, dot(faceNormal, rayDir) >= 0 ? faceNormal : -faceNormal);
+            return offsetBoundedRayOrigin(pos, faceNormal, rayDir, positionError);
         }
 
         /** Returns the oriented face normal.
@@ -698,7 +707,7 @@ struct PathTracer
         ls.Li = tls.pdf > 0.f ? tls.Le / tls.pdf : float3(0);
         ls.pdf = tls.pdf;
         // Offset shading and light position to avoid self-intersection.
-        float3 lightPos = computeRayOrigin(tls.posW, tls.normalW);
+        const float3 lightPos = getOffsetEmissiveSamplePosition(tls, vertex.pos, ls.emissiveEndpoint);
         ls.origin = vertex.getRayOrigin(lightPos - vertex.pos);
         float3 toLight = lightPos - ls.origin;
         ls.distance = length(toLight);
@@ -747,12 +756,11 @@ struct PathTracer
         ls.pdf = lightSample.pdf / lightCount;
         ls.Li = lightSample.Li * lightCount;
 #endif
-        // Offset shading position to avoid self-intersection.
-        ls.origin = vertex.getRayOrigin(lightSample.dir);
-        // Analytic lights do not currently have a geometric representation in the scene.
-        // Do not worry about adjusting the ray length to avoid self-intersections at the light.
-        ls.distance = lightSample.distance;
-        ls.dir = lightSample.dir;
+        const Ray shadowRay = boundedAnalyticShadowRay(vertex.pos, vertex.faceNormal, lightSample.dir,
+                                                      lightSample.distance, vertex.positionError);
+        ls.origin = shadowRay.origin;
+        ls.distance = shadowRay.tMax;
+        ls.dir = shadowRay.dir;
 
         return any(ls.Li > 0.f);
     }
@@ -1195,11 +1203,14 @@ struct PathTracer
                 // Query final sample from RTXDI.
                 validSample = gRTXDI.getFinalSample(path.getPixel(), ls.dir, ls.distance, ls.Li);
                 ls.origin = path.origin;
+                // RTXDI's final sample interface does not provide the emitter primitive identity.
+                ls.emissiveEndpoint = uint2(0xffffffffu);
             }
             else
             {
                 // Setup path vertex.
-                PathVertex vertex = PathVertex(path.getVertexIndex(), sd.posW, sd.faceN, sd.frontFacing);
+                PathVertex vertex = PathVertex(path.getVertexIndex(), sd.posW, sd.faceN, sd.frontFacing,
+                                               trianglePositionError(path.hit));
 
                 const bool canNeeSampleSphere = isCurveHit || isCurvePolyTubeHit;
                 // Determine if upper/lower hemispheres need to be sampled.
@@ -1241,8 +1252,11 @@ struct PathTracer
                     float transmittance = 1.f;
                     if (!ls.shadowDisabled)
                     {
+                        if (!applyRTXDI && !isCurveHit && !isCurvePolyTubeHit)
+                            ray = applyShadowTerminatorGeometry(ray, path.hit, sd, PATH_SHADOW_TERMINATOR_GEOMETRY_OFFSET,
+                                                               ls.lightType == (uint)LightType::EnvMap);
                         logTraceRay(PixelStatsRayType::Visibility);
-                        transmittance = vq.evalVisibilityTransmittance(ray);
+                        transmittance = vq.evalVisibilityTransmittance(ray, ls.emissiveEndpoint);
                     }
                     if (transmittance > 0.f) addToPathContribution(path, Lr * transmittance, isPrimaryHit);
                 }

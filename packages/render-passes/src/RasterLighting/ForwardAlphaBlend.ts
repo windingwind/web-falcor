@@ -73,6 +73,10 @@ const kEnvOcclusionModes: readonly EnvOcclusionMode[] = ["Auto", "On", "Off"];
 
 export class ForwardAlphaBlend extends RenderPass {
     private shadowMode: ShadowMode = "ShadowMap";
+    /** Pass-wide Cycles geometry cutoff in [0, 1]. Cycles authors it per object. */
+    private shadowTerminatorGeometryOffset = 0.1;
+    /** Pass-wide diffuse shading offset in [0, 0.99]. Cycles authors its closure-side offset per object. */
+    private shadowTerminatorShadingOffset = 0;
     private useAnalyticLights = true;
     private skyLighting: SkyLightingMode = "SH";
     private twoSidedSort = true;
@@ -115,6 +119,8 @@ export class ForwardAlphaBlend extends RenderPass {
             throw new Error("ForwardAlphaBlend: specify 'skyLighting' or the legacy 'useEnvLight' boolean, not both");
         }
         const reader = new PropertyReader(this.passName, props);
+        const shadowTerminatorGeometryOffset = reader.number("shadowTerminatorGeometryOffset", this.shadowTerminatorGeometryOffset, 0, 1);
+        const shadowTerminatorShadingOffset = reader.number("shadowTerminatorShadingOffset", this.shadowTerminatorShadingOffset, 0, 0.99);
         const shadowMode = reader.structured<ShadowMode>("shadowMode", this.shadowMode, (value) => {
             if (typeof value !== "string" || !(kShadowModes as readonly string[]).includes(value)) {
                 throw new Error(`unknown shadowMode '${String(value)}' (${kShadowModes.join(", ")})`);
@@ -159,6 +165,8 @@ export class ForwardAlphaBlend extends RenderPass {
         const skyModeChanged = this.skyLighting !== skyLighting;
         const shadowModeChanged = this.shadowMode !== shadowMode;
         this.shadowMode = shadowMode;
+        this.shadowTerminatorGeometryOffset = shadowTerminatorGeometryOffset;
+        this.shadowTerminatorShadingOffset = shadowTerminatorShadingOffset;
         this.useAnalyticLights = useAnalyticLights;
         this.skyLighting = skyLighting;
         this.twoSidedSort = twoSidedSort;
@@ -204,6 +212,8 @@ export class ForwardAlphaBlend extends RenderPass {
     override getProperties(): Properties {
         return new Properties({
             shadowMode: this.shadowMode,
+            ...(this.shadowTerminatorGeometryOffset !== 0.1 ? { shadowTerminatorGeometryOffset: this.shadowTerminatorGeometryOffset } : {}),
+            ...(this.shadowTerminatorShadingOffset !== 0 ? { shadowTerminatorShadingOffset: this.shadowTerminatorShadingOffset } : {}),
             useAnalyticLights: this.useAnalyticLights,
             skyLighting: this.skyLighting,
             twoSidedSort: this.twoSidedSort,
@@ -298,7 +308,8 @@ export class ForwardAlphaBlend extends RenderPass {
     private ensureProgram(effectiveShadowMode: number, rtLightVis: boolean, skyLightingMode: number, envSpecOcc: boolean): void {
         const useAnalytic = this.useAnalyticLights && this.scene!.useAnalyticLights;
         const hasEnv = this.includeTransmission && this.scene!.getEnvMap() !== null;
-        const key = `${effectiveShadowMode}|${rtLightVis ? 1 : 0}|${useAnalytic ? 1 : 0}|${skyLightingMode}|${envSpecOcc ? 1 : 0}|${this.adjustShadingNormals ? 1 : 0}|${hasEnv ? 1 : 0}`;
+        const key = `${effectiveShadowMode}|${rtLightVis ? 1 : 0}|${useAnalytic ? 1 : 0}|${skyLightingMode}|${envSpecOcc ? 1 : 0}|${this.adjustShadingNormals ? 1 : 0}|${hasEnv ? 1 : 0}`
+            + `|${this.shadowTerminatorGeometryOffset}|${this.shadowTerminatorShadingOffset}`;
         if (this.vars && this.programKey === key) return;
 
         const scene = this.scene!;
@@ -308,6 +319,8 @@ export class ForwardAlphaBlend extends RenderPass {
             defines.add("FORWARD_TRANSMISSION", 1);
             defines.add("FORWARD_HAS_ENV", hasEnv ? 1 : 0);
         }
+        defines.add("SHADOW_TERMINATOR_GEOMETRY_OFFSET", this.shadowTerminatorGeometryOffset);
+        defines.add("SHADOW_TERMINATOR_SHADING_OFFSET", this.shadowTerminatorShadingOffset);
         defines.add("RT_LIGHT_VISIBILITY", rtLightVis ? 1 : 0);
         defines.add("USE_ANALYTIC_LIGHTS", useAnalytic ? 1 : 0);
         defines.add("SKY_LIGHTING_MODE", skyLightingMode);

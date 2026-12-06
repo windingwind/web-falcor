@@ -122,6 +122,8 @@ export class DeferredLighting extends RenderPass {
     private brdf: BrdfModel = "Material";
     private mAreaGrid: number = kDefaultAreaGrid;
     private shadowMode: ShadowMode = "ShadowMap";
+    /** Pass-wide Cycles geometry cutoff in [0, 1]. Cycles authors it per object. */
+    private shadowTerminatorGeometryOffset = 0.1;
     private skyLighting: SkyLightingMode = "SkyVisibility";
     private analyticLights = true;
     private emissive = true;
@@ -168,6 +170,7 @@ export class DeferredLighting extends RenderPass {
             return value as ShadowMode;
         });
         const areaGrid = reader.integer("areaLightGrid", this.mAreaGrid, 1, kMaxAreaGrid);
+        const shadowTerminatorGeometryOffset = reader.number("shadowTerminatorGeometryOffset", this.shadowTerminatorGeometryOffset, 0, 1);
         if (props.has("skyLighting") && props.has("envLighting")) {
             throw new Error("DeferredLighting: specify 'skyLighting' or the legacy 'envLighting' boolean, not both");
         }
@@ -207,6 +210,7 @@ export class DeferredLighting extends RenderPass {
         reader.rejectUnknown();
         this.brdf = brdf;
         this.shadowMode = shadowMode;
+        this.shadowTerminatorGeometryOffset = shadowTerminatorGeometryOffset;
         this.mAreaGrid = areaGrid;
         const skyModeChanged = this.skyLighting !== skyLighting;
         this.skyLighting = skyLighting;
@@ -229,6 +233,7 @@ export class DeferredLighting extends RenderPass {
         return new Properties({
             brdf: this.brdf,
             shadowMode: this.shadowMode,
+            ...(this.shadowTerminatorGeometryOffset !== 0.1 ? { shadowTerminatorGeometryOffset: this.shadowTerminatorGeometryOffset } : {}),
             areaLightGrid: this.mAreaGrid,
             skyLighting: this.skyLighting,
             analyticLights: this.analyticLights,
@@ -508,6 +513,7 @@ export class DeferredLighting extends RenderPass {
             BRDF_MODEL: this.brdf === "Material" ? 0 : 1,
             ADJUST_VBUFFER_SHADING_NORMALS: useSkyIndirect && getVBufferNormalPolicy(renderData, vbuffer) ? 1 : 0,
             SHADOW_MODE: shadowMode,
+            SHADOW_TERMINATOR_GEOMETRY_OFFSET: this.shadowTerminatorGeometryOffset,
             HAS_FINITE_EMITTERS: scene.activeLights.some((light) => light.type >= LightType.Distant) ? 1 : 0,
             AREA_LIGHT_GRID: this.mAreaGrid,
             USE_ANALYTIC_LIGHTS: this.analyticLights && scene.useAnalyticLights ? 1 : 0,

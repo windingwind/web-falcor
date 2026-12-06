@@ -415,3 +415,58 @@ data. It uses a box shutter and holds lens parameters at their current values.
    Frozen v1 scoring still uses the frozen engine, cards and targets.
    [Falcor options](https://github.com/NVIDIAGameWorks/Falcor/blob/eb540f6748774680ce0039aaf3ac9279266ec521/Source/RenderPasses/PathTracer/PathTracer.h)
    · [Falcor sample representations](https://github.com/NVIDIAGameWorks/Falcor/blob/eb540f6748774680ce0039aaf3ac9279266ec521/Source/RenderPasses/PathTracer/ColorType.slang)
+
+### Finite visibility to emissive triangles (A209)
+
+PathTracer's direct emissive NEE carries the sampled triangle's scene instance
+and local primitive from LightCollection into its visibility query. The query
+ignores exactly that pair. The sampled terminal surface cannot occlude its own
+sample, while every other primitive remains eligible for the existing geometry
+and alpha tests. This uses the path tracer's existing node and graph edges.
+
+| Caller | Endpoint identity |
+| --- | --- |
+| PathTracer emissive NEE (Uniform, Power, LightBVH), including surface visibility combined with grid transmittance | Exact emitter instance and primitive |
+| PathTracer environment and analytic NEE | No triangle identity; existing visibility behavior |
+| In-tracer RTXDI final sample and RTXDIPass final/reservoir visibility | Tier ② waiver A328 (uni-engine, expires 2026-12-13). RTXDI keeps its existing shortened segment. The final adapter supplies direction, distance and radiance without a triangle identity. |
+| MinimalPathTracer, WhittedRayTracer, DeferredLighting and ForwardAlphaBlend | Finite shadow queries sample analytic lights. These paths do not sample a terminal emissive triangle. |
+| SkyVisibility, StyleShade and raster glass sky visibility | Environment rays have no terminal triangle. |
+| WARDiffPathTracer | Its differentiable emissive sampling and visibility are outside this change. |
+
+The focused GPU test exercises exact skip, both identity mismatch directions,
+a mirrored emitter instance, a real occluder and the no-identity behavior used
+by the RTXDI adapter, which leaves all candidate triangles eligible.
+
+### Shadow terminator offsets (A317 / A291 r3)
+
+Cycles v4.4.3 authors both offsets per object. WebFalcor authors them per
+render pass with the same defaults. Each pass rejects unknown keys and
+validates finite values. [Cycles object properties](https://github.com/blender/blender/blob/v4.4.3/intern/cycles/blender/addon/properties.py#L1285-L1324)
+
+| Pass property | Default | Accepted values | Scope |
+| --- | ---: | --- | --- |
+| `shadowTerminatorGeometryOffset` | `0.1` | `[0, 1]` | Grazing ray-traced light visibility in PathTracer, MinimalPathTracer, DeferredLighting and ForwardAlphaBlend |
+| `shadowTerminatorShadingOffset` | `0` | `[0, 0.99]` | ForwardAlphaBlend direct diffuse reflection. The upper bound keeps `1 / (1 - offset)` finite. |
+
+Production recipes keep the geometry cutoff enabled. The explicit `0` cutoff
+is reserved for controlled A/B diagnostics.
+
+The geometry offset uses the Cycles v4.4.3 cutoff ramp with a triangle-local
+Hanika lift. Cycles uses a parabolic displacement and local envelope under
+that ramp. WebFalcor applies the displacement to visibility rays and preserves
+the light sample used for shading and MIS. Cascaded shadow-map bias and native
+Falcor continuation origins keep their existing behavior. The four passes in
+the table own the geometry parameter. Whitted, standalone RTXDI, SkyVisibility,
+StyleShade, VisibilityQuery and GlassRefraction keep their existing
+shadow-terminator behavior. The shared intersection applies to their
+software ray queries regardless. WARDiff keeps its differentiable
+origin and visibility model.
+
+The A291 r3 shading offset applies the shifted-cosine factor only to diffuse
+reflection where that lobe is separately evaluated. Cycles evaluates its
+factor on the positive outgoing-cosine side of a closure and applies a
+separate diffuse bump-normal correction. ForwardAlphaBlend therefore applies
+its offset to direct diffuse alone. Glossy, sheen, coat, transmission and
+indirect terms keep their original weights. This slice leaves blended
+material evaluators to their existing behavior until they expose the diffuse
+contribution at the lobe boundary.
