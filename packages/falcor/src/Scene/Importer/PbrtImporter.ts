@@ -62,11 +62,13 @@ import {
     SceneBuilderBridge,
     SceneBuilderFlags,
     CameraBridge,
+    GridVolumeBridge,
     LightBridge,
     MaterialBridge,
     TriangleMesh,
     type TriangleMeshDesc,
 } from "../SceneBuilder.js";
+import type { ParsedFloatGrid } from "../Volume/VDBLoader.js";
 import { convertToLinearSweptSphere, convertToPolytube } from "../Curves/CurveTessellation.js";
 
 // pbrt is left-handed; Falcor is right-handed. Upstream flips only the camera's
@@ -454,6 +456,68 @@ interface GfxState {
     reverseOrientation: boolean;
     material: MaterialDef | null; // current (named or inline)
     areaLight: Params | null;
+    mediumInside: string;
+    mediumOutside: string;
+}
+
+interface PbrtNamedMedium {
+    readonly name: string;
+    readonly type: "homogeneous" | "uniformgrid" | "nanovdb";
+    readonly densityScale: number;
+    readonly albedo: float3;
+    readonly anisotropy: number;
+    readonly emissionScale: number;
+    readonly ctm: float4x4;
+    // uniformgrid
+    readonly gridDims?: [number, number, number];
+    readonly gridDensity?: Float32Array;
+    readonly p0?: [number, number, number];
+    readonly p1?: [number, number, number];
+    // nanovdb
+    readonly filename?: string;
+}
+
+/** Builds a NanoVDB-compatible ParsedFloatGrid of size [nx, ny, nz] in index space [0, nx] x [0, ny] x [0, nz] (scale = 1). */
+function buildPbrtFloatGrid(
+    dims: [number, number, number],
+    valueAt: (i: number, j: number, k: number) => number,
+    background = 0,
+    pad = 0,
+): ParsedFloatGrid {
+    const kLeafDim = 8;
+    const leaves = new Map<string, { origin: [number, number, number]; mask: Uint8Array; values: Float32Array }>();
+    for (let i = -pad; i < dims[0] + pad; i++) {
+        for (let j = -pad; j < dims[1] + pad; j++) {
+            for (let k = -pad; k < dims[2] + pad; k++) {
+                const origin: [number, number, number] = [
+                    Math.floor(i / kLeafDim) * kLeafDim,
+                    Math.floor(j / kLeafDim) * kLeafDim,
+                    Math.floor(k / kLeafDim) * kLeafDim,
+                ];
+                const key = `${origin[0]},${origin[1]},${origin[2]}`;
+                let leaf = leaves.get(key);
+                if (!leaf) {
+                    const values = new Float32Array(512);
+                    if (background !== 0) values.fill(background);
+                    leaf = { origin, mask: new Uint8Array(64), values };
+                    leaves.set(key, leaf);
+                }
+                const inside = i >= 0 && j >= 0 && k >= 0 && i < dims[0] && j < dims[1] && k < dims[2];
+                const n = ((i - origin[0]) << 6) | ((j - origin[1]) << 3) | (k - origin[2]);
+                leaf.values[n] = inside ? valueAt(i, j, k) : background;
+                leaf.mask[n >> 3]! |= 1 << (n & 7);
+            }
+        }
+    }
+    const list = [...leaves.values()];
+    return {
+        translation: [0, 0, 0],
+        scale: 1,
+        background,
+        leafOrigins: list.map((l) => l.origin),
+        leafMasks: list.map((l) => l.mask),
+        leafValues: list.map((l) => l.values),
+    };
 }
 
 interface CurveAggregate {
@@ -472,10 +536,15 @@ class PbrtScene {
     private builder: SceneBuilderBridge;
     private curveAggregates: CurveAggregate[] = [];
     private namedMaterials = new Map<string, MaterialDef>();
+    private namedMedia = new Map<string, PbrtNamedMedium>();
+    private emittedMedia = new Set<string>();
+    private referencedOutsideMedia = new Set<string>();
+    private sceneMin: [number, number, number] = [Infinity, Infinity, Infinity];
+    private sceneMax: [number, number, number] = [-Infinity, -Infinity, -Infinity];
     /** Named `Texture` declarations, referenced by material parameters. */
     private textures = new Map<string, TextureDef>();
     private matCache = new Map<MaterialDef, MaterialBridge>();
-    private state: GfxState = { ctm: float4x4.identity(), reverseOrientation: false, material: null, areaLight: null };
+    private state: GfxState = { ctm: float4x4.identity(), reverseOrientation: false, material: null, areaLight: null, mediumInside: "", mediumOutside: "" };
     private stack: GfxState[] = [];
     private cameraFromWorld: float4x4 | null = null;
     private cameraParams: Params | null = null;
@@ -503,6 +572,8 @@ class PbrtScene {
         await this.run(tokenize(source));
         // Curves are aggregated while reading and emitted after all other shapes.
         this.emitCurveAggregates();
+        // Emit any referenced outside media that were not already bounded by a shape.
+        this.emitUnboundedMedia();
         // Apply the captured camera now that all transforms are known.
         if (this.cameraFromWorld && this.cameraParams) this.applyCamera(this.cameraFromWorld, this.cameraParams);
         return this.builder;
@@ -640,8 +711,26 @@ class PbrtScene {
                     this.textures.set(name, { kind, textureClass, params: this.readParams(tokens, c) });
                     break;
                 }
-                case "MakeNamedMedium": this.nextString(tokens, c); this.readParams(tokens, c); break;
-                case "MediumInterface": this.nextString(tokens, c); if (tokens[c.i]?.kind === "string") this.nextString(tokens, c); break;
+                case "MakeNamedMedium": {
+                    const name = this.nextString(tokens, c);
+                    const params = this.readParams(tokens, c);
+                    this.defineMedium(name, params);
+                    break;
+                }
+                case "MediumInterface": {
+                    const inside = this.nextString(tokens, c);
+                    const outside = tokens[c.i]?.kind === "string" ? this.nextString(tokens, c) : "";
+                    if (inside && !this.namedMedia.has(inside)) {
+                        throw new RuntimeError(`pbrt: MediumInterface references unknown inside medium '${inside}'`);
+                    }
+                    if (outside && !this.namedMedia.has(outside)) {
+                        throw new RuntimeError(`pbrt: MediumInterface references unknown outside medium '${outside}'`);
+                    }
+                    this.state.mediumInside = inside;
+                    this.state.mediumOutside = outside;
+                    if (outside) this.referencedOutsideMedia.add(outside);
+                    break;
+                }
                 // --- Lights ---
                 case "AreaLightSource": {
                     const type = this.nextString(tokens, c);
@@ -690,6 +779,179 @@ class PbrtScene {
         const res = await fetch(url);
         if (!res.ok) throw new RuntimeError(`pbrt: failed to fetch '${url}' (${res.status})`);
         return res.text();
+    }
+
+    // ---- Participating media (pbrt-v4 -> GridVolume, A362 / A355) ----
+
+    private defineMedium(name: string, params: Params): void {
+        if (!name) throw new RuntimeError("pbrt: MakeNamedMedium requires a non-empty name");
+        const type = P.string(params, "type", "");
+        if (type !== "homogeneous" && type !== "uniformgrid" && type !== "nanovdb") {
+            throw new RuntimeError(`pbrt: unsupported medium type '${type}' for medium '${name}' (supported: homogeneous, uniformgrid, nanovdb)`);
+        }
+
+        const scale = P.float(params, "scale", 1);
+        if (!Number.isFinite(scale) || scale < 0) {
+            throw new RuntimeError(`pbrt: medium '${name}' scale must be finite and >= 0 (got ${scale})`);
+        }
+        const g = P.float(params, "g", 0);
+        if (!Number.isFinite(g) || Math.abs(g) >= 1) {
+            throw new RuntimeError(`pbrt: medium '${name}' anisotropy g must be in (-1, 1) (got ${g})`);
+        }
+        const sigmaA = P.rgb(params, "sigma_a", new float3(0.0011, 0.0024, 0.014));
+        const sigmaS = P.rgb(params, "sigma_s", new float3(2.55, 3.21, 3.77));
+        for (const [label, c] of [["sigma_a", sigmaA], ["sigma_s", sigmaS]] as const) {
+            if (!Number.isFinite(c.x) || !Number.isFinite(c.y) || !Number.isFinite(c.z) || c.x < 0 || c.y < 0 || c.z < 0) {
+                throw new RuntimeError(`pbrt: medium '${name}' ${label} must be finite and >= 0`);
+            }
+        }
+        const sigmaT = new float3(scale * (sigmaA.x + sigmaS.x), scale * (sigmaA.y + sigmaS.y), scale * (sigmaA.z + sigmaS.z));
+        const densityScale = (sigmaT.x + sigmaT.y + sigmaT.z) / 3;
+        const albedo = new float3(
+            sigmaT.x > 1e-12 ? Math.min(1, Math.max(0, (scale * sigmaS.x) / sigmaT.x)) : 0,
+            sigmaT.y > 1e-12 ? Math.min(1, Math.max(0, (scale * sigmaS.y) / sigmaT.y)) : 0,
+            sigmaT.z > 1e-12 ? Math.min(1, Math.max(0, (scale * sigmaS.z) / sigmaT.z)) : 0,
+        );
+        const leScale = P.float(params, "Lescale", 1);
+        if (!Number.isFinite(leScale) || leScale < 0) {
+            throw new RuntimeError(`pbrt: medium '${name}' Lescale must be finite and >= 0 (got ${leScale})`);
+        }
+        const le = P.rgb(params, "Le", new float3(0, 0, 0));
+        if (!Number.isFinite(le.x) || !Number.isFinite(le.y) || !Number.isFinite(le.z) || le.x < 0 || le.y < 0 || le.z < 0) {
+            throw new RuntimeError(`pbrt: medium '${name}' Le must be finite and >= 0`);
+        }
+        const emissionScale = leScale * ((le.x + le.y + le.z) / 3);
+
+        if (type === "uniformgrid") {
+            const nx = P.ints(params, "nx")[0] ?? 0;
+            const ny = P.ints(params, "ny")[0] ?? 0;
+            const nz = P.ints(params, "nz")[0] ?? 0;
+            if (!Number.isInteger(nx) || !Number.isInteger(ny) || !Number.isInteger(nz) || nx < 1 || ny < 1 || nz < 1) {
+                throw new RuntimeError(`pbrt: uniformgrid medium '${name}' requires positive integer nx, ny, nz (got ${nx}x${ny}x${nz})`);
+            }
+            const rawDensity = P.floats(params, "density");
+            if (rawDensity.length !== nx * ny * nz) {
+                throw new RuntimeError(`pbrt: uniformgrid medium '${name}' expects ${nx * ny * nz} density values, got ${rawDensity.length}`);
+            }
+            const gridDensity = new Float32Array(rawDensity.length);
+            for (let i = 0; i < rawDensity.length; i++) {
+                const v = rawDensity[i]!;
+                if (!Number.isFinite(v) || v < 0) {
+                    throw new RuntimeError(`pbrt: uniformgrid medium '${name}' density[${i}] must be finite and >= 0 (got ${v})`);
+                }
+                gridDensity[i] = v;
+            }
+            const p0Arr = P.floats(params, "p0");
+            const p1Arr = P.floats(params, "p1");
+            const p0: [number, number, number] = p0Arr.length >= 3 ? [p0Arr[0]!, p0Arr[1]!, p0Arr[2]!] : [0, 0, 0];
+            const p1: [number, number, number] = p1Arr.length >= 3 ? [p1Arr[0]!, p1Arr[1]!, p1Arr[2]!] : [1, 1, 1];
+            if (!(p1[0] > p0[0] && p1[1] > p0[1] && p1[2] > p0[2])) {
+                throw new RuntimeError(`pbrt: uniformgrid medium '${name}' requires p1 > p0 on all axes`);
+            }
+            this.namedMedia.set(name, {
+                name, type, densityScale, albedo, anisotropy: g, emissionScale, ctm: this.state.ctm.clone(),
+                gridDims: [nx, ny, nz], gridDensity, p0, p1,
+            });
+            return;
+        }
+
+        if (type === "nanovdb") {
+            const filename = P.string(params, "filename", "");
+            if (!filename) throw new RuntimeError(`pbrt: nanovdb medium '${name}' requires a non-empty filename`);
+            this.namedMedia.set(name, {
+                name, type, densityScale, albedo, anisotropy: g, emissionScale, ctm: this.state.ctm.clone(), filename,
+            });
+            return;
+        }
+
+        this.namedMedia.set(name, {
+            name, type, densityScale, albedo, anisotropy: g, emissionScale, ctm: this.state.ctm.clone(),
+        });
+    }
+
+    private emitMediumForBounds(med: PbrtNamedMedium, minP: [number, number, number], maxP: [number, number, number]): void {
+        if (med.type === "uniformgrid" || med.type === "nanovdb") {
+            if (this.emittedMedia.has(med.name)) return;
+            this.emittedMedia.add(med.name);
+            const vol = new GridVolumeBridge(med.name);
+            vol.densityScale = med.densityScale;
+            vol.albedo = { x: med.albedo.x, y: med.albedo.y, z: med.albedo.z };
+            vol.anisotropy = med.anisotropy;
+            vol.emissionScale = med.emissionScale;
+            if (med.type === "uniformgrid") {
+                const [nx, ny, nz] = med.gridDims!;
+                const d = med.gridDensity!;
+                // 1-voxel zero halo keeps stochastic trilinear boundary ramps inside grid bounds for exact optical depth.
+                const grid = buildPbrtFloatGrid([nx, ny, nz], (i, j, k) => d[i + nx * (j + ny * k)]!, 0, 1);
+                vol.densityGrid = { _proceduralGrid: grid };
+                if (med.emissionScale > 0) vol.emissionGrid = { _proceduralGrid: grid };
+                const p0 = med.p0!;
+                const p1 = med.p1!;
+                const localToBox = mulMat(
+                    matrixFromTranslation(new float3(p0[0], p0[1], p0[2])),
+                    matrixFromScaling(new float3((p1[0] - p0[0]) / nx, (p1[1] - p0[1]) / ny, (p1[2] - p0[2]) / nz)),
+                );
+                const nodeID = this.builder.addNode(`medium:${med.name}`, mulMat(med.ctm, localToBox));
+                this.builder.addGridVolume(vol, nodeID);
+            } else {
+                vol.loadGrid("density", med.filename!, "density");
+                const nodeID = this.builder.addNode(`medium:${med.name}`, med.ctm.clone());
+                this.builder.addGridVolume(vol, nodeID);
+            }
+            return;
+        }
+
+        // Homogeneous medium bounded by the enclosing shape's world AABB.
+        if (!Number.isFinite(minP[0])) return;
+        const sx = maxP[0] - minP[0];
+        const sy = maxP[1] - minP[1];
+        const sz = maxP[2] - minP[2];
+        if (!(sx > 1e-6 && sy > 1e-6 && sz > 1e-6)) return;
+        this.emittedMedia.add(med.name);
+        const vol = new GridVolumeBridge(med.name);
+        vol.densityScale = med.densityScale;
+        vol.albedo = { x: med.albedo.x, y: med.albedo.y, z: med.albedo.z };
+        vol.anisotropy = med.anisotropy;
+        vol.emissionScale = med.emissionScale;
+        // Background = 1 keeps stochastic trilinear lookups exact right up to the AABB boundary (PathTracer clips to vol.getBounds()).
+        const unitGrid = buildPbrtFloatGrid([2, 2, 2], () => 1, 1);
+        vol.densityGrid = { _proceduralGrid: unitGrid };
+        if (med.emissionScale > 0) vol.emissionGrid = { _proceduralGrid: unitGrid };
+        const boxTransform = mulMat(
+            matrixFromTranslation(new float3(minP[0], minP[1], minP[2])),
+            matrixFromScaling(new float3(sx / 2, sy / 2, sz / 2)),
+        );
+        const nodeID = this.builder.addNode(`medium:${med.name}`, boxTransform);
+        this.builder.addGridVolume(vol, nodeID);
+    }
+
+    private emitUnboundedMedia(): void {
+        // Exterior homogeneous media span all scene shapes and the camera position (padded by 1.0).
+        const extMin: [number, number, number] = [...this.sceneMin];
+        const extMax: [number, number, number] = [...this.sceneMax];
+        if (this.cameraFromWorld) {
+            const camPos = transformPoint(mulMat(inverse(this.cameraFromWorld), kInvertZ), new float3(0, 0, 0));
+            const coords = [camPos.x, camPos.y, camPos.z];
+            for (let a = 0; a < 3; a++) {
+                extMin[a] = Math.min(extMin[a]!, coords[a]!);
+                extMax[a] = Math.max(extMax[a]!, coords[a]!);
+            }
+        }
+        for (const name of this.referencedOutsideMedia) {
+            if (this.emittedMedia.has(name)) continue;
+            const med = this.namedMedia.get(name);
+            if (!med) continue;
+            if (med.type === "uniformgrid" || med.type === "nanovdb") {
+                this.emitMediumForBounds(med, [0, 0, 0], [1, 1, 1]);
+            } else if (Number.isFinite(extMin[0])) {
+                const pad = 1.0;
+                this.emitMediumForBounds(
+                    med,
+                    [extMin[0] - pad, extMin[1] - pad, extMin[2] - pad],
+                    [extMax[0] + pad, extMax[1] + pad, extMax[2] + pad],
+                );
+            }
+        }
     }
 
     // ---- Camera ----
@@ -872,6 +1134,33 @@ class PbrtScene {
                 return;
         }
         if (!mesh) return;
+
+        // Track world-space bounds for all shapes (used for homogeneous medium boundaries and scene-bounded outside media).
+        const shapeMin: [number, number, number] = [Infinity, Infinity, Infinity];
+        const shapeMax: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+        for (const v of mesh.vertices) {
+            const p = transformPoint(this.state.ctm, v.position);
+            shapeMin[0] = Math.min(shapeMin[0], p.x); shapeMin[1] = Math.min(shapeMin[1], p.y); shapeMin[2] = Math.min(shapeMin[2], p.z);
+            shapeMax[0] = Math.max(shapeMax[0], p.x); shapeMax[1] = Math.max(shapeMax[1], p.y); shapeMax[2] = Math.max(shapeMax[2], p.z);
+        }
+        if (Number.isFinite(shapeMin[0])) {
+            for (let a = 0; a < 3; a++) {
+                this.sceneMin[a] = Math.min(this.sceneMin[a]!, shapeMin[a]!);
+                this.sceneMax[a] = Math.max(this.sceneMax[a]!, shapeMax[a]!);
+            }
+        }
+
+        if (this.state.mediumInside) {
+            const med = this.namedMedia.get(this.state.mediumInside);
+            if (med) this.emitMediumForBounds(med, shapeMin, shapeMax);
+        }
+
+        // Pure medium boundary (`Material "interface"` or `"none"` with no area light): do not emit an opaque surface mesh.
+        const isMediumBoundaryOnly =
+            !this.state.areaLight &&
+            this.state.material !== null &&
+            (this.state.material.type === "interface" || this.state.material.type === "none");
+        if (isMediumBoundaryOnly) return;
 
         const materialDef = this.state.material ?? { type: "diffuse", name: "", params: new Map() };
         let mb: MaterialBridge;

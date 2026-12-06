@@ -1,0 +1,3 @@
+{
+  "test": "pbrt-media.gpu.test.ts::PbrtMedia.a362HomogeneousAndUniformGridTransmittance"
+}

@@ -1,0 +1,198 @@
+/** CPU unit tests for pbrt-v4 participating media import (A362 / D139 I5 -> A355 PathTracer GridVolume path). */
+import { describe, expect, it } from "vitest";
+import { parsePbrtToBuilder } from "../src/Scene/Importer/PbrtImporter.js";
+import { parsedGridStats, parsedGridValue } from "../src/Scene/Volume/VDBLoader.js";
+
+const UNIT_BOX_SHAPE = `
+    Shape "trianglemesh"
+        "integer indices" [ 0 1 2 0 2 3 4 6 5 4 7 6 ]
+        "point3 P" [ -1 -1 -1  1 -1 -1  1 1 -1  -1 1 -1  -1 -1 1  1 -1 1  1 1 1  -1 1 1 ]
+`;
+
+describe("PbrtImporter participating media (A362)", () => {
+    it("imports a homogeneous medium bounded by Material interface without emitting an opaque surface mesh", async () => {
+        const src = `
+            WorldBegin
+            MakeNamedMedium "fog"
+                "string type" [ "homogeneous" ]
+                "rgb sigma_a" [ 0.2 0.4 0.6 ]
+                "rgb sigma_s" [ 0.8 0.6 0.4 ]
+                "float scale" [ 2.0 ]
+                "float g" [ 0.35 ]
+                "rgb Le" [ 0.5 0.5 0.5 ]
+                "float Lescale" [ 3.0 ]
+            AttributeBegin
+                Material "interface"
+                MediumInterface "fog" ""
+                ${UNIT_BOX_SHAPE}
+            AttributeEnd
+        `;
+        const builder = await parsePbrtToBuilder(src, "");
+        expect(builder.gridVolumes).toHaveLength(1);
+        expect((builder as unknown as { meshMaterials: unknown[] }).meshMaterials).toHaveLength(0);
+
+        const vol = builder.getGridVolume("fog")!;
+        expect(vol).toBeDefined();
+        expect(vol.densityScale).toBeCloseTo(2.0, 5);
+        expect(vol.albedo.x).toBeCloseTo(0.8, 5);
+        expect(vol.albedo.y).toBeCloseTo(0.6, 5);
+        expect(vol.albedo.z).toBeCloseTo(0.4, 5);
+        expect(vol.anisotropy).toBeCloseTo(0.35, 5);
+        expect(vol.emissionScale).toBeCloseTo(1.5, 5);
+        expect(vol.nodeID).toBeDefined();
+
+        // Both density and emission procedural grids emitted, with background=1 for exact boundary lookup.
+        expect(vol.proceduralGrids.map((g) => g.slot)).toEqual(["density", "emission"]);
+        const dGrid = vol.proceduralGrids[0]!.parsed;
+        expect(dGrid.background).toBe(1);
+        const stats = parsedGridStats(dGrid);
+        expect(stats.voxelCount).toBe(8);
+        expect(stats.minIndex).toEqual([0, 0, 0]);
+        expect(stats.maxIndex).toEqual([1, 1, 1]);
+        expect(stats.minValue).toBe(1);
+        expect(stats.maxValue).toBe(1);
+    });
+
+    it("imports a uniformgrid medium with z-major density layout and explicit bounds", async () => {
+        const src = `
+            WorldBegin
+            MakeNamedMedium "cloud"
+                "string type" [ "uniformgrid" ]
+                "integer nx" [ 2 ] "integer ny" [ 2 ] "integer nz" [ 2 ]
+                "float density" [ 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 ]
+                "point3 p0" [ -1 -2 -3 ]
+                "point3 p1" [ 1 2 3 ]
+                "rgb sigma_a" [ 0.5 0.5 0.5 ]
+                "rgb sigma_s" [ 0.5 0.5 0.5 ]
+                "float g" [ -0.25 ]
+            AttributeBegin
+                Material "none"
+                MediumInterface "cloud" ""
+                ${UNIT_BOX_SHAPE}
+            AttributeEnd
+        `;
+        const builder = await parsePbrtToBuilder(src, "");
+        expect(builder.gridVolumes).toHaveLength(1);
+        const vol = builder.getGridVolume("cloud")!;
+        expect(vol.densityScale).toBeCloseTo(1.0, 5);
+        expect(vol.albedo.x).toBeCloseTo(0.5, 5);
+        expect(vol.anisotropy).toBeCloseTo(-0.25, 5);
+        expect(vol.proceduralGrids).toHaveLength(1);
+
+        const g = vol.proceduralGrids[0]!.parsed;
+        expect(g.background).toBe(0);
+        // pbrt uniformgrid indexing: density[i + nx * (j + ny * k)]
+        expect(parsedGridValue(g, 0, 0, 0)).toBeCloseTo(0.1, 6);
+        expect(parsedGridValue(g, 1, 0, 0)).toBeCloseTo(0.2, 6);
+        expect(parsedGridValue(g, 0, 1, 0)).toBeCloseTo(0.3, 6);
+        expect(parsedGridValue(g, 1, 1, 0)).toBeCloseTo(0.4, 6);
+        expect(parsedGridValue(g, 0, 0, 1)).toBeCloseTo(0.5, 6);
+        expect(parsedGridValue(g, 1, 1, 1)).toBeCloseTo(0.8, 6);
+    });
+
+    it("imports a nanovdb medium referencing an external grid file", async () => {
+        const src = `
+            WorldBegin
+            MakeNamedMedium "plume"
+                "string type" [ "nanovdb" ]
+                "string filename" [ "volumes/smoke.nvdb" ]
+                "rgb sigma_a" [ 0.1 0.1 0.1 ]
+                "rgb sigma_s" [ 0.9 0.9 0.9 ]
+            AttributeBegin
+                Material "interface"
+                MediumInterface "plume" ""
+                ${UNIT_BOX_SHAPE}
+            AttributeEnd
+        `;
+        const builder = await parsePbrtToBuilder(src, "");
+        expect(builder.gridVolumes).toHaveLength(1);
+        const vol = builder.getGridVolume("plume")!;
+        expect(vol.grids).toEqual([{ slot: "density", path: "volumes/smoke.nvdb", gridname: "density" }]);
+        expect(vol.albedo.x).toBeCloseTo(0.9, 5);
+    });
+
+    it("emits multiple GridVolumes, scopes MediumInterface across AttributeBegin/End, and emits exterior media", async () => {
+        const src = `
+            LookAt 0 0 -5  0 0 0  0 1 0
+            Camera "perspective" "float fov" [ 45 ]
+            WorldBegin
+            MakeNamedMedium "slabA" "string type" [ "homogeneous" ] "rgb sigma_a" [ 0.5 0.5 0.5 ] "rgb sigma_s" [ 0 0 0 ]
+            MakeNamedMedium "slabB" "string type" [ "homogeneous" ] "rgb sigma_a" [ 1.0 1.0 1.0 ] "rgb sigma_s" [ 0 0 0 ]
+            MakeNamedMedium "air"   "string type" [ "homogeneous" ] "rgb sigma_a" [ 0.05 0.05 0.05 ] "rgb sigma_s" [ 0 0 0 ]
+
+            AttributeBegin
+                Material "interface"
+                MediumInterface "slabA" "air"
+                Translate 0 0 -1
+                ${UNIT_BOX_SHAPE}
+            AttributeEnd
+
+            # Outside AttributeBegin/End: MediumInterface must be reset to empty, so this shape emits no medium.
+            Material "diffuse" "rgb reflectance" [ 0.5 0.5 0.5 ]
+            Shape "disk" "float radius" [ 1 ] "float height" [ 3 ]
+
+            AttributeBegin
+                Material "interface"
+                MediumInterface "slabB" ""
+                Translate 0 0 1
+                ${UNIT_BOX_SHAPE}
+            AttributeEnd
+        `;
+        const builder = await parsePbrtToBuilder(src, "");
+        expect(builder.gridVolumes.map((v) => v.name)).toEqual(["slabA", "slabB", "air"]);
+        expect(builder.getGridVolume("slabA")!.densityScale).toBeCloseTo(0.5, 5);
+        expect(builder.getGridVolume("slabB")!.densityScale).toBeCloseTo(1.0, 5);
+        expect(builder.getGridVolume("air")!.densityScale).toBeCloseTo(0.05, 5);
+    });
+
+    it("rejects invalid medium definitions and unknown MediumInterface names (R7)", async () => {
+        await expect(
+            parsePbrtToBuilder('WorldBegin\nMakeNamedMedium "bad" "string type" [ "cloud" ]\n', ""),
+        ).rejects.toThrow(/unsupported medium type/);
+
+        await expect(
+            parsePbrtToBuilder('WorldBegin\nMediumInterface "missing" ""\n', ""),
+        ).rejects.toThrow(/unknown inside medium/);
+
+        await expect(
+            parsePbrtToBuilder('WorldBegin\nMediumInterface "" "missing"\n', ""),
+        ).rejects.toThrow(/unknown outside medium/);
+
+        await expect(
+            parsePbrtToBuilder('WorldBegin\nMakeNamedMedium "m" "string type" [ "homogeneous" ] "float scale" [ -1 ]\n', ""),
+        ).rejects.toThrow(/scale/);
+
+        await expect(
+            parsePbrtToBuilder('WorldBegin\nMakeNamedMedium "m" "string type" [ "homogeneous" ] "float g" [ 1.0 ]\n', ""),
+        ).rejects.toThrow(/anisotropy g/);
+
+        await expect(
+            parsePbrtToBuilder('WorldBegin\nMakeNamedMedium "m" "string type" [ "homogeneous" ] "rgb sigma_a" [ -0.1 0 0 ]\n', ""),
+        ).rejects.toThrow(/sigma_a/);
+
+        await expect(
+            parsePbrtToBuilder(
+                'WorldBegin\nMakeNamedMedium "m" "string type" [ "uniformgrid" ] "integer nx" [ 2 ] "integer ny" [ 2 ] "integer nz" [ 2 ] "float density" [ 1 2 3 ]\n',
+                "",
+            ),
+        ).rejects.toThrow(/expects 8 density values, got 3/);
+
+        await expect(
+            parsePbrtToBuilder(
+                'WorldBegin\nMakeNamedMedium "m" "string type" [ "uniformgrid" ] "integer nx" [ 1 ] "integer ny" [ 1 ] "integer nz" [ 1 ] "float density" [ -0.5 ]\n',
+                "",
+            ),
+        ).rejects.toThrow(/density\[0\]/);
+
+        await expect(
+            parsePbrtToBuilder(
+                'WorldBegin\nMakeNamedMedium "m" "string type" [ "uniformgrid" ] "integer nx" [ 1 ] "integer ny" [ 1 ] "integer nz" [ 1 ] "float density" [ 1 ] "point3 p0" [ 1 0 0 ] "point3 p1" [ 0 1 1 ]\n',
+                "",
+            ),
+        ).rejects.toThrow(/p1 > p0/);
+
+        await expect(
+            parsePbrtToBuilder('WorldBegin\nMakeNamedMedium "m" "string type" [ "nanovdb" ]\n', ""),
+        ).rejects.toThrow(/filename/);
+    });
+});
