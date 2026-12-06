@@ -261,11 +261,12 @@ gpuTest("Visibility.allConsumersFailClosedWithoutCsmEdges", async ({ device }) =
         g.markOutput("F.dst");
     });
 
-    // StyleShade with malformed (non-RawBuffer Texture2D) cascadeData edge fails closed.
+    // StyleShade with undersized RawBuffer (EnvPrefilterPass.envIrradianceSH = 144 B < 320 B) fails closed in compile().
     expectNamedCompileError("StyleShade", "StyleShade", (g) => {
+        g.addPass(createPass(device, "EnvPrefilterPass", {}), "Env");
         g.addPass(createPass(device, "StyleShade", {}), "S");
         g.addEdge("G.vbuffer", "S.vbuffer");
-        g.addEdge("CSM.shadowMap", "S.cascadeData");
+        g.addEdge("Env.envIrradianceSH", "S.cascadeData");
         g.markOutput("S.color");
     });
 });
