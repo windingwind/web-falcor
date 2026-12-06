@@ -6,16 +6,19 @@
  */
 
 import {
+    LightType,
     Properties,
     RenderGraph,
     ResourceBindFlags,
     ResourceFormat,
+    Scene,
+    float2,
     float3,
+    float4,
     initScripting,
     inverse,
     runSceneScript,
     type Device,
-    type Scene,
     type Texture,
 } from "@web-falcor/falcor";
 import { PlaceableVolume, boxWorldToField, fireEmission, packVolumeField, type VolumeField } from "@web-falcor/render-passes";
@@ -655,6 +658,112 @@ gpuTest("PlaceableVolume.jitterSceneShadowsMultiScatterAndFieldEdge", async ({ d
         gLive.execute(device.renderContext);
     } catch { threwLiveSwitch = true; }
     expectEq(threwLiveSwitch, true, "live switch to visMode=ShadowMap without CSM edges fails closed");
+
+    // 6. Two directional lights where CSM is explicitly owned by lightIndex=1 (the second directional light):
+    //    must accept Light 1, shadow the volume with Light 1's CSM, reject Light 0, and fail closed when CSM is inactive.
+    {
+        const makeTwoLightScene = (cast0: boolean, cast1: boolean) => {
+            // Simple floor + tall blocker box in front of the volume along Light 1's direction.
+            const quad = (x0: number, x1: number, y: number, z0: number, z1: number) => ({
+                materialID: 0,
+                vertices: [
+                    new float3(x0, y, z0), new float3(x0, y, z1), new float3(x1, y, z1), new float3(x1, y, z0),
+                ].map((position) => ({ position, normal: new float3(0, 1, 0), tangent: new float4(1, 0, 0, 1), texCrd: new float2(0, 0) })),
+                indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+            });
+            // Roof slab at y = 2 above the volume (center y = 0.5) casts shadow straight down from Light 1 (0, -1, 0).
+            const twoLightScene = new Scene(
+                device,
+                [quad(-6, 6, 0, -6, 6), quad(-1.5, 1.5, 2.0, -1.5, 1.5)],
+                [{ basic: { baseColor: new float4(0.6, 0.6, 0.6, 1) } }],
+                [
+                    { type: LightType.Directional, dirW: new float3(0.8, -0.6, 0), intensity: new float3(2, 2, 2), castShadow: cast0 },
+                    { type: LightType.Directional, dirW: new float3(0, -1, 0), intensity: new float3(4, 4, 4), castShadow: cast1 },
+                ],
+            );
+            twoLightScene.camera.setPosition(new float3(0, 0.8, 3.5));
+            twoLightScene.camera.setTarget(new float3(0, 0.5, 0));
+            twoLightScene.camera.setUpVector(new float3(0, 1, 0));
+            twoLightScene.camera.setAspectRatio(1);
+            return twoLightScene;
+        };
+
+        const sTwo = makeTwoLightScene(true, true);
+        const volProps2 = {
+            source: "Procedural", medium: "Smoke", center: [0, 0.5, 0], size: [2, 1, 2], resolution: 24,
+            densityScale: 4, albedo: [0.9, 0.9, 0.9], ambient: [0, 0, 0], lightType: "Directional",
+            lightDirection: [0, -1, 0], lightIntensity: [4, 4, 4], steps: 32, shadowSteps: 8,
+        };
+        const twoNone = await renderOnce(device, sTwo, { ...volProps2, visMode: "None" });
+        const gOwner1 = buildGraph(
+            device,
+            sTwo,
+            [
+                ["CascadedShadowMap", "CSM", { cascadeCount: 2, mapSize: 512, lightIndex: 1 }],
+                ["PlaceableVolume", "V", { ...volProps2, visMode: "ShadowMap" }],
+            ],
+            [
+                ["G.diffuseOpacity", "V.color"], ["G.posW", "V.posW"],
+                ["CSM.shadowMap", "V.shadowMap"], ["CSM.cascadeData", "V.cascadeData"],
+            ],
+            ["V.dst"],
+            kSize,
+            kSize,
+        );
+        gOwner1.execute(device.renderContext);
+        const twoSM = await read(device, gOwner1.getOutput("V.dst")!);
+        let twoDarker = 0;
+        for (let i = 0; i < twoNone.length; i += 4) if (twoSM[i]! < twoNone[i]! - 1e-3) twoDarker++;
+        log(`PlaceableVolume ShadowMap explicit lightIndex=1 owner: darkerPx=${twoDarker}`);
+        expectEq(twoDarker > 100, true, "CSM explicitly owned by second directional light (lightIndex=1) shadows the volume");
+
+        // Light 0 direction must be rejected when CSM is owned by lightIndex=1.
+        let threwLight0 = false;
+        try {
+            const gWrongOwner = buildGraph(
+                device,
+                sTwo,
+                [
+                    ["CascadedShadowMap", "CSM", { cascadeCount: 2, mapSize: 512, lightIndex: 1 }],
+                    ["PlaceableVolume", "V", { ...volProps2, lightDirection: [0.8, -0.6, 0], visMode: "ShadowMap" }],
+                ],
+                [
+                    ["G.diffuseOpacity", "V.color"], ["G.posW", "V.posW"],
+                    ["CSM.shadowMap", "V.shadowMap"], ["CSM.cascadeData", "V.cascadeData"],
+                ],
+                ["V.dst"],
+                kSize,
+                kSize,
+            );
+            gWrongOwner.execute(device.renderContext);
+        } catch { threwLight0 = true; }
+        expectEq(threwLight0, true, "Light 0 rejected when CSM is owned by lightIndex=1");
+        sTwo.destroy();
+
+        // Inactive CSM sentinel (no shadow-casting directional light): must fail closed.
+        const sNoShadow = makeTwoLightScene(false, false);
+        let threwInactive = false;
+        try {
+            const gInactive = buildGraph(
+                device,
+                sNoShadow,
+                [
+                    ["CascadedShadowMap", "CSM", { cascadeCount: 2, mapSize: 512 }],
+                    ["PlaceableVolume", "V", { ...volProps2, visMode: "ShadowMap" }],
+                ],
+                [
+                    ["G.diffuseOpacity", "V.color"], ["G.posW", "V.posW"],
+                    ["CSM.shadowMap", "V.shadowMap"], ["CSM.cascadeData", "V.cascadeData"],
+                ],
+                ["V.dst"],
+                kSize,
+                kSize,
+            );
+            gInactive.execute(device.renderContext);
+        } catch { threwInactive = true; }
+        expectEq(threwInactive, true, "inactive CSM sentinel fails closed");
+        sNoShadow.destroy();
+    }
 
     let threwField2D = false;
     try {

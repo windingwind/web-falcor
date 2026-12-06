@@ -256,7 +256,14 @@ float multiScatterFactor(float cosTheta, float g, float albedoScale, float optic
 float sceneVisibility(float3 position, float3 towardsLight, float lightDistance, bool matchesShadowMap)
 {
 #if VIS_MODE == 1
+#ifdef USE_CSM_BUFFER
+    const int csmOwner = asint(gVisCascadeData[0].x);
+    const uint csmCount = asuint(gVisCascadeData[0].y);
+    if (csmCount == 0u || csmOwner < 0) return 1.f;
     return matchesShadowMap ? visibility(position, float3(0.f), towardsLight, lightDistance) : 1.f;
+#else
+    return matchesShadowMap ? visibility(position, float3(0.f), towardsLight, lightDistance) : 1.f;
+#endif
 #elif VIS_MODE == 2
     return visibility(position, float3(0.f), towardsLight, lightDistance);
 #else
@@ -268,7 +275,13 @@ float sceneVisibility(float3 position, float3 towardsLight, float lightDistance,
 float3 scatterSceneLight(float3 position, float3 direction, LightData desc, uint lightIndex)
 {
     const float albedoScale = max(gAlbedo.x, max(gAlbedo.y, gAlbedo.z));
+#if VIS_MODE == 1 && defined(USE_CSM_BUFFER)
+    const int csmOwner = asint(gVisCascadeData[0].x);
+    const uint csmCount = asuint(gVisCascadeData[0].y);
+    const bool ownsShadowMap = csmCount > 0u && csmOwner >= 0 && lightIndex == uint(csmOwner);
+#else
     const bool ownsShadowMap = lightIndex == gShadowMapLightIndex;
+#endif
     AnalyticLightSample light;
     if (evalLightApproximate(position, desc, light) ||
         (desc.type == LightType::Distant && sampleDirectionalLight(position, desc, light)))

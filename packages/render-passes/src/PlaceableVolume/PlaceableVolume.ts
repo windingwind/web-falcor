@@ -62,7 +62,7 @@ import {
     type Texture,
 } from "@web-falcor/falcor";
 import { kSmokeCellBytes, kSmokeDomainBytes } from "../Physics/SmokeFireGrid.js";
-import { kCascadeDataBytes, kCascadeDataField } from "../RasterLighting/CascadedShadowMap.js";
+import { kCascadeDataBytes, kCascadeDataField, kCascadedShadowMapData, type CascadedShadowMapData } from "../RasterLighting/CascadedShadowMap.js";
 import { VisibilityService, kDefaultVisibilityParams, type VisibilityMode } from "../RasterLighting/VisibilityService.js";
 import { addColorOutput, addTexInput } from "../Stylize/StyleCommon.js";
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
@@ -566,7 +566,11 @@ export class PlaceableVolume extends RenderPass {
     ): void {
         const s = this.mSettings;
         const useVis = Boolean(scene && (field || physics) && s.visMode !== "None");
-        const vis = useVis ? VisibilityService.resolve(s.visMode, renderData, scene!, -1) : null;
+        const csmMeta = useVis && s.visMode === "ShadowMap"
+            ? (renderData.dictionary.get(kCascadedShadowMapData) as CascadedShadowMapData | undefined)
+            : undefined;
+        const requestedLightIndex = csmMeta ? csmMeta.lightIndex : -1;
+        const vis = useVis ? VisibilityService.resolve(s.visMode, renderData, scene!, requestedLightIndex) : null;
         let shadowMapLightIndex = 0xffffffff;
         if (useVis && s.visMode === "ShadowMap") {
             const cascadeBuf = renderData.getBuffer(kCascadeDataField);
@@ -575,9 +579,15 @@ export class PlaceableVolume extends RenderPass {
                     `${kPassName}: visMode 'ShadowMap' requires connected 'shadowMap' and '${kCascadeDataField}' (>= ${kCascadeDataBytes} B) from CascadedShadowMap.`,
                 );
             }
-            const csmLight = vis.lightIndex >= 0 ? scene!.activeLights[vis.lightIndex] : undefined;
+            if (!csmMeta || csmMeta.cascadeCount <= 0 || csmMeta.lightIndex < 0) {
+                throw new RuntimeError(
+                    `${kPassName}: visMode 'ShadowMap' requires an active CascadedShadowMap (producer reported inactive/no shadow-casting directional light).`,
+                );
+            }
+            const ownerIndex = csmMeta.lightIndex;
+            const csmLight = scene!.activeLights[ownerIndex];
             if (!csmLight || !csmLight.dirW) {
-                throw new RuntimeError(`${kPassName}: visMode 'ShadowMap' requires an active directional shadow-casting scene light.`);
+                throw new RuntimeError(`${kPassName}: visMode 'ShadowMap' CSM owner lightIndex ${ownerIndex} is not an active directional light.`);
             }
             if (s.lightType === VolumeLightType.Directional) {
                 const ld = s.lightDirection;
@@ -587,11 +597,11 @@ export class PlaceableVolume extends RenderPass {
                 const align = (ld[0] * cd.x + ld[1] * cd.y + ld[2] * cd.z) / (ll * cl);
                 if (align < 0.999) {
                     throw new RuntimeError(
-                        `${kPassName}: visMode 'ShadowMap' requires 'lightDirection' to match the scene CSM owner light direction (dot=${align.toFixed(4)} < 0.999); use 'RayTraced' or 'None' for other lights.`,
+                        `${kPassName}: visMode 'ShadowMap' requires 'lightDirection' to match the scene CSM owner light ${ownerIndex} direction (dot=${align.toFixed(4)} < 0.999); use 'RayTraced' or 'None' for other lights.`,
                     );
                 }
             }
-            shadowMapLightIndex = vis.lightIndex;
+            shadowMapLightIndex = ownerIndex;
         }
         const defines = useVis ? scene!.getSceneDefines().addAll(vis!.defines) : undefined;
         let passKey = physics && scene ? "phys" : "vol";
