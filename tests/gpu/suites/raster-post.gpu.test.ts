@@ -13,17 +13,14 @@
 import {
     EnvMap,
     RenderGraph,
-    ResourceBindFlags,
-    ResourceFormat,
-    ResourceType,
     Scene,
-    Texture,
     createPass,
     float2,
     float3,
     float4,
     fovYToFocalLength,
     type Device,
+    type Texture,
 } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import { createPhysicalSkyEnvMap, evalPhysicalSky, kDefaultPhysicalSky } from "@web-falcor/render-passes";
@@ -150,16 +147,7 @@ gpuTest("SSAO.bentNormalAndDeferredLightingAoEdge", async ({ device }) => {
             envData[idx + 3] = 1;
         }
     }
-    const envTex = new Texture(device, {
-        type: ResourceType.Texture2D,
-        width: ew,
-        height: eh,
-        format: ResourceFormat.RGBA32Float,
-        bindFlags: ResourceBindFlags.ShaderResource,
-        name: "A348::gradientEnv",
-    });
-    envTex.setSubresourceBlob(envData);
-    scene.setEnvMap(new EnvMap(device, envTex));
+    scene.setEnvMap(new EnvMap(device, { width: ew, height: eh, data: envData } as never));
     setCam(scene, [0.3, 1.6, 2.6], [0, 0.3, -1], 50);
 
     const R = 1.0, size = 128;
