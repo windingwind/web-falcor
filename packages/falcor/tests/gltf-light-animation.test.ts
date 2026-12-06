@@ -42,7 +42,7 @@ describe("parseAnimationPointer", () => {
 
     it("reports other pointers as unsupported instead of guessing", () => {
         for (const pointer of [
-            "/materials/0/pbrMetallicRoughness/baseColorFactor",
+            "/materials/0/normalTexture/scale",
             "/nodes/-1/rotation",
             "/extensions/KHR_lights_punctual/lights/0/range",
             "",
@@ -184,7 +184,7 @@ describe("GltfImporter light animation", () => {
 
     it("skips unsupported pointers with one warning and still imports the rest", async () => {
         const warn = vi.spyOn(Logger, "warning").mockImplementation(() => {});
-        const pointer = "/materials/0/pbrMetallicRoughness/baseColorFactor";
+        const pointer = "/materials/0/normalTexture/scale";
         const parsed = await GltfImporter.parseToDescs(
             buildLightAnimationGltf({
                 lights: [{ type: "point" }],

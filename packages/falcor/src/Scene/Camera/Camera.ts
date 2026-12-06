@@ -7,6 +7,7 @@
 
 import { ScriptWriter } from "../../Utils/Scripting/ScriptWriter.js";
 import type { CPUSampleGenerator } from "../../Utils/SampleGenerators/CPUSampleGenerator.js";
+import type { CameraPropertyAnimation } from "../Animation/PointerAnimation.js";
 import { float2, float3 } from "../../Utils/Math/Vector.js";
 import {
     type float4x4,
@@ -125,6 +126,8 @@ export class Camera {
     animated = true;
     /** Mirrors Animatable::hasAnimation (set by the scene for the node-bound camera). */
     hasAnimation = false;
+    /** KHR_animation_pointer property tracks targeting this camera's lens/frustum parameters. */
+    propertyAnimation?: CameraPropertyAnimation;
 
     /** Mirrors Camera::setPatternGenerator (jitter applied each beginFrame). */
     setPatternGenerator(generator: typeof this.jitterPattern.generator, scale: float2): void {

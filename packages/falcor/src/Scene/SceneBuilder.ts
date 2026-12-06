@@ -2324,8 +2324,12 @@ export class SceneBuilderBridge {
                 instances: this.sdfInstances.map((inst) => ({ gridIndex: inst.sdfGridID, materialID: builtSdfGrids[inst.sdfGridID]!.materialID, transform: this.nodes[inst.nodeID] })),
             },
             bvh,
-            // Vertex caches aren't serialized by the web scene cache yet.
-            cacheable: !meshes.some((m) => m.vertexCache) && this.builderAnimations.length === 0,
+            // Vertex caches and KHR_animation_pointer camera/material tracks aren't serialized by the web scene cache yet.
+            cacheable:
+                !meshes.some((m) => m.vertexCache) &&
+                this.builderAnimations.length === 0 &&
+                !materials.some((m) => m.propertyAnimation) &&
+                !this.importedCameras.some((c) => c.pose.propertyAnimation),
         };
         const cameraList: Camera[] = [];
         for (const { name, pose, aspectRatio } of this.importedCameras) {
@@ -2341,6 +2345,10 @@ export class SceneBuilderBridge {
             else if (pose.frameHeight !== undefined) cam.setFrameHeight(pose.frameHeight);
             if (pose.orthographic) cam.setOrthographic(pose.orthographic.xmag, pose.orthographic.ymag);
             else if (aspectRatio) cam.setAspectRatio(aspectRatio);
+            if (pose.propertyAnimation) {
+                cam.propertyAnimation = pose.propertyAnimation;
+                cam.hasAnimation = true;
+            }
             cameraList.push(cam);
         }
         for (const c of this._cameras) {

@@ -331,6 +331,10 @@ export interface GltfMaterialBuildOptions {
     readonly volumeAbsorptionMode?: VolumeAbsorptionMode;
     /** Per-material-name Falcor nestedPriority (integer in [0, 15]); overrides material.extras.nestedPriority. */
     readonly nestedPriorities?: Readonly<Record<string, number>>;
+    /** Material indices whose transmissionFactor is animated via KHR_animation_pointer (initialize transmission even at static 0). */
+    readonly animatedTransmissionMaterials?: ReadonlySet<number>;
+    /** Material indices whose baseColorFactor is animated via KHR_animation_pointer (retain BLEND even when static alpha is 1). */
+    readonly animatedBaseColorMaterials?: ReadonlySet<number>;
 }
 
 function validateVolumeAbsorptionMode(mode: VolumeAbsorptionMode | undefined): VolumeAbsorptionMode {
@@ -445,8 +449,8 @@ export async function buildGltfMaterials(
         cache.set(key, handle);
         return handle;
     };
-    for (const raw of materials) {
-        const source = raw;
+    for (let materialIndex = 0; materialIndex < materials.length; materialIndex++) {
+        const source = materials[materialIndex]!;
         const plan = planGltfMaterialUv(source);
         if (plan.droppedSlots.length > 0) {
             notes.droppedTextureSlots = (notes.droppedTextureSlots ?? 0) + plan.droppedSlots.length;
@@ -470,7 +474,9 @@ export async function buildGltfMaterials(
             strength < 0
         )
             throw new Error("glTF material factors must be finite and in their specification ranges");
-        const effectiveAlphaBlend = hasEffectiveGltfAlphaBlend(material, baseColor, textures);
+        const effectiveAlphaBlend =
+            hasEffectiveGltfAlphaBlend(material, baseColor, textures) ||
+            (material.alphaMode === "BLEND" && (options.animatedBaseColorMaterials?.has(materialIndex) ?? false));
         const opaque =
             material.alphaMode === undefined ||
             material.alphaMode === "OPAQUE" ||
@@ -482,7 +488,12 @@ export async function buildGltfMaterials(
             results.push({ ...(await buildUnlitMaterial(material, baseColor, opaque, effectiveAlphaBlend, cutoff, texture)), extension });
             continue;
         }
-        const transmission = getGltfTransmission(material, metallic, volumeAbsorptionMode);
+        const transmission = getGltfTransmission(
+            material,
+            metallic,
+            volumeAbsorptionMode,
+            options.animatedTransmissionMaterials?.has(materialIndex) ?? false,
+        );
         const nestedPriority = resolveNestedPriority(material, options.nestedPriorities);
         const texBaseColor = await texture(pbr.baseColorTexture, GltfTextureRole.BaseColor, opaque);
         const texSpecular = await texture(pbr.metallicRoughnessTexture, GltfTextureRole.MetalRough);
@@ -634,12 +645,13 @@ export function getGltfTransmission(
     material: GltfMaterialInput,
     metallic: number,
     absorptionMode: VolumeAbsorptionMode = kDefaultVolumeAbsorptionMode,
+    forceEnable = false,
 ): GltfTransmission | undefined {
     const mode = validateVolumeAbsorptionMode(absorptionMode);
     const extension = material.extensions?.KHR_materials_transmission;
     const factor = extension?.transmissionFactor ?? 0;
     if (!Number.isFinite(factor) || factor < 0 || factor > 1) throw new Error("glTF transmissionFactor must be in [0, 1]");
-    if (factor === 0) return undefined;
+    if (factor === 0 && !forceEnable) return undefined;
     const volume = material.extensions?.KHR_materials_volume;
     const thickness = volume?.thicknessFactor ?? 0;
     const distance = volume?.attenuationDistance ?? Infinity;

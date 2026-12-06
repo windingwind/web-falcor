@@ -28,6 +28,15 @@ import { Logger } from "../../Utils/Logger.js";
 import { LightType, SpotFalloff, createPackedVertices, kPackedVertexFloats, type AnalyticLight, type StaticVertex } from "../SceneData.js";
 import { decomposeTRS, type SceneNode, type AnimationChannel, type AnimationPath, type SkinDesc, type MorphDesc, type WeightTrack } from "../Animation/SceneAnimation.js";
 import { validateLightPropertyTrack, type LightPropertyAnimation, type LightPropertyTrack } from "../Animation/LightAnimation.js";
+import {
+    AnimatedMaterialProperty,
+    validateCameraPropertyTrack,
+    validateMaterialPropertyTrack,
+    type CameraPropertyAnimation,
+    type CameraPropertyTrack,
+    type MaterialPropertyAnimation,
+    type MaterialPropertyTrack,
+} from "../Animation/PointerAnimation.js";
 import { parseAnimationPointer } from "./GltfAnimationPointer.js";
 import { TextureManager } from "../Material/TextureManager.js";
 import { Camera, fovYToFocalLength } from "../Camera/Camera.js";
@@ -58,7 +67,10 @@ interface GltfJson {
         rotation?: number[];
         scale?: number[];
         weights?: number[];
-        extensions?: { KHR_lights_punctual?: { light: number } };
+        extensions?: {
+            KHR_lights_punctual?: { light: number };
+            EXT_mesh_gpu_instancing?: { attributes?: Record<string, number> };
+        };
     }[];
     extensions?: { KHR_lights_punctual?: { lights: GltfLight[] } };
     skins?: { joints: number[]; inverseBindMatrices?: number }[];
@@ -105,6 +117,8 @@ export interface GltfCameraPose {
     frameHeight?: number;
     /** Orthographic half-extents in world units (glTF 2.0 `camera.orthographic`). */
     orthographic?: { xmag: number; ymag: number };
+    /** KHR_animation_pointer tracks targeting this camera's lens/frustum parameters. */
+    propertyAnimation?: CameraPropertyAnimation;
     name?: string;
 }
 
@@ -175,6 +189,7 @@ export const kSupportedGltfExtensions = new Set<string>([
     "KHR_materials_anisotropy",
     "KHR_materials_transmission",
     "KHR_materials_volume",
+    "EXT_mesh_gpu_instancing",
     "EXT_texture_webp",
     "MSFT_texture_dds",
 ]);
@@ -235,6 +250,10 @@ export class GltfImporter {
                 if (pose.depthRange) cam.setDepthRange(...pose.depthRange);
                 if (pose.orthographic) cam.setOrthographic(pose.orthographic.xmag, pose.orthographic.ymag);
                 else if (aspectRatio) cam.setAspectRatio(aspectRatio);
+                if (pose.propertyAnimation) {
+                    cam.propertyAnimation = pose.propertyAnimation;
+                    cam.hasAnimation = true;
+                }
                 return cam;
             });
             const animatedIndex = importedCameras.findIndex((c) => c.nodeID !== undefined);
@@ -442,6 +461,26 @@ export class GltfImporter {
             return null;
         };
         const decoded = await Promise.all(Array.from({ length: (json.textures ?? []).length }, (_v, t) => decodeTexture(t)));
+        // Pre-scan selected clips for material pointer tracks that affect static material setup:
+        //  - transmissionFactor: initialize thin/volume/texture fields even when static transmissionFactor === 0
+        //  - baseColorFactor: retain alphaMode === "BLEND" even when static alpha === 1 with no alpha texture
+        const clips = json.animations ?? [];
+        const selectedClipIndices = selectGltfAnimationIndices(clips, options.animationClip);
+        const animatedTransmissionMaterials = new Set<number>();
+        const animatedBaseColorMaterials = new Set<number>();
+        for (const clipIndex of selectedClipIndices) {
+            for (const ch of clips[clipIndex]!.channels) {
+                if (ch.target.path !== "pointer") continue;
+                const target = parseAnimationPointer(ch.target.extensions?.KHR_animation_pointer?.pointer ?? "");
+                if (target.kind === "material") {
+                    if (target.property === AnimatedMaterialProperty.TransmissionFactor) {
+                        animatedTransmissionMaterials.add(target.material);
+                    } else if (target.property === AnimatedMaterialProperty.BaseColorFactor) {
+                        animatedBaseColorMaterials.add(target.material);
+                    }
+                }
+            }
+        }
         const materials = await buildGltfMaterials(
             json.materials ?? [],
             decoded,
@@ -451,6 +490,8 @@ export class GltfImporter {
             {
                 volumeAbsorptionMode: options.volumeAbsorptionMode,
                 nestedPriorities: options.nestedPriorities,
+                animatedTransmissionMaterials,
+                animatedBaseColorMaterials,
             },
         );
         if (materials.length === 0) materials.push({ basic: { baseColor: new float4(1, 1, 1, 1) } });
@@ -477,13 +518,14 @@ export class GltfImporter {
         // plus morph "weights" tracks (numTargets weights per keyframe).
         const animations: AnimationChannel[] = [];
         const weightTracks: WeightTrack[] = [];
-        // KHR_animation_pointer: node pointers join the channels above; light pointers become per-light property
-        // tracks (keyed by the KHR_lights_punctual light index) attached where the lights are created below.
-        // Only the selected clips contribute, light pointer tracks included.
+        // KHR_animation_pointer: node pointers join the channels above; light, camera and material
+        // pointers become per-object property tracks attached where each object is created below.
+        // Only the selected clips contribute, pointer tracks included.
         const lightTracks = new Map<number, LightPropertyTrack[]>();
+        const cameraTracks = new Map<number, CameraPropertyTrack[]>();
+        const materialTracks = new Map<number, MaterialPropertyTrack[]>();
         const unsupportedPointers = new Set<string>();
-        const clips = json.animations ?? [];
-        for (const clipIndex of selectGltfAnimationIndices(clips, options.animationClip)) {
+        for (const clipIndex of selectedClipIndices) {
             const anim = clips[clipIndex]!;
             for (const ch of anim.channels) {
                 let path = ch.target.path;
@@ -502,6 +544,18 @@ export class GltfImporter {
                         lightTracks.set(target.light, [...(lightTracks.get(target.light) ?? []), track]);
                         continue;
                     }
+                    if (target.kind === "camera") {
+                        const track: CameraPropertyTrack = { property: target.property, times: toFloats(readAccessor(sampler.input)), values: toFloats(readAccessor(sampler.output)), interp };
+                        validateCameraPropertyTrack(track);
+                        cameraTracks.set(target.camera, [...(cameraTracks.get(target.camera) ?? []), track]);
+                        continue;
+                    }
+                    if (target.kind === "material") {
+                        const track: MaterialPropertyTrack = { property: target.property, times: toFloats(readAccessor(sampler.input)), values: toFloats(readAccessor(sampler.output)), interp };
+                        validateMaterialPropertyTrack(track);
+                        materialTracks.set(target.material, [...(materialTracks.get(target.material) ?? []), track]);
+                        continue;
+                    }
                     path = target.path;
                     nodeID = target.node;
                 }
@@ -518,6 +572,35 @@ export class GltfImporter {
             }
         }
         for (const pointer of unsupportedPointers) Logger.warning(`GltfImporter: KHR_animation_pointer target '${pointer}' is not supported; its channels are ignored`);
+
+        // Attach KHR_animation_pointer material tracks to their SceneMaterialDesc entries.
+        for (const [matIdx, tracks] of materialTracks) {
+            const matDesc = materials[matIdx];
+            const srcMat = json.materials?.[matIdx];
+            if (!matDesc || !srcMat || tracks.length === 0) continue;
+            const pbr = srcMat.pbrMetallicRoughness ?? {};
+            const bc = pbr.baseColorFactor ?? [1, 1, 1, 1];
+            const em = srcMat.emissiveFactor ?? [0, 0, 0];
+            const ext = srcMat.extensions;
+            const unlit = ext?.KHR_materials_unlit !== undefined;
+            const hasTransmission = ext?.KHR_materials_transmission !== undefined || animatedTransmissionMaterials.has(matIdx);
+            const matAnim: MaterialPropertyAnimation = {
+                baseColor: [bc[0] ?? 1, bc[1] ?? 1, bc[2] ?? 1, bc[3] ?? 1],
+                opaque: (srcMat.alphaMode ?? "OPAQUE") === "OPAQUE",
+                ...(unlit ? { unlit: true } : {}),
+                metallic: pbr.metallicFactor ?? 1,
+                roughness: pbr.roughnessFactor ?? 1,
+                emissive: [em[0] ?? 0, em[1] ?? 0, em[2] ?? 0],
+                emissiveStrength: ext?.KHR_materials_emissive_strength?.emissiveStrength ?? 1,
+                alphaCutoff: srcMat.alphaCutoff ?? 0.5,
+                ior: ext?.KHR_materials_ior?.ior ?? 1.5,
+                ...(!unlit && hasTransmission
+                    ? { transmissionFactor: ext?.KHR_materials_transmission?.transmissionFactor ?? 0 }
+                    : {}),
+                tracks,
+            };
+            matDesc.propertyAnimation = matAnim;
+        }
 
         // Flatten the node hierarchy, collecting world transforms per mesh instance.
         const meshDescs: SceneMeshDesc[] = [];
@@ -575,11 +658,16 @@ export class GltfImporter {
                 const up = normalize3(transformVector(world, new float3(0, 1, 0)));
                 const camName = camDef?.name ?? node.name ?? "";
                 const target = new float3(pos.x + fwd.x, pos.y + fwd.y, pos.z + fwd.z);
+                const camTrackList = cameraTracks.get(node.camera);
                 if (camDef?.type === "orthographic" && camDef.orthographic) {
                     const xmag = camDef.orthographic.xmag !== undefined && camDef.orthographic.xmag > 0 ? camDef.orthographic.xmag : 1;
                     const ymag = camDef.orthographic.ymag !== undefined && camDef.orthographic.ymag > 0 ? camDef.orthographic.ymag : 1;
                     const znear = camDef.orthographic.znear ?? 0.1;
                     const zfar = camDef.orthographic.zfar ?? Math.max(1000, znear * 10000);
+                    const propertyAnimation: CameraPropertyAnimation | undefined =
+                        camTrackList && camTrackList.length > 0
+                            ? { orthographic: { xmag, ymag, znear, zfar }, tracks: camTrackList }
+                            : undefined;
                     const pose: GltfCameraPose = {
                         position: pos,
                         target,
@@ -587,29 +675,116 @@ export class GltfImporter {
                         focalLength: fovYToFocalLength(Math.PI / 4, 24),
                         depthRange: [znear, zfar],
                         orthographic: { xmag, ymag },
+                        ...(propertyAnimation ? { propertyAnimation } : {}),
                         ...(camName ? { name: camName } : {}),
                     };
                     cameras.push({ name: camName, pose, aspectRatio: xmag / ymag, nodeID: nodeIndex });
                 } else {
                     const persp = camDef?.perspective;
                     const yfov = persp?.yfov ?? Math.PI / 4;
+                    const znear = persp?.znear ?? 0.1;
+                    const zfar = persp?.zfar ?? Math.max(1000, znear * 10000);
                     const depthRange: [number, number] | undefined =
-                        persp?.znear !== undefined
-                            ? [persp.znear, persp.zfar ?? Math.max(1000, persp.znear * 10000)]
-                            : undefined;
+                        persp?.znear !== undefined ? [znear, zfar] : undefined;
                     const aspectRatio = persp?.aspectRatio !== undefined && persp.aspectRatio > 0 ? persp.aspectRatio : undefined;
+                    const propertyAnimation: CameraPropertyAnimation | undefined =
+                        camTrackList && camTrackList.length > 0
+                            ? { perspective: { yfov, ...(aspectRatio !== undefined ? { aspectRatio } : {}), znear, zfar }, tracks: camTrackList }
+                            : undefined;
                     const pose: GltfCameraPose = {
                         position: pos,
                         target,
                         up,
                         focalLength: fovYToFocalLength(yfov, 24),
                         ...(depthRange ? { depthRange } : {}),
+                        ...(propertyAnimation ? { propertyAnimation } : {}),
                         ...(camName ? { name: camName } : {}),
                     };
                     cameras.push({ name: camName, pose, ...(aspectRatio !== undefined ? { aspectRatio } : {}), nodeID: nodeIndex });
                 }
             }
             if (node.mesh !== undefined) {
+                // EXT_mesh_gpu_instancing: resolve per-instance TRS once per node (shared across all primitives)
+                // and parent each instance under `nodeIndex` in sceneNodes so parent animations ride along.
+                const gpuInst = node.extensions?.EXT_mesh_gpu_instancing;
+                let gpuInstances: { transform: float4x4; nodeID: number }[] | null = null;
+                if (gpuInst) {
+                    const attrs = gpuInst.attributes ?? {};
+                    const attrEntries = Object.entries(attrs);
+                    if (attrEntries.length === 0) {
+                        throw new RuntimeError(`GltfImporter: EXT_mesh_gpu_instancing on node ${nodeIndex} has no attributes`);
+                    }
+                    let instanceCount = -1;
+                    for (const [sem, accIdx] of attrEntries) {
+                        const acc = json.accessors?.[accIdx];
+                        if (!acc) throw new RuntimeError(`GltfImporter: EXT_mesh_gpu_instancing attribute '${sem}' references missing accessor ${accIdx}`);
+                        if (instanceCount === -1) instanceCount = acc.count;
+                        else if (acc.count !== instanceCount) {
+                            throw new RuntimeError(
+                                `GltfImporter: EXT_mesh_gpu_instancing attribute '${sem}' count (${acc.count}) disagrees with ${instanceCount}`,
+                            );
+                        }
+                    }
+                    if (instanceCount <= 0) {
+                        throw new RuntimeError(`GltfImporter: EXT_mesh_gpu_instancing on node ${nodeIndex} has 0 instances`);
+                    }
+                    const readInstAttr = (
+                        sem: string,
+                        expectedType: string,
+                        allowNormalizedSignedInt = false,
+                    ): Float32Array | null => {
+                        const accIdx = attrs[sem];
+                        if (accIdx === undefined) return null;
+                        const acc = json.accessors![accIdx]!;
+                        if (acc.type !== expectedType) {
+                            throw new RuntimeError(
+                                `GltfImporter: EXT_mesh_gpu_instancing '${sem}' must be ${expectedType}, got ${acc.type}`,
+                            );
+                        }
+                        const isFloat = acc.componentType === 5126;
+                        const isNormSignedInt =
+                            allowNormalizedSignedInt &&
+                            (acc.componentType === 5120 || acc.componentType === 5122) &&
+                            acc.normalized === true;
+                        if (!isFloat && !isNormSignedInt) {
+                            throw new RuntimeError(
+                                allowNormalizedSignedInt
+                                    ? `GltfImporter: EXT_mesh_gpu_instancing '${sem}' must be FLOAT (5126) or normalized BYTE/SHORT (5120/5122), got componentType=${acc.componentType} normalized=${String(acc.normalized ?? false)}`
+                                    : `GltfImporter: EXT_mesh_gpu_instancing '${sem}' must be FLOAT (5126), got componentType=${acc.componentType}`,
+                            );
+                        }
+                        return toFloats(readAccessor(accIdx));
+                    };
+                    const translations = readInstAttr("TRANSLATION", "VEC3", false);
+                    const rotations = readInstAttr("ROTATION", "VEC4", true);
+                    const scales = readInstAttr("SCALE", "VEC3", false);
+                    gpuInstances = [];
+                    for (let inst = 0; inst < instanceCount; inst++) {
+                        const tx = translations ? translations[inst * 3]! : 0;
+                        const ty = translations ? translations[inst * 3 + 1]! : 0;
+                        const tz = translations ? translations[inst * 3 + 2]! : 0;
+                        let rx = rotations ? rotations[inst * 4]! : 0;
+                        let ry = rotations ? rotations[inst * 4 + 1]! : 0;
+                        let rz = rotations ? rotations[inst * 4 + 2]! : 0;
+                        let rw = rotations ? rotations[inst * 4 + 3]! : 1;
+                        const rLen = Math.hypot(rx, ry, rz, rw);
+                        if (rLen > 0) { rx /= rLen; ry /= rLen; rz /= rLen; rw /= rLen; }
+                        else { rx = 0; ry = 0; rz = 0; rw = 1; }
+                        const sx = scales ? scales[inst * 3]! : 1;
+                        const sy = scales ? scales[inst * 3 + 1]! : 1;
+                        const sz = scales ? scales[inst * 3 + 2]! : 1;
+                        const instT = new float3(tx, ty, tz);
+                        const instR = new quatf(rx, ry, rz, rw);
+                        const instS = new float3(sx, sy, sz);
+                        const instLocal = mulMat(
+                            matrixFromTranslation(instT),
+                            mulMat(matrixFromQuat(instR), matrixFromScaling(instS)),
+                        );
+                        const instNodeID = sceneNodes.length;
+                        sceneNodes.push({ parent: nodeIndex, t: instT, r: instR, s: instS });
+                        gpuInstances.push({ transform: mulMat(world, instLocal), nodeID: instNodeID });
+                    }
+                }
                 for (const prim of json.meshes![node.mesh]!.primitives) {
                     if ((prim.mode ?? 4) !== 4) continue; // triangles only
                     // KHR_draco_mesh_compression: the geometry lives in a compressed
@@ -700,7 +875,14 @@ export class GltfImporter {
                         morph = { targets, nodeID: nodeIndex, baseWeights };
                     }
                     // SceneBuilder generates MikkTSpace tangents unless UseOriginalTangentSpace keeps the asset's.
-                    meshDescs.push({ vertices, indices, materialID: prim.material ?? 0, transform: world, nodeID: nodeIndex, skin, morph, tangentSpace: tangents ? "asset" : uvs ? "generate" : "noTexCrds", texCrd1 });
+                    const tangentSpace = tangents ? "asset" : uvs ? "generate" : "noTexCrds";
+                    if (gpuInstances) {
+                        for (const inst of gpuInstances) {
+                            meshDescs.push({ vertices, indices, materialID: prim.material ?? 0, transform: inst.transform, nodeID: inst.nodeID, skin, morph, tangentSpace, texCrd1 });
+                        }
+                    } else {
+                        meshDescs.push({ vertices, indices, materialID: prim.material ?? 0, transform: world, nodeID: nodeIndex, skin, morph, tangentSpace, texCrd1 });
+                    }
                 }
             }
             for (const child of node.children ?? []) await visit(child, world);

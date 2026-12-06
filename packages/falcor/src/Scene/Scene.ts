@@ -15,7 +15,7 @@ import { ResourceBindFlags, MemoryType, ResourceType } from "../Core/API/Types.j
 import { ResourceFormat } from "../Core/API/Formats.js";
 import { DefineList } from "../Core/Program/DefineList.js";
 import type { ShaderVar } from "../Core/Program/ParameterBlock.js";
-import { Camera } from "./Camera/Camera.js";
+import { Camera, fovYToFocalLength } from "./Camera/Camera.js";
 import { FirstPersonCameraController, OrbiterCameraController, SixDoFCameraController, UpDirection, toControllerKeyEvent, toControllerMouseEvent, type CameraController } from "./Camera/CameraController.js";
 import { KeyboardEventType, ModifierFlags, type GamepadEvent, type GamepadState, type KeyboardEvent, type MouseEvent } from "../Utils/UI/InputTypes.js";
 import { float4x4, transpose, inverse } from "../Utils/Math/Matrix.js";
@@ -28,6 +28,13 @@ import type { EnvMap } from "./Lights/EnvMap.js";
 import { buildLightCollection } from "./Lights/LightCollection.js";
 import { evaluateGlobals, computeSkinMatrices, skinVertices, sampleMorphWeights, applyMorph, quantizeTime, resolveNodeQuantization, type TimeQuantization, type SceneAnimations, type SceneNode, type AnimationChannel, type SkinDesc, type MorphDesc, type WeightTrack } from "./Animation/SceneAnimation.js";
 import { lightPropertyTimeRange, sampleLightProperties } from "./Animation/LightAnimation.js";
+import {
+    cameraPropertyTimeRange,
+    materialPropertyTimeRange,
+    sampleCameraProperties,
+    sampleMaterialProperties,
+    type MaterialPropertyAnimation,
+} from "./Animation/PointerAnimation.js";
 export type { TimeQuantization } from "./Animation/SceneAnimation.js";
 import type { AnimationNodePose } from "./Animation/AnimationNodePose.js";
 import { decodeNormal2x16Host, type Vec3 } from "../Rendering/Lights/LightBVHTypes.js";
@@ -474,6 +481,8 @@ export interface SceneMaterialDesc {
     rgl?: RGLMeasurement;
     /** Several MERL BRDFs selected per texel by an index map (MERLMixMaterial). */
     merlMix?: MERLMixData;
+    /** KHR_animation_pointer tracks targeting this material's scalar/color properties. */
+    propertyAnimation?: MaterialPropertyAnimation;
 }
 
 /** The textureID of a Texture-mode handle, else undefined (uniform and invalid handles have none). */
@@ -683,8 +692,23 @@ export class Scene {
         this.viewpoints.length = 0;
         this.addViewpoint();
         if (this.cameraNodeID !== undefined && cameras[animated]) cameras[animated]!.hasAnimation = true;
-        // Native's first scene update poses animated cameras and lights at time 0.
-        if (this.animData && this.hasAnimatedCameraOrLights && this.animationEnabled) this.updateAnimatedCameraAndLights(evaluateGlobals(this.animData, 0), 0);
+        // Fold KHR_animation_pointer camera property tracks into the scene's animation range.
+        const cameraPropertyRanges = cameras.flatMap((cam) => (cam.propertyAnimation ? [cameraPropertyTimeRange(cam.propertyAnimation)] : []));
+        if (cameraPropertyRanges.length > 0) {
+            this.hasAnimatedCameraOrLights = true;
+            const cStart = Math.min(...cameraPropertyRanges.map((r) => r.start));
+            const cEnd = Math.max(...cameraPropertyRanges.map((r) => r.end));
+            if (!this.animData) {
+                this.animData = { nodes: [], channels: [], start: cStart, duration: cEnd, weightTracks: [] };
+            } else {
+                this.animData.start = Math.min(this.animData.start, cStart);
+                this.animData.duration = Math.max(this.animData.duration, cEnd);
+            }
+        }
+        // Native's first scene update poses animated cameras, lights, and materials at time 0.
+        if (this.animData && (this.hasAnimatedCameraOrLights || this.hasAnimatedMaterials) && this.animationEnabled) {
+            this.updateAnimatedCameraAndLights(evaluateGlobals(this.animData, 0), 0);
+        }
     }
     readonly gridVolumes: import("./Volume/GridVolume.js").GridVolume[] = [];
 
@@ -1080,6 +1104,7 @@ export class Scene {
     private cameraNodeID?: number;
     /** True once any analytic light or the camera is bound to an animated node. */
     private hasAnimatedCameraOrLights = false;
+    private hasAnimatedMaterials = false;
     private bvhCapacityBytes = 0;
     readonly sdfGrids: SceneSDFGridDesc[];
     private sdfInstanceFirst = 0;
@@ -1531,9 +1556,13 @@ export class Scene {
         // A scene animates if it has keyframe channels, morph-weight tracks, morph
         // meshes (weights may be static-but-nonzero) or skinned meshes (posed even
         // without clips) — all rebuild per frame.
-        // Lights whose color/intensity/cone is keyframed animate even when no node or mesh does.
+        // Lights/materials whose properties are keyframed animate even when no node or mesh does.
         const lightPropertyRanges = lights.flatMap((light) => (light.propertyAnimation ? [lightPropertyTimeRange(light.propertyAnimation)] : []));
-        const hasAnimation = Scene.hasAnimationOf(meshes, nodes, animations, weightTracks, curves) || lightPropertyRanges.length > 0;
+        const materialPropertyRanges = materials.flatMap((mat) => (mat.propertyAnimation ? [materialPropertyTimeRange(mat.propertyAnimation)] : []));
+        const hasAnimation =
+            Scene.hasAnimationOf(meshes, nodes, animations, weightTracks, curves) ||
+            lightPropertyRanges.length > 0 ||
+            materialPropertyRanges.length > 0;
         if (hasAnimation) {
             // Animated scenes rebuild the BVH every frame; over-allocate to the
             // worst-case size (≤2N nodes + N tris) so animate() setBlobs in place —
@@ -1569,10 +1598,12 @@ export class Scene {
             const start = Math.min(
                 allTimes.reduce((s, ch) => Math.min(s, ch.times[0] ?? 0), Infinity),
                 ...lightPropertyRanges.map((range) => range.start),
+                ...materialPropertyRanges.map((range) => range.start),
             );
             const duration = Math.max(
                 allTimes.reduce((d, ch) => Math.max(d, ch.times[ch.times.length - 1] ?? 0), 0),
                 ...lightPropertyRanges.map((range) => range.end),
+                ...materialPropertyRanges.map((range) => range.end),
             );
             this.sourceMeshes = meshes;
             this.animData = { nodes, channels: animations, start: Number.isFinite(start) ? start : 0, duration, weightTracks };
@@ -1583,8 +1614,9 @@ export class Scene {
         this.analyticLights = lights.map((l) => (l instanceof SceneLight ? l : new SceneLight(l, () => (this.lightsDirty = true))));
         this.lightCount = this.activeLights.length;
         make("lights", packLights(this.activeLights), kLightDataSize);
-        // Camera/light Animatable: recompute their pose from node globals each frame.
+        // Camera/light/material Animatable: recompute their pose/properties each frame.
         this.hasAnimatedCameraOrLights = cameraNodeID !== undefined || lights.some((l) => l.nodeID !== undefined || l.propertyAnimation !== undefined);
+        this.hasAnimatedMaterials = materials.some((m) => m.propertyAnimation !== undefined);
         this.addViewpoint(); // the default viewpoint (setCameraList redoes it for the scene's cameras)
 
         // Emissive geometry (LightCollection); inputs retained so runtime
@@ -2589,9 +2621,8 @@ export class Scene {
         );
         const curveTime = curveLength > 0 && this.loopAnimations ? cacheTime % curveLength : cacheTime;
 
-        // Animatable camera/lights: rederive their pose from the node globals
-        // (glTF cameras/lights aim down local -Z; up is local +Y).
-        if (this.hasAnimatedCameraOrLights) this.updateAnimatedCameraAndLights(globals, sampleTime);
+        // Animatable camera/lights/materials: rederive poses and pointer-animated properties.
+        if (this.hasAnimatedCameraOrLights || this.hasAnimatedMaterials) this.updateAnimatedCameraAndLights(globals, sampleTime);
         // Only the camera/lights animate (EmeraldSquare, BistroInterior): geometry, matrices and the BVH stay as built.
         this.dynamicMeshes ??= this.computeDynamicMeshes();
         this.hasDynamicGeometry ??= this.dynamicMeshes.some((d) => d) || this.sceneCurves.some((c) => c.vertexCache);
@@ -2916,6 +2947,18 @@ export class Scene {
             camera.setTarget(new float3(f(pos.x + fwd.x), f(pos.y + fwd.y), f(pos.z + fwd.z)));
             camera.setUpVector(f3(transformVector(g, UP)));
         }
+        // KHR_animation_pointer camera property tracks (yfov, aspectRatio, znear/zfar, ortho xmag/ymag).
+        for (const cam of this.cameraList) {
+            if (!cam.propertyAnimation || cam.animated === false) continue;
+            const sampled = sampleCameraProperties(cam.propertyAnimation, sampleTime);
+            if (sampled.depthRange) cam.setDepthRange(sampled.depthRange[0], sampled.depthRange[1]);
+            if (sampled.orthographic) {
+                cam.setOrthographic(sampled.orthographic.xmag, sampled.orthographic.ymag);
+            } else {
+                if (sampled.yfov !== undefined) cam.setFocalLength(fovYToFocalLength(sampled.yfov, cam.getFrameHeight()));
+                if (sampled.aspectRatio !== undefined) cam.setAspectRatio(sampled.aspectRatio);
+            }
+        }
         let lightsDirty = false;
         for (const light of this.analyticLights) {
             if ((light as SceneLight).animated === false) continue;
@@ -2939,6 +2982,41 @@ export class Scene {
             lightsDirty = true;
         }
         if (lightsDirty) this.updateLights();
+        // KHR_animation_pointer material property tracks (baseColorFactor, metallic, roughness, emissive, alphaCutoff, ior, transmission).
+        if (this.hasAnimatedMaterials && this.buffers["materialData"]) {
+            for (let i = 0; i < this.materialDescs.length; i++) {
+                const m = this.materialDescs[i]!;
+                if (!m.propertyAnimation) continue;
+                const sampled = sampleMaterialProperties(m.propertyAnimation, sampleTime);
+                m.basic.baseColor = sampled.baseColor;
+                if (m.basic.specular) {
+                    m.basic.specular = new float4(m.basic.specular.x, sampled.roughness, sampled.metallic, m.basic.specular.w);
+                } else {
+                    m.basic.specular = new float4(0, sampled.roughness, sampled.metallic, 0);
+                }
+                m.basic.emissive = sampled.emissive;
+                m.basic.emissiveFactor = sampled.emissiveFactor;
+                if (m.basic.transmission) {
+                    m.basic.transmission = new float3(sampled.baseColor.x, sampled.baseColor.y, sampled.baseColor.z);
+                }
+                if (sampled.specularTransmission !== undefined) {
+                    m.basic.specularTransmission = sampled.specularTransmission;
+                }
+                m.header = m.propertyAnimation.unlit
+                    ? {
+                          ...m.header,
+                          alphaThreshold: sampled.alphaThreshold,
+                          emissive: false,
+                      }
+                    : {
+                          ...m.header,
+                          alphaThreshold: sampled.alphaThreshold,
+                          ior: sampled.ior,
+                          emissive: sampled.isEmissive,
+                      };
+                this.updateMaterial(i);
+            }
+        }
     }
 
     /** Per-emissive-triangle flux in LightCollection order (for power sampling). */

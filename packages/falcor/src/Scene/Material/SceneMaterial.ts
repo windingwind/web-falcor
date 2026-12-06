@@ -5,6 +5,7 @@
  */
 
 import type { MaterialExtensionDesc } from "./MaterialExtension.js";
+import type { MaterialPropertyAnimation } from "../Animation/PointerAnimation.js";
 import { float2, float3, float4 } from "../../Utils/Math/Vector.js";
 import type { SceneMaterialDesc } from "../Scene.js";
 import { AlphaMode, MaterialType, ShadingModel, type BasicMaterialDesc, type MaterialHeaderDesc } from "./MaterialData.js";
@@ -24,6 +25,8 @@ export class SceneMaterial implements SceneMaterialDesc {
     merlMix?: MERLMixData;
     /** WebFalcor: per-material extension record data (MaterialExtension.ts). */
     extension?: MaterialExtensionDesc;
+    /** KHR_animation_pointer tracks targeting this material's scalar/color properties. */
+    propertyAnimation?: MaterialPropertyAnimation;
 
     constructor(
         desc: SceneMaterialDesc,
@@ -37,6 +40,7 @@ export class SceneMaterial implements SceneMaterialDesc {
         if (desc.rgl) this.rgl = desc.rgl;
         if (desc.merlMix) this.merlMix = desc.merlMix;
         if (desc.extension) this.extension = desc.extension;
+        if (desc.propertyAnimation) this.propertyAnimation = desc.propertyAnimation;
     }
 
     private setHeader(patch: Partial<MaterialHeaderDesc>): void {
