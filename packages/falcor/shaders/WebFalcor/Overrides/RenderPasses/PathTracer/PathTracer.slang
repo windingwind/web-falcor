@@ -831,10 +831,14 @@ struct PathTracer
         return true;
     }
 
+#ifndef ROULETTE_MODE
+#define ROULETTE_MODE 0
+#endif
+
     bool usesRouletteAtVertex(const PathState path)
     {
         // Vertex 1 is the first scattering event after the camera.
-        return kUseRussianRoulette && path.getVertexIndex() >= samplingControls.rrStartBounce;
+        return kUseRussianRoulette && (ROULETTE_MODE == 1 || path.getVertexIndex() >= samplingControls.rrStartBounce);
     }
 
     /** Apply russian roulette to terminate paths early.
@@ -844,6 +848,18 @@ struct PathTracer
     */
     bool terminatePathByRussianRoulette(inout PathState path, float u)
     {
+#if ROULETTE_MODE == 1
+        // Falcor native rule: survive with probability min(1, luminance(thp)).
+        const float rrVal = luminance(path.thp);
+        const float prob = max(0.f, 1.f - rrVal);
+        if (u < prob)
+        {
+            path.terminate();
+            return true;
+        }
+        path.thp /= 1.f - prob;
+        return false;
+#endif
         const float3 magnitude = abs(path.thp);
         // Refractive transport changes radiance by a squared index ratio. The
         // factors telescope along the nested medium stack, so use the current

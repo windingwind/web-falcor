@@ -9,6 +9,17 @@ function deviceWithBufferLimits(maxBufferSize = 128 * 1024 ** 2, maxStorageBuffe
 }
 
 describe("PathTracer sampling controls", () => {
+    it("validates rouletteMode and round-trips it by name", () => {
+        const device = deviceWithBufferLimits();
+        const pass = new PathTracer(device, new Properties({}));
+        expect(pass.getProperties().toJSON()).toMatchObject({ rouletteMode: "throughput" });
+        pass.setProperties(new Properties({ rouletteMode: "native" }));
+        const properties = pass.getProperties();
+        expect(properties.toJSON()).toMatchObject({ rouletteMode: "native" });
+        expect(new PathTracer(device, properties).getProperties().toJSON()).toEqual(properties.toJSON());
+        expect(() => pass.setProperties(new Properties({ rouletteMode: "falcor" }))).toThrow(/rouletteMode/);
+        expect(pass.getProperties().toJSON()).toMatchObject({ rouletteMode: "native" });
+    });
     it("round-trips controls and rejects updates atomically", () => {
         const device = deviceWithBufferLimits();
         const pass = new PathTracer(device, new Properties({ rrStartBounce: 5, sampleClampDirect: 2 }));

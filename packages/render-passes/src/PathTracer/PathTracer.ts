@@ -121,6 +121,12 @@ const kMaxBounces = 254;
 
 const kMISHeuristics = ["Balance", "PowerTwo", "PowerExp"] as const;
 
+/**
+ * Russian-roulette survival rule. "throughput" is the web default (A206: sqrt(max|thp|) from rrStartBounce, capped at rrMaxSurvival).
+ * "native" is Falcor's rule: survival = min(1, luminance(thp)) from vertex 0, so rrStartBounce and rrMaxSurvival do not apply.
+ */
+const kRouletteModes = ["throughput", "native"] as const;
+
 /** LightBVHSampler::Options as native serializes it (solidAngleBoundMethod by name). */
 function serializeLightBVHOptions(o: typeof kDefaultLightBVHSamplerOptions): Record<string, unknown> {
     const bound = Object.keys(kSolidAngleBoundMethods).find((k) => kSolidAngleBoundMethods[k] === o.solidAngleBoundMethod) ?? o.solidAngleBoundMethod;
@@ -289,6 +295,7 @@ export class PathTracer extends RenderPass {
     private useRussianRoulette = true;
     private rrStartBounce = 3;
     private rrMaxSurvival = 0.95;
+    private rouletteMode = 0; // throughput
     private sampleClampDirect = 0;
     private sampleClampIndirect = 10;
     private useNEE = true;
@@ -358,6 +365,7 @@ export class PathTracer extends RenderPass {
             useRussianRoulette: reader.boolean("useRussianRoulette", this.useRussianRoulette),
             rrStartBounce: reader.integer("rrStartBounce", this.rrStartBounce, 1, kMaxBounces),
             rrMaxSurvival: reader.number("rrMaxSurvival", this.rrMaxSurvival, 0.01, 1),
+            rouletteMode: readEnumIndex(reader, "rouletteMode", this.rouletteMode, kRouletteModes),
             sampleClampDirect: reader.number("sampleClampDirect", this.sampleClampDirect, 0, kMaxFloat32),
             sampleClampIndirect: reader.number("sampleClampIndirect", this.sampleClampIndirect, 0, kMaxFloat32),
             useNEE: reader.boolean("useNEE", this.useNEE),
@@ -517,6 +525,7 @@ export class PathTracer extends RenderPass {
             useRussianRoulette: this.useRussianRoulette,
             rrStartBounce: this.rrStartBounce,
             rrMaxSurvival: this.rrMaxSurvival,
+            rouletteMode: kRouletteModes[this.rouletteMode]!,
             sampleClampDirect: this.sampleClampDirect,
             sampleClampIndirect: this.sampleClampIndirect,
             useNEE: this.useNEE,
@@ -672,6 +681,7 @@ export class PathTracer extends RenderPass {
             USE_NEE: this.useNEE ? 1 : 0,
             USE_MIS: this.useMIS ? 1 : 0,
             USE_RUSSIAN_ROULETTE: this.useRussianRoulette ? 1 : 0,
+            ROULETTE_MODE: this.rouletteMode,
             USE_PATH_LIGHT_DISTRIBUTION: this.hasLightDistribution ? 1 : 0,
             USE_RTXDI: this.rtxdi ? 1 : 0,
             USE_ALPHA_TEST: this.useAlphaTest ? 1 : 0,

@@ -1,0 +1,4 @@
+{ "scene": "domains2_campus_courtyard_compact",
+  "views": ["v0"],
+  "render": {"width": 320, "height": 240, "spp": 8, "frames": 20, "warmup": 5, "seed": 3},
+  "graph": {"recipe": "pt", "set": ["PT.maxSurfaceBounces=5", "PT.useRussianRoulette=true", "PT.rouletteMode=\"native\""]} }
