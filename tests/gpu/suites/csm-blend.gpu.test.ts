@@ -16,11 +16,11 @@ import { kL, kSize, makeScene, read, log, bitwiseEqual } from "./stylize-helpers
 let graphCount = 0;
 const kBlend = 0.5;
 
-async function render(device: Device, scene: Scene, blendFraction: number) {
+async function render(device: Device, scene: Scene, blendFraction: number | undefined) {
     const g = new RenderGraph(device, `CsmBlend${++graphCount}`);
     g.onResize(kSize, kSize);
     g.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
-    const csm = createPass(device, "CascadedShadowMap", { cascadeCount: 2, mapSize: 512, splitLambda: 0, blendFraction }) as CascadedShadowMap;
+    const csm = createPass(device, "CascadedShadowMap", { cascadeCount: 2, mapSize: 512, splitLambda: 0, ...(blendFraction === undefined ? {} : { blendFraction }) }) as CascadedShadowMap;
     g.addPass(csm, "CSM");
     g.addPass(createPass(device, "VisibilityQuery", { mode: "ShadowMap" }), "V");
     g.addEdge("G.vbuffer", "V.vbuffer");
@@ -49,6 +49,10 @@ gpuTest("CascadedShadowMap.blendFractionChangesOnlyTheBlendBand", async ({ devic
     const scene = makeScene(device, [0.02, 0.02, 0.02]);
     const hard = await render(device, scene, 0);
     const soft = await render(device, scene, kBlend);
+    // The pass default is a 0.1 band: omitting the property equals asking for 0.1 explicitly, bit for bit.
+    const byDefault = await render(device, scene, undefined);
+    const explicit = await render(device, scene, 0.1);
+    expectEq(bitwiseEqual(byDefault.vis, explicit.vis), true, "the default blendFraction is 0.1");
     const cam = scene.camera;
     const p = cam.getPosition(), t = cam.getTarget();
     const f = [t.x - p.x, t.y - p.y, t.z - p.z];

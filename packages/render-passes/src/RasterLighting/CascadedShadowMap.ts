@@ -57,6 +57,8 @@ const kClipStride = 16;
 
 const kShaderFile = "RenderPasses/RasterLighting/ShadowMap.3d.slang";
 export const kMaxCascades = 4;
+/** Default `blendFraction` of the CascadedShadowMap pass (a 0 value restores hard cascade seams). */
+export const kDefaultBlendFraction = 0.1;
 /** Graph field name of the packed cascade-data structured buffer (320 B = 20 float4s). */
 export const kCascadeDataField = "cascadeData";
 /** Number of float4 elements in the packed cascadeData buffer: header + splits + texelWorld + depthScale + 4x float4x4. */
@@ -78,7 +80,7 @@ export interface CascadedShadowMapData {
     /** Light-space depth range (world units) per cascade; light depth [0,1] maps onto it. */
     depthRange: number[];
     /**
-     * Cascade blend band as a fraction of each cascade's far view depth (0 = hard seams, the default). Inside the band
+     * Cascade blend band as a fraction of each cascade's far view depth (0 = hard seams; the pass default is kDefaultBlendFraction). Inside the band
      * [split*(1-f), split] the shader mixes this cascade's visibility with the next one's (Filament-style blending).
      * Carried only by the `cascadeData` buffer edge (header w); the legacy dictionary channel always uses hard seams.
      */
@@ -169,7 +171,8 @@ export class CascadedShadowMap extends RenderPass {
     private mapSize = 2048;
     private splitLambda = 0.8;
     private maxDistance = 0;
-    private blendFraction = 0;
+    /** Default cascade blend band: 10% of each cascade's far depth (UE, Unigine and Unity blend cascades by default; 0 gives hard seams). */
+    private blendFraction = kDefaultBlendFraction;
     private useAlphaTest = true;
     private state: GraphicsState | null = null;
     /** Whether `state` was built with INSTANCE_CLIP. */
