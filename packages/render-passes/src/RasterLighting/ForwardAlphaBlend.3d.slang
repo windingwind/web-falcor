@@ -527,8 +527,8 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
             {
                 const BSDFComponents bc = smi.evalComponents(sd, ls.dir, sg);
                 // A371: the shadow-terminator diffuse weight stays on the diffuse component.
-                const float diffuseWeight = shadowTerminatorDiffuseWeight(dot(shadingN, ls.dir), SHADOW_TERMINATOR_SHADING_OFFSET);
-                directDiffuse += bc.diffuse * diffuseWeight * ls.Li * vis;
+                const float terminatorWeight = shadowTerminatorDiffuseWeight(dot(shadingN, ls.dir), SHADOW_TERMINATOR_SHADING_OFFSET);
+                directDiffuse += bc.diffuse * terminatorWeight * ls.Li * vis;
                 directSpecular += bc.specular * ls.Li * vis;
             }
             else directDiffuse += mi.eval(sd, ls.dir, sg) * ls.Li * vis;
