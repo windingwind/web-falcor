@@ -37,6 +37,7 @@ struct GlassSurface
     float3 transmissionColor;
     float3 emission;
     float3 absorption;      ///< Volume absorption coefficient per scene unit.
+    float dispersion;       ///< KHR_materials_dispersion (20 / Abbe number); 0 = off.
 };
 
 /** Rebuilds the hit's surface into `glass`; false when the pixel is not glass (miss, non-triangle, non-standard or opaque). */
@@ -77,6 +78,11 @@ bool loadGlassSurface(const HitInfo hit, inout GlassSurface glass)
     // Per slot (A3) + shader-constant factor (A199): the transmission colour is the base colour.
     glass.transmissionColor = gScene.materials.getTransmissionColor(data, s, v.texC, v.getTexC1(), lod);
     glass.absorption = float3(data.volumeAbsorption);
+#ifdef SCENE_HAS_DISPERSION
+    glass.dispersion = gScene.materials.getDispersionExtension(data);
+#else
+    glass.dispersion = 0.f;
+#endif
     return true;
 #else
     return false;
@@ -98,7 +104,7 @@ void main(uint3 id : SV_DispatchThreadID)
     gSurfaces[slot+2] = asuint(float4(glass.faceNormal, glass.weight));
     gSurfaces[slot+3] = asuint(float4(glass.viewDir, glass.roughness));
     gSurfaces[slot+4] = asuint(float4(glass.transmissionColor, gThickness));
-    gSurfaces[slot+5] = asuint(float4(glass.emission, 0.f));
+    gSurfaces[slot+5] = asuint(float4(glass.emission, glass.dispersion));
     gSurfaces[slot+6] = asuint(float4(glass.absorption, 0.f));
 }
 #endif

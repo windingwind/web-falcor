@@ -1749,11 +1749,13 @@ export class Scene {
         });
         // Extension records go last, 16-byte aligned, so scenes without any keep this buffer byte for byte.
         this.extensionIndices.clear();
+        this.extensionLengths.clear();
         materials.forEach((m, i) => {
             const record = packMaterialExtension(m.extension);
             if (!record) return;
             bufferSize = (bufferSize + 15) & ~15;
             this.extensionIndices.set(i, append(record) / 16 + 1);
+            this.extensionLengths.set(i, record.byteLength);
         });
         // A211 (P0-4): the BSDF energy tables are constant material data of every scene (MaterialSystem.bsdfLutLoad),
         // appended last so the measured-material and extension offsets above are unchanged.
@@ -1761,6 +1763,7 @@ export class Scene {
         this.bsdfLutByteOffset = append(kBsdfLutTables);
         const materialBuffer = new Uint8Array(Math.max(bufferSize, 16));
         for (const r of regions) materialBuffer.set(new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength), r.at);
+        this.materialBufferBytes = materialBuffer;
         // Material textures in per-format/size arrays (docs §6.2); packing reads their final formats.
         this.buildMaterialTextures(textureManager);
         const blobBytes = new Uint8Array(materials.length * 128);
@@ -2148,6 +2151,37 @@ export class Scene {
         const m = this.materialDescs[index];
         if (!m) throw new RuntimeError(`Scene.updateMaterial: no material '${String(ref)}'`);
         this.bumpUpdates();
+        // Sync per-material extension record in materialBuffer0 when extension fields are edited at runtime.
+        const record = packMaterialExtension(m.extension);
+        const prevIdx = this.extensionIndices.get(index);
+        const prevLen = this.extensionLengths.get(index) ?? 0;
+        if (!record) {
+            if (prevIdx !== undefined) {
+                this.extensionIndices.delete(index);
+                this.extensionLengths.delete(index);
+            }
+        } else if (prevIdx !== undefined && record.byteLength <= prevLen) {
+            const byteOffset = (prevIdx - 1) * 16;
+            this.materialBufferBytes.set(record, byteOffset);
+            this.buffers["materialBuffer0"]!.setBlob(record, byteOffset);
+        } else {
+            const at = (this.materialBufferBytes.byteLength + 15) & ~15;
+            const next = new Uint8Array(at + record.byteLength);
+            next.set(this.materialBufferBytes);
+            next.set(record, at);
+            this.materialBufferBytes = next;
+            this.extensionIndices.set(index, at / 16 + 1);
+            this.extensionLengths.set(index, record.byteLength);
+            const buf = new Buffer(this.device, {
+                size: next.byteLength,
+                structSize: 4,
+                bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess,
+                memoryType: MemoryType.DeviceLocal,
+                name: "Scene::materialBuffer0",
+            });
+            buf.setBlob(next);
+            this.buffers["materialBuffer0"] = buf;
+        }
         this.buffers["materialData"]!.setBlob(this.packMaterial(m, index), index * 128);
         // Emissive edits change the NEE flux distribution (mirrors native
         // MaterialsChanged handling). Presence toggles that flip scene defines
@@ -2158,8 +2192,12 @@ export class Scene {
     }
     /** Byte offset of the BSDF energy tables (BsdfLutTables.ts) in materialBuffer0 (A211). */
     private bsdfLutByteOffset = 0;
+    /** CPU shadow copy of materialBuffer0 so runtime extension edits can update or append records cleanly. */
+    private materialBufferBytes: Uint8Array = new Uint8Array(16);
     /** Extension record index (byte offset / 16 + 1 in materialBuffer0) per material that has one. */
     private readonly extensionIndices = new Map<number, number>();
+    /** Allocated byte length of each material's extension record in materialBuffer0. */
+    private readonly extensionLengths = new Map<number, number>();
     /** A material reads TEXCOORD_1, so the scene binds the texCrd1 buffer and defines SCENE_HAS_UV1. */
     private hasUv1 = false;
     /** Materials emissive at their last update (an edit turning emission off must rebuild too). */
@@ -3585,6 +3623,8 @@ export class Scene {
             ...((this.hasAlphaBlend() || this.hasUnlit()) && { SCENE_HAS_ALPHA_BLEND: 1 }),
             ...(this.hasCustomInstanceMasks && { WEBFALCOR_HAS_INSTANCE_MASKS: 1 }),
             ...(this.materialDescs.some((m) => m.extension?.anisotropy !== undefined) && { SCENE_HAS_ANISOTROPY: 1 }),
+            ...(this.materialDescs.some((m) => (m.extension?.iridescence?.factor ?? 0) > 0) && { SCENE_HAS_IRIDESCENCE: 1 }),
+            ...(this.materialDescs.some((m) => (m.extension?.dispersion ?? 0) > 0) && { SCENE_HAS_DISPERSION: 1 }),
             WEBFALCOR_MTL_PBRT_DIFFUSE_TRANSMISSION: this.materialTypes.has(MaterialType.PBRTDiffuseTransmission) ? 1 : 0,
             WEBFALCOR_MTL_PBRT_CONDUCTOR: this.materialTypes.has(MaterialType.PBRTConductor) ? 1 : 0,
             WEBFALCOR_MTL_PBRT_DIELECTRIC: this.materialTypes.has(MaterialType.PBRTDielectric) ? 1 : 0,

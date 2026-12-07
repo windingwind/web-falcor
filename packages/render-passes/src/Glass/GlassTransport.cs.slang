@@ -140,6 +140,7 @@ struct GlassSurface
     float3 transmissionColor;
     float3 emission;
     float3 absorption;      ///< Volume absorption coefficient per scene unit.
+    float dispersion;       ///< KHR_materials_dispersion (20 / Abbe number); 0 = off.
 };
 
 StructuredBuffer<uint4> gSurfaces;
@@ -160,6 +161,7 @@ bool readFrontInterface(uint pixel, inout GlassSurface glass, out float thicknes
     glass.roughness = asfloat(gSurfaces[addr+3u].w);
     glass.transmissionColor = asfloat(gSurfaces[addr+4u].xyz);
     glass.emission = asfloat(gSurfaces[addr+5u].xyz);
+    glass.dispersion = asfloat(gSurfaces[addr+5u].w);
     glass.absorption = asfloat(gSurfaces[addr+6u].xyz);
     return true;
 }
@@ -456,6 +458,138 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 
     const float3 incident = -glass.viewDir;
     const float cosIncident = max(dot(glass.normal, glass.viewDir), kMinCosine);
+
+#ifdef SCENE_HAS_DISPERSION
+    if (glass.dispersion > 0.f && !glass.thin)
+    {
+        const float baseIor = glass.eta < 1.f ? 1.f / max(glass.eta, 1e-4f) : glass.eta;
+        const float halfSpread = max(baseIor - 1.f, 0.f) * 0.025f * glass.dispersion;
+        const float3 iorRgb = float3(max(baseIor - halfSpread, 1.f), max(baseIor, 1.f), max(baseIor, 1.f) + halfSpread);
+        const float3 etas = glass.eta < 1.f ? (float3(1.f) / iorRgb) : iorRgb;
+        const float fresnel = fresnelDielectric(cosIncident, glass.eta);
+        float3 transmittance = float3(0.f);
+        float3 background = float3(0.f);
+        float2 samplePosition = float2(pixel) + 0.5f;
+        [unroll]
+        for (int ch = 0; ch < 3; ++ch)
+        {
+            const float etaC = etas[ch];
+            float3 transC;
+            float cosTransC;
+            if (!refractDirection(incident, glass.normal, cosIncident, etaC, transC, cosTransC)) continue;
+            cosTransC = max(cosTransC, kMinCosine);
+            const bool dispC = etaC != 1.f;
+            const float slabLenC = thickness / cosTransC;
+            float pathLenC = slabLenC;
+            const float fresnelC = fresnelDielectric(cosIncident, etaC);
+            float exitTransC = dispC ? (1.f - fresnelC) : 1.f;
+            float2 posC = float2(pixel) + 0.5f;
+            float3 bgC = float3(0.f);
+            if (gBackgroundSource == kBackgroundRayTraced)
+            {
+#if TRACE_SCENE
+                float3 exitPointC = glass.posW;
+                float3 exitDirC = incident;
+                bool hitC = false;
+                float3 hitPosC = glass.posW;
+                TriangleHit hitTriC;
+                hitTriC.instanceID.index = 0u;
+                hitTriC.primitiveIndex = 0u;
+                hitTriC.barycentrics = float2(0.f);
+                bool useSlabC = dispC;
+                if (glass.body)
+                {
+                    TriangleHit opaqueHitC;
+                    float bodyLenC;
+                    const uint outcomeC = traceGlassBody(glass.posW, glass.faceNormal, etaC, transC, exitPointC, exitDirC, bodyLenC, exitTransC, opaqueHitC);
+                    useSlabC = outcomeC == kBodyOpen;
+                    if (outcomeC == kBodyOpaque)
+                    {
+                        hitC = true;
+                        hitPosC = exitPointC;
+                        hitTriC = opaqueHitC;
+                    }
+                    else if (outcomeC == kBodyTrapped)
+                    {
+                        continue;
+                    }
+                    if (!useSlabC) pathLenC = bodyLenC;
+                    else
+                    {
+                        exitPointC = glass.posW;
+                        exitDirC = incident;
+                        exitTransC = 1.f - fresnelC;
+                    }
+                }
+                if (useSlabC)
+                {
+                    TriangleHit insideHitC;
+                    float insideTC;
+                    if (traceOpaqueRay(Ray(glass.posW, transC, 0.f, slabLenC), insideHitC, insideTC))
+                    {
+                        hitC = true;
+                        hitPosC = glass.posW + transC * insideTC;
+                        hitTriC = insideHitC;
+                        exitTransC = 1.f;
+                    }
+                    exitPointC = glass.posW + transC * slabLenC;
+                }
+                if (!hitC)
+                {
+                    TriangleHit outHitC;
+                    float outTC;
+                    if (traceOpaqueRay(Ray(exitPointC, exitDirC, 0.f, FLT_MAX), outHitC, outTC))
+                    {
+                        hitC = true;
+                        hitPosC = exitPointC + exitDirC * outTC;
+                        hitTriC = outHitC;
+                    }
+                }
+                if (hitC)
+                {
+                    float2 projC;
+                    if (projectToPixel(hitPosC, projC)) posC = projC;
+                    const VertexData hv = gScene.getVertexData(hitTriC);
+                    const uint hMatId = gScene.getMaterialID(hitTriC.instanceID);
+                    const ShadingData hSd = gScene.materials.prepareShadingData(hv, hMatId, -exitDirC);
+                    let hLod = ExplicitLodTextureSampler(0.f);
+                    let hMi = gScene.materials.getMaterialInstance(hSd, hLod);
+                    const BSDFProperties hProps = hMi.getProperties(hSd);
+                    bgC = hProps.emission;
+#if USE_ENV_MAP
+                    bgC += hProps.diffuseReflectionAlbedo * sampleSkyGlossy(hProps.guideNormal, 1.f, gEnvLodScale);
+#endif
+                }
+                else
+                {
+#if USE_ENV_MAP
+                    bgC = sampleSkyGlossy(exitDirC, glass.roughness, gEnvLodScale);
+#endif
+                }
+#endif
+            }
+            else
+            {
+                const float3 shiftC = dispC ? thickness * (transC / cosTransC - incident / cosIncident) : float3(0.f);
+                bgC = screenSpaceBackground(pixel, glass, incident, shiftC, posC);
+            }
+            if (ch == 1) samplePosition = posC;
+            background[ch] = bgC[ch];
+            transmittance[ch] = glass.transmissionColor[ch] * exp(-glass.absorption[ch] * pathLenC) * exitTransC;
+        }
+        gWavePath = 1u;
+        gWaveRay = 0u;
+        const float3 reflected = reflectedRadiance(pixel, glass);
+        gReceiverHits[record] = uint4(1u, gWaveCounts, 0u);
+        gReceiverHits[record+1u] = asuint(float4(samplePosition, glass.weight, fresnel));
+        gReceiverHits[record+2u] = asuint(float4(transmittance, glass.roughness * gRoughnessBlur));
+        gReceiverHits[record+3u] = asuint(float4(glass.emission, 0.f));
+        gReceiverHits[record+4u] = asuint(float4(background, 0.f));
+        gReceiverHits[record+5u] = asuint(float4(reflected, 0.f));
+        return;
+    }
+#endif
+
     float3 transmitted;
     float cosTransmitted;
     const bool refracts = refractDirection(incident, glass.normal, cosIncident, glass.eta, transmitted, cosTransmitted);

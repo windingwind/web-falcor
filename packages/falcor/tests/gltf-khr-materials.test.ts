@@ -21,7 +21,13 @@ import {
     kClearcoatSectionOffset,
     kDiffuseTransmissionSectionBytes,
     kDiffuseTransmissionSectionOffset,
+    kDispersionSectionBytes,
+    kDispersionSectionOffset,
+    kIridescenceSectionBytes,
+    kIridescenceSectionOffset,
     kMaterialExtensionDiffuseTransmission,
+    kMaterialExtensionDispersion,
+    kMaterialExtensionIridescence,
     kMaterialExtensionNormalScale,
     kMaterialExtensionOcclusion,
     kOcclusionSectionBytes,
@@ -33,6 +39,8 @@ import {
 import { kBasicMaterialPackedBytes, kBasicMaterialSpareBytes } from "../src/Scene/Material/MaterialData.js";
 import { TextureManager } from "../src/Scene/Material/TextureManager.js";
 import { optimizeMaterialTextures } from "../src/Scene/Material/MaterialOptimizer.js";
+import { validateGltfExtensionsRequired } from "../src/Scene/Importer/GltfImporter.js";
+import { SceneMaterial } from "../src/Scene/Material/SceneMaterial.js";
 
 const build = (materials: readonly GltfMaterialInput[]) => buildGltfMaterials(materials, [], new TextureManager());
 /** KHR_materials_transmission / volume / ior are always mapped (render-fix step 8). */
@@ -841,5 +849,140 @@ describe("KHR_materials_diffuse_transmission (DiffuseTransmissionTest, A351)", (
         const leaves = (samples.DiffuseTransmissionPlant as GltfMaterialInput[]).find((material) => material.name === "leaves")!;
         const plan = planGltfMaterialUv(leaves);
         expect(plan.droppedSlots).toEqual([]);
+    });
+});
+
+describe("KHR_materials_iridescence & KHR_materials_dispersion (A408)", () => {
+    it("imports KHR_materials_iridescence defaults and custom parameters", async () => {
+        const [defaults, custom, zero] = await build([
+            { extensions: { KHR_materials_iridescence: { iridescenceFactor: 1 } } },
+            {
+                extensions: {
+                    KHR_materials_iridescence: {
+                        iridescenceFactor: 0.75,
+                        iridescenceIor: 1.8,
+                        iridescenceThicknessMinimum: 200,
+                        iridescenceThicknessMaximum: 600,
+                    },
+                },
+            },
+            { extensions: { KHR_materials_iridescence: { iridescenceFactor: 0, iridescenceIor: 1.5 } } },
+        ]);
+        expect(defaults!.extension!.iridescence).toEqual({
+            factor: 1,
+            ior: 1.3,
+            thicknessMinimum: 100,
+            thicknessMaximum: 400,
+            texFactor: undefined,
+            texThickness: undefined,
+        });
+        expect(custom!.extension!.iridescence).toEqual({
+            factor: 0.75,
+            ior: 1.8,
+            thicknessMinimum: 200,
+            thicknessMaximum: 600,
+            texFactor: undefined,
+            texThickness: undefined,
+        });
+        // Factor 0 omits the extension record completely (bitwise identity with no extension).
+        expect(zero!.extension).toBeUndefined();
+    });
+
+    it("rejects out-of-range KHR_materials_iridescence values", async () => {
+        await expect(build([{ extensions: { KHR_materials_iridescence: { iridescenceFactor: 1.2 } } }])).rejects.toThrow(/iridescence/);
+        await expect(build([{ extensions: { KHR_materials_iridescence: { iridescenceFactor: 1, iridescenceIor: 0.9 } } }])).rejects.toThrow(/iridescence/);
+        await expect(build([{ extensions: { KHR_materials_iridescence: { iridescenceFactor: 1, iridescenceThicknessMaximum: -10 } } }])).rejects.toThrow(/iridescence/);
+    });
+
+    it("imports KHR_materials_dispersion and omits zero dispersion", async () => {
+        const [disp, zero] = await build([
+            { extensions: { KHR_materials_dispersion: { dispersion: 1.5 } } },
+            { extensions: { KHR_materials_dispersion: { dispersion: 0 } } },
+        ]);
+        expect(disp!.extension!.dispersion).toBe(1.5);
+        expect(zero!.extension).toBeUndefined();
+        await expect(build([{ extensions: { KHR_materials_dispersion: { dispersion: -0.1 } } }])).rejects.toThrow(/dispersion/);
+    });
+
+    it("accepts KHR_materials_iridescence and KHR_materials_dispersion in extensionsRequired", () => {
+        expect(() => validateGltfExtensionsRequired(["KHR_materials_iridescence", "KHR_materials_dispersion"])).not.toThrow();
+    });
+
+    it("maps iridescence textures under per-slot UV rules", () => {
+        const plan = planGltfMaterialUv({
+            pbrMetallicRoughness: { baseColorTexture: { index: 0 } },
+            extensions: {
+                KHR_materials_iridescence: {
+                    iridescenceFactor: 1,
+                    iridescenceTexture: { index: 1, texCoord: 1 },
+                    iridescenceThicknessTexture: { index: 2, extensions: { KHR_texture_transform: { scale: [3, 3] } } },
+                },
+            },
+        });
+        expect(plan.needsUv1).toBe(true);
+        expect(plan.extension!.textureSlots![TextureSlot.IridescenceFactor]!.uvSet).toBe(1);
+        expect(plan.extension!.textureSlots![TextureSlot.IridescenceThickness]!.scale).toEqual([3, 3]);
+    });
+
+    it("packs iridescence and dispersion sections without shifting earlier sections", () => {
+        const without = packMaterialExtension({
+            diffuseTransmission: { factor: 0.5, color: [1, 0.5, 0.25] },
+        })!;
+        const record = packMaterialExtension({
+            diffuseTransmission: { factor: 0.5, color: [1, 0.5, 0.25] },
+            iridescence: { factor: 0.8, ior: 1.5, thicknessMinimum: 150, thicknessMaximum: 550, texFactor: 0x20000005, texThickness: 0x20000006 },
+            dispersion: 2.5,
+            textureSlots: (() => {
+                const slots = new Array(TextureSlot.IridescenceThickness + 1).fill(undefined);
+                slots[TextureSlot.IridescenceFactor] = { uvSet: 1, offset: [0, 0], scale: [1, 1], rotation: 0 };
+                slots[TextureSlot.IridescenceThickness] = { uvSet: 0, offset: [0.25, 0], scale: [2, 2], rotation: 0 };
+                return slots;
+            })(),
+        })!;
+        const view = new DataView(record.buffer);
+        const flags = view.getUint16(2, true);
+        expect(flags & kMaterialExtensionIridescence).toBe(kMaterialExtensionIridescence);
+        expect(flags & kMaterialExtensionDispersion).toBe(kMaterialExtensionDispersion);
+        expect(record.byteLength).toBe(kDispersionSectionOffset + kDispersionSectionBytes);
+        // Earlier sections stay byte-identical.
+        expect(Array.from(record.subarray(kClearcoatSectionOffset, kDiffuseTransmissionSectionOffset + kDiffuseTransmissionSectionBytes))).toEqual(
+            Array.from(without.subarray(kClearcoatSectionOffset, kDiffuseTransmissionSectionOffset + kDiffuseTransmissionSectionBytes)),
+        );
+        const atIrid = kIridescenceSectionOffset;
+        expect([0, 1, 2, 3].map((i) => view.getFloat32(atIrid + i * 4, true))).toEqual([0.800000011920929, 1.5, 150, 550]);
+        expect([view.getUint32(atIrid + 16, true), view.getUint32(atIrid + 20, true)]).toEqual([0x20000005, 0x20000006]);
+        expect(view.getUint32(atIrid + 32 + 24, true)).toBe(1);
+        expect([view.getFloat32(atIrid + 64, true), view.getFloat32(atIrid + 64 + 8, true)]).toEqual([2, 0.25]);
+        expect(view.getFloat32(kDispersionSectionOffset, true)).toBe(2.5);
+        // Zero factor & zero dispersion pack to undefined when no other extension is set.
+        expect(packMaterialExtension({ iridescence: { factor: 0, ior: 1.3, thicknessMinimum: 100, thicknessMaximum: 400 }, dispersion: 0 })).toBeUndefined();
+    });
+
+    it("exposes editable iridescence and dispersion properties on SceneMaterial with range validation", () => {
+        let updates = 0;
+        const mat = new SceneMaterial({ basic: {} }, () => { updates++; });
+        expect(mat.iridescenceFactor).toBe(0);
+        expect(mat.iridescenceIor).toBe(1.3);
+        expect(mat.iridescenceThicknessMinimum).toBe(100);
+        expect(mat.iridescenceThicknessMaximum).toBe(400);
+        expect(mat.dispersion).toBe(0);
+
+        mat.iridescenceFactor = 0.9;
+        mat.iridescenceIor = 1.6;
+        mat.iridescenceThicknessMinimum = 180;
+        mat.iridescenceThicknessMaximum = 520;
+        mat.dispersion = 1.25;
+        expect(updates).toBe(5);
+        expect(mat.iridescenceFactor).toBe(0.9);
+        expect(mat.iridescenceIor).toBe(1.6);
+        expect(mat.iridescenceThicknessMinimum).toBe(180);
+        expect(mat.iridescenceThicknessMaximum).toBe(520);
+        expect(mat.dispersion).toBe(1.25);
+
+        expect(() => { mat.iridescenceFactor = 1.5; }).toThrow(RangeError);
+        expect(() => { mat.iridescenceIor = 0.5; }).toThrow(RangeError);
+        expect(() => { mat.iridescenceThicknessMinimum = -1; }).toThrow(RangeError);
+        expect(() => { mat.iridescenceThicknessMaximum = -1; }).toThrow(RangeError);
+        expect(() => { mat.dispersion = -0.5; }).toThrow(RangeError);
     });
 });

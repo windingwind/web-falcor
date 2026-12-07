@@ -694,6 +694,23 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         const float3 projAnisoT = rawAnisoT - specularN * dot(specularN, rawAnisoT);
         const float3 anisotropyT = dot(projAnisoT, projAnisoT) > 1e-8f ? normalize(projAnisoT) : sd.frame.T;
         const float3 anisotropyB = normalize(cross(specularN, anisotropyT));
+        float3 iridEnvAlbedo = specEnergy.specularAlbedo;
+#ifdef SCENE_HAS_IRIDESCENCE
+        if (gScene.materials.isBasicMaterial(sd.materialID))
+        {
+            float iridFactor, iridIor, iridThickness;
+            const BasicMaterialData md = gScene.materials.getBasicMaterialData(sd.materialID);
+            if (gScene.materials.getIridescenceExtension(md, gScene.materials.getDefaultTextureSampler(sd.materialID), sd.uv, sd.uv1, lod, iridFactor, iridIor, iridThickness))
+            {
+                const float outsideIor = lerp(1.f, 1.5f, coatWeight);
+                const float NoVSpec = saturate(dot(specularN, sd.V));
+                const float m = saturate(lobeMetallic);
+                const float3 iridD = evalIridescenceFresnel(outsideIor, iridIor, NoVSpec, iridThickness, lobeDielectricF0);
+                const float3 iridM = evalIridescenceFresnel(outsideIor, iridIor, NoVSpec, iridThickness, lobeBase);
+                iridEnvAlbedo = lerp(specEnergy.specularAlbedo, m * iridM + (1.f - m) * iridD, iridFactor);
+            }
+        }
+#endif
 #endif
 
 #if USE_ANALYTIC_LIGHTS
@@ -822,7 +839,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #if BRDF_MODEL == 0
         const float3 envAlbedo = props.specularReflectionAlbedo;
 #else
-        const float3 envAlbedo = specEnergy.specularAlbedo;
+        const float3 envAlbedo = iridEnvAlbedo;
 #endif
         float3 envSpecular = float3(0.f);
         // Keep the environment lobe on the visible shading hemisphere, as for direct GGX.

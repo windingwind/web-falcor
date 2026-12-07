@@ -29,6 +29,12 @@
  *   [flag 0x100] KHR_materials_diffuse_transmission section at kDiffuseTransmissionSectionOffset (96 B; reserves the
  *       volume section before it): f32 diffuseTransmissionFactor, f32 colour r, g, b, u32 factor texture handle (A channel),
  *       u32 colour texture handle (sRGB RGB), 8 B reserved, then two 32 B texture-slot mappings (factor, colour).
+ *   [flag 0x200] KHR_materials_iridescence section at kIridescenceSectionOffset (96 B; reserves the diffuse-transmission
+ *       section before it): f32 iridescenceFactor, f32 iridescenceIor, f32 thicknessMinimum (nm), f32 thicknessMaximum (nm),
+ *       u32 factor texture handle (R channel), u32 thickness texture handle (G channel), 8 B reserved, then two 32 B
+ *       texture-slot mappings (factor, thickness).
+ *   [flag 0x400] KHR_materials_dispersion section at kDispersionSectionOffset (16 B; reserves the iridescence section
+ *       before it): f32 dispersion (20 / Abbe number), 12 B reserved.
  */
 
 /** Material texture slots that can carry their own UV set and transform. */
@@ -62,6 +68,10 @@ export enum TextureSlot {
     DiffuseTransmissionFactor = 15,
     /** KHR_materials_diffuse_transmission diffuseTransmissionColorTexture (sRGB RGB times the colour factor); mapped inside its own section. */
     DiffuseTransmissionColor = 16,
+    /** KHR_materials_iridescence iridescenceTexture (R times iridescenceFactor); mapped inside its own section. */
+    IridescenceFactor = 17,
+    /** KHR_materials_iridescence iridescenceThicknessTexture (G interpolates thicknessMinimum..thicknessMaximum); mapped inside its own section. */
+    IridescenceThickness = 18,
 }
 // The volume mapping is stored with its appended section so older records keep their offsets.
 export const kTextureSlotCount = TextureSlot.VolumeThickness;
@@ -102,6 +112,15 @@ export const kMaterialExtensionDiffuseTransmission = 0x100;
 export const kDiffuseTransmissionSectionOffset = kVolumeThicknessSectionOffset + kVolumeThicknessSectionBytes;
 const kDiffuseTransmissionMappingOffset = 32;
 export const kDiffuseTransmissionSectionBytes = kDiffuseTransmissionMappingOffset + 2 * kTextureSlotBytes;
+/** Section flag: the record carries the KHR_materials_iridescence section. */
+export const kMaterialExtensionIridescence = 0x200;
+export const kIridescenceSectionOffset = kDiffuseTransmissionSectionOffset + kDiffuseTransmissionSectionBytes;
+const kIridescenceMappingOffset = 32;
+export const kIridescenceSectionBytes = kIridescenceMappingOffset + 2 * kTextureSlotBytes;
+/** Section flag: the record carries the KHR_materials_dispersion section. */
+export const kMaterialExtensionDispersion = 0x400;
+export const kDispersionSectionOffset = kIridescenceSectionOffset + kIridescenceSectionBytes;
+export const kDispersionSectionBytes = 16;
 
 /** KHR_texture_transform of one slot plus the UV set it reads. */
 export interface TextureSlotMapping {
@@ -169,6 +188,20 @@ export interface MaterialExtensionDesc {
         readonly texFactor?: number;
         readonly texColor?: number;
     };
+    /**
+     * KHR_materials_iridescence: thin-film interference over the base layer (Belcour & Barla 2017 / Cycles Principled Thin Film).
+     * Packed texture handles; the shader multiplies factor by texFactor.r and interpolates thicknessMinimum..thicknessMaximum by texThickness.g.
+     */
+    readonly iridescence?: {
+        readonly factor: number;
+        readonly ior: number;
+        readonly thicknessMinimum: number;
+        readonly thicknessMaximum: number;
+        readonly texFactor?: number;
+        readonly texThickness?: number;
+    };
+    /** KHR_materials_dispersion: chromatic dispersion strength (20 / Abbe number, >= 0; 0 disables dispersion). */
+    readonly dispersion?: number;
 }
 
 /**
@@ -194,23 +227,29 @@ export function packMaterialExtension(desc: MaterialExtensionDesc | undefined): 
     const occlusion = desc?.occlusion;
     const volumeThickness = desc?.volumeThickness;
     const diffuseTransmission = desc?.diffuseTransmission;
+    const iridescence = desc?.iridescence && desc.iridescence.factor > 0 ? desc.iridescence : undefined;
+    const dispersion = desc?.dispersion !== undefined && desc.dispersion > 0 ? desc.dispersion : undefined;
     const hasNormalScale = desc?.normalScale !== undefined && desc.normalScale !== 1;
-    if (!hasSlots && !specular && !clearcoat && !sheen && !anisotropy && !occlusion && !hasNormalScale && !volumeThickness && !diffuseTransmission) return undefined;
-    const length = diffuseTransmission
-      ? kDiffuseTransmissionSectionOffset + kDiffuseTransmissionSectionBytes
-      : volumeThickness
-        ? kVolumeThicknessSectionOffset + kVolumeThicknessSectionBytes
-        : occlusion
-          ? kOcclusionSectionOffset + kOcclusionSectionBytes
-          : anisotropy
-            ? kAnisotropySectionOffset + kAnisotropySectionBytes
-            : sheen
-              ? kSheenSectionOffset + kSheenSectionBytes
-              : clearcoat
-                ? kClearcoatSectionOffset + kClearcoatSectionBytes
-                : specular
-                  ? kSpecularSectionOffset + kSpecularSectionBytes
-                  : kSpecularSectionOffset;
+    if (!hasSlots && !specular && !clearcoat && !sheen && !anisotropy && !occlusion && !hasNormalScale && !volumeThickness && !diffuseTransmission && !iridescence && dispersion === undefined) return undefined;
+    const length = dispersion !== undefined
+      ? kDispersionSectionOffset + kDispersionSectionBytes
+      : iridescence
+        ? kIridescenceSectionOffset + kIridescenceSectionBytes
+        : diffuseTransmission
+          ? kDiffuseTransmissionSectionOffset + kDiffuseTransmissionSectionBytes
+          : volumeThickness
+            ? kVolumeThicknessSectionOffset + kVolumeThicknessSectionBytes
+            : occlusion
+              ? kOcclusionSectionOffset + kOcclusionSectionBytes
+              : anisotropy
+                ? kAnisotropySectionOffset + kAnisotropySectionBytes
+                : sheen
+                  ? kSheenSectionOffset + kSheenSectionBytes
+                  : clearcoat
+                    ? kClearcoatSectionOffset + kClearcoatSectionBytes
+                    : specular
+                      ? kSpecularSectionOffset + kSpecularSectionBytes
+                      : kSpecularSectionOffset;
     const bytes = new Uint8Array(length);
     const view = new DataView(bytes.buffer);
     view.setUint16(0, kMaterialExtensionVersion, true);
@@ -224,7 +263,9 @@ export function packMaterialExtension(desc: MaterialExtensionDesc | undefined): 
             (occlusion ? kMaterialExtensionOcclusion : 0) |
             (hasNormalScale ? kMaterialExtensionNormalScale : 0) |
             (volumeThickness ? kMaterialExtensionVolumeThickness : 0) |
-            (diffuseTransmission ? kMaterialExtensionDiffuseTransmission : 0),
+            (diffuseTransmission ? kMaterialExtensionDiffuseTransmission : 0) |
+            (iridescence ? kMaterialExtensionIridescence : 0) |
+            (dispersion !== undefined ? kMaterialExtensionDispersion : 0),
         true,
     );
     view.setUint32(4, length, true);
@@ -282,6 +323,21 @@ export function packMaterialExtension(desc: MaterialExtensionDesc | undefined): 
         view.setUint32(at + 20, diffuseTransmission.texColor ?? 0, true);
         packMapping(TextureSlot.DiffuseTransmissionFactor, at + kDiffuseTransmissionMappingOffset);
         packMapping(TextureSlot.DiffuseTransmissionColor, at + kDiffuseTransmissionMappingOffset + kTextureSlotBytes);
+    }
+    if (iridescence) {
+        const at = kIridescenceSectionOffset;
+        view.setFloat32(at, iridescence.factor, true);
+        view.setFloat32(at + 4, iridescence.ior, true);
+        view.setFloat32(at + 8, iridescence.thicknessMinimum, true);
+        view.setFloat32(at + 12, iridescence.thicknessMaximum, true);
+        view.setUint32(at + 16, iridescence.texFactor ?? 0, true);
+        view.setUint32(at + 20, iridescence.texThickness ?? 0, true);
+        packMapping(TextureSlot.IridescenceFactor, at + kIridescenceMappingOffset);
+        packMapping(TextureSlot.IridescenceThickness, at + kIridescenceMappingOffset + kTextureSlotBytes);
+    }
+    if (dispersion !== undefined) {
+        const at = kDispersionSectionOffset;
+        view.setFloat32(at, dispersion, true);
     }
     return bytes;
 }

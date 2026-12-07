@@ -86,6 +86,17 @@ export interface GltfMaterialInput {
             attenuationDistance?: number;
             attenuationColor?: number[];
         };
+        KHR_materials_iridescence?: {
+            iridescenceFactor?: number;
+            iridescenceTexture?: GltfMaterialTextureInfo;
+            iridescenceIor?: number;
+            iridescenceThicknessMinimum?: number;
+            iridescenceThicknessMaximum?: number;
+            iridescenceThicknessTexture?: GltfMaterialTextureInfo;
+        };
+        KHR_materials_dispersion?: {
+            dispersion?: number;
+        };
     };
 }
 
@@ -115,8 +126,12 @@ export enum GltfTextureRole {
     VolumeThickness,
     /** KHR_materials_diffuse_transmission diffuseTransmissionTexture: linear A times the factor (shader side). */
     DiffuseTransmissionFactor,
-    /** KHR_materials_diffuse_transmission diffuseTransmissionColorTexture: sRGB colour times the factor (shader side). */
+    /** KHR_materials_diffuse_transmission diffuseTransmissionColorTexture (sRGB RGB times the factor (shader side). */
     DiffuseTransmissionColor,
+    /** KHR_materials_iridescence iridescenceTexture: linear R times iridescenceFactor (shader side). */
+    IridescenceFactor,
+    /** KHR_materials_iridescence iridescenceThicknessTexture: linear G interpolating thickness min..max (shader side). */
+    IridescenceThickness,
 }
 
 /** A common UV transform can be baked into the renderer's one retained UV set. */
@@ -176,6 +191,8 @@ function gltfTextureSlots(material: GltfMaterialInput): [TextureSlot, GltfMateri
         [TextureSlot.VolumeThickness, material.extensions?.KHR_materials_volume?.thicknessTexture],
         [TextureSlot.DiffuseTransmissionFactor, material.extensions?.KHR_materials_diffuse_transmission?.diffuseTransmissionTexture],
         [TextureSlot.DiffuseTransmissionColor, material.extensions?.KHR_materials_diffuse_transmission?.diffuseTransmissionColorTexture],
+        [TextureSlot.IridescenceFactor, material.extensions?.KHR_materials_iridescence?.iridescenceTexture],
+        [TextureSlot.IridescenceThickness, material.extensions?.KHR_materials_iridescence?.iridescenceThicknessTexture],
     ];
 }
 
@@ -523,6 +540,8 @@ export async function buildGltfMaterials(
         const anisotropy = await buildGltfAnisotropy(material, texture);
         const occlusion = await buildGltfOcclusion(material, texture);
         const diffuseTransmission = await buildGltfDiffuseTransmission(material, texture);
+        const iridescence = await buildGltfIridescence(material, texture);
+        const dispersion = getGltfDispersion(material);
         const volume = material.extensions?.KHR_materials_volume;
         const thickness = volume?.thicknessFactor ?? 0;
         const volumeThickness = transmission && thickness > 0
@@ -530,8 +549,8 @@ export async function buildGltfMaterials(
             : undefined;
         const hasNormalScale = normalScale !== undefined && normalScale !== 1;
         const extension =
-            specular || clearcoat || sheen || anisotropy || occlusion || hasNormalScale || volumeThickness || diffuseTransmission
-                ? { ...plan.extension, specular, clearcoat, sheen, anisotropy, occlusion, volumeThickness, diffuseTransmission, ...(hasNormalScale && { normalScale }) }
+            specular || clearcoat || sheen || anisotropy || occlusion || hasNormalScale || volumeThickness || diffuseTransmission || iridescence || dispersion !== undefined
+                ? { ...plan.extension, specular, clearcoat, sheen, anisotropy, occlusion, volumeThickness, diffuseTransmission, iridescence, ...(dispersion !== undefined && { dispersion }), ...(hasNormalScale && { normalScale }) }
                 : plan.extension;
         const isEmissive = emissive.some((value) => value > 0) && strength > 0;
         const texSpecularTransmission = transmission && (await texture(transmission.texture, GltfTextureRole.TransmissionWeight));
@@ -782,6 +801,11 @@ function withoutTextureSlots(material: GltfMaterialInput, slots: readonly Textur
                 diffuseTransmissionTexture: drop(TextureSlot.DiffuseTransmissionFactor, material.extensions.KHR_materials_diffuse_transmission.diffuseTransmissionTexture),
                 diffuseTransmissionColorTexture: drop(TextureSlot.DiffuseTransmissionColor, material.extensions.KHR_materials_diffuse_transmission.diffuseTransmissionColorTexture),
             },
+            KHR_materials_iridescence: material.extensions.KHR_materials_iridescence && {
+                ...material.extensions.KHR_materials_iridescence,
+                iridescenceTexture: drop(TextureSlot.IridescenceFactor, material.extensions.KHR_materials_iridescence.iridescenceTexture),
+                iridescenceThicknessTexture: drop(TextureSlot.IridescenceThickness, material.extensions.KHR_materials_iridescence.iridescenceThicknessTexture),
+            },
         },
     };
 }
@@ -899,4 +923,54 @@ async function buildGltfOcclusion(material: GltfMaterialInput, texture: GltfText
     if (strength === 0) return undefined;
     const handle = await texture(reference, GltfTextureRole.Occlusion);
     return handle !== undefined ? { strength, texture: handle } : undefined;
+}
+
+/**
+ * KHR_materials_iridescence for the extension record, or undefined when factor is 0 (no iridescence).
+ * Spec defaults: iridescenceFactor = 0, iridescenceIor = 1.3, iridescenceThicknessMinimum = 100 nm,
+ * iridescenceThicknessMaximum = 400 nm. Without iridescenceThicknessTexture, thickness is thicknessMaximum.
+ */
+async function buildGltfIridescence(material: GltfMaterialInput, texture: GltfTextureLoader): Promise<MaterialExtensionDesc["iridescence"]> {
+    const extension = material.extensions?.KHR_materials_iridescence;
+    if (!extension) return undefined;
+    const factor = extension.iridescenceFactor ?? 0;
+    const ior = extension.iridescenceIor ?? 1.3;
+    const thicknessMinimum = extension.iridescenceThicknessMinimum ?? 100;
+    const thicknessMaximum = extension.iridescenceThicknessMaximum ?? 400;
+    if (
+        !Number.isFinite(factor) ||
+        factor < 0 ||
+        factor > 1 ||
+        !Number.isFinite(ior) ||
+        ior < 1 ||
+        !Number.isFinite(thicknessMinimum) ||
+        thicknessMinimum < 0 ||
+        !Number.isFinite(thicknessMaximum) ||
+        thicknessMaximum < 0
+    ) {
+        throw new Error("glTF KHR_materials_iridescence values must be finite and in their specification ranges");
+    }
+    if (factor === 0) return undefined;
+    return {
+        factor,
+        ior,
+        thicknessMinimum,
+        thicknessMaximum,
+        texFactor: await texture(extension.iridescenceTexture, GltfTextureRole.IridescenceFactor),
+        texThickness: await texture(extension.iridescenceThicknessTexture, GltfTextureRole.IridescenceThickness),
+    };
+}
+
+/**
+ * KHR_materials_dispersion: dispersion strength (20 / Abbe number, >= 0; default 0).
+ * Undefined when absent or 0 so materials without dispersion keep no extension record.
+ */
+export function getGltfDispersion(material: GltfMaterialInput): number | undefined {
+    const extension = material.extensions?.KHR_materials_dispersion;
+    if (!extension) return undefined;
+    const dispersion = extension.dispersion ?? 0;
+    if (!Number.isFinite(dispersion) || dispersion < 0) {
+        throw new Error("glTF KHR_materials_dispersion must be finite and nonnegative");
+    }
+    return dispersion > 0 ? dispersion : undefined;
 }

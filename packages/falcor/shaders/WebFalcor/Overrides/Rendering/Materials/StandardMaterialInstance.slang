@@ -146,6 +146,90 @@ float3 principledSpecularFresnel(const float metallic, const float3 specular, co
     return metal + (1.f - m) * dielectric;
 }
 
+/** Belcour & Barla 2017 (SIGGRAPH 2017) / Khronos KHR_materials_iridescence / Cycles Principled Thin Film:
+    CIE XYZ Gaussian sensitivity curves in Fourier space, converted to linear Rec.709 sRGB. */
+float3 evalIridescenceSensitivity(const float opd, const float3 shift)
+{
+    const float phase = 2.f * M_PI * opd * 1e-9f;
+    const float3 val = float3(5.4856e-13f, 4.4201e-13f, 5.2481e-13f);
+    const float3 pos = float3(1.6810e+06f, 1.7953e+06f, 2.2084e+06f);
+    const float3 var = float3(4.3278e+09f, 9.3046e+09f, 6.6121e+09f);
+    float3 xyz = val * sqrt(2.f * M_PI * var) * cos(pos * phase + shift) * exp(-(phase * phase) * var);
+    xyz.x += 9.7470e-14f * sqrt(2.f * M_PI * 4.5282e+09f) * cos(2.2399e+06f * phase + shift.x) * exp(-4.5282e+09f * (phase * phase));
+    xyz /= 1.0685e-7f;
+    const float3x3 kXyzToRec709 = float3x3(
+         3.2404542f, -1.5371385f, -0.4985314f,
+        -0.9692660f,  1.8760108f,  0.0415560f,
+         0.0556434f, -0.2040259f,  1.0572252f
+    );
+    return mul(kXyzToRec709, xyz);
+}
+
+/** Thin-film Airy Fresnel reflectance (Belcour & Barla 2017 / KHR_materials_iridescence / Cycles 4.x Thin Film).
+    \param[in] outsideIor Index of refraction of medium above film (1.0 air, or lerp(1.0, 1.5, coatWeight)).
+    \param[in] eta2 Thin-film dielectric index of refraction (>= 1).
+    \param[in] cosTheta1 Cosine of incident angle in outside medium.
+    \param[in] thinFilmThickness Film thickness in nanometers (>= 0).
+    \param[in] baseF0 Base layer normal-incidence reflectance (dielectric F0 or metal baseColor).
+    \return Clamped [0, 1] spectral-integrated RGB Fresnel reflectance. */
+float3 evalIridescenceFresnel(const float outsideIor, const float eta2, const float cosTheta1, const float thinFilmThickness, const float3 baseF0)
+{
+    const float c1 = saturate(cosTheta1);
+    if (thinFilmThickness <= 0.f)
+    {
+        const float w = pow(1.f - c1, 5.f);
+        return lerp(baseF0, float3(1.f), w);
+    }
+    const float iridIor = lerp(outsideIor, eta2, smoothstep(0.f, 0.03f, thinFilmThickness));
+    const float etaRatio = outsideIor / max(iridIor, 1e-4f);
+    const float sinTheta2Sq = (etaRatio * etaRatio) * (1.f - c1 * c1);
+    const float cosTheta2Sq = 1.f - sinTheta2Sq;
+    if (cosTheta2Sq < 0.f) return float3(1.f);
+    const float cosTheta2 = sqrt(cosTheta2Sq);
+
+    // First interface: outside -> thin film (exact dielectric Fresnel).
+    const float R12 = principledFresnelDielectric(c1, iridIor / max(outsideIor, 1e-4f));
+    const float T121 = 1.f - R12;
+    const float phi12 = (iridIor < outsideIor) ? M_PI : 0.f;
+    const float phi21 = M_PI - phi12;
+
+    // Second interface: thin film -> base.
+    const float3 sqrtF0 = sqrt(clamp(baseF0, float3(0.f), float3(0.9999f)));
+    const float3 baseIor = (1.f + sqrtF0) / max(1.f - sqrtF0, float3(1e-4f));
+    const float3 r1Ratio = (baseIor - iridIor) / (baseIor + iridIor);
+    const float3 R1 = r1Ratio * r1Ratio;
+    const float w2 = pow(1.f - cosTheta2, 5.f);
+    const float3 R23 = lerp(R1, float3(1.f), w2);
+    const float3 phi23 = float3(
+        baseIor.x < iridIor ? M_PI : 0.f,
+        baseIor.y < iridIor ? M_PI : 0.f,
+        baseIor.z < iridIor ? M_PI : 0.f
+    );
+
+    // Optical path difference (nm) and Airy summation (orders m = 1, 2).
+    const float opd = 2.f * iridIor * thinFilmThickness * cosTheta2;
+    const float3 phi = float3(phi21) + phi23;
+    const float3 R123 = clamp(R12 * R23, float3(1e-5f), float3(0.9999f));
+    const float3 r123 = sqrt(R123);
+    const float3 Rs = (T121 * T121) * R23 / (float3(1.f) - R123);
+    float3 I = float3(R12) + Rs;
+    float3 Cm = Rs - float3(T121);
+    [unroll]
+    for (int m = 1; m <= 2; ++m)
+    {
+        Cm *= r123;
+        I += Cm * (2.f * evalIridescenceSensitivity(float(m) * opd, float(m) * phi));
+    }
+    return saturate(I);
+}
+
+/** KHR_materials_dispersion RGB indices of refraction: halfSpread = (ior - 1) * 0.025 * dispersion. */
+float3 dispersionChannelIors(const float baseIor, const float dispersion)
+{
+    const float halfSpread = max(baseIor - 1.f, 0.f) * 0.025f * max(dispersion, 0.f);
+    return float3(max(baseIor - halfSpread, 1.f), max(baseIor, 1.f), max(baseIor, 1.f) + halfSpread);
+}
+
 struct StandardEnergyTerms
 {
     float specularMetallic;      ///< Base specular lobes: metallic mix (principledSpecularFresnel).
@@ -195,9 +279,13 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
     float sheenRoughness;       ///< WebFalcor: sheen roughness.
     float anisotropyStrength;   ///< WebFalcor: KHR_materials_anisotropy strength; 0 = isotropic.
     float2 anisotropyDirection; ///< WebFalcor: anisotropy direction in the base tangent plane.
+    float iridescenceFactor;    ///< WebFalcor (A408): KHR_materials_iridescence factor; 0 = off.
+    float iridescenceIor;       ///< WebFalcor (A408): thin-film IOR (>= 1).
+    float iridescenceThickness; ///< WebFalcor (A408): thin-film thickness in nm.
+    float dispersion;           ///< WebFalcor (A408): KHR_materials_dispersion (20 / Abbe number); 0 = off.
     StandardEnergyTerms energy; ///< WebFalcor (A211): energy terms at the view direction.
 
-    __init(const ShadingFrame sf, const StandardBSDFData data, const float3 emission, const float specularScale, const float coatWeight, const float coatRoughness, const ShadingFrame coatFrame, const float3 sheenColor, const float sheenRoughness, const float anisotropyStrength, const float2 anisotropyDirection, const StandardEnergyTerms energy)
+    __init(const ShadingFrame sf, const StandardBSDFData data, const float3 emission, const float specularScale, const float coatWeight, const float coatRoughness, const ShadingFrame coatFrame, const float3 sheenColor, const float sheenRoughness, const float anisotropyStrength, const float2 anisotropyDirection, const StandardEnergyTerms energy, const float iridescenceFactor = 0.f, const float iridescenceIor = 1.3f, const float iridescenceThickness = 0.f, const float dispersion = 0.f)
     {
         this.sf = sf;
         this.data = data;
@@ -210,6 +298,10 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         this.sheenRoughness = sheenRoughness;
         this.anisotropyStrength = anisotropyStrength;
         this.anisotropyDirection = anisotropyDirection;
+        this.iridescenceFactor = iridescenceFactor;
+        this.iridescenceIor = iridescenceIor;
+        this.iridescenceThickness = iridescenceThickness;
+        this.dispersion = dispersion;
         this.energy = energy;
     }
 
@@ -261,10 +353,29 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         return sd.mtl.isThinSurface() ? data.transmission : sqrt(data.transmission);
     }
 
-    /// Fresnel of the base specular lobes at cos(theta_h) (Cycles Principled: metal Schlick, dielectric real-Fresnel shape).
+    /// Fresnel of the base specular lobes at cos(theta_h) (Cycles Principled: metal Schlick, dielectric real-Fresnel shape,
+    /// modulated by KHR_materials_iridescence thin-film Airy interference when SCENE_HAS_IRIDESCENCE is defined).
     float3 specularFresnel(const float cosThetaH)
     {
-        return principledSpecularFresnel(energy.specularMetallic, data.specular, energy.specularDielectricF0, cosThetaH);
+        const float3 baseF = principledSpecularFresnel(energy.specularMetallic, data.specular, energy.specularDielectricF0, cosThetaH);
+#ifdef SCENE_HAS_IRIDESCENCE
+        if (iridescenceFactor > 0.f)
+        {
+            const float m = saturate(energy.specularMetallic);
+            const float outsideIor = lerp(1.f, 1.5f, coatWeight);
+            float3 iridD = float3(0.f);
+            if (m < 1.f)
+                iridD = evalIridescenceFresnel(outsideIor, iridescenceIor, cosThetaH, iridescenceThickness, energy.specularDielectricF0);
+            float3 iridM = float3(0.f);
+            if (m > 0.f)
+            {
+                const float3 metalBase = saturate((data.specular - (1.f - m) * energy.specularDielectricF0) / max(m, 1e-6f));
+                iridM = evalIridescenceFresnel(outsideIor, iridescenceIor, cosThetaH, iridescenceThickness, metalBase);
+            }
+            return lerp(baseF, m * iridM + (1.f - m) * iridD, iridescenceFactor);
+        }
+#endif
+        return baseF;
     }
 
     /// The GGX reflection lobe with F = 1; callers multiply by specularFresnel(dot(wi, h)).
@@ -278,22 +389,60 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
     }
 
     /// A186: upstream's specular transmission lobe, unchanged (rough interfaces with eta 1 become delta).
-    SpecularMicrofacetBSDF specularTransmissionLobe(const ShadingData sd)
+    SpecularMicrofacetBSDF specularTransmissionLobeWithEta(const ShadingData sd, const float eta)
     {
         SpecularMicrofacetBSDF lobe;
         lobe.transmissionAlbedo = transmissionAlbedo(sd);
-        lobe.alpha = data.eta == 1.f ? 0.f : baseAlpha();
-        lobe.eta = data.eta;
+        lobe.alpha = eta == 1.f ? 0.f : baseAlpha();
+        lobe.eta = eta;
         lobe.activeLobes = sd.mtl.getActiveLobes();
         return lobe;
     }
 
+    SpecularMicrofacetBSDF specularTransmissionLobe(const ShadingData sd)
+    {
+        return specularTransmissionLobeWithEta(sd, data.eta);
+    }
+
+#ifdef SCENE_HAS_DISPERSION
+    bool hasDispersion(const ShadingData sd)
+    {
+        return dispersion > 0.f && !sd.mtl.isThinSurface();
+    }
+
+    float3 dispersionEtas(const ShadingData sd)
+    {
+        const float baseIor = max(float(sd.mtl.getIoR()), 1.f);
+        const float3 iors = dispersionChannelIors(baseIor, dispersion);
+        return sd.frontFacing ? (float3(sd.IoR) / iors) : (iors / max(sd.IoR, 1e-4f));
+    }
+#else
+    bool hasDispersion(const ShadingData sd) { return false; }
+#endif
+
     /// Samples the specular transmission lobe. A thin smooth dielectric (A217) is a parallel-sided sheet: summing the
     /// internal reflections gives R_sheet = 2 R / (1 + R) for each interface crossing (TIR limit one), both sides enter
-    /// the sheet from the surrounding medium, and the transmitted ray keeps its direction. Everything else is upstream's lobe.
+    /// the sheet from the surrounding medium, and the transmitted ray keeps its direction. When KHR_materials_dispersion
+    /// is active on a non-thin transmissive material, one RGB channel is sampled uniformly (3x weight on delta paths,
+    /// combined mixture pdf on rough paths). Everything else is upstream's lobe.
     bool sampleSpecularTransmission<S : ISampleGenerator>(const ShadingData sd, const float3 wi, out float3 wo, out float pdf,
         out float3 weight, out uint lobeType, inout S sg)
     {
+#ifdef SCENE_HAS_DISPERSION
+        if (hasDispersion(sd))
+        {
+            const uint ch = min(uint(sampleNext1D(sg) * 3.f), 2u);
+            const float3 etas = dispersionEtas(sd);
+            SpecularMicrofacetBSDF lobe = specularTransmissionLobeWithEta(sd, etas[ch]);
+            if (!lobe.sample(wi, wo, pdf, weight, lobeType, sg, BSDFContext())) return false;
+            if ((lobeType & (uint)LobeType::Delta) != 0)
+            {
+                const float3 channelMask = float3(ch == 0u ? 3.f : 0.f, ch == 1u ? 3.f : 0.f, ch == 2u ? 3.f : 0.f);
+                weight *= channelMask;
+            }
+            return true;
+        }
+#endif
         SpecularMicrofacetBSDF lobe = specularTransmissionLobe(sd);
         if (sd.mtl.isThinSurface() && data.roughness * data.roughness < kDeltaGGXAlpha)
         {
@@ -510,7 +659,22 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         }
         const float wSpecularTransmission = specularTransmissionWeight();
         if (((sameGeomHemi && wi.z > 0.f && wo.z > 0.f) || (oppGeomHemi && wi.z * wo.z < 0.f)) && wSpecularTransmission > 0.f && (active & kSpecularTransmissionLobes) != 0)
+        {
+#ifdef SCENE_HAS_DISPERSION
+            if (hasDispersion(sd))
+            {
+                const float3 etas = dispersionEtas(sd);
+                const float3 fDisp = float3(
+                    specularTransmissionLobeWithEta(sd, etas.x).eval(wi, wo, sg, BSDFContext()).x,
+                    specularTransmissionLobeWithEta(sd, etas.y).eval(wi, wo, sg, BSDFContext()).y,
+                    specularTransmissionLobeWithEta(sd, etas.z).eval(wi, wo, sg, BSDFContext()).z
+                );
+                c.specular += wSpecularTransmission * fDisp;
+            }
+            else
+#endif
             c.specular += wSpecularTransmission * specularTransmissionLobe(sd).eval(wi, wo, sg, BSDFContext());
+        }
 
         // Clearcoat over the base.
         if (hasCoat(sd))
@@ -605,7 +769,23 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         if (sameGeomHemi && p[2] > 0.f) pdf += p[2] * evalSpecularLobePdf(sd, wiSpec, woSpec);
         if (sameGeomHemi && p[3] > 0.f && wo.z > 0.f) pdf += p[3] * wo.z * M_1_PI;
         if (oppGeomHemi && p[4] > 0.f && wi.z > 0.f && wo.z < 0.f) pdf += p[4] * -wo.z * M_1_PI;
-        if (((sameGeomHemi && wi.z > 0.f && wo.z > 0.f) || (oppGeomHemi && wi.z * wo.z < 0.f)) && p[5] > 0.f) pdf += p[5] * specularTransmissionLobe(sd).evalPdf(wi, wo, BSDFContext());
+        if (((sameGeomHemi && wi.z > 0.f && wo.z > 0.f) || (oppGeomHemi && wi.z * wo.z < 0.f)) && p[5] > 0.f)
+        {
+#ifdef SCENE_HAS_DISPERSION
+            if (hasDispersion(sd))
+            {
+                const float3 etas = dispersionEtas(sd);
+                const float pdfDisp = (
+                    specularTransmissionLobeWithEta(sd, etas.x).evalPdf(wi, wo, BSDFContext()) +
+                    specularTransmissionLobeWithEta(sd, etas.y).evalPdf(wi, wo, BSDFContext()) +
+                    specularTransmissionLobeWithEta(sd, etas.z).evalPdf(wi, wo, BSDFContext())
+                ) * (1.f / 3.f);
+                pdf += p[5] * pdfDisp;
+            }
+            else
+#endif
+            pdf += p[5] * specularTransmissionLobe(sd).evalPdf(wi, wo, BSDFContext());
+        }
         return pdf;
     }
 

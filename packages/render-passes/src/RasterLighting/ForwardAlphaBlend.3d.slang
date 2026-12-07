@@ -107,12 +107,65 @@ float3 evalForwardTransmission<L : ITextureSampler>(
     const float3 normal = faceforward(props.guideNormal, -sd.V, props.guideNormal);
     const bool thin = sd.mtl.isThinSurface();
     const float ior = max(float(sd.mtl.getIoR()), 1e-4f);
-    const float eta = thin || sd.frontFacing ? 1.f / ior : ior;
     const float NoV = saturate(dot(props.guideNormal, sd.V));
     const float maxF0 = max(dielectricF0.r, max(dielectricF0.g, dielectricF0.b));
     const float3 dielectricAlbedo = maxF0 > 0.f
         ? lerp(dielectricF0, float3(1.f), gScene.materials.bsdfDielectricS(props.roughness, NoV, maxF0))
         : float3(0.f);
+    const float3 tint = gScene.materials.getTransmissionColor(data, s, sd.uv, sd.uv1, lod);
+
+#ifdef SCENE_HAS_DISPERSION
+    const float disp = gScene.materials.getDispersionExtension(data);
+    if (disp > 0.f && !thin)
+    {
+        const float3 iorRgb = dispersionChannelIors(ior, disp);
+        float authoredThickness = 0.f;
+        const bool hasAuthoredThickness = gScene.materials.getVolumeThickness(data, s, sd.uv, sd.uv1, lod, authoredThickness);
+        float3 scale = float3(1.f);
+        if (hasAuthoredThickness)
+        {
+            const float3x3 world = (float3x3)gScene.getWorldMatrix(instanceID);
+            scale = float3(length(mul(world, float3(1.f, 0.f, 0.f))),
+                           length(mul(world, float3(0.f, 1.f, 0.f))),
+                           length(mul(world, float3(0.f, 0.f, 1.f))));
+        }
+        float3 reflectionRgb = dielectricAlbedo;
+        float3 transmittedRgb = float3(0.f);
+        [unroll]
+        for (int ch = 0; ch < 3; ++ch)
+        {
+            const float etaC = sd.frontFacing ? 1.f / iorRgb[ch] : iorRgb[ch];
+            const float3 dirC = refract(-sd.V, normal, etaC);
+            const bool tirC = all(dirC == 0.f);
+            float reflC = dielectricAlbedo[ch];
+            if (tirC) reflC = 1.f;
+            else if (props.roughness == 0.f)
+                reflC = evalFresnelDielectric(etaC, saturate(dot(normal, sd.V)));
+            reflectionRgb[ch] = reflC;
+            if (tirC) continue;
+            const float3 dispC = hasAuthoredThickness
+                ? (dirC * authoredThickness * scale)
+                : ((gSlabThickness / max(abs(dot(dirC, normal)), 0.01f)) * dirC);
+            const float3 exitC = sd.posW + dispC;
+            const float4 clipC = mul(gScene.camera.getViewProj(), float4(exitC, 1.f));
+            float3 radC = float3(0.f);
+#if FORWARD_HAS_ENV
+            radC = gScene.envMap.eval(dirC, props.roughness * gEnvSpecLodScale);
+#endif
+            if (clipC.w > 0.f)
+            {
+                const float2 uvC = clipC.xy / clipC.w * float2(0.5f, -0.5f) + 0.5f;
+                if (all(uvC >= 0.f) && all(uvC <= 1.f))
+                    radC = sampleOpaqueRadiance(uvC, props.roughness * float(gOpaqueMipCount - 1u));
+            }
+            transmittedRgb[ch] = weight * (1.f - reflC) * radC[ch] * tint[ch] * exp(-float(data.volumeAbsorption[ch]) * length(dispC));
+        }
+        forwardSpecularAlbedo = saturate(forwardSpecularAlbedo + weight * (reflectionRgb - dielectricAlbedo));
+        return transmittedRgb;
+    }
+#endif
+
+    const float eta = thin || sd.frontFacing ? 1.f / ior : ior;
     const float3 direction = thin ? -sd.V : refract(-sd.V, normal, eta);
     const bool tir = all(direction == 0.f);
     float3 reflection = dielectricAlbedo;
@@ -158,7 +211,6 @@ float3 evalForwardTransmission<L : ITextureSampler>(
         if (all(uv >= 0.f) && all(uv <= 1.f))
             radiance = sampleOpaqueRadiance(uv, props.roughness * float(gOpaqueMipCount - 1u));
     }
-    const float3 tint = gScene.materials.getTransmissionColor(data, s, sd.uv, sd.uv1, lod);
     return weight * (1.f - reflection) * radiance * tint * exp(-float3(data.volumeAbsorption) * length(displacement));
 }
 #endif
@@ -538,7 +590,13 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
         float3 lobeBase = float3(0.f), lobeDielectricF0 = props.specularReflectance;
         const bool hasPrincipledLobes = gScene.materials.getPrincipledLobes(sd.materialID, sd.uv, sd.uv1, lod, lobeMetallic, lobeBase, lobeDielectricF0);
         const PrincipledEnergy energy = gScene.materials.bsdfEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, dot(shadingN, sd.V));
+        StandardMaterialInstance smi;
+        const bool stdMtl = gScene.materials.getStandardMaterialInstance(sd, lod, hints, smi);
+#ifdef SCENE_HAS_IRIDESCENCE
+        float3 forwardSpecularAlbedo = (stdMtl && smi.iridescenceFactor > 0.f) ? smi.energy.specularAlbedo : energy.specularAlbedo;
+#else
         float3 forwardSpecularAlbedo = energy.specularAlbedo;
+#endif
 #ifdef FORWARD_TRANSMISSION
         if (hasPrincipledLobes)
             other += evalForwardTransmission(sd, props, lod, instanceID, lobeMetallic, lobeDielectricF0, forwardSpecularAlbedo);
@@ -547,8 +605,6 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
         // A211 phase 3: direct analytic light is the material BSDF (StandardMaterialInstance.evalComponents: Principled v2 with
         // coat, sheen, anisotropy as in the path tracer), accumulated apart from the env terms the layering below applies to.
         float3 directDiffuse = float3(0.f), directSpecular = float3(0.f);
-        StandardMaterialInstance smi;
-        const bool stdMtl = gScene.materials.getStandardMaterialInstance(sd, lod, hints, smi);
         SampleGenerator sg = SampleGenerator(uint2(pIn.posH.xy), 0);
 #if USE_ANALYTIC_LIGHTS
         const float3 orientedFaceN = sd.getOrientedFaceNormal();

@@ -361,3 +361,36 @@ Spec: https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_
 - **Limits.** The transmission tint is one field: with both `KHR_materials_transmission` and diffuse transmission the
   base-colour tint of specular transmission wins. The raster passes show the lobe only as reduced diffuse reflection
   (they have no back-lit light gathering); the path tracer shows it fully.
+
+## KHR_materials_iridescence & KHR_materials_dispersion (A408)
+
+- **Specs:**
+  - `KHR_materials_iridescence`: thin-film interference over the base dielectric/metallic layer (Belcour & Barla 2017 Airy
+    summation, matching Cycles 4.2+ Principled BSDF Thin Film).
+  - `KHR_materials_dispersion`: chromatic refraction spread across RGB wavelengths (`dispersion = 20 / V_d`,
+    `halfSpread = (ior - 1) * 0.025 * dispersion`, `ior_rgb = (max(ior - halfSpread, 1.0), ior, ior + halfSpread)`).
+- **Extension record layout (`MaterialExtension.ts`, `MaterialSystem.slang`):**
+  - `[flag 0x200]` `kIridescenceSectionOffset` (96 B): `factor`, `ior`, `thicknessMinimum` (nm), `thicknessMaximum` (nm),
+    `texFactor` handle (R channel), `texThickness` handle (G channel), 8 B reserved, plus two 32 B per-slot UV mappings
+    (`TextureSlot.IridescenceFactor = 17`, `TextureSlot.IridescenceThickness = 18`). Factor 0 omits the section.
+  - `[flag 0x400]` `kDispersionSectionOffset` (16 B): `f32 dispersion`, 12 B reserved. Dispersion 0 omits the section.
+- **Compile gates (no runtime off-switch):** `SCENE_HAS_IRIDESCENCE` and `SCENE_HAS_DISPERSION` skip the extension code
+  paths only when no material in the scene uses the extension.
+- **Shading paths:**
+  - **PathTracer (`StandardMaterialInstance`):** `evalIridescence` modulates the base dielectric/metallic specular Fresnel
+    and diffuse layering weight; chromatic dispersion performs unbiased 3-channel stochastic RGB sampling (`ior_r, ior_g, ior_b`,
+    3× channel weight) in the specular transmission lobe.
+  - **Raster (`DeferredLighting`, `ForwardTranslucency`, `GlassRefraction`):** `DeferredLighting` and `ForwardTranslucency`
+    apply `evalIridescence` to base specular Fresnel and diffuse layering; both the default `ForwardTranslucency`
+    (`ForwardAlphaBlend.3d.slang`) and `GlassRefraction` (`GlassTransport.cs.slang`) refract RGB separately with `ior_rgb`
+    when `dispersion > 0`.
+
+### Editable Material Property Table (`SceneMaterial` / `SceneBuilder` / `MaterialEdit`)
+
+| Property | Type / Units | Range | Default | Notes |
+|---|---|---|---|---|
+| `iridescenceFactor` | `number` | `[0, 1]` | `0` | Thin-film blend weight (`0` disables iridescence; multiplied by `iridescenceTexture.r` when textured). |
+| `iridescenceIor` | `number` | `[1, ∞)` | `1.3` | Thin-film dielectric index of refraction. |
+| `iridescenceThicknessMinimum` | `number` (nm) | `[0, ∞)` | `100` | Lower bound of film thickness when `iridescenceThicknessTexture` is bound. |
+| `iridescenceThicknessMaximum` | `number` (nm) | `[0, ∞)` | `400` | Constant film thickness (when untextured) or upper bound (when textured). |
+| `dispersion` | `number` (`20 / V_d`) | `[0, ∞)` | `0` | Chromatic dispersion strength (`0` disables dispersion; `halfSpread = (ior - 1) * 0.025 * dispersion`). |

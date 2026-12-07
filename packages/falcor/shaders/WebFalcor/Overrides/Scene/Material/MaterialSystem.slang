@@ -456,6 +456,10 @@ struct MaterialSystem : IBsdfLut
     static const uint kVolumeThicknessSectionOffset = kOcclusionSectionOffset + 16;
     static const uint kMaterialExtensionDiffuseTransmission = 0x100;
     static const uint kDiffuseTransmissionSectionOffset = kVolumeThicknessSectionOffset + 48;
+    static const uint kMaterialExtensionIridescence = 0x200;
+    static const uint kIridescenceSectionOffset = kDiffuseTransmissionSectionOffset + 96;
+    static const uint kMaterialExtensionDispersion = 0x400;
+    static const uint kDispersionSectionOffset = kIridescenceSectionOffset + 96;
 
     /** True when the basic material has an extension record with a texture-slot section. */
     bool hasTextureSlotMapping(const BasicMaterialData data)
@@ -733,6 +737,45 @@ struct MaterialSystem : IBsdfLut
         const float2 mappedColor = loadTextureMapping(at + 64, uv, uv1, footprintColor);
         color = constants.yzw * sampleTexture(TextureHandle(handles.y), s, mappedColor, float4(1.f), lod, footprintColor).rgb;
         return true;
+    }
+
+    /** WebFalcor (A408): KHR_materials_iridescence parameters at uv.
+        \param[out] factor Effective iridescence blend factor in [0, 1] (iridescenceFactor * texFactor.r).
+        \param[out] ior Thin-film dielectric index of refraction (>= 1).
+        \param[out] thickness Thin-film thickness in nm (lerp(thicknessMin, thicknessMax, texThickness.g); thicknessMax when untextured).
+        \return True when the record carries the iridescence section and effective factor > 0.
+    */
+    bool getIridescenceExtension<L:ITextureSampler>(const BasicMaterialData data, SamplerState s,
+        const float2 uv, const float2 uv1, L lod, out float factor, out float ior, out float thickness)
+    {
+        factor = 0.f;
+        ior = 1.3f;
+        thickness = 0.f;
+        if (data.extensionIndex == 0) return false;
+        const uint base = (data.extensionIndex - 1) * 16;
+        if (((materialBuffer0.Load(base) >> 16) & kMaterialExtensionIridescence) == 0) return false;
+        const uint at = base + kIridescenceSectionOffset;
+        const float4 constants = asfloat(materialBuffer0.Load4(at)); // factor, ior, thicknessMin, thicknessMax
+        const uint2 handles = materialBuffer0.Load2(at + 16);
+        float footprintFactor;
+        const float2 mappedFactor = loadTextureMapping(at + 32, uv, uv1, footprintFactor);
+        factor = saturate(constants.x * sampleTexture(TextureHandle(handles.x), s, mappedFactor, float4(1.f), lod, footprintFactor).r);
+        if (factor <= 0.f) return false;
+        float footprintThickness;
+        const float2 mappedThickness = loadTextureMapping(at + 64, uv, uv1, footprintThickness);
+        const float tSample = sampleTexture(TextureHandle(handles.y), s, mappedThickness, float4(1.f), lod, footprintThickness).g;
+        ior = max(constants.y, 1.f);
+        thickness = max(lerp(constants.z, constants.w, tSample), 0.f);
+        return true;
+    }
+
+    /** WebFalcor (A408): KHR_materials_dispersion strength (20 / Abbe number, >= 0; 0 when absent). */
+    float getDispersionExtension(const BasicMaterialData data)
+    {
+        if (data.extensionIndex == 0) return 0.f;
+        const uint base = (data.extensionIndex - 1) * 16;
+        if (((materialBuffer0.Load(base) >> 16) & kMaterialExtensionDispersion) == 0) return 0.f;
+        return max(asfloat(materialBuffer0.Load(base + kDispersionSectionOffset)), 0.f);
     }
 
     /** WebFalcor: glTF 2.0 occlusionTexture factor at uv: lerp(1, occ.r, strength), 1.0 when absent (A199). */

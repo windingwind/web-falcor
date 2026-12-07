@@ -204,6 +204,40 @@ function applyMaterialEdit(mat: SceneMaterialDesc, prop: string, value: unknown)
         case "volumeScattering": basic.volumeScattering = toF3(value as { x: number; y: number; z: number }); return true;
         case "volumeAnisotropy": basic.volumeAnisotropy = num(); return true;
         case "baseColor": basic.baseColor = toF4(value as { x: number; y: number; z: number; w: number }); return true;
+        case "iridescenceFactor": {
+            const n = num();
+            if (!Number.isFinite(n) || n < 0 || n > 1) throw new RangeError(`iridescenceFactor must be finite and in [0, 1], got ${value}`);
+            const prev = mat.extension?.iridescence ?? { factor: 0, ior: 1.3, thicknessMinimum: 100, thicknessMaximum: 400 };
+            mat.extension = { ...mat.extension, iridescence: { ...prev, factor: n } };
+            return true;
+        }
+        case "iridescenceIor": {
+            const n = num();
+            if (!Number.isFinite(n) || n < 1) throw new RangeError(`iridescenceIor must be finite and >= 1, got ${value}`);
+            const prev = mat.extension?.iridescence ?? { factor: 0, ior: 1.3, thicknessMinimum: 100, thicknessMaximum: 400 };
+            mat.extension = { ...mat.extension, iridescence: { ...prev, ior: n } };
+            return true;
+        }
+        case "iridescenceThicknessMinimum": {
+            const n = num();
+            if (!Number.isFinite(n) || n < 0) throw new RangeError(`iridescenceThicknessMinimum must be finite and >= 0, got ${value}`);
+            const prev = mat.extension?.iridescence ?? { factor: 0, ior: 1.3, thicknessMinimum: 100, thicknessMaximum: 400 };
+            mat.extension = { ...mat.extension, iridescence: { ...prev, thicknessMinimum: n } };
+            return true;
+        }
+        case "iridescenceThicknessMaximum": {
+            const n = num();
+            if (!Number.isFinite(n) || n < 0) throw new RangeError(`iridescenceThicknessMaximum must be finite and >= 0, got ${value}`);
+            const prev = mat.extension?.iridescence ?? { factor: 0, ior: 1.3, thicknessMinimum: 100, thicknessMaximum: 400 };
+            mat.extension = { ...mat.extension, iridescence: { ...prev, thicknessMaximum: n } };
+            return true;
+        }
+        case "dispersion": {
+            const n = num();
+            if (!Number.isFinite(n) || n < 0) throw new RangeError(`dispersion must be finite and >= 0, got ${value}`);
+            mat.extension = { ...mat.extension, dispersion: n };
+            return true;
+        }
         default: return false;
     }
 }

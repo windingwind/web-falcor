@@ -55,6 +55,14 @@ export class SceneMaterial implements SceneMaterialDesc {
         this.header = { ...this.header, emissive };
         this.changed(this);
     }
+    private setExtension(patch: Partial<MaterialExtensionDesc>): void {
+        this.extension = { ...this.extension, ...patch };
+        this.changed(this);
+    }
+    private setIridescence(patch: Partial<NonNullable<MaterialExtensionDesc["iridescence"]>>): void {
+        const prev = this.extension?.iridescence ?? { factor: 0, ior: 1.3, thicknessMinimum: 100, thicknessMaximum: 400 };
+        this.setExtension({ iridescence: { ...prev, ...patch } });
+    }
     private get specular(): float4 {
         return this.basic.specular ?? new float4(0, 0.5, 0, 0);
     }
@@ -131,6 +139,41 @@ export class SceneMaterial implements SceneMaterialDesc {
     set displacementScale(v: number) { this.setBasic({ displacementScale: Number(v) }); }
     get displacementOffset(): number { return this.basic.displacementOffset ?? 0; }
     set displacementOffset(v: number) { this.setBasic({ displacementOffset: Number(v) }); }
+    /** KHR_materials_iridescence factor in [0, 1] (0 disables iridescence). */
+    get iridescenceFactor(): number { return this.extension?.iridescence?.factor ?? 0; }
+    set iridescenceFactor(v: number) {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n < 0 || n > 1) throw new RangeError(`iridescenceFactor must be finite and in [0, 1], got ${v}`);
+        this.setIridescence({ factor: n });
+    }
+    /** KHR_materials_iridescence thin-film IOR (>= 1, default 1.3). */
+    get iridescenceIor(): number { return this.extension?.iridescence?.ior ?? 1.3; }
+    set iridescenceIor(v: number) {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n < 1) throw new RangeError(`iridescenceIor must be finite and >= 1, got ${v}`);
+        this.setIridescence({ ior: n });
+    }
+    /** KHR_materials_iridescence minimum thickness in nm (>= 0, default 100). */
+    get iridescenceThicknessMinimum(): number { return this.extension?.iridescence?.thicknessMinimum ?? 100; }
+    set iridescenceThicknessMinimum(v: number) {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n < 0) throw new RangeError(`iridescenceThicknessMinimum must be finite and >= 0, got ${v}`);
+        this.setIridescence({ thicknessMinimum: n });
+    }
+    /** KHR_materials_iridescence maximum thickness in nm (>= 0, default 400). */
+    get iridescenceThicknessMaximum(): number { return this.extension?.iridescence?.thicknessMaximum ?? 400; }
+    set iridescenceThicknessMaximum(v: number) {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n < 0) throw new RangeError(`iridescenceThicknessMaximum must be finite and >= 0, got ${v}`);
+        this.setIridescence({ thicknessMaximum: n });
+    }
+    /** KHR_materials_dispersion strength (20 / Abbe number, >= 0; 0 disables dispersion). */
+    get dispersion(): number { return this.extension?.dispersion ?? 0; }
+    set dispersion(v: number) {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n < 0) throw new RangeError(`dispersion must be finite and >= 0, got ${v}`);
+        this.setExtension({ dispersion: n });
+    }
 
     /** Material::setRoughnessMollification: a no-op in native's materials too. */
     setRoughnessMollification(_value: number): void {}

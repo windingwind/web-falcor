@@ -223,16 +223,31 @@ struct StandardMaterial : MaterialBase, IMaterial
         if (!hasAnisotropy) { anisotropyStrength = 0.f; anisotropyDirection = float2(1.f, 0.f); }
         if (!hasCoat) { coatWeight = 0.f; coatRoughness = 0.f; coatHasNormal = false; }
         if (!hasSheen) { sheenColor = float3(0.f); sheenRoughness = 0.f; }
+        float iridescenceFactor = 0.f;
+        float iridescenceIor = 1.3f;
+        float iridescenceThickness = 0.f;
+#ifdef SCENE_HAS_IRIDESCENCE
+        if (!ms.getIridescenceExtension(data, s, sd.uv, sd.uv1, lod, iridescenceFactor, iridescenceIor, iridescenceThickness))
+        {
+            iridescenceFactor = 0.f;
+            iridescenceIor = 1.3f;
+            iridescenceThickness = 0.f;
+        }
+#endif
+        float dispersion = 0.f;
+#ifdef SCENE_HAS_DISPERSION
+        dispersion = ms.getDispersionExtension(data);
+#endif
         ShadingFrame coatFrame = coatHasNormal ? computeShadingFrameFromNormalMap(sd, NormalMapType::RGB, coatEncodedNormal) : sd.frame;
         flipStandardShadingNormal(sd, coatFrame);
         coatFrame.N = ensureValidSpecularReflection(sd.getOrientedFaceNormal(), sd.V, coatFrame.N);
-        const StandardEnergyTerms energy = evalEnergyTerms(ms, sd, sf, coatFrame, lobeMetallic, lobeBase, lobeDielectricF0, d.roughness, coatWeight, coatRoughness, sheenColor, sheenRoughness);
-        return StandardMaterialInstance(sf, d, emission, specularScale, coatWeight, coatRoughness, coatFrame, sheenColor, sheenRoughness, anisotropyStrength, anisotropyDirection, energy);
+        const StandardEnergyTerms energy = evalEnergyTerms(ms, sd, sf, coatFrame, lobeMetallic, lobeBase, lobeDielectricF0, d.roughness, coatWeight, coatRoughness, sheenColor, sheenRoughness, iridescenceFactor, iridescenceIor, iridescenceThickness);
+        return StandardMaterialInstance(sf, d, emission, specularScale, coatWeight, coatRoughness, coatFrame, sheenColor, sheenRoughness, anisotropyStrength, anisotropyDirection, energy, iridescenceFactor, iridescenceIor, iridescenceThickness, dispersion);
     }
 
     /** WebFalcor (A211): the unified BSDF's energy terms at the view direction, from MaterialSystem's BSDF energy
         tables (BsdfEnergyLut.slangh; the same lookups DeferredLighting's LambertGGX model makes). */
-    StandardEnergyTerms evalEnergyTerms(const MaterialSystem ms, const ShadingData sd, const ShadingFrame sf, const ShadingFrame coatFrame, const float metallic, const float3 baseColor, const float3 dielectricF0, const float roughness, const float coatWeight, const float coatRoughness, const float3 sheenColor, const float sheenRoughness)
+    StandardEnergyTerms evalEnergyTerms(const MaterialSystem ms, const ShadingData sd, const ShadingFrame sf, const ShadingFrame coatFrame, const float metallic, const float3 baseColor, const float3 dielectricF0, const float roughness, const float coatWeight, const float coatRoughness, const float3 sheenColor, const float sheenRoughness, const float iridescenceFactor = 0.f, const float iridescenceIor = 1.3f, const float iridescenceThickness = 0.f)
     {
         StandardEnergyTerms e = StandardEnergyTerms();
         // Roughness as the BSDF uses it: alpha below kDeltaGGXAlpha is a delta lobe (BSDFProperties.roughness 0).
@@ -245,6 +260,22 @@ struct StandardMaterial : MaterialBase, IMaterial
         e.specularMultiscatter = baseSpec.multiscatter;
         e.specularAlbedo = baseSpec.specularAlbedo;
         e.diffuseLayerWeight = baseDiff.diffuseWeight;
+#ifdef SCENE_HAS_IRIDESCENCE
+        if (iridescenceFactor > 0.f)
+        {
+            const float outsideIor = lerp(1.f, 1.5f, coatWeight);
+            const float NoVSpec = saturate(dot(specN, sd.V));
+            const float NoVDiff = saturate(dot(sf.N, sd.V));
+            const float m = saturate(metallic);
+            const float3 iridD = evalIridescenceFresnel(outsideIor, iridescenceIor, NoVSpec, iridescenceThickness, dielectricF0);
+            const float3 iridM = evalIridescenceFresnel(outsideIor, iridescenceIor, NoVSpec, iridescenceThickness, baseColor);
+            const float3 iridSpec = m * iridM + (1.f - m) * iridD;
+            e.specularAlbedo = lerp(baseSpec.specularAlbedo, iridSpec, iridescenceFactor);
+            const float3 iridDDiff = evalIridescenceFresnel(outsideIor, iridescenceIor, NoVDiff, iridescenceThickness, dielectricF0);
+            const float iridMaxF = max(iridDDiff.r, max(iridDDiff.g, iridDDiff.b));
+            e.diffuseLayerWeight = lerp(baseDiff.diffuseWeight, 1.f - iridMaxF, iridescenceFactor);
+        }
+#endif
         if (coatWeight > 0.f)
         {
             const float coatNoV = dot(coatFrame.N, sd.V);
