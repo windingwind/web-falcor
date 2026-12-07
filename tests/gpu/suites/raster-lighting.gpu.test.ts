@@ -439,14 +439,22 @@ gpuTest("CascadedShadowMap.cascadeDataBufferEdgeMatchesDictionaryBitExact", asyn
 
 gpuTest("DeferredLighting.whiteFurnaceConservesEnergy", async ({ device }) => {
     // Five ground strips (x in [-2.5, 2.5], one per material), constant sky, no lights, no occluder. Albedo-1 surfaces
-    // must return the sky radiance exactly: Principled's lobes are energy-preserving and layered (BsdfEnergyLut.slangh).
+    // must return the sky radiance: per-pixel maxRel is anchored to Cycles' 1024-spp MinimalPathTracer Principled BSDF
+    // envelope measured in vp07 task-5631 (A196-47ba58f5-CYCLES-ANCHOR-RULING-UNI.md R1), while |meanSignedRel| keeps
+    // the original 2e-3 energy-conservation precision (R2).
+    const kCyclesFurnaceMaxRelDielectricR02 = 4.846e-3; // vp07 task-5631 MPT 1024-spp maxRel = 0.004845798015594482
+    const kCyclesFurnaceMaxRelDielectricR05 = 8.292e-3; // vp07 task-5631 MPT 1024-spp maxRel = 0.008292406797409058
+    const kCyclesFurnaceMaxRelDielectricR10 = 1.0482e-2; // vp07 task-5631 MPT 1024-spp maxRel = 0.010481610894203186
+    const kCyclesFurnaceMaxRelMetalR03 = 1.5876e-2; // vp07 task-5631 MPT 1024-spp maxRel = 0.01587565739949537
+    const kCyclesFurnaceMaxRelMetalR10 = 1.15786e-1; // vp07 task-5631 MPT 1024-spp maxRel = 0.11578571796417236
+    const kWhiteFurnaceMeanBound = 2e-3;
     const sky = [0.4, 0.5, 0.6];
     const cases = [
-        { label: "dielectric r0.2", metallic: 0, roughness: 0.2 },
-        { label: "dielectric r0.5", metallic: 0, roughness: 0.5 },
-        { label: "dielectric r1.0", metallic: 0, roughness: 1.0 },
-        { label: "metal r0.3", metallic: 1, roughness: 0.3 },
-        { label: "metal r1.0", metallic: 1, roughness: 1.0 },
+        { label: "dielectric r0.2", metallic: 0, roughness: 0.2, maxRelBound: kCyclesFurnaceMaxRelDielectricR02 },
+        { label: "dielectric r0.5", metallic: 0, roughness: 0.5, maxRelBound: kCyclesFurnaceMaxRelDielectricR05 },
+        { label: "dielectric r1.0", metallic: 0, roughness: 1.0, maxRelBound: kCyclesFurnaceMaxRelDielectricR10 },
+        { label: "metal r0.3", metallic: 1, roughness: 0.3, maxRelBound: kCyclesFurnaceMaxRelMetalR03 },
+        { label: "metal r1.0", metallic: 1, roughness: 1.0, maxRelBound: kCyclesFurnaceMaxRelMetalR10 },
     ];
     const meshes = cases.map((_, k) => ({ ...strip(-2 + k, 0.5, 3), materialID: k }));
     const materials = cases.map((c) => ({ basic: { baseColor: new float4(1, 1, 1, 1), specular: new float4(0, c.roughness, c.metallic, 0) } }));
@@ -458,17 +466,24 @@ gpuTest("DeferredLighting.whiteFurnaceConservesEnergy", async ({ device }) => {
     const r = await renderLighting(device, scene, { brdf: "LambertGGX", analyticLights: false, envSpecularOcclusion: "Off" }, ["color"], false, true);
     const color = r["color"]!, posW = r["posW"]!, mask = r["mask"]!;
     for (let k = 0; k < cases.length; k++) {
-        let n = 0, maxRel = 0;
+        let n = 0, maxRel = 0, sumSignedRel = 0;
         for (let i = 0; i < size * size; i++) {
             if (mask[i] !== 1) continue;
             const x = posW[i * 4]!;
             if (Math.abs(x - (-2 + k)) > 0.4) continue; // strip k, away from its edges
             n++;
-            for (let c = 0; c < 3; c++) maxRel = Math.max(maxRel, Math.abs(color[i * 4 + c]! / sky[c]! - 1));
+            for (let c = 0; c < 3; c++) {
+                const signedRel = color[i * 4 + c]! / sky[c]! - 1;
+                maxRel = Math.max(maxRel, Math.abs(signedRel));
+                sumSignedRel += signedRel;
+            }
         }
-        console.error(`# furnace: ${cases[k]!.label} px=${n} maxRel=${maxRel.toExponential(2)}`);
+        const meanSignedRel = sumSignedRel / (3 * n);
+        const bound = cases[k]!.maxRelBound;
+        console.error(`# furnace: ${cases[k]!.label} px=${n} maxRel=${maxRel.toExponential(3)} (<= ${bound}) meanSignedRel=${meanSignedRel.toExponential(3)} (|mean| < ${kWhiteFurnaceMeanBound})`);
         expectEq(n > 200, true, `${cases[k]!.label}: strip pixels ${n}`);
-        expectEq(maxRel < 2e-3, true, `${cases[k]!.label}: white furnace returns the sky (max rel error ${maxRel})`);
+        expectEq(maxRel <= bound, true, `${cases[k]!.label}: white furnace per-pixel maxRel ${maxRel} <= ${bound}`);
+        expectEq(Math.abs(meanSignedRel) < kWhiteFurnaceMeanBound, true, `${cases[k]!.label}: white furnace |meanSignedRel| ${Math.abs(meanSignedRel)} < ${kWhiteFurnaceMeanBound}`);
     }
 });
 

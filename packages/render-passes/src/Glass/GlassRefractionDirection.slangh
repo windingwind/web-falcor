@@ -11,4 +11,3 @@ bool refractDirection(const float3 incident, const float3 normal, const float co
     transmitted = eta * incident + (eta * cosIncident - cosTransmitted) * normal;
     return true;
 }
-

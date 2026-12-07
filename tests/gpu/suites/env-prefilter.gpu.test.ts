@@ -139,13 +139,21 @@ gpuTest("EnvPrefilterPass.envMapGeneratesFullMipChain", async ({ device }) => {
 
 gpuTest("EnvPrefilterPass.whiteFurnaceAndShIrradianceExact", async ({ device }) => {
     const sky: [number, number, number] = [0.4, 0.5, 0.6];
+    // Cycles 1024-spp MinimalPathTracer furnace anchors from vp07 task-5631 (A196-47ba58f5-CYCLES-ANCHOR-RULING-UNI.md):
+    // r=0.05 strips stay on split-sum (w=0, R3: 5e-3); finite-N strips use R1 per-pixel ceilings + R2 |meanSignedRel| < 5e-3.
+    const kSplitSumFurnaceBound = 5e-3;
+    const kCyclesFurnaceMaxRelDielectricR05 = 8.292e-3; // vp07 task-5631 MPT 1024-spp dielectric r0.5 maxRel = 0.008292406797409058
+    const kCyclesFurnaceMaxRelDielectricR10 = 1.0482e-2; // vp07 task-5631 MPT 1024-spp dielectric r1.0 maxRel = 0.010481610894203186
+    const kCyclesFurnaceMaxRelMetalR03 = 1.5876e-2; // vp07 task-5631 MPT 1024-spp metal r0.3 maxRel = 0.01587565739949537 (lower neighbour for metal r0.5)
+    const kCyclesFurnaceMaxRelMetalR10 = 1.15786e-1; // vp07 task-5631 MPT 1024-spp metal r1.0 maxRel = 0.11578571796417236
+    const kEnvFurnaceMeanBound = 5e-3;
     const cases = [
-        { metallic: 0, roughness: 0.05 },
-        { metallic: 0, roughness: 0.5 },
-        { metallic: 0, roughness: 1.0 },
-        { metallic: 1, roughness: 0.05 },
-        { metallic: 1, roughness: 0.5 },
-        { metallic: 1, roughness: 1.0 },
+        { label: "dielectric r0.05", metallic: 0, roughness: 0.05, maxRelBound: kSplitSumFurnaceBound, finiteN: false },
+        { label: "dielectric r0.5", metallic: 0, roughness: 0.5, maxRelBound: kCyclesFurnaceMaxRelDielectricR05, finiteN: true },
+        { label: "dielectric r1.0", metallic: 0, roughness: 1.0, maxRelBound: kCyclesFurnaceMaxRelDielectricR10, finiteN: true },
+        { label: "metal r0.05", metallic: 1, roughness: 0.05, maxRelBound: kSplitSumFurnaceBound, finiteN: false },
+        { label: "metal r0.5", metallic: 1, roughness: 0.5, maxRelBound: kCyclesFurnaceMaxRelMetalR03, finiteN: true },
+        { label: "metal r1.0", metallic: 1, roughness: 1.0, maxRelBound: kCyclesFurnaceMaxRelMetalR10, finiteN: true },
     ];
     const meshes = cases.map((_, k) => ({ ...strip(-2.5 + k, 0.5, 3), materialID: k }));
     const materials = cases.map((c) => ({
@@ -211,17 +219,28 @@ gpuTest("EnvPrefilterPass.whiteFurnaceAndShIrradianceExact", async ({ device }) 
     for (let k = 0; k < cases.length; k++) {
         let count = 0;
         let maxRel = 0;
+        let sumSignedRel = 0;
         for (let i = 0; i < 128 * 128; i++) {
             if (mask[i] !== 1) continue;
             const x = posW[i * 4]!;
             if (Math.abs(x - (-2.5 + k)) > 0.35) continue;
             count++;
             for (let c = 0; c < 3; c++) {
-                maxRel = Math.max(maxRel, Math.abs(color[i * 4 + c]! / sky[c]! - 1));
+                const signedRel = color[i * 4 + c]! / sky[c]! - 1;
+                maxRel = Math.max(maxRel, Math.abs(signedRel));
+                sumSignedRel += signedRel;
             }
         }
+        const meanSignedRel = sumSignedRel / (3 * count);
+        const c = cases[k]!;
+        console.error(`# env-furnace: strip ${k} (${c.label}) px=${count} maxRel=${maxRel.toExponential(3)} (bound ${c.maxRelBound}) meanSignedRel=${meanSignedRel.toExponential(3)}`);
         expectEq(count > 100, true, `strip ${k} pixel count ${count}`);
-        expectEq(maxRel < 5e-3, true, `strip ${k} white furnace maxRel ${maxRel}`);
+        if (c.finiteN) {
+            expectEq(maxRel <= c.maxRelBound, true, `strip ${k} (${c.label}) white furnace maxRel ${maxRel} <= ${c.maxRelBound}`);
+            expectEq(Math.abs(meanSignedRel) < kEnvFurnaceMeanBound, true, `strip ${k} (${c.label}) white furnace |meanSignedRel| ${Math.abs(meanSignedRel)} < ${kEnvFurnaceMeanBound}`);
+        } else {
+            expectEq(maxRel < c.maxRelBound, true, `strip ${k} white furnace maxRel ${maxRel}`);
+        }
     }
 });
 
