@@ -129,7 +129,10 @@ export class EnvMapPass extends RenderPass {
         if ((envWidth & 1) !== 0) {
             throw new Error(`EnvMapPass: envWidth must be an even integer in [${kMinEnvWidth}, ${kMaxEnvWidth}] (got ${envWidth})`);
         }
-        const envFile = reader.string("envFile", this.mEnvFile);
+        const envFile = reader.structured("envFile", this.mEnvFile, (value) => {
+            if (typeof value !== "string") throw new Error("EnvMapPass: envFile must be a string");
+            return value;
+        });
         reader.rejectUnknown();
         const envSizeChanged = envWidth !== this.p.envWidth;
         const envFileChanged = envFile !== this.mEnvFile;
@@ -142,7 +145,7 @@ export class EnvMapPass extends RenderPass {
         if (envSizeChanged) this.requestRecompile();
     }
 
-    override async init(): Promise<void> {
+    async init(): Promise<void> {
         if (!this.mEnvFile) {
             this.mLoadedEnv = null;
             this.mLoadedEnvFile = "";
