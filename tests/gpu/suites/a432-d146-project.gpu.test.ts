@@ -37,7 +37,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float2 uv = (float2(tid.xy) + 0.5) / float2(dim);
     float4 c = src[tid.xy];
     float wave = 0.5 + 0.5 * sin(uv.x * 18.0 + timeSec * 6.0);
-    float3 mixed = lerp(c.rgb, c.rgb * tint, clamp(amplitude * wave, 0.0, 1.0));
+    float3 mixed = lerp(c.rgb, tint, clamp(amplitude * wave, 0.0, 1.0));
     dst[tid.xy] = float4(mixed, c.a);
 }
 `;
@@ -185,7 +185,7 @@ gpuTest("A432.d146SampleProjectRunsEndToEndAcrossAllScopes", async ({ device }) 
     // 4. Scope `graph_and_passes`: wire custom RenderPass driven by FrameClock.clock into the visible graph
     const buildCustomGraph = (frameIndex: number) => {
         const g = buildSampleGraph({ device, scene, width: size, height: size, frameIndex, frameRate: 24 });
-        g.addPass(createPass(device, "D146TintRipple", { amplitude: 0.85, tint: [1.5, 0.5, 0.25] }), "Custom");
+        g.addPass(createPass(device, "D146TintRipple", { amplitude: 0.75, tint: [0.95, 0.35, 0.15] }), "Custom");
         g.addEdge("Grade.dst", "Custom.src");
         g.addEdge("Clock.clock", "Custom.clock");
         g.markOutput("Custom.dst");
