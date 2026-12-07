@@ -2236,7 +2236,7 @@ export class Scene {
     /** Per-target ownership sets tracking only state mutated by MaterialEdit / LightEdit nodes (A223). */
     private readonly ownedMaterialEditIndices = new Set<number>();
     private readonly ownedAddedLightIds = new Set<string>();
-    private readonly ownedModifiedLightIds = new Set<string>();
+    private readonly ownedModifiedLights = new Map<string, { readonly index: number; readonly light: AnalyticLight }>();
     private readonly ownedEmissiveEditIndices = new Set<number>();
     private ownedEnvEdit = false;
 
@@ -2253,8 +2253,11 @@ export class Scene {
     markMaterialEditApplied(materialIndex: number): void { this.ownedMaterialEditIndices.add(materialIndex); }
     /** Marks that a LightEdit graph node added a `user:<name>` light. */
     markLightEditAdded(lightId: string): void { this.ownedAddedLightIds.add(lightId); }
-    /** Marks that a LightEdit graph node modified/disabled/removed an imported `scene:N` light. */
-    markLightEditModified(lightId: string): void { this.ownedModifiedLightIds.add(lightId); }
+    /** Captures pre-edit state and position of an existing light (`scene:N` or API-added `user:<name>`) before LightEdit mutates/removes it. */
+    markLightEditModified(lightId: string, index: number, preEditLight: AnalyticLight): void {
+        if (this.ownedAddedLightIds.has(lightId) || this.ownedModifiedLights.has(lightId)) return;
+        this.ownedModifiedLights.set(lightId, { index, light: cloneAnalyticLight(preEditLight) });
+    }
     /** Marks that a LightEdit graph node modified an `emissive:N` material's emissive factor. */
     markEmissiveEditApplied(materialIndex: number): void { this.ownedEmissiveEditIndices.add(materialIndex); }
     /** Marks that a LightEdit graph node modified `env:world`. */
@@ -2263,7 +2266,7 @@ export class Scene {
     get hasMaterialEditOverrides(): boolean { return this.ownedMaterialEditIndices.size > 0; }
     /** True when any LightEdit overrides are currently active on this scene. */
     get hasLightingEditOverrides(): boolean {
-        return this.ownedAddedLightIds.size > 0 || this.ownedModifiedLightIds.size > 0 || this.ownedEmissiveEditIndices.size > 0 || this.ownedEnvEdit;
+        return this.ownedAddedLightIds.size > 0 || this.ownedModifiedLights.size > 0 || this.ownedEmissiveEditIndices.size > 0 || this.ownedEnvEdit;
     }
 
     /** Restores ONLY materials owned by prior MaterialEdit nodes (preserving unrelated live/API material edits). */
@@ -2285,34 +2288,33 @@ export class Scene {
     /** Restores ONLY lights, emissives, and environment owned by prior LightEdit nodes (preserving unrelated live/API edits). */
     restoreImportedLighting(): void {
         if (!this.hasLightingEditOverrides) return;
-        if (this.ownedAddedLightIds.size > 0 || this.ownedModifiedLightIds.size > 0) {
+        if (this.ownedAddedLightIds.size > 0 || this.ownedModifiedLights.size > 0) {
             const added = new Set(this.ownedAddedLightIds);
-            const modified = new Set(this.ownedModifiedLightIds);
+            const modified = new Map(this.ownedModifiedLights);
             this.ownedAddedLightIds.clear();
-            this.ownedModifiedLightIds.clear();
-            // Keep all lights NOT added by LightEdit; restore any modified imported light in place.
+            this.ownedModifiedLights.clear();
+            // Keep all lights NOT added by LightEdit; restore any modified light (scene:N or pre-existing user:<name>) in place.
             const kept: { id: string; light: AnalyticLight }[] = [];
             const presentIds = new Set<string>();
             for (let i = 0; i < this.analyticLights.length; i++) {
                 const id = this.analyticLightIds[i] ?? `scene:${i}`;
                 if (added.has(id)) continue;
-                if (modified.has(id)) {
-                    const snap = this._importedLights.find((e) => e.id === id);
-                    if (snap) {
-                        kept.push({ id, light: cloneAnalyticLight(snap.light) });
-                        presentIds.add(id);
-                        continue;
-                    }
+                const saved = modified.get(id);
+                if (saved) {
+                    kept.push({ id, light: cloneAnalyticLight(saved.light) });
+                    presentIds.add(id);
+                    continue;
                 }
                 kept.push({ id, light: this.analyticLights[i]! });
                 presentIds.add(id);
             }
-            // Re-insert any imported lights that were removed by LightEdit at their baseline order.
-            for (const snap of this._importedLights) {
-                if (modified.has(snap.id) && !presentIds.has(snap.id)) {
-                    const insertAt = Math.min(snap.index, kept.length);
-                    kept.splice(insertAt, 0, { id: snap.id, light: cloneAnalyticLight(snap.light) });
-                }
+            // Re-insert any lights removed by LightEdit at their original pre-edit positions (in ascending index order).
+            const removedEntries = [...modified.entries()]
+                .filter(([id]) => !presentIds.has(id))
+                .sort((a, b) => a[1].index - b[1].index);
+            for (const [id, saved] of removedEntries) {
+                const insertAt = Math.min(saved.index, kept.length);
+                kept.splice(insertAt, 0, { id, light: cloneAnalyticLight(saved.light) });
             }
             this.replaceAnalyticLights(kept);
         }

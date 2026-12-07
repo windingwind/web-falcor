@@ -365,3 +365,68 @@ gpuTest("A223.preservesUnrelatedLiveMaterialAndEnvEdits", async ({ device }) => 
         throw new Error(`Expected unrelated live edits (material 1 + live EnvMap) to survive MaterialEdit(0)+LightEdit(scene:0), maxDiff=${err}`);
     }
 });
+
+gpuTest("A223.restoresRemovedApiUserLight", async ({ device }) => {
+    const size = 32;
+    const scene = await makeTwoQuadTexturedScene(device);
+
+    // Add a pre-existing API user light `user:apiFill` alongside `scene:0`.
+    const apiFill: AnalyticLight = {
+        type: LightType.Directional,
+        name: "ApiFill",
+        dirW: new float3(0, 0, -1),
+        intensity: new float3(0, 0, 5),
+        active: true,
+        castShadow: false,
+    };
+    const existingIds = scene.getLightIds();
+    scene.replaceAnalyticLights([
+        ...scene.lights.map((light, i) => ({ id: existingIds[i] ?? `scene:${i}`, light })),
+        { id: "user:apiFill", light: apiFill },
+    ]);
+
+    const uneditedGraph = new RenderGraph(device, "A223 api user light baseline");
+    uneditedGraph.onResize(size, size);
+    uneditedGraph.addPass(createPass(device, "GBufferRaster", {}), "G");
+    uneditedGraph.addPass(createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" }), "L");
+    uneditedGraph.addEdge("G.vbuffer", "L.vbuffer");
+    uneditedGraph.markOutput("L.color");
+    uneditedGraph.setScene(scene);
+    uneditedGraph.execute(device.getRenderContext());
+    const baselineBuf = await readOutput(device, uneditedGraph, "L.color", size, size);
+
+    // Run a graph that removes `user:apiFill` via LightEdit.
+    const removeGraph = new RenderGraph(device, "A223 remove api user light");
+    removeGraph.onResize(size, size);
+    removeGraph.addPass(createPass(device, "LightEdit", { lightId: "user:apiFill", action: "Remove" }), "RM");
+    removeGraph.addPass(createPass(device, "GBufferRaster", {}), "G");
+    removeGraph.addPass(createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" }), "L");
+    removeGraph.addEdge("RM.state", "L.lightingState");
+    removeGraph.addEdge("G.vbuffer", "L.vbuffer");
+    removeGraph.markOutput("L.color");
+    removeGraph.setScene(scene);
+    removeGraph.execute(device.getRenderContext());
+    const removedBuf = await readOutput(device, removeGraph, "L.color", size, size);
+    if (maxDiff(baselineBuf, removedBuf) < 0.2) {
+        throw new Error("Expected LightEdit(Remove user:apiFill) to visibly darken the blue fill contribution.");
+    }
+
+    // 1. Unedited graph on the same Scene must restore `user:apiFill` identically.
+    uneditedGraph.execute(device.getRenderContext());
+    const isoBuf = await readOutput(device, uneditedGraph, "L.color", size, size);
+    if (maxDiff(baselineBuf, isoBuf) > 1e-5) {
+        throw new Error(`Expected unedited graph to restore removed API user:apiFill, maxDiff=${maxDiff(baselineBuf, isoBuf)}`);
+    }
+
+    // 2. Removing the LightEdit node from removeGraph and re-executing must restore `user:apiFill` at its original index.
+    removeGraph.execute(device.getRenderContext());
+    removeGraph.removePass("RM");
+    removeGraph.execute(device.getRenderContext());
+    const afterRemoveBuf = await readOutput(device, removeGraph, "L.color", size, size);
+    if (maxDiff(baselineBuf, afterRemoveBuf) > 1e-5) {
+        throw new Error(`Expected removePass(RM) to restore API user:apiFill, maxDiff=${maxDiff(baselineBuf, afterRemoveBuf)}`);
+    }
+    if (!scene.getLightIds().includes("user:apiFill")) {
+        throw new Error(`Expected user:apiFill to be restored in scene.getLightIds(), got ${JSON.stringify(scene.getLightIds())}`);
+    }
+});

@@ -479,19 +479,20 @@ export class LightEdit extends RenderPass {
         }
         if (existingIdx < 0) throw new Error(`${kPassName}: unknown light '${p.lightId}'`);
         if (p.action === "Remove") {
+            scene.markLightEditModified(p.lightId, existingIdx, entries[existingIdx]!.light);
             entries.splice(existingIdx, 1);
             scene.replaceAnalyticLights(entries);
-            if (kSceneIdPattern.test(p.lightId)) scene.markLightEditModified(p.lightId);
             return;
         }
         const target = entries[existingIdx]!.light;
         if (p.action === "Enable") {
+            scene.markLightEditModified(p.lightId, existingIdx, target);
             target.active = p.active ?? true;
             scene.replaceAnalyticLights(entries);
-            if (kSceneIdPattern.test(p.lightId)) scene.markLightEditModified(p.lightId);
             return;
         }
         // Action "Set"
+        scene.markLightEditModified(p.lightId, existingIdx, target);
         if (p.name !== undefined) target.name = p.name;
         if (p.active !== undefined) target.active = p.active;
         if (p.castShadow !== undefined) target.castShadow = p.castShadow;
@@ -530,7 +531,6 @@ export class LightEdit extends RenderPass {
             target.penumbraAngle = Math.max(0, outer - inner);
         }
         scene.replaceAnalyticLights(entries);
-        if (kSceneIdPattern.test(p.lightId)) scene.markLightEditModified(p.lightId);
     }
 
     override execute(context: RenderContext, data: RenderData): void {
