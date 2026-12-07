@@ -48,9 +48,9 @@ export class ColorBalance extends RenderPass {
         const reader = new PropertyReader(kPassName, properties);
         const cur = this.mParams;
         const next: ColorBalanceParams = {
-            saturation: reader.finiteNumber("saturation", cur.saturation, 0.0, 4.0),
-            temperature: reader.finiteNumber("temperature", cur.temperature, -1.0, 1.0),
-            tint: reader.finiteNumber("tint", cur.tint, -1.0, 1.0),
+            saturation: reader.number("saturation", cur.saturation, 0.0, 4.0),
+            temperature: reader.number("temperature", cur.temperature, -1.0, 1.0),
+            tint: reader.number("tint", cur.tint, -1.0, 1.0),
         };
         reader.rejectUnknown();
         this.mParams = next;

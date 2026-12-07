@@ -54,12 +54,12 @@ export class Watercolor extends RenderPass {
         const reader = new PropertyReader(kPassName, properties);
         const cur = this.mParams;
         const next: WatercolorParams = {
-            wetness: reader.finiteNumber("wetness", cur.wetness, 0.1, 24.0),
-            edge: reader.finiteNumber("edge", cur.edge, 0.0, 2.0),
-            paper: reader.finiteNumber("paper", cur.paper, 0.0, 2.0),
-            granulation: reader.finiteNumber("granulation", cur.granulation, 0.0, 2.0),
-            grain_scale: reader.finiteNumber("grain_scale", cur.grain_scale, 0.5, 64.0),
-            strength: reader.finiteNumber("strength", cur.strength, 0.0, 1.0),
+            wetness: reader.number("wetness", cur.wetness, 0.1, 24.0),
+            edge: reader.number("edge", cur.edge, 0.0, 2.0),
+            paper: reader.number("paper", cur.paper, 0.0, 2.0),
+            granulation: reader.number("granulation", cur.granulation, 0.0, 2.0),
+            grain_scale: reader.number("grain_scale", cur.grain_scale, 0.5, 64.0),
+            strength: reader.number("strength", cur.strength, 0.0, 1.0),
         };
         reader.rejectUnknown();
         this.mParams = next;

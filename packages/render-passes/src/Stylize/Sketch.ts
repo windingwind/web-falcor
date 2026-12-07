@@ -53,10 +53,10 @@ export class Sketch extends RenderPass {
         const cur = this.mParams;
         const next: SketchParams = {
             strokes: reader.roundedInteger("strokes", cur.strokes, 1, 8),
-            jitter: reader.finiteNumber("jitter", cur.jitter, 0.0, 16.0),
-            threshold: reader.finiteNumber("threshold", cur.threshold, 0.001, 2.0),
-            wash: reader.finiteNumber("wash", cur.wash, 0.0, 1.0),
-            strength: reader.finiteNumber("strength", cur.strength, 0.0, 1.0),
+            jitter: reader.number("jitter", cur.jitter, 0.0, 16.0),
+            threshold: reader.number("threshold", cur.threshold, 0.001, 2.0),
+            wash: reader.number("wash", cur.wash, 0.0, 1.0),
+            strength: reader.number("strength", cur.strength, 0.0, 1.0),
         };
         reader.rejectUnknown();
         this.mParams = next;

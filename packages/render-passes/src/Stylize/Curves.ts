@@ -48,9 +48,9 @@ export class Curves extends RenderPass {
         const reader = new PropertyReader(kPassName, properties);
         const cur = this.mParams;
         const next: CurvesParams = {
-            lift: reader.finiteNumber("lift", cur.lift, -1.0, 1.0),
-            gamma: reader.finiteNumber("gamma", cur.gamma, 0.1, 5.0),
-            gain: reader.finiteNumber("gain", cur.gain, 0.0, 4.0),
+            lift: reader.number("lift", cur.lift, -1.0, 1.0),
+            gamma: reader.number("gamma", cur.gamma, 0.1, 5.0),
+            gain: reader.number("gain", cur.gain, 0.0, 4.0),
         };
         reader.rejectUnknown();
         this.mParams = next;

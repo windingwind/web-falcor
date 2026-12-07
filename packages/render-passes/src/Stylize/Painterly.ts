@@ -50,10 +50,10 @@ export class Painterly extends RenderPass {
         const reader = new PropertyReader(kPassName, properties);
         const cur = this.mParams;
         const next: PainterlyParams = {
-            length: reader.finiteNumber("length", cur.length, 0.5, 64.0),
-            smooth: reader.finiteNumber("smooth", cur.smooth, 0.0, 32.0),
-            texture: reader.finiteNumber("texture", cur.texture, 0.0, 2.0),
-            strength: reader.finiteNumber("strength", cur.strength, 0.0, 1.0),
+            length: reader.number("length", cur.length, 0.5, 64.0),
+            smooth: reader.number("smooth", cur.smooth, 0.0, 32.0),
+            texture: reader.number("texture", cur.texture, 0.0, 2.0),
+            strength: reader.number("strength", cur.strength, 0.0, 1.0),
         };
         reader.rejectUnknown();
         this.mParams = next;
