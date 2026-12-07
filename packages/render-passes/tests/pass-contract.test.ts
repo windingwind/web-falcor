@@ -22,6 +22,16 @@ import ts from "typescript";
 import { Properties, RenderGraph, RenderPass, RenderPassReflection, ResourceFormat, createPass, getRegisteredRenderPasses, initScripting, runGraphScript, type CompileData, type Device, type PropertyValue, type RenderContext } from "@web-falcor/falcor";
 import "../src/index.js";
 
+if (typeof (globalThis as Record<string, unknown>).GPUTextureUsage === "undefined") {
+    (globalThis as Record<string, unknown>).GPUTextureUsage = {
+        COPY_SRC: 0x01,
+        COPY_DST: 0x02,
+        TEXTURE_BINDING: 0x04,
+        STORAGE_BINDING: 0x08,
+        RENDER_ATTACHMENT: 0x10,
+    };
+}
+
 const kStubDevice = {
     createSampler: () => ({}),
     createTexture2D: () => ({}),
