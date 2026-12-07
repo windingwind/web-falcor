@@ -143,11 +143,63 @@ const kDef: Rec = { diffuseModel: "lambert", wrap: 0.5, minnaertK: 1.2, specMode
 const sstep = (e0: number, e1: number, x: number) => { const t = Math.min(Math.max((x - e0) / (e1 - e0), 0), 1); return t * t * (3 - 2 * t); };
 const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
 
+/** Exact CPU port of Cycles ensureValidReflection (SkyEnvironment.slangh, A333). */
+function ensureValidReflection(Ng: V3, I: V3, N: V3): V3 {
+    const NdotI = dot(N, I);
+    const R: V3 = [2 * NdotI * N[0] - I[0], 2 * NdotI * N[1] - I[1], 2 * NdotI * N[2] - I[2]];
+    const threshold = Math.min(0.9 * dot(Ng, I), 0.01);
+    if (dot(Ng, R) >= threshold) return N;
+    const NdotNg = dot(N, Ng);
+    const ortho: V3 = [N[0] - NdotNg * Ng[0], N[1] - NdotNg * Ng[1], N[2] - NdotNg * Ng[2]];
+    const orthoLen2 = dot(ortho, ortho);
+    if (orthoLen2 <= 1e-12) return Ng;
+    const invOrtho = 1 / Math.sqrt(orthoLen2);
+    const X: V3 = [ortho[0] * invOrtho, ortho[1] * invOrtho, ortho[2] * invOrtho];
+    const Ix = dot(I, X);
+    const Iz = dot(I, Ng);
+    const Ix2 = Ix * Ix;
+    const Iz2 = Iz * Iz;
+    const a = Ix2 + Iz2;
+    if (a <= 1e-12) return Ng;
+    const b = Math.sqrt(Math.max(0, Ix2 * (a - threshold * threshold)));
+    const c = Iz * threshold + a;
+    const fac = 0.5 / a;
+    const N1_z2 = fac * (b + c);
+    const N2_z2 = fac * (-b + c);
+    let valid1 = N1_z2 > 1e-5 && N1_z2 <= 1 + 1e-5;
+    let valid2 = N2_z2 > 1e-5 && N2_z2 <= 1 + 1e-5;
+    let nx: number, ny: number;
+    if (valid1 && valid2) {
+        const n1x = Math.sqrt(Math.max(0, 1 - N1_z2)), n1y = Math.sqrt(Math.max(0, N1_z2));
+        const n2x = Math.sqrt(Math.max(0, 1 - N2_z2)), n2y = Math.sqrt(Math.max(0, N2_z2));
+        const R1 = 2 * (n1x * Ix + n1y * Iz) * n1y - Iz;
+        const R2 = 2 * (n2x * Ix + n2y * Iz) * n2y - Iz;
+        valid1 = Math.abs(threshold - R1) < 1e-3;
+        valid2 = Math.abs(threshold - R2) < 1e-3;
+        if (valid1 && valid2) {
+            if (R1 < R2) { nx = n1x; ny = n1y; } else { nx = n2x; ny = n2y; }
+        } else if (valid1) {
+            nx = n1x; ny = n1y;
+        } else {
+            nx = n2x; ny = n2y;
+        }
+    } else if (valid1 || valid2) {
+        const Nz2 = valid1 ? N1_z2 : N2_z2;
+        nx = Math.sqrt(Math.max(0, 1 - Nz2));
+        ny = Math.sqrt(Math.max(0, Nz2));
+    } else {
+        return Ng;
+    }
+    return norm3([nx * X[0] + ny * Ng[0], nx * X[1] + ny * Ng[1], nx * X[2] + ny * Ng[2]]);
+}
+
 /** CPU StyleShade for one pixel (no env light, no shadows, one directional light). Returns rgb and a "near a threshold" flag. */
-function cpuPixel(r: Rec, N: V3, V: V3, faceN: V3, albedo: V3, F0: V3, rough: number, refD: V3, refS: V3): { rgb: V3; edge: boolean } {
+function cpuPixel(r: Rec, rawN: V3, V: V3, faceN: V3, albedo: V3, F0: V3, rough: number, refD: V3, refS: V3): { rgb: V3; edge: boolean } {
     const L = norm3(kLightDirW.map((x) => -x));
-    const NoL = dot(N, L), NoV = dot(N, V);
     const fN = dot(faceN, V) >= 0 ? faceN : (faceN.map((x) => -x) as V3);
+    // Match StyleShade.cs.slang ADJUST_VBUFFER_SHADING_NORMALS (A333): Cycles ensureValidReflection on the shading normal.
+    const N = ensureValidReflection(fN, V, rawN);
+    const NoL = dot(N, L), NoV = dot(N, V);
     const culled = dot(fN, L) <= kMinCos;
     const edge = Math.abs(NoL) < 1e-3 || Math.abs(NoV) < 1e-3 || Math.abs(dot(fN, L)) < 1e-3;
     // Reference direct terms (A211 phase 3): the material BSDF's diffuse and specular parts per unit light, taken from
