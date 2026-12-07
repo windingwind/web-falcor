@@ -13,6 +13,51 @@
  *  - composite : optional post-lighting composition with `DeferredLighting.color` and `SSR.reflection` (confidence-blended:
  *                `ssr.rgb + (1 - ssr.a) * localSpecContrib`, since `SSR.reflection.rgb` is premultiplied by confidence).
  */
+#ifdef EMPTY_SCENE_COMPOSITE
+cbuffer CB
+{
+    uint2 gFrameDim;
+    uint2 _pad0;
+};
+#if COLOR_INPUT
+Texture2D<float4> gColor;
+#endif
+#if SSR_INPUT
+Texture2D<float4> gSSR;
+#endif
+#if WRITE_DST
+RWTexture2D<float4> gDst;
+#endif
+#if WRITE_REFLECTION
+RWTexture2D<float4> gReflectionOut;
+#endif
+
+[numthreads(16, 16, 1)]
+void compositeEmpty(uint3 dispatchThreadId: SV_DispatchThreadID)
+{
+    const uint2 pixel = dispatchThreadId.xy;
+    if (any(pixel >= gFrameDim)) return;
+#if SSR_INPUT
+    const float4 ssr = gSSR[pixel];
+    const float3 blended = ssr.rgb;
+    const float cov = saturate(ssr.a);
+#else
+    const float3 blended = float3(0.f);
+    const float cov = 0.f;
+#endif
+#if WRITE_REFLECTION
+    gReflectionOut[pixel] = float4(blended, cov);
+#endif
+#if WRITE_DST
+#if COLOR_INPUT
+    const float4 c = gColor[pixel];
+    gDst[pixel] = float4(c.rgb + blended, c.a);
+#else
+    gDst[pixel] = float4(blended, cov);
+#endif
+#endif
+}
+#else
 #include "Scene/SceneDefines.slangh"
 #include "Utils/Math/MathConstants.slangh"
 
@@ -376,3 +421,4 @@ void composite(uint3 dispatchThreadId: SV_DispatchThreadID)
 #endif
 #endif
 }
+#endif

@@ -2,7 +2,7 @@
  * A385 (D143 Option 1): GPU tests for the standalone LocalSpecular render-graph node and its composition with
  * SkyVisibility, DeferredLighting, and the separate optional SSR node.
  */
-import { EnvMap, RenderGraph, Scene, createPass, float2, float3, float4, generateTangents, type Device, type StaticVertex } from "@web-falcor/falcor";
+import { EnvMap, RenderGraph, ResourceBindFlags, ResourceFormat, Scene, createPass, float2, float3, float4, generateTangents, type Device, type StaticVertex } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
 
@@ -245,4 +245,52 @@ gpuTest("LocalSpecular.composesConfidenceBlendedWithSSR", async ({ device }) => 
     expectEq(nonFinite, 0, "composed dst is finite everywhere");
     expectEq(maxAddErr < 1e-5, true, `dst == color + confidence-blended reflection (maxErr=${maxAddErr})`);
     expectEq(bvhFallbackCount > 100, true, `BVH LocalSpecular fills where SSR confidence is 0 (${bvhFallbackCount} px)`);
+});
+
+gpuTest("LocalSpecular.emptyScenePreservesColorAndSSRComposite", async ({ device }) => {
+    // Empty scene (worldBounds === null): BVH contributes zero (localSpecular == 0), while dst and reflection
+    // must preserve the documented composite formula: reflection = (ssr.rgb, saturate(ssr.a)), dst = color + ssr.rgb.
+    const w = 16, h = 16;
+    const emptyScene = new Scene(device, [], []);
+    const colorData = new Float32Array(w * h * 4);
+    const ssrData = new Float32Array(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+        colorData.set([0.2, 0.4, 0.6, 1.0], i * 4);
+        ssrData.set([0.1, 0.25, 0.35, 0.75], i * 4);
+    }
+    const vbufTex = device.createTexture2D(w, h, ResourceFormat.RGBA32Uint, 1, 1, new Uint32Array(w * h * 4), ResourceBindFlags.ShaderResource);
+    const colorTex = device.createTexture2D(w, h, ResourceFormat.RGBA32Float, 1, 1, colorData, ResourceBindFlags.ShaderResource);
+    const ssrTex = device.createTexture2D(w, h, ResourceFormat.RGBA32Float, 1, 1, ssrData, ResourceBindFlags.ShaderResource);
+
+    const g = new RenderGraph(device, "LocalSpecEmptyScene");
+    g.onResize(w, h);
+    g.addPass(createPass(device, "LocalSpecular", { raysPerPixel: 2 }), "Loc");
+    g.setInput("Loc.vbuffer", vbufTex);
+    g.setInput("Loc.color", colorTex);
+    g.setInput("Loc.ssrReflection", ssrTex);
+    g.markOutput("Loc.localSpecular");
+    g.markOutput("Loc.reflection");
+    g.markOutput("Loc.dst");
+    g.setScene(emptyScene);
+    await g.init();
+    g.compile(device.renderContext);
+    g.execute(device.renderContext);
+
+    const read = async (name: string) => new Float32Array((await device.renderContext.readTextureSubresource(g.getOutput(name)!)).buffer);
+    const loc = await read("Loc.localSpecular");
+    const refl = await read("Loc.reflection");
+    const dst = await read("Loc.dst");
+    for (let i = 0; i < w * h; i++) {
+        const j = i * 4;
+        expectEq(loc[j], 0, "empty scene localSpecular.r == 0");
+        expectEq(loc[j + 3], 0, "empty scene localSpecular.a == 0");
+        expectEq(Math.abs(refl[j]! - 0.1) < 1e-6, true, `empty scene reflection.r == 0.1 (got ${refl[j]})`);
+        expectEq(Math.abs(refl[j + 1]! - 0.25) < 1e-6, true, `empty scene reflection.g == 0.25 (got ${refl[j + 1]})`);
+        expectEq(Math.abs(refl[j + 2]! - 0.35) < 1e-6, true, `empty scene reflection.b == 0.35 (got ${refl[j + 2]})`);
+        expectEq(Math.abs(refl[j + 3]! - 0.75) < 1e-6, true, `empty scene reflection.a == 0.75 (got ${refl[j + 3]})`);
+        expectEq(Math.abs(dst[j]! - 0.3) < 1e-6, true, `empty scene dst.r == 0.3 (got ${dst[j]})`);
+        expectEq(Math.abs(dst[j + 1]! - 0.65) < 1e-6, true, `empty scene dst.g == 0.65 (got ${dst[j + 1]})`);
+        expectEq(Math.abs(dst[j + 2]! - 0.95) < 1e-6, true, `empty scene dst.b == 0.95 (got ${dst[j + 2]})`);
+        expectEq(Math.abs(dst[j + 3]! - 1.0) < 1e-6, true, `empty scene dst.a == 1.0 (got ${dst[j + 3]})`);
+    }
 });

@@ -1,6 +1,6 @@
 /** A385 (D143 Option 1): LocalSpecular render-graph pass property validation and reflection contract. */
 import { describe, expect, it } from "vitest";
-import { Properties, createPass, type PropertyValue } from "@web-falcor/falcor";
+import { Properties, RenderPassReflection, ResourceFormat, createPass, type PropertyValue, type RenderContext } from "@web-falcor/falcor";
 import { kStubDevice } from "./helpers/propertyContract.js";
 
 const make = (props: Record<string, PropertyValue> = {}) => createPass(kStubDevice, "LocalSpecular", new Properties(props));
@@ -74,5 +74,34 @@ describe("LocalSpecular contract (A385)", () => {
         expect(refl.getField("localSpecular")).toBeDefined();
         expect(refl.getField("dst")).toBeDefined();
         expect(refl.getField("reflection")).toBeDefined();
+    });
+
+    it("compile rejects mismatched dimensions or incompatible formats on skyBounce, color, and ssrReflection", () => {
+        const pass = make();
+        for (const inputName of ["skyBounce", "color", "ssrReflection"] as const) {
+            const badSize = new RenderPassReflection();
+            badSize.addInput(inputName, "").texture2D(1, 1).format(ResourceFormat.RGBA32Float);
+            expect(() => pass.compile({} as RenderContext, {
+                defaultTexDims: [256, 256],
+                defaultTexFormat: ResourceFormat.RGBA32Float,
+                connectedResources: badSize,
+            }), `${inputName} 1x1`).toThrow(/dimensions/);
+
+            const badFmt = new RenderPassReflection();
+            badFmt.addInput(inputName, "").texture2D(256, 256).format(ResourceFormat.R32Float);
+            expect(() => pass.compile({} as RenderContext, {
+                defaultTexDims: [256, 256],
+                defaultTexFormat: ResourceFormat.RGBA32Float,
+                connectedResources: badFmt,
+            }), `${inputName} R32Float`).toThrow(/RGBA32Float or RGBA16Float/);
+
+            const good = new RenderPassReflection();
+            good.addInput(inputName, "").texture2D(256, 256).format(ResourceFormat.RGBA16Float);
+            expect(() => pass.compile({} as RenderContext, {
+                defaultTexDims: [256, 256],
+                defaultTexFormat: ResourceFormat.RGBA32Float,
+                connectedResources: good,
+            }), `${inputName} RGBA16Float`).not.toThrow();
+        }
     });
 });

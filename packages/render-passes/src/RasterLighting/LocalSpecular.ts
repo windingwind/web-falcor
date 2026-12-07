@@ -15,6 +15,7 @@ import { bindEnvironment, environmentSampler, readEnvironment, reflectEnvironmen
 import { getVBufferNormalPolicy } from "../GBuffer/GBufferNormalPolicy.js";
 import {
     ComputePass,
+    DefineList,
     FieldFlags,
     LightType,
     Properties,
@@ -23,11 +24,13 @@ import {
     RenderPassReflection,
     ResourceBindFlags,
     ResourceFormat,
+    ResourceType,
     RuntimeError,
     registerRenderPass,
     type CompileData,
     type Device,
     type RenderContext,
+    type RenderPassReflectionField,
     type Texture,
     type UIWidgets,
 } from "@web-falcor/falcor";
@@ -57,6 +60,8 @@ export class LocalSpecular extends RenderPass {
     private resolveKey = "";
     private compositePass: ComputePass | null = null;
     private compositeKey = "";
+    private emptyCompositePass: ComputePass | null = null;
+    private emptyCompositeKey = "";
     private scratch: Record<string, Texture> = {};
 
     constructor(device: Device, props: Properties = new Properties()) {
@@ -118,8 +123,40 @@ export class LocalSpecular extends RenderPass {
         ui.checkbox("Bounce shading", this.bounceShading, (v) => (this.bounceShading = v));
     }
 
+    private validateFloat4Tex2DField(name: string, field: RenderPassReflectionField | undefined, dims: [number, number]): void {
+        if (!field) return;
+        const t = field.getType();
+        if (t !== ResourceType.Texture2D) {
+            throw new RuntimeError(`LocalSpecular: input '${name}' requires a Texture2D.`);
+        }
+        const fmt = field.getFormat();
+        if (fmt !== ResourceFormat.Unknown && fmt !== ResourceFormat.RGBA32Float && fmt !== ResourceFormat.RGBA16Float) {
+            throw new RuntimeError(`LocalSpecular: input '${name}' requires RGBA32Float or RGBA16Float format.`);
+        }
+        const fw = field.getWidth(), fh = field.getHeight();
+        if ((fw > 0 && fw !== dims[0]) || (fh > 0 && fh !== dims[1])) {
+            throw new RuntimeError(`LocalSpecular: input '${name}' dimensions (${fw}x${fh}) must match full-frame dimensions (${dims[0]}x${dims[1]}).`);
+        }
+    }
+
+    private validateFloat4Tex2DRuntime(name: string, tex: Texture | undefined, w: number, h: number): void {
+        if (!tex) return;
+        if (tex.type !== ResourceType.Texture2D || (tex.format !== ResourceFormat.RGBA32Float && tex.format !== ResourceFormat.RGBA16Float)) {
+            throw new RuntimeError(`LocalSpecular: input '${name}' requires a Texture2D with RGBA32Float or RGBA16Float format.`);
+        }
+        if (tex.width !== w || tex.height !== h) {
+            throw new RuntimeError(`LocalSpecular: input '${name}' dimensions (${tex.width}x${tex.height}) must match full-frame dimensions (${w}x${h}).`);
+        }
+    }
+
     override compile(_ctx: RenderContext, data: CompileData): void {
         validateEnvironment("LocalSpecular", data, this.device, this.requirePrefiltered);
+        const connected = data.connectedResources;
+        if (connected) {
+            this.validateFloat4Tex2DField("skyBounce", connected.getField("skyBounce"), data.defaultTexDims);
+            this.validateFloat4Tex2DField("color", connected.getField("color"), data.defaultTexDims);
+            this.validateFloat4Tex2DField("ssrReflection", connected.getField("ssrReflection"), data.defaultTexDims);
+        }
     }
 
     override reflect(compileData: CompileData): RenderPassReflection {
@@ -184,24 +221,60 @@ export class LocalSpecular extends RenderPass {
         const localSpecOut = renderData.getTexture("localSpecular")!;
         const dstOut = renderData.getTexture("dst");
         const reflOut = renderData.getTexture("reflection");
-        const envPair = readEnvironment("LocalSpecular", renderData, this.device, this.requirePrefiltered);
-        if (envPair) {
-            skyEnvironmentSources(renderData).set(localSpecOut, envPair);
-        }
-        const scene = this.scene;
-        if (!scene || scene.worldBounds === null) {
-            ctx.clearTexture(localSpecOut, [0, 0, 0, 0]);
-            if (dstOut) ctx.clearTexture(dstOut, [0, 0, 0, 0]);
-            if (reflOut) ctx.clearTexture(reflOut, [0, 0, 0, 0]);
-            return;
-        }
-
         const W = localSpecOut.width, H = localSpecOut.height;
-        const vbuffer = renderData.getTexture("vbuffer")!;
-        const viewW = renderData.getTexture("viewW");
+
         const skyBounce = renderData.getTexture("skyBounce");
         const colorIn = renderData.getTexture("color");
         const ssrIn = renderData.getTexture("ssrReflection");
+        this.validateFloat4Tex2DRuntime("skyBounce", skyBounce, W, H);
+        this.validateFloat4Tex2DRuntime("color", colorIn, W, H);
+        this.validateFloat4Tex2DRuntime("ssrReflection", ssrIn, W, H);
+
+        const envPair = readEnvironment("LocalSpecular", renderData, this.device, this.requirePrefiltered);
+        const isEnvOverride = envPair !== undefined;
+        const skyBounceSource = skyBounce ? skyEnvironmentSources(renderData).get(skyBounce) : undefined;
+        if (skyBounce && (skyBounceSource ? skyBounceSource.cube !== envPair?.cube || skyBounceSource.sh !== envPair?.sh : isEnvOverride)) {
+            throw new RuntimeError(
+                "LocalSpecular: cannot combine 'skyBounce' (from another environment) with the selected environment input on 'envPrefiltered'/'envIrradianceSH'; set Scene.envMap so all passes share one environment or disconnect 'skyBounce'.",
+            );
+        }
+        if (envPair) {
+            skyEnvironmentSources(renderData).set(localSpecOut, envPair);
+        }
+
+        const scene = this.scene;
+        if (!scene || scene.worldBounds === null) {
+            ctx.clearTexture(localSpecOut, [0, 0, 0, 0]);
+            if (dstOut || reflOut) {
+                const emptyDefines = new DefineList({
+                    EMPTY_SCENE_COMPOSITE: 1,
+                    COLOR_INPUT: colorIn ? 1 : 0,
+                    SSR_INPUT: ssrIn ? 1 : 0,
+                    WRITE_DST: dstOut ? 1 : 0,
+                    WRITE_REFLECTION: reflOut ? 1 : 0,
+                });
+                const eKey = emptyDefines.key();
+                if (!this.emptyCompositePass || eKey !== this.emptyCompositeKey) {
+                    this.emptyCompositePass = ComputePass.create(this.device, {
+                        path: kShaderFile,
+                        csEntry: "compositeEmpty",
+                        defines: emptyDefines,
+                    });
+                    this.emptyCompositeKey = eKey;
+                }
+                const root = this.emptyCompositePass.getRootVar();
+                root["CB"]["gFrameDim"] = [W, H];
+                if (colorIn) root["gColor"] = colorIn;
+                if (ssrIn) root["gSSR"] = ssrIn;
+                if (dstOut) root["gDst"] = dstOut;
+                if (reflOut) root["gReflectionOut"] = reflOut;
+                this.emptyCompositePass.execute(ctx, W, H);
+            }
+            return;
+        }
+
+        const vbuffer = renderData.getTexture("vbuffer")!;
+        const viewW = renderData.getTexture("viewW");
         const clipBuffer = renderData.getBuffer(kClipBuffer);
         const clipCount = clipBuffer ? Math.floor(clipBuffer.size / kClipStride) : 0;
         const clip = clipBuffer !== undefined && clipCount > 0;
