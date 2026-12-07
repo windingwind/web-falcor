@@ -5,11 +5,14 @@
  */
 
 import { describe, expect, it } from "vitest";
+import "../src/PathTracer/PathTracer.js";
+import { kStubDevice } from "./helpers/propertyContract.js";
 import {
     Camera,
     MultiViewSubgraph,
     Properties,
     RenderGraph,
+    createPass as createRegisteredPass,
     float3,
     float4,
     mulMatVec,
@@ -258,5 +261,15 @@ describe("StereoViews properties", () => {
         expect(() => pass.setProperties(new Properties({ worldRngQuantizeScale: 0.1 }))).toThrow(/worldRngQuantizeScale/);
         expect(() => pass.setProperties(new Properties({ worldRngQuantizeScale: 8.0 }))).toThrow(/worldRngQuantizeScale/);
         expect(pass.getProperties().toJSON()).toEqual(before);
+    });
+
+    it("PathTracer rejects cameraShutter + rngMode='WorldSpace' atomically without mutating state", () => {
+        expect(() => createRegisteredPass(kStubDevice, "PathTracer", new Properties({ cameraShutter: true, rngMode: "WorldSpace" }))).toThrow(
+            /cameraShutter.*WorldSpace/,
+        );
+        const pt = createRegisteredPass(kStubDevice, "PathTracer", new Properties({ rngMode: "WorldSpace" }));
+        const before = pt.getProperties().toJSON();
+        expect(() => pt.setProperties(new Properties({ cameraShutter: true }))).toThrow(/cameraShutter.*WorldSpace/);
+        expect(pt.getProperties().toJSON()).toEqual(before);
     });
 });

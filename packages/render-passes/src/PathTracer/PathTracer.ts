@@ -443,6 +443,9 @@ export class PathTracer extends RenderPass {
         if (next.cameraShutter && (next.useRTXDI || next.primaryLodMode !== 0)) {
             throw new Error("PathTracer: cameraShutter requires RTXDI off and primaryLodMode Mip0");
         }
+        if (next.cameraShutter && next.rngMode === "WorldSpace") {
+            throw new Error("PathTracer: cameraShutter cannot be combined with rngMode 'WorldSpace' (shutter rays have no primary V-buffer hit)");
+        }
         if (next.useRTXDI || props.has("RTXDIOptions")) {
             const deviceLimits = this.device.gpuDevice?.limits;
             if (deviceLimits) getRTXDITileLayout(next.rtxdiOptions, deviceLimits);
