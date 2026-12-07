@@ -293,7 +293,7 @@ describe("v1 pass cards: examples, defaults, ranges, choices are accepted", () =
     });
 });
 
-const EXPECTED_CARD_CASES = 598;
+const EXPECTED_CARD_CASES = 643;
 
 /* ------------------------------------------------------------------ catalogs */
 
@@ -372,7 +372,7 @@ describe("v1 pass catalogs: enumeration and acceptance", () => {
 });
 
 const EXPECTED_CATALOG_PARAMS = 393;
-const EXPECTED_CATALOG_CASES = 640;
+const EXPECTED_CATALOG_CASES = 685;
 
 describe("v1 graph-reader CSM edge migration (A345)", () => {
     function compileWithConnectedEdges(
