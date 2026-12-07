@@ -66,6 +66,15 @@ import {
     kRenderPassGBufferAdjustShadingNormals
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
+import {
+    kDefaultMotionSteps,
+    kDefaultShutterPosition,
+    kDefaultShutterTime,
+    kMaxMotionSteps,
+    kMinMotionSteps,
+    kMotionBlurShutterPositions,
+    type MotionBlurShutterPosition,
+} from "./MotionBlurShutter.js";
 import { validateSurfaceWetnessProvenance } from "../Weather/SurfaceWetness.js";
 import { pathLightBufferSize, readPathLightDistribution, type PathLightSamplerMode } from "./PathLightSampler.js";
 import {
@@ -341,6 +350,10 @@ export class PathTracer extends RenderPass {
     private lightBVHVersion = -1;
     private lightBVHOptions = kDefaultLightBVHSamplerOptions;
     private cameraShutter = false;
+    private objectMotionBlur = false;
+    private shutterTime = kDefaultShutterTime;
+    private shutterPosition: MotionBlurShutterPosition = kDefaultShutterPosition;
+    private motionSteps = kDefaultMotionSteps;
     private primaryLodMode = 0; // TexLODMode::Mip0
     private useRTXDI = false;
     private rtxdiOptions: RTXDIOptions = kDefaultRTXDIOptions;
@@ -425,6 +438,10 @@ export class PathTracer extends RenderPass {
                 return [dims[0] as number, dims[1] as number];
             }),
             cameraShutter: reader.boolean("cameraShutter", this.cameraShutter),
+            objectMotionBlur: reader.boolean("objectMotionBlur", this.objectMotionBlur),
+            shutterTime: reader.number("shutterTime", this.shutterTime, 0, 1),
+            shutterPosition: readOptionName(reader, "shutterPosition", this.shutterPosition, kMotionBlurShutterPositions),
+            motionSteps: reader.integer("motionSteps", this.motionSteps, kMinMotionSteps, kMaxMotionSteps),
             useRTXDI: reader.boolean("useRTXDI", this.useRTXDI),
             rtxdiOptions: reader.structured("RTXDIOptions", this.rtxdiOptions, (value) => readRTXDIOptions(value, this.rtxdiOptions)),
             primaryLodMode: readEnumIndex(reader, "primaryLodMode", this.primaryLodMode, kTexLODModes),
@@ -445,11 +462,12 @@ export class PathTracer extends RenderPass {
             }),
         };
         reader.rejectUnknown();
-        if (next.cameraShutter && (next.useRTXDI || next.primaryLodMode !== 0)) {
-            throw new Error("PathTracer: cameraShutter requires RTXDI off and primaryLodMode Mip0");
+        const usesShutterRays = next.cameraShutter || next.objectMotionBlur;
+        if (usesShutterRays && (next.useRTXDI || next.primaryLodMode !== 0)) {
+            throw new Error("PathTracer: cameraShutter/objectMotionBlur requires RTXDI off and primaryLodMode Mip0");
         }
-        if (next.cameraShutter && next.rngMode === "WorldSpace") {
-            throw new Error("PathTracer: cameraShutter cannot be combined with rngMode 'WorldSpace' (shutter rays have no primary V-buffer hit)");
+        if (usesShutterRays && next.rngMode === "WorldSpace") {
+            throw new Error("PathTracer: cameraShutter/objectMotionBlur cannot be combined with rngMode 'WorldSpace' (shutter rays have no primary V-buffer hit)");
         }
         if (next.useRTXDI || props.has("RTXDIOptions")) {
             const deviceLimits = this.device.gpuDevice?.limits;
@@ -470,7 +488,7 @@ export class PathTracer extends RenderPass {
         }
         if (next.useRTXDI !== this.useRTXDI || JSON.stringify(next.rtxdiOptions) !== JSON.stringify(this.rtxdiOptions)) this.rtxdi = null;
         const reflectionChanged = next.outputSize !== this.outputSize || next.fixedOutputSize !== this.fixedOutputSize
-            || next.cameraShutter !== this.cameraShutter;
+            || (next.cameraShutter || next.objectMotionBlur) !== (this.cameraShutter || this.objectMotionBlur);
         Object.assign(this, next);
         const keys = Object.keys(props.toJSON());
         const onlyWorldRngUniform = keys.length > 0 && keys.every((k) => k === "worldRngOrigin" || k === "worldRngQuantizeScale");
@@ -636,6 +654,10 @@ export class PathTracer extends RenderPass {
         return new Properties({
             samplesPerPixel: this.samplesPerPixel,
             ...(this.cameraShutter ? { cameraShutter: true } : {}),
+            ...(this.objectMotionBlur ? { objectMotionBlur: true } : {}),
+            ...(this.objectMotionBlur || this.shutterTime !== kDefaultShutterTime ? { shutterTime: this.shutterTime } : {}),
+            ...(this.objectMotionBlur || this.shutterPosition !== kDefaultShutterPosition ? { shutterPosition: this.shutterPosition } : {}),
+            ...(this.objectMotionBlur || this.motionSteps !== kDefaultMotionSteps ? { motionSteps: this.motionSteps } : {}),
             maxSurfaceBounces: this.maxSurfaceBounces,
             maxDiffuseBounces: this.maxDiffuseBounces,
             maxSpecularBounces: this.maxSpecularBounces,

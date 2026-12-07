@@ -23,6 +23,7 @@ export * from "./OverlaySamplePass.js";
 export * from "./GBuffer/GBufferRT.js";
 export * from "./MinimalPathTracer/MinimalPathTracer.js";
 export * from "./PathTracer/PathTracer.js";
+export * from "./PathTracer/MotionBlurShutter.js";
 export * from "./PathTracer/PathLightSampler.js";
 export * from "./PathTracer/PathTracedGridVolume.js";
 export * from "./Utils/Composite.js";
