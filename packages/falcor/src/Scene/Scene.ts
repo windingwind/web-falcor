@@ -1015,6 +1015,15 @@ export class Scene {
     hasAlphaBlend(): boolean {
         return this.materialDescs.some((material) => material.header?.alphaBlend === true);
     }
+    /** Whether any material is KHR_materials_unlit (camera-only: secondary rays pass through it; A387). */
+    hasUnlit(): boolean {
+        return this.materialDescs.some((material) => material.header?.unlit === true);
+    }
+    /** Whether mesh instance `instanceID` uses a KHR_materials_unlit material (no shadow caster, A387). */
+    isUnlitInstance(instanceID: number): boolean {
+        const materialID = this.meshMaterialIDs[instanceID];
+        return materialID !== undefined && this.materialDescs[materialID]?.header?.unlit === true;
+    }
     /** Whether mesh instance `instanceID` uses an alpha-blended material. */
     isAlphaBlendInstance(instanceID: number): boolean {
         const materialID = this.meshMaterialIDs[instanceID];
@@ -3573,7 +3582,7 @@ export class Scene {
             WEBFALCOR_MTL_PBRT_DIFFUSE: this.materialTypes.has(MaterialType.PBRTDiffuse) ? 1 : 0,
             SCENE_HAS_UV1: this.hasUv1 ? 1 : 0,
             ...(this.materialDescs.some((m) => m.header?.twoSidedEmission) && { SCENE_HAS_TWO_SIDED_EMISSION: 1 }),
-            ...(this.hasAlphaBlend() && { SCENE_HAS_ALPHA_BLEND: 1 }),
+            ...((this.hasAlphaBlend() || this.hasUnlit()) && { SCENE_HAS_ALPHA_BLEND: 1 }),
             ...(this.hasCustomInstanceMasks && { WEBFALCOR_HAS_INSTANCE_MASKS: 1 }),
             ...(this.materialDescs.some((m) => m.extension?.anisotropy !== undefined) && { SCENE_HAS_ANISOTROPY: 1 }),
             WEBFALCOR_MTL_PBRT_DIFFUSE_TRANSMISSION: this.materialTypes.has(MaterialType.PBRTDiffuseTransmission) ? 1 : 0,

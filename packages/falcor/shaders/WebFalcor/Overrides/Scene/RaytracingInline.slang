@@ -550,20 +550,25 @@ bool intersectDisplaced(const Ray ray, const float tMaxIn, out uint outInstance,
 #endif
 
 #if defined(MAX_TRANSPARENT_BOUNCES) && defined(SCENE_HAS_ALPHA_BLEND)
-/** glTF BLEND mixes the surface BSDF with straight-through transmission. MASK is handled by the intersection filter. */
-float alphaBlendOpacity(const HitInfo hit)
+/** glTF BLEND mixes the surface BSDF with straight-through transmission. MASK is handled by the intersection filter.
+    KHR_materials_unlit is camera-only (A387; Blender's importer mixes Transparent with Emission by Light Path "Is Camera
+    Ray"): every ray except the camera's (primary = true) passes through it, so unlit surfaces neither shadow nor
+    reflect nor block light. */
+float alphaBlendOpacity(const HitInfo hit, const bool primary = false)
 {
     if (hit.getType() != HitType::Triangle) return 1.f;
     const TriangleHit triangle = hit.getTriangleHit();
     const uint materialID = gScene.getMaterialID(triangle.instanceID);
-    if (!gScene.materials.getMaterialHeader(materialID).isAlphaBlend()) return 1.f;
+    const MaterialHeader header = gScene.materials.getMaterialHeader(materialID);
+    if (!primary && header.isUnlit()) return 0.f;
+    if (!header.isAlphaBlend()) return 1.f;
     return saturate(gScene.materials.getBaseColorAlpha(gScene.getVertexData(triangle), materialID, ExplicitLodTextureSampler(0.f)));
 }
 
 /** Sample the null-transmission branch without changing the estimator weight or direction. */
-bool sampleAlphaBlendPassThrough(const HitInfo hit, inout SampleGenerator sg)
+bool sampleAlphaBlendPassThrough(const HitInfo hit, inout SampleGenerator sg, const bool primary = false)
 {
-    const float opacity = alphaBlendOpacity(hit);
+    const float opacity = alphaBlendOpacity(hit, primary);
     return opacity == 0.f || (opacity < 1.f && sampleNext1D(sg) >= opacity);
 }
 

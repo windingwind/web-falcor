@@ -234,8 +234,8 @@ struct StandardMaterial : MaterialBase, IMaterial
     StandardEnergyTerms evalEnergyTerms(const MaterialSystem ms, const ShadingData sd, const ShadingFrame sf, const ShadingFrame coatFrame, const float metallic, const float3 baseColor, const float3 dielectricF0, const float roughness, const float coatWeight, const float coatRoughness, const float3 sheenColor, const float sheenRoughness)
     {
         StandardEnergyTerms e = StandardEnergyTerms();
-        // Roughness as the BSDF uses it: alpha below kMinGGXAlpha is a delta lobe (BSDFProperties.roughness 0).
-        const float r = roughness * roughness < kMinGGXAlpha ? 0.f : roughness;
+        // Roughness as the BSDF uses it: alpha below kDeltaGGXAlpha is a delta lobe (BSDFProperties.roughness 0).
+        const float r = roughness * roughness < kDeltaGGXAlpha ? 0.f : roughness;
         const PrincipledEnergy base = evalPrincipledEnergy(ms, metallic, baseColor, dielectricF0, r, dot(sf.N, sd.V));
         e.specularMetallic = metallic;
         e.specularDielectricF0 = dielectricF0;

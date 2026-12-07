@@ -62,6 +62,12 @@ import Rendering.Materials.Fresnel;
 import Rendering.Volumes.PhaseFunction;
 import Scene.Material.VolumeProperties;
 
+/// WebFalcor (A387): GGX alpha (roughness^2) below which the base lobes are delta (perfect mirror). Upstream Falcor's
+/// kMinGGXAlpha (0.0064, roughness 0.08) makes every roughness below 0.08 a mirror that analytic point lights cannot
+/// light (delta light x delta lobe = 0 in NEE), so glossy metal lit by punctual lights went black. Cycles keeps the
+/// GGX lobe down to alpha^2 ~ 1e-8, so the delta threshold follows it (alpha 1e-4 = roughness 0.01).
+static const float kDeltaGGXAlpha = 1e-4f;
+
 /// WebFalcor (A211): the energy terms of the standard BSDF at the view direction, from the BSDF energy tables.
 // A211: the base specular Fresnel. It lives in this module (not BsdfEnergyLut.slangh, which only MaterialSystem
 // includes) because this module cannot import MaterialSystem.
@@ -188,7 +194,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
     {
         const float r2 = data.roughness * data.roughness;
         const float aspect = sqrt(1.f - 0.9f * anisotropyStrength);
-        return max(float2(r2 / aspect, r2 * aspect), float2(kMinGGXAlpha));
+        return max(float2(r2 / aspect, r2 * aspect), float2(kDeltaGGXAlpha));
     }
 
     /// A base-frame vector in the anisotropy frame (x along the direction, y across it, z the normal).
@@ -210,7 +216,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
     float baseAlpha()
     {
         const float alpha = data.roughness * data.roughness;
-        return alpha < kMinGGXAlpha ? 0.f : alpha;
+        return alpha < kDeltaGGXAlpha ? 0.f : alpha;
     }
 
     /// Transmission albedo as upstream: square root unless the surface is thin (crossed twice).
@@ -253,7 +259,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         out float3 weight, out uint lobeType, inout S sg)
     {
         SpecularMicrofacetBSDF lobe = specularTransmissionLobe(sd);
-        if (sd.mtl.isThinSurface() && data.roughness * data.roughness < kMinGGXAlpha)
+        if (sd.mtl.isThinSurface() && data.roughness * data.roughness < kDeltaGGXAlpha)
         {
             wo = float3(0.f);
             pdf = 0.f;
@@ -664,9 +670,9 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         p.emission = emission;
 
         // Clamp roughness so it's representable of what is actually used in StandardBSDF.
-        // Roughness^2 below kMinGGXAlpha is used to indicate perfectly smooth surfaces.
+        // Roughness^2 below kDeltaGGXAlpha is used to indicate perfectly smooth surfaces.
         float alpha = data.roughness * data.roughness;
-        p.roughness = alpha < kMinGGXAlpha ? 0.f : data.roughness;
+        p.roughness = alpha < kDeltaGGXAlpha ? 0.f : data.roughness;
 
         // WebFalcor (A211): directional albedos of the layered BSDF at the view direction (the split-sum / denoiser
         // weights): the layers above attenuate the base, the coat adds its own albedo, the sheen joins the diffuse.
@@ -689,7 +695,15 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
 
     uint getLobeTypes(const ShadingData sd)
     {
-        uint lobes = StandardBSDF::getLobeTypes(data);
+        // StandardBSDF::getLobeTypes with the delta threshold kDeltaGGXAlpha (upstream's kMinGGXAlpha is 64x higher, A387).
+        const bool isDelta = data.roughness * data.roughness < kDeltaGGXAlpha;
+        uint lobes = isDelta ? (uint)LobeType::DeltaReflection : (uint)LobeType::SpecularReflection;
+        if (any(data.diffuse > 0.f) && data.specularTransmission < 1.f)
+        {
+            if (data.diffuseTransmission < 1.f) lobes |= (uint)LobeType::DiffuseReflection;
+            if (data.diffuseTransmission > 0.f) lobes |= (uint)LobeType::DiffuseTransmission;
+        }
+        if (data.specularTransmission > 0.f) lobes |= isDelta ? (uint)LobeType::DeltaTransmission : (uint)LobeType::SpecularTransmission;
         if (coatWeight > 0.f) lobes |= (uint)LobeType::SpecularReflection;
         if (any(sheenColor > 0.f)) lobes |= (uint)LobeType::DiffuseReflection;
         return lobes;

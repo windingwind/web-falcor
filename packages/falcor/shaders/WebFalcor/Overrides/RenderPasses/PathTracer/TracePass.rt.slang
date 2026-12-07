@@ -447,7 +447,7 @@ struct Scheduler
         }
 #endif
 #ifdef SCENE_HAS_ALPHA_BLEND
-        if (path.isHit() && sampleAlphaBlendPassThrough(path.hit, path.sg))
+        if (path.isHit() && sampleAlphaBlendPassThrough(path.hit, path.sg, true))
         {
             if (MAX_TRANSPARENT_BOUNCES > 0u)
             {

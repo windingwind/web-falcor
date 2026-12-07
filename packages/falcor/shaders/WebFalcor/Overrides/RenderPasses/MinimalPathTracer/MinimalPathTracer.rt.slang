@@ -427,7 +427,7 @@ float3 tracePath(const uint2 pixel, const uint2 frameDim)
     for (uint i = 0; i < gPRNGDimension; i++) sampleNext1D(sg);
     uint transparentBounces = 0u;
 #ifdef SCENE_HAS_ALPHA_BLEND
-    if (hit.isValid() && sampleAlphaBlendPassThrough(hit, sg))
+    if (hit.isValid() && sampleAlphaBlendPassThrough(hit, sg, true))
     {
         if (MAX_TRANSPARENT_BOUNCES == 0u) return float3(0.f);
         ++transparentBounces;

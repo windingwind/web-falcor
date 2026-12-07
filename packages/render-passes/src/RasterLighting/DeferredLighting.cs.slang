@@ -345,10 +345,12 @@ float traceAlphaBlendVisibility(const float3 origin, const float3 dir, const flo
         hit.barycentrics = barycentrics;
         const uint materialID = gScene.getMaterialID(hit.instanceID);
         const MaterialHeader header = gScene.materials.getMaterialHeader(materialID);
-        if (!header.isAlphaBlend()) return blendOnly ? transmittance : 0.f;
+        // KHR_materials_unlit is camera-only (Blender Light Path "Is Camera Ray" mix, A387): shadow rays pass through.
+        const bool unlit = header.isUnlit();
+        if (!unlit && !header.isAlphaBlend()) return blendOnly ? transmittance : 0.f;
         StaticVertexData vertices[3];
         const VertexData vertex = gScene.getVertexData(hit, vertices);
-        const float alpha = gScene.materials.getBaseColorAlpha(vertex, materialID, ExplicitLodTextureSampler(0.f));
+        const float alpha = unlit ? 1.f : gScene.materials.getBaseColorAlpha(vertex, materialID, ExplicitLodTextureSampler(0.f));
         transmittance *= (1.f - alpha);
         if (transmittance <= 1e-5f) return 0.f;
         const float3 next = offsetBoundedRayOrigin(vertex.posW, vertex.faceNormalW, dir,
