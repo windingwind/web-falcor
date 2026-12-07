@@ -51,6 +51,19 @@ export function imageDiff(a: Float32Array, b: Float32Array, size: number, bIndex
     return { mean: sum / (size * size * 3), rel: sum / Math.max(refSum, 1e-6), bad };
 }
 
+
+/** Aggregates of an RGBA image (lit-pixel fraction, mean RGB, max RGB), for the logged native divergence. */
+function stats(a: ArrayLike<number>, pixels: number): string {
+    let lit = 0, total = 0, max = 0;
+    for (let i = 0; i < pixels; i++) {
+        const m = Math.max(a[i * 4]!, a[i * 4 + 1]!, a[i * 4 + 2]!);
+        if (m > 0) lit++;
+        total += a[i * 4]! + a[i * 4 + 1]! + a[i * 4 + 2]!;
+        if (m > max) max = m;
+    }
+    return `lit=${(lit / pixels).toFixed(3)} mean=${(total / (pixels * 3)).toFixed(4)} max=${max.toFixed(2)}`;
+}
+
 /** The golden (or an error that prints it) for the web render `web`. */
 export async function requireGolden(name: string, web: Float32Array): Promise<Float32Array> {
     const golden = await loadGolden(name);
@@ -74,7 +87,7 @@ export async function checkAgainstGolden(o: {
 }): Promise<void> {
     const { name, label, web, size, native } = o;
     const nat = imageDiff(web, native.data, size, (x, y) => ((native.height - 1 - y) * native.width + x) * 4);
-    console.error(`# ${label} native divergence (Cycles > Falcor, A211 p2): meanAbs=${nat.mean.toExponential(2)} rel=${nat.rel.toExponential(2)} bad=${nat.bad}`);
+    console.error(`# ${label} native divergence (Cycles > Falcor, A211 p2): meanAbs=${nat.mean.toExponential(2)} rel=${nat.rel.toExponential(2)} bad=${nat.bad}; web ${stats(web, size * size)}; native ${stats(native.data, size * size)}`);
     const golden = await requireGolden(name, web);
     expectEq(golden.length, size * size * 4, `golden ${name} size`);
     const g = imageDiff(web, golden, size);
@@ -113,17 +126,7 @@ export async function goldenAsNative(
             if (pixelMax > 0.05) bad++;
         }
     }
-    const stat = (a: ArrayLike<number>) => {
-        let lit = 0, total = 0, max = 0;
-        for (let i = 0; i < width * height; i++) {
-            const m = Math.max(a[i * 4]!, a[i * 4 + 1]!, a[i * 4 + 2]!);
-            if (m > 0) lit++;
-            total += a[i * 4]! + a[i * 4 + 1]! + a[i * 4 + 2]!;
-            if (m > max) max = m;
-        }
-        return `lit=${(lit / (width * height)).toFixed(3)} mean=${(total / (width * height * 3)).toFixed(4)} max=${max.toFixed(2)}`;
-    };
-    console.error(`# ${label} native divergence (Cycles > Falcor, A211 p2): meanAbs=${(sum / (width * height * 3)).toExponential(2)} rel=${(sum / Math.max(refSum, 1e-6)).toExponential(2)} bad=${bad}; web ${stat(web)}; native ${stat(native.data)}`);
+    console.error(`# ${label} native divergence (Cycles > Falcor, A211 p2): meanAbs=${(sum / (width * height * 3)).toExponential(2)} rel=${(sum / Math.max(refSum, 1e-6)).toExponential(2)} bad=${bad}; web ${stats(web, width * height)}; native ${stats(native.data, width * height)}`);
     const golden = await requireGolden(name, web);
     expectEq(golden.length, web.length, `golden ${name} size`);
     const data = new Float32Array(golden.length);

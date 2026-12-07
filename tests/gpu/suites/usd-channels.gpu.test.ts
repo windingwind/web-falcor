@@ -83,7 +83,7 @@ gpuTest("UsdChannels.matchesNativeOracle", async ({ device }) => {
         const webComponents = web.length / (w * h);
         // A211 p2: the reported diffuse/specular albedo is the layered BSDF's (Cycles > Falcor): web golden (option B).
         const natRaw = await native(c);
-        const nat = c === "diffuseOpacity" || c === "specRough" ? (await goldenAsNative(`usd-channels-${c}`, `usdChannels.${c}`, web, { data: natRaw, width: w, height: h })).data : natRaw;
+        const nat = c === "diffuseOpacity" ? (await goldenAsNative(`usd-channels-${c}`, `usdChannels.${c}`, web, { data: natRaw, width: w, height: h })).data : natRaw;
         let max = 0;
         for (let y = 0; y < h; y++) {
             for (let x = 0; x < w; x++) {

@@ -89,6 +89,8 @@ gpuTest("FeatureDisplaced.shadedMatchesNative", async ({ device }) => {
 
     const web = new Float32Array((await ctx.readTextureSubresource(graph!.getOutput("ToneMapper.dst")!)).buffer);
     const res = await fetch("/tests/oracle/out-native/oracle-displaced-mpt.ToneMapper.dst.0.exr");
+    // A425: golden "feature-displaced-shaded" is committed once VBufferRT/MinimalPathTracer compile for this scene again: since A317
+    // (1c313fac) they fail WGSL parsing ("value -inf cannot be represented as f32"), so the render is black.
     const nativeExr = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
     const { data, width, height } = await goldenAsNative("feature-displaced-shaded", "featureDisplaced.shaded", web, nativeExr);
     expectEq(width, size, "oracle resolution");
