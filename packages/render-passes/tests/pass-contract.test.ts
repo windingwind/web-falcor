@@ -53,6 +53,7 @@ const kStubDevice = {
         createComputePipeline: () => ({}),
         createBuffer: () => ({}),
         createTexture: () => ({ createView: () => ({}) }),
+        queue: { writeTexture: () => {}, writeBuffer: () => {} },
     },
     programManager: {
         createProgram: () => ({
