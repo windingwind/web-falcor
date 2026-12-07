@@ -1,0 +1,6 @@
+{
+  "test": "gltf-compressed.gpu.test.ts::GltfCompressed.quantizedMatchesTheUncompressedVariant",
+  "testAllowMulti": true,
+  "render": {},
+  "graph": {}
+}

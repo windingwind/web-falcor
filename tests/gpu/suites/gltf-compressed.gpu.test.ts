@@ -9,25 +9,21 @@
  * The two files are separate exports (the quantized one is reordered and
  * re-welded), so the comparison is distributional rather than pixel-exact.
  *
- * Fetch both with: npm run download:assets -- gltf-variants
+ * The test fixtures contain the three upstream Duck variants.
  */
 
 import { GltfImporter, RenderGraph, createPass } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
-import { gpuTest, expectEq, SkipError } from "../harness/registry.js";
+import { gpuTest, expectEq } from "../harness/registry.js";
 
 const size = 256;
-const kDir = "/Falcor/media/gltf-variants/";
+const kDir = "/tests/gpu/assets/gltf-variants/";
 
-for (const [variant, folder] of [
-    ["quantized", "Duck-Quantized"],
-    ["draco", "Duck-Draco"],
+for (const [name, variant, folder] of [
+    ["GltfCompressed.quantizedMatchesTheUncompressedVariant", "quantized", "Duck-Quantized"],
+    ["GltfCompressed.dracoMatchesTheUncompressedVariant", "draco", "Duck-Draco"],
 ] as const) {
-    gpuTest(`GltfCompressed.${variant}MatchesTheUncompressedVariant`, async ({ device }) => {
-    if (!(await fetch(`${kDir}${folder}/Duck.gltf`, { method: "HEAD" })).ok) {
-        throw new SkipError("Falcor/media/gltf-variants missing (npm run download:assets -- gltf-variants)");
-    }
-
+    gpuTest(name, async ({ device }) => {
     const render = async (url: string) => {
         const scene = await GltfImporter.importFromUrl(device, url);
         scene.camera.setAspectRatio(1.0);
