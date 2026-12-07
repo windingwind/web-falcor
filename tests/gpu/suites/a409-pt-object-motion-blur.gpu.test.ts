@@ -653,7 +653,12 @@ gpuTest("A409.volumeNeeWithMovingOccluder", async ({ device }) => {
             useBSDFSampling: false,
             useMIS: false,
             useGridVolumes: true,
-            heightFog: { density: 0.35, heightFalloff: 0, heightBase: 0, albedo: [0.9, 0.9, 0.9], anisotropy: 0, maxDistance: 6 },
+            fogDensity: 0.35,
+            fogHeightFalloff: 0,
+            fogHeightBase: 0,
+            fogAlbedo: [0.9, 0.9, 0.9],
+            fogAnisotropy: 0,
+            fogMaxDistance: 6,
         });
         g.addPass(clock, "Clock");
         g.addPass(pt, "PT");
