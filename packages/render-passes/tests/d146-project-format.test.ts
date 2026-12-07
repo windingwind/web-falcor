@@ -2,7 +2,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { RenderGraph, createPass, type Device, type Scene } from "@web-falcor/falcor";
+import { Properties, createPass, type Device, type Scene } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import {
     ProjectWorkspace,
@@ -88,12 +88,12 @@ describe("D146 unified item format (v2r-project/1)", () => {
 
         // Param-only change on allowed pass passes topology check.
         const paramEditGraph = buildSampleGraph({ device: kStubDevice, scene: kStubScene, width: 128, height: 128, frameIndex: 0, frameRate: 24 });
-        paramEditGraph.getPass("Grade")!.setProperties(new (await import("@web-falcor/falcor")).Properties({ saturation: 1.4, temperature: 0.25 }));
+        paramEditGraph.getPass("Grade")!.setProperties(new Properties({ saturation: 1.4, temperature: 0.25 }));
         expect(verifyParamsOnlyTopology(baseTopo, extractGraphTopology(paramEditGraph), ["KeyLight", "Grade"]).ok).toBe(true);
 
         // Adding a pass fails params_only topology check with actionable fix: lines.
         const addedPassGraph = buildSampleGraph({ device: kStubDevice, scene: kStubScene, width: 128, height: 128, frameIndex: 0, frameRate: 24 });
-        addedPassGraph.addPass(createPass(kStubDevice, "Outline", { strength: 0.8 }), "Edge");
+        addedPassGraph.addPass(createPass(kStubDevice, "Outline", { opacity: 0.8 }), "Edge");
         const addedCheck = verifyParamsOnlyTopology(baseTopo, extractGraphTopology(addedPassGraph));
         expect(addedCheck.ok).toBe(false);
         expect(addedCheck.errors.some((e) => e.includes("Edge"))).toBe(true);
@@ -101,7 +101,7 @@ describe("D146 unified item format (v2r-project/1)", () => {
 
         // Editing a non-editable pass fails when editablePassIds is specified.
         const lockedGraph = buildSampleGraph({ device: kStubDevice, scene: kStubScene, width: 128, height: 128, frameIndex: 0, frameRate: 24 });
-        lockedGraph.getPass("TM")!.setProperties(new (await import("@web-falcor/falcor")).Properties({ exposureCompensation: 1.5 }));
+        lockedGraph.getPass("TM")!.setProperties(new Properties({ exposureCompensation: 1.5 }));
         const lockedCheck = verifyParamsOnlyTopology(baseTopo, extractGraphTopology(lockedGraph), ["KeyLight", "Grade"]);
         expect(lockedCheck.ok).toBe(false);
         expect(lockedCheck.errors[0]).toContain("TM");
@@ -176,9 +176,5 @@ describe("D146 unified item format (v2r-project/1)", () => {
         expect(ws.look("scene/studio_box.scene.js").ok).toBe(false);
         // Sanity check PNG roundtrip.
         expect(encodeRgbaFloatToPng(rgba, 4, 4).length).toBeGreaterThan(24);
-    });
-
-    it("unused RenderGraph import check", () => {
-        expect(typeof RenderGraph).toBe("function");
     });
 });

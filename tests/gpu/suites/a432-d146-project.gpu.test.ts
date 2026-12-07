@@ -151,10 +151,11 @@ gpuTest("A432.d146SampleProjectRunsEndToEndAcrossAllScopes", async ({ device }) 
     const baseImg = await runGraph(baseGraph, "Grade.dst");
     assertFiniteAndNonBlack(baseImg, "baseline");
 
-    // 2. Scope `params_only`: edit LightEdit + ColorBalance parameters only (verified topology-invariant)
+    // 2. Scope `params_only`: edit LightEdit + MaterialEdit + ColorBalance parameters only (verified topology-invariant)
     const paramGraph = buildSampleGraph({ device, scene, width: size, height: size, frameIndex: 0, frameRate: 24 });
-    paramGraph.getPass("KeyLight")!.setProperties(new Properties({ intensity: 32, colorTemperatureK: 2800 }));
-    paramGraph.getPass("Grade")!.setProperties(new Properties({ saturation: 1.6, temperature: 0.35 }));
+    paramGraph.getPass("KeyLight")!.setProperties(new Properties({ intensity: 50, colorTemperatureK: 2800 }));
+    paramGraph.getPass("HeroMat")!.setProperties(new Properties({ baseColor: [0.15, 0.9, 0.25] }));
+    paramGraph.getPass("Grade")!.setProperties(new Properties({ saturation: 1.8, temperature: 0.4 }));
     const topoCheck = verifyParamsOnlyTopology(baseTopo, extractGraphTopology(paramGraph));
     if (!topoCheck.ok) {
         throw new Error(`params_only topology check unexpectedly failed: ${topoCheck.errors.join("; ")}`);
@@ -168,7 +169,7 @@ gpuTest("A432.d146SampleProjectRunsEndToEndAcrossAllScopes", async ({ device }) 
 
     // 3. Scope `graph`: add and wire an engine node (Outline) into the visible graph
     const graphEdit = buildSampleGraph({ device, scene, width: size, height: size, frameIndex: 0, frameRate: 24 });
-    graphEdit.addPass(createPass(device, "Outline", { strength: 1.0, thickness: 2.0 }), "Edge");
+    graphEdit.addPass(createPass(device, "Outline", { opacity: 1.0, thickness: 2.0, threshold: 0.08 }), "Edge");
     graphEdit.addEdge("Grade.dst", "Edge.src");
     graphEdit.addEdge("G.linearZ", "Edge.depth");
     graphEdit.addEdge("G.normW", "Edge.normal");
