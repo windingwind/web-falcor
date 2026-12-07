@@ -165,7 +165,7 @@ export class TrueWideAngleProjection extends RenderPass {
         let viewGraph = this.mViewGraphSpec;
         if (properties.has("viewGraph")) {
             const raw = properties.getOpt("viewGraph");
-            viewGraph = raw === null || raw === undefined ? null : validateSubgraphSpec(this.device, kPassName, raw, [kColorChannel, kPositionChannel]);
+            viewGraph = raw === null || raw === undefined ? null : validateSubgraphSpec(this.device, kPassName, raw, ["color", "position"]);
         }
         const viewGraphChanged = JSON.stringify(viewGraph) !== JSON.stringify(this.mViewGraphSpec);
         this.mProjection = projection;
@@ -279,7 +279,7 @@ export class TrueWideAngleProjection extends RenderPass {
             : (device, view) => buildRenderGraphFromSpec(device, `${kPassName}:${view.name}`, activeSpec);
         const channels = custom
             ? { [kColorChannel]: custom.outputs.color, [kPositionChannel]: custom.outputs.position }
-            : { [kColorChannel]: activeSpec.outputs[kColorChannel]!, [kPositionChannel]: activeSpec.outputs[kPositionChannel]! };
+            : { [kColorChannel]: activeSpec.outputs["color"]!, [kPositionChannel]: activeSpec.outputs["position"]! };
         this.mSubgraph = new MultiViewSubgraph(this.device, {
             views: createCubeFaceViews(cubeFaceTanHalfFov(this.mFaceResolution, kGuardBandPixels)),
             width: this.mFaceResolution,

@@ -64,7 +64,7 @@ gpuTest("A424.stereoViewsEditableSubgraphRendersEditedPipeline", async ({ device
         passes: [
             { name: "G", type: "GBufferRaster", properties: { samplePattern: "Center" } },
             { name: "L", type: "DeferredLighting", properties: { shadowMode: "None", envLighting: true } },
-            { name: "TM", type: "ToneMapper", properties: { operator: "Linear", exposureCompensation, clamp: false } },
+            { name: "TM", type: "ToneMapper", properties: { operator: "Linear", outputFormat: "RGBA32Float", exposureCompensation, clamp: false } },
         ],
         edges: [
             ["G.vbuffer", "L.vbuffer"],
@@ -104,7 +104,7 @@ gpuTest("A424.trueWideAngleEditableSubgraphRendersEditedPipeline", async ({ devi
         passes: [
             { name: "G", type: "GBufferRaster", properties: { samplePattern: "Center" } },
             { name: "L", type: "DeferredLighting", properties: { shadowMode: "None", envLighting: true } },
-            { name: "TM", type: "ToneMapper", properties: { operator: "Linear", exposureCompensation, clamp: false } },
+            { name: "TM", type: "ToneMapper", properties: { operator: "Linear", outputFormat: "RGBA32Float", exposureCompensation, clamp: false } },
         ],
         edges: [
             ["G.vbuffer", "L.vbuffer"],
@@ -153,7 +153,7 @@ gpuTest("A424.glassRefractionDetachedSubgraphRendersEditedPipeline", async ({ de
 
     g.detachPassGroup("Glass");
     g.getPass("Glass__SurfaceSetup")!.setProperties(new Properties({ strength: 0.75 }));
-    g.addPass(createPass(device, "ToneMapper", { operator: "Linear", exposureCompensation: 1.0, clamp: false }), "TM");
+    g.addPass(createPass(device, "ToneMapper", { operator: "Linear", outputFormat: "RGBA32Float", exposureCompensation: 1.0, clamp: false }), "TM");
     g.addEdge("Glass__RoughBlur.dst", "TM.src");
     g.unmarkOutput("Glass__RoughBlur.dst");
     g.markOutput("TM.dst");
