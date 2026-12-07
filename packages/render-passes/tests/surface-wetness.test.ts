@@ -143,7 +143,7 @@ describe("SurfaceWetness contract (A405)", () => {
     });
 
     it("tracks primary V-buffer provenance per RenderData dictionary", () => {
-        const rd = new RenderData(new Map(), [64, 64], ResourceFormat.RGBA32Float);
+        const rd = { dictionary: new Map() } as unknown as RenderData;
         const vbA = {} as Texture, vbB = {} as Texture, wetMap = {} as Texture;
         const sources = surfaceWetnessVBufferSources(rd);
         sources.set(wetMap, vbA);

@@ -545,6 +545,7 @@ export class DeferredLighting extends RenderPass {
             throw new RuntimeError(`DeferredLighting: input 'bentNormal' requires a Texture2D with RGBA32Float or RGBA16Float format.`);
         }
         const ao = renderData.getTexture("ao");
+        const vbuffer = renderData.getTexture("vbuffer")!;
         const wetnessMap = renderData.getTexture("wetnessMap");
         const wetNormal = renderData.getTexture("wetNormal");
         if (Boolean(wetnessMap) !== Boolean(wetNormal)) {
@@ -573,7 +574,6 @@ export class DeferredLighting extends RenderPass {
         const outputs = kOptionalOutputs.map((o) => ({ ...o, tex: renderData.getTexture(o.name) }));
 
         const sampled = useEnv;
-        const vbuffer = renderData.getTexture("vbuffer")!;
         const defines = scene.getSceneDefines().addAll({
             BRDF_MODEL: this.brdf === "Material" ? 0 : 1,
             ADJUST_VBUFFER_SHADING_NORMALS: getVBufferNormalPolicy(renderData, vbuffer) ? 1 : 0,
