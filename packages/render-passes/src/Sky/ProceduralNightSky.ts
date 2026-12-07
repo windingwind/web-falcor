@@ -43,7 +43,6 @@ import {
     RenderPass,
     RenderPassReflection,
     ResourceBindFlags,
-    ResourceFormat,
     ResourceType,
     RuntimeError,
     Sampler,
@@ -455,14 +454,10 @@ export class ProceduralNightSky extends RenderPass {
         const inFmt = connEnvIn && isSupportedEnvTextureFormat(connEnvIn.format_, this.device) ? connEnvIn.format_ : envFmt;
         addTexInput(r, "color", "Scene / background colour", true);
         addTexInput(r, "posW", "World position, w = 0 marks background", true);
-        r.addInput("clock", "Optional FrameClock state (presentationTime drives sky animation)")
-            .texture2D(0, 0, 1, 0)
-            .format(ResourceFormat.RGBA32Float)
+        r.addInput("clock", "Optional FrameClock / HitStopClock / MultiClockShutter state (presentationTime drives sky animation)")
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
-        r.addInput("cameraState", "Optional CameraEdit/CameraShake/DollyZoom state token (ordering)")
-            .texture2D(0, 0, 1, 0)
-            .format(ResourceFormat.RGBA32Float)
+        r.addInput("cameraState", "Optional CameraEdit / CameraShake / DollyZoom ordering dependency")
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
         r.addInput("envIn", "Optional lat-long HDRI environment to overlay night-sky layers onto when composite='add'")

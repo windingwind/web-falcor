@@ -171,9 +171,7 @@ export class EnvMapPass extends RenderPass {
         const inFmt = connEnvIn && isSupportedEnvTextureFormat(connEnvIn.format_, this.device) ? connEnvIn.format_ : envFmt;
         addTexInput(r, "color", "Scene color (optional)", true);
         addTexInput(r, "posW", "World position, w = 0 marks background (optional)", true);
-        r.addInput("cameraState", "Optional CameraEdit/CameraShake/DollyZoom state token (ordering)")
-            .texture2D(0, 0, 1, 0)
-            .format(ResourceFormat.RGBA32Float)
+        r.addInput("cameraState", "Optional CameraEdit / CameraShake / DollyZoom ordering dependency")
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
         r.addInput("envIn", "Optional lat-long HDRI input (overrides envFile and Scene.envMap)")
