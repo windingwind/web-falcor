@@ -262,8 +262,10 @@ bool intersectRayTriangleWithError(const float3 rayOrigin, const float3 rayDir, 
                                    out float3 barycentrics, out float t, out float tError)
 {
     WatertightTriangleRay setup;
+    // Displacement shell intersections can lie behind the ray origin.
+    // Keep the entire finite distance range, including negative values.
     if (prepareWatertightTriangleRay(rayDir, setup))
-        return intersectPreparedRayTriangle(rayOrigin, setup, vertices[0], vertices[1], vertices[2], asfloat(0xff800000u), asfloat(0x7f800000u), barycentrics, t, tError);
+        return intersectPreparedRayTriangle(rayOrigin, setup, vertices[0], vertices[1], vertices[2], -FLT_MAX, FLT_MAX, barycentrics, t, tError);
     barycentrics = {};
     t = 0.f;
     tError = 0.f;

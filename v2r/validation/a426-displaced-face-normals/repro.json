@@ -1,0 +1,3 @@
+{
+  "test": "feature-displaced.gpu.test.ts::FeatureDisplaced.faceNormalsMatchNative"
+}
