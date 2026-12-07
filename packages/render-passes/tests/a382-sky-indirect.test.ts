@@ -8,7 +8,8 @@ const stubCtx = {} as unknown as RenderContext;
 function makeCompileData(connectedFields: string[]): CompileData {
     const reflection = new RenderPassReflection();
     for (const name of connectedFields) {
-        reflection.addInput(name, name).texture2D(64, 64).format(ResourceFormat.RGBA32Float);
+        const format = name === "vbuffer" ? ResourceFormat.RGBA32Uint : ResourceFormat.RGBA32Float;
+        reflection.addInput(name, name).texture2D(64, 64).format(format);
     }
     return {
         defaultTexDims: [64, 64],
