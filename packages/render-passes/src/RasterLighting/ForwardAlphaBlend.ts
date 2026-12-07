@@ -55,7 +55,28 @@ import { PropertyReader } from "../Utils/PropertyReader.js";
 import { kCascadeDataBytes, kCascadeDataField } from "./CascadedShadowMap.js";
 import { kOpaqueRasterDepth } from "../GBuffer/GBufferProperties.js";
 import { mipPyramidLevels } from "./SceneColorPyramid.js";
-import { validateHistoricalControl, validateSkyReceiver, reflectSkyClip, bindSkyClip, readSkySampling, readSkyControl, validateSkyControl, type SkyControl, DirectionalOcclusion, bindEnvironment, environmentSampler, readEnvironment, reflectEnvironment, skyEnvironmentSources, validateEnvironment } from "./EnvironmentInputs.js";
+import {
+    validateHistoricalControl,
+    validateSkyReceiver,
+    reflectSkyClip,
+    bindSkyClip,
+    readSkySampling,
+    readSkyControl,
+    validateSkyControl,
+    type SkyControl,
+    type SkySamplingProperties,
+    DirectionalOcclusion,
+    bindEnvironment,
+    environmentSampler,
+    readEnvironment,
+    readEnvironmentImportance,
+    reflectEnvironment,
+    reflectEnvironmentImportance,
+    skyEnvironmentSources,
+    skySamplingModeOf,
+    validateEnvironment,
+    validateEnvironmentImportance,
+} from "./EnvironmentInputs.js";
 
 const kShaderFile = "RenderPasses/RasterLighting/ForwardAlphaBlend.3d.slang";
 
@@ -74,7 +95,7 @@ export class ForwardAlphaBlend extends RenderPass {
     private shadowTerminatorShadingOffset = 0;
     private useAnalyticLights = true;
     private skyGridSize = 4;
-    private skySampling = { skySpecularSamples: 256, skySpecularSeed: 0 };
+    private skySampling: SkySamplingProperties = { skySpecularSamples: 256, skySpecularSeed: 0 };
     private requirePrefiltered = false;
     private cubeSampler?: ReturnType<typeof environmentSampler>;
     private skyLighting: SkyLightingMode = "SH";
@@ -149,6 +170,7 @@ export class ForwardAlphaBlend extends RenderPass {
         const skySampling = readSkySampling(reader, this.skySampling);
         const envSpecularOcclusion = readSkyControl(this.passName, reader, props, this.envSpecularOcclusion);
         reader.rejectUnknown();
+        if (skySamplingModeOf(skySampling) !== skySamplingModeOf(this.skySampling)) this.requestRecompile();
         this.skySampling = skySampling;
         if (requirePrefiltered !== this.requirePrefiltered) this.requestRecompile();
         this.skyGridSize = skyGridSize;
@@ -190,6 +212,7 @@ export class ForwardAlphaBlend extends RenderPass {
                 throw new Error("ForwardTranslucency: connect opaque-only raster depth. Set GBufferRaster alphaBlendPolicy and transmissionPolicy to 'Exclude'. RT and untagged depth inputs are unsupported.");
             }
             validateEnvironment("ForwardTranslucency", compileData, this.device, this.requirePrefiltered);
+            validateEnvironmentImportance("ForwardTranslucency", compileData, skySamplingModeOf(this.skySampling));
             if (this.shadowMode === "ShadowMap" && !compileData.connectedResources?.getField("shadowMap")) {
                 throw new RuntimeError(
                     "ForwardTranslucency: shadowMode 'ShadowMap' requires a connected 'shadowMap' edge (from CascadedShadowMap); connect CSM.shadowMap (and CSM.cascadeData) or set shadowMode to 'RayTraced' or 'None'.",
@@ -213,6 +236,7 @@ export class ForwardAlphaBlend extends RenderPass {
 
         validateSkyReceiver("ForwardAlphaBlend", compileData, this.scene, this.skyLighting !== "Off");
         validateEnvironment("ForwardAlphaBlend", compileData, this.device, this.requirePrefiltered);
+        validateEnvironmentImportance("ForwardAlphaBlend", compileData, skySamplingModeOf(this.skySampling));
         if (this.shadowMode === "ShadowMap" && !compileData.connectedResources?.getField("shadowMap")) {
             throw new RuntimeError(
                 "ForwardAlphaBlend: shadowMode 'ShadowMap' requires a connected 'shadowMap' edge (from CascadedShadowMap); connect CSM.shadowMap (and CSM.cascadeData) or set shadowMode to 'RayTraced' or 'None'.",
@@ -251,6 +275,7 @@ export class ForwardAlphaBlend extends RenderPass {
         const r = new RenderPassReflection();
         reflectSkyClip(r);
         reflectEnvironment(r, compileData, this.device, this.requirePrefiltered);
+        reflectEnvironmentImportance(r, skySamplingModeOf(this.skySampling));
         const [w, h] = compileData.defaultTexDims;
         const color = r.addInput("color", this.includeTransmission ? "Opaque scene radiance mip pyramid" : "Lit opaque/glass scene radiance")
             .bindFlags(ResourceBindFlags.ShaderResource);
@@ -337,12 +362,12 @@ export class ForwardAlphaBlend extends RenderPass {
         return state;
     }
 
-    private ensureProgram(effectiveShadowMode: number, rtLightVis: boolean, skyLightingMode: number, envSpecOcc: boolean, prefiltered: boolean, clip: boolean): void {
+    private ensureProgram(effectiveShadowMode: number, rtLightVis: boolean, skyLightingMode: number, envSpecOcc: boolean, prefiltered: boolean, clip: boolean, useMis: boolean): void {
         const useAnalytic = this.useAnalyticLights && this.scene!.useAnalyticLights;
         const hasEnv = this.includeTransmission && (prefiltered || this.scene!.getEnvMap() !== null);
         const scene = this.scene!;
         const defines = scene.getSceneDefines();
-        const key = `${defines.key()}|${this.includeTransmission ? 1 : 0}|${hasEnv ? 1 : 0}|${this.envSpecularOcclusion}|${this.skyGridSize}|${prefiltered}|${clip}|${effectiveShadowMode}|${rtLightVis ? 1 : 0}|${useAnalytic ? 1 : 0}|${skyLightingMode}|${envSpecOcc ? 1 : 0}|${this.adjustShadingNormals ? 1 : 0}|${this.shadowTerminatorGeometryOffset}|${this.shadowTerminatorShadingOffset}`;
+        const key = `${defines.key()}|${this.includeTransmission ? 1 : 0}|${hasEnv ? 1 : 0}|${useMis ? 1 : 0}|${this.envSpecularOcclusion}|${this.skyGridSize}|${prefiltered}|${clip}|${effectiveShadowMode}|${rtLightVis ? 1 : 0}|${useAnalytic ? 1 : 0}|${skyLightingMode}|${envSpecOcc ? 1 : 0}|${this.adjustShadingNormals ? 1 : 0}|${this.shadowTerminatorGeometryOffset}|${this.shadowTerminatorShadingOffset}`;
         if (this.vars && this.programKey === key) return;
         if (clip) defines.add("INSTANCE_CLIP", 1);
         defines.add("SHADOW_MODE", effectiveShadowMode);
@@ -360,6 +385,7 @@ export class ForwardAlphaBlend extends RenderPass {
         defines.add("SKY_FRAGMENT_GRID", this.skyGridSize);
         defines.add("SKY_LIGHTING_MODE", skyLightingMode);
         defines.add("SAMPLED_SKY_GGX", envSpecOcc ? 1 : 0);
+        if (useMis) defines.add("SKY_IMPORTANCE_MIS", 1);
         defines.add("ADJUST_SHADING_NORMALS", this.adjustShadingNormals ? 1 : 0);
 
         const program = this.device.programManager.createProgram(
@@ -403,6 +429,12 @@ export class ForwardAlphaBlend extends RenderPass {
 
     override execute(ctx: RenderContext, renderData: RenderData): void {
         const envPair = readEnvironment(this.passName, renderData, this.device, this.requirePrefiltered);
+        const envImportance = readEnvironmentImportance(
+            this.passName,
+            renderData,
+            skySamplingModeOf(this.skySampling),
+            envPair,
+        );
         const color = renderData.getTexture("color")!;
         const depth = renderData.getTexture("depth")!;
         const dst = renderData.getTexture("dst")!;
@@ -448,7 +480,8 @@ export class ForwardAlphaBlend extends RenderPass {
         const envSpecOcc = !this.includeTransmission && skyLightingMode !== 0;
 
         const clip = renderData.getBuffer("clipBuffer");
-        this.ensureProgram(effectiveShadowMode, rtLightVis, skyLightingMode, envSpecOcc, Boolean(envPair), Boolean(clip));
+        const useMis = envSpecOcc && Boolean(envPair) && envImportance !== undefined;
+        this.ensureProgram(effectiveShadowMode, rtLightVis, skyLightingMode, envSpecOcc, Boolean(envPair), Boolean(clip), useMis);
 
         const root = this.root!;
         bindSkyClip(root,clip);
@@ -473,6 +506,7 @@ export class ForwardAlphaBlend extends RenderPass {
             cb["gOpaqueMipCount"] = color.mipCount;
         }
         if (envPair && (skyLightingMode !== 0 || this.includeTransmission)) bindEnvironment(root, envPair, this.cubeSampler ??= environmentSampler(this.device));
+        if (useMis) root["gEnvImportance"] = envImportance!;
         if (skyLightingMode === 2) root["gSkyIndirect"] = skyIndirect!;
         else if (skyLightingMode === 1 && envPair) root["gEnvSH"] = envPair.sh;
         if (effectiveShadowMode === 1) {

@@ -28,9 +28,17 @@ export function validateSkyControl(pass: string, graph: string, mode: string): v
         throw new RuntimeError(`${pass}: envSpecularOcclusion 'Off' requires a unit-visibility control graph (got '${graph}').`);
 }
 
+const kSkySpecularSamplingModes = ["Auto", "BSDF", "MIS"] as const;
+export type SkySpecularSamplingMode = (typeof kSkySpecularSamplingModes)[number];
+
 export interface SkySamplingProperties {
     skySpecularSamples: number;
     skySpecularSeed: number;
+    skySpecularSampling?: SkySpecularSamplingMode;
+}
+
+export function skySamplingModeOf(sampling: SkySamplingProperties): SkySpecularSamplingMode {
+    return sampling.skySpecularSampling ?? "Auto";
 }
 
 export function readSkySampling(reader: PropertyReader, current: SkySamplingProperties): SkySamplingProperties {
@@ -40,7 +48,18 @@ export function readSkySampling(reader: PropertyReader, current: SkySamplingProp
         return value;
     });
     const skySpecularSeed = reader.integer("skySpecularSeed", current.skySpecularSeed, 0, 0xffffffff);
-    return { skySpecularSamples, skySpecularSeed };
+    const skySpecularSampling = reader.structured<SkySpecularSamplingMode>(
+        "skySpecularSampling",
+        skySamplingModeOf(current),
+        value => {
+            if (typeof value !== "string" || !(kSkySpecularSamplingModes as readonly string[]).includes(value))
+                throw new RangeError(`expected one of ${kSkySpecularSamplingModes.join(", ")}`);
+            return value as SkySpecularSamplingMode;
+        },
+    );
+    return skySpecularSampling === "Auto"
+        ? { skySpecularSamples, skySpecularSeed }
+        : { skySpecularSamples, skySpecularSeed, skySpecularSampling };
 }
 
 export function readSkyControl(name: string, reader: PropertyReader, properties: Properties, current: SkyControl): SkyControl {
@@ -159,6 +178,99 @@ export function readEnvironment(name: string, data: RenderData, device: Device, 
 }
 
 export type EnvironmentInputs = NonNullable<ReturnType<typeof readEnvironment>>;
+
+export function reflectEnvironmentImportance(r: RenderPassReflection, sampling: SkySpecularSamplingMode = "Auto"): void {
+    const field = r
+        .addInput("envImportance", "Equal-area octahedral luminance mip hierarchy for SampledSkyGGX MIS (A383)")
+        .texture2D(0, 0, 1, 0)
+        .format(ResourceFormat.R32Float)
+        .bindFlags(ResourceBindFlags.ShaderResource);
+    if (sampling !== "MIS") field.flags(FieldFlags.Optional);
+}
+
+export function validateEnvironmentImportance(
+    name: string,
+    data: CompileData,
+    sampling: SkySpecularSamplingMode = "Auto",
+): void {
+    const field = data.connectedResources?.getField("envImportance");
+    if (sampling === "MIS" && !field) {
+        throw new RuntimeError(
+            `${name}: skySpecularSampling 'MIS' requires a connected 'envImportance' edge (from EnvPrefilterPass).`,
+        );
+    }
+    if (!field) return;
+    if (
+        field.type_ !== FieldType.Texture2D ||
+        field.format_ !== ResourceFormat.R32Float ||
+        field.sampleCount > 1 ||
+        field.arraySize > 1 ||
+        (field.width > 0 &&
+            (field.width !== field.height ||
+                (field.width & (field.width - 1)) !== 0 ||
+                field.mipCount !== 1 + Math.floor(Math.log2(field.width))))
+    ) {
+        throw new RuntimeError(
+            `${name}: 'envImportance' requires a square power-of-two R32Float Texture2D with a complete mip chain.`,
+        );
+    }
+    const cube = data.connectedResources?.getField("envPrefiltered");
+    const sh = data.connectedResources?.getField("envIrradianceSH");
+    if (!cube || !sh) {
+        throw new RuntimeError(
+            `${name}: 'envImportance' requires paired 'envPrefiltered' and 'envIrradianceSH' edges from the same EnvPrefilterPass.`,
+        );
+    }
+    const cubeSrc = data.inputSource?.("envPrefiltered");
+    const impSrc = data.inputSource?.("envImportance");
+    if (cubeSrc && impSrc) {
+        if (cubeSrc.type === "External" || impSrc.type === "External") {
+            if (cubeSrc.type !== impSrc.type) {
+                throw new RuntimeError(
+                    `${name}: external 'envImportance' must be paired with external 'envPrefiltered'/'envIrradianceSH' from one EnvPrefilterPass.`,
+                );
+            }
+            return;
+        }
+        if (impSrc.type !== "EnvPrefilterPass" || impSrc.owner !== cubeSrc.owner || impSrc.field !== "envImportance") {
+            throw new RuntimeError(`${name}: 'envImportance' and 'envPrefiltered' must share an EnvPrefilterPass producer.`);
+        }
+    }
+}
+
+export function readEnvironmentImportance(
+    name: string,
+    data: RenderData,
+    sampling: SkySpecularSamplingMode,
+    env: EnvironmentInputs | undefined,
+): Texture | undefined {
+    const map = data.getTexture("envImportance");
+    if (sampling === "MIS" && !map) {
+        throw new RuntimeError(
+            `${name}: skySpecularSampling 'MIS' requires a connected 'envImportance' resource (from EnvPrefilterPass).`,
+        );
+    }
+    if (!map) return undefined;
+    if (
+        !env ||
+        map.type !== ResourceType.Texture2D ||
+        map.format !== ResourceFormat.R32Float ||
+        map.sampleCount > 1 ||
+        map.arraySize > 1 ||
+        map.width < 1 ||
+        map.width !== map.height ||
+        (map.width & (map.width - 1)) !== 0 ||
+        map.mipCount !== 1 + Math.floor(Math.log2(map.width))
+    ) {
+        throw new RuntimeError(
+            `${name}: 'envImportance' requires a square power-of-two R32Float Texture2D with a complete mip chain paired with 'envPrefiltered'.`,
+        );
+    }
+    if (env.info.importance !== map) {
+        throw new RuntimeError(`${name}: 'envImportance' must be produced together with 'envPrefiltered' by one EnvPrefilterPass.`);
+    }
+    return sampling === "BSDF" ? undefined : map;
+}
 
 export function bindEnvironment(root: ReturnType<ComputePass["getRootVar"]>, env: EnvironmentInputs, sampler: Sampler): void {
     root["gEnvPrefiltered"] = env.cube;

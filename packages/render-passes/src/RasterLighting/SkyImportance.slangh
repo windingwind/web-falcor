@@ -1,0 +1,81 @@
+// World-space equal-area octahedral importance hierarchy + Veach power-heuristic MIS (A383, Cycles / pbrt-v4).
+#pragma once
+#ifndef SKY_IMPORTANCE_MIS
+#define SKY_IMPORTANCE_MIS 0
+#endif
+
+#if SKY_IMPORTANCE_MIS
+import Utils.Math.MathHelpers;
+Texture2D<float> gEnvImportance;
+
+bool skyImportanceReady(out uint width, out uint levels, out float mean)
+{
+    uint height = 0u;
+    width = 0u;
+    levels = 0u;
+    gEnvImportance.GetDimensions(0, width, height, levels);
+    mean = (width > 0u && levels > 0u) ? gEnvImportance.Load(int3(0, 0, int(levels - 1u))) : 0.f;
+    return width > 0u && width == height && levels > 0u && isfinite(mean) && mean > 0.f;
+}
+
+float skyImportancePdf(float3 direction, uint width, float mean)
+{
+    const float2 uv = saturate(ndir_to_oct_equal_area_unorm(direction));
+    const uint2 texel = min(uint2(uv * float(width)), uint2(width - 1u, width - 1u));
+    return (max(gEnvImportance.Load(int3(texel, 0)), 0.f) / mean) * M_1_4PI;
+}
+
+uint skySelectInterval(float left, float right, inout float u)
+{
+    if (!(left > 0.f)) return 1u;
+    if (!(right > 0.f)) return 0u;
+    const float split = left / (left + right);
+    if (split <= 0.f) return 1u;
+    if (split >= 1.f) return 0u;
+    if (u < split)
+    {
+        u = min(u / split, 0.99999994f);
+        return 0u;
+    }
+    u = min(max(u - split, 0.f) / (1.f - split), 0.99999994f);
+    return 1u;
+}
+
+bool sampleSkyImportance(float2 random, uint width, uint levels, float mean, out float3 direction, out float pdf)
+{
+    uint2 pos = uint2(0u);
+    direction = float3(0.f);
+    pdf = 0.f;
+    float2 u = clamp(random, float2(0.f), float2(0.99999994f));
+    for (int level = int(levels) - 2; level >= 0; --level)
+    {
+        pos *= 2u;
+        const float a = max(gEnvImportance.Load(int3(pos, level)), 0.f);
+        const float b = max(gEnvImportance.Load(int3(pos + uint2(1u, 0u), level)), 0.f);
+        const float c = max(gEnvImportance.Load(int3(pos + uint2(0u, 1u), level)), 0.f);
+        const float d = max(gEnvImportance.Load(int3(pos + uint2(1u, 1u), level)), 0.f);
+        const uint col = skySelectInterval(a + c, b + d, u.x);
+        const uint row = skySelectInterval(col == 0u ? a : b, col == 0u ? c : d, u.y);
+        pos += uint2(col, row);
+    }
+    direction = oct_to_ndir_equal_area_unorm((float2(pos) + u) / float(width));
+    pdf = (max(gEnvImportance.Load(int3(pos, 0)), 0.f) / mean) * M_1_4PI;
+    return pdf > 0.f;
+}
+
+// Overflow-free multi-sample Veach power heuristic (beta = 2; Cycles power_heuristic / pbrt-v4 PowerHeuristic).
+float skyPowerMulWeight(uint nSelf, float pdfSelf, uint nOther, float pdfOther)
+{
+    const float selfTerm = float(nSelf) * pdfSelf;
+    if (!(selfTerm > 0.f)) return 0.f;
+    const float otherTerm = max(float(nOther) * pdfOther, 0.f);
+    if (otherTerm <= 0.f) return 1.f;
+    if (otherTerm >= selfTerm)
+    {
+        const float r = selfTerm / otherTerm;
+        return (r * r) / (1.f + r * r);
+    }
+    const float r = otherTerm / selfTerm;
+    return 1.f / (1.f + r * r);
+}
+#endif

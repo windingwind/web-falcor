@@ -29,7 +29,27 @@
  * Outputs: color, diffuse (optional), specular (optional).
  */
 
-import { validateSkyReceiver, reflectSkyClip, bindSkyClip, readSkySampling, readSkyControl, validateSkyControl, type SkyControl, DirectionalOcclusion, bindEnvironment, environmentSampler, readEnvironment, reflectEnvironment, validateEnvironment, skyEnvironmentSources } from "../RasterLighting/EnvironmentInputs.js";
+import {
+    validateSkyReceiver,
+    reflectSkyClip,
+    bindSkyClip,
+    readSkySampling,
+    readSkyControl,
+    validateSkyControl,
+    type SkyControl,
+    type SkySamplingProperties,
+    DirectionalOcclusion,
+    bindEnvironment,
+    environmentSampler,
+    readEnvironment,
+    readEnvironmentImportance,
+    reflectEnvironment,
+    reflectEnvironmentImportance,
+    skySamplingModeOf,
+    validateEnvironment,
+    validateEnvironmentImportance,
+    skyEnvironmentSources,
+} from "../RasterLighting/EnvironmentInputs.js";
 import { getVBufferNormalPolicy } from "../GBuffer/GBufferNormalPolicy.js";
 import {
     Buffer,
@@ -120,7 +140,7 @@ function assertNoRamp(keys: Iterable<string>, where: string): void {
 }
 
 export class StyleShade extends RenderPass {
-    private skySampling = { skySpecularSamples: 256, skySpecularSeed: 0 };
+    private skySampling: SkySamplingProperties = { skySpecularSamples: 256, skySpecularSeed: 0 };
     private requirePrefiltered = false;
     private cubeSampler?: ReturnType<typeof environmentSampler>;
     private rec: StyleRecord = { ...kDefaultStyleRecord };
@@ -201,6 +221,7 @@ export class StyleShade extends RenderPass {
         const skySampling = readSkySampling(reader, this.skySampling);
         const envSpecularOcclusion = readSkyControl("StyleShade", reader, props, this.envSpecularOcclusion);
         reader.rejectUnknown();
+        if (skySamplingModeOf(skySampling) !== skySamplingModeOf(this.skySampling)) this.requestRecompile();
         this.skySampling = skySampling;
         packStyleRecord(nextRec, -1); // validates the enums and colours before mutating
         for (const o of nextOverrides) packStyleRecord({ ...nextRec, ...o }, o.materialId);
@@ -261,6 +282,7 @@ export class StyleShade extends RenderPass {
         }
         validateSkyReceiver("StyleShade", data, this.scene, this.envLighting);
         validateEnvironment("StyleShade", data, this.device, this.requirePrefiltered);
+        validateEnvironmentImportance("StyleShade", data, skySamplingModeOf(this.skySampling));
         if (this.requirePrefiltered && this.envLighting && !data.connectedResources?.getField("skyIndirect"))
             throw new RuntimeError("StyleShade: the prefiltered SkyVisibility diffuse profile requires skyIndirect.");
     }
@@ -269,6 +291,7 @@ export class StyleShade extends RenderPass {
         const r = new RenderPassReflection();
         reflectSkyClip(r);
         reflectEnvironment(r, compileData, this.device, this.requirePrefiltered);
+        reflectEnvironmentImportance(r, skySamplingModeOf(this.skySampling));
         const [w, h] = compileData.defaultTexDims;
         r.addInput("vbuffer", "Packed hit information (V-buffer)").bindFlags(ResourceBindFlags.ShaderResource);
         r.addInput("viewW", "View direction (world)").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
@@ -322,6 +345,7 @@ export class StyleShade extends RenderPass {
         }
         const scene = this.scene;
         const envPair = readEnvironment("StyleShade", rd, this.device, this.requirePrefiltered);
+        const envImportance = readEnvironmentImportance("StyleShade", rd, skySamplingModeOf(this.skySampling), envPair);
         const useEnv = this.envLighting && (envPair?.active ?? scene.useEnvLight);
         const viewW = rd.getTexture("viewW"), vis = rd.getTexture("visibility"), mat = rd.getTexture("materialId");
         const skyIndirect = rd.getTexture("skyIndirect");
@@ -361,7 +385,9 @@ export class StyleShade extends RenderPass {
             is_valid_gDiffuse: diff ? 1 : 0,
             is_valid_gSpecular: spec ? 1 : 0,
         });
+        const useEnvImportance = useEnv && Boolean(envPair) && envImportance !== undefined;
         if (envPair) defines.add("ENV_PREFILTERED_INPUT", 1);
+        if (useEnvImportance) defines.add("SKY_IMPORTANCE_MIS", 1);
         if (useEnv && !envPair) defines.add("LEGACY_TEXTURED_SH", 1);
         const key = defines.key();
         if (!this.pass || key !== this.passKey) {
@@ -392,6 +418,7 @@ export class StyleShade extends RenderPass {
         cb["gEnvSpecLodScale"] = envPair ? envPair.cube.mipCount - 1 : (env?.texture.mipCount ?? 1) - 1;
         if (useEnv && envPair) root["gEnvSH"] = envPair.sh;
         if (envPair) bindEnvironment(root, envPair, this.cubeSampler ??= environmentSampler(this.device));
+        if (useEnvImportance) root["gEnvImportance"] = envImportance!;
         if (useSkyIndirect) root["gSkyIndirect"] = skyIndirect!;
         if (useCsmBuffer) root["gCascadeData"] = cascadeBuf!;
         root["gStyles"] = this.styleBuffer!;

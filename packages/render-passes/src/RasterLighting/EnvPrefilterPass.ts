@@ -161,6 +161,7 @@ export interface EnvPrefilterSourceInfo {
     readonly isOverride: boolean;
     readonly sourceTexture?: Texture;
     readonly irradianceSH: Buffer;
+    readonly importance?: Texture;
 }
 
 const kEnvPrefilterSourceKey = "envPrefilterSourceInfo";
@@ -196,8 +197,10 @@ export const kDefaultEnvPrefilterUpdatePolicy: EnvPrefilterUpdatePolicy = "OnCha
 
 const kMinResolution = 32;
 const kMaxResolution = 1024;
+const kMaxImportanceResolution = 2048;
 const kMinSampleCount = 16;
 const kMaxSampleCount = 4096;
+const kImportanceShaderFile = "RenderPasses/RasterLighting/EnvImportance.cs.slang";
 /** Target cubemap face resolution used for exact-solid-angle SH projection (64x64x6 = 24,576 texels). */
 const kShTargetFaceSize = 64;
 
@@ -216,6 +219,8 @@ export class EnvPrefilterPass extends RenderPass {
     private resolution = kDefaultEnvPrefilterResolution;
     private mipLevels = kDefaultEnvPrefilterMipLevels;
     private sampleCount = kDefaultEnvPrefilterSampleCount;
+    /** 0 = auto (min(1024, 2 * resolution)); otherwise explicit power-of-two octahedral importance map size in [32, 2048]. */
+    private importanceResolution = 0;
     /**
      * `"OnChange"` caches against Scene.envMap object identity, intensity, tint, rotation, and pass filter properties.
      * Producers that mutate a texture in place select `"Always"`; external `envMap` input edges always update per frame.
@@ -224,6 +229,8 @@ export class EnvPrefilterPass extends RenderPass {
 
     private capturePass: ComputePass | null = null;
     private captureKey = "";
+    private importanceSetupPass: ComputePass | null = null;
+    private importanceReducePass: ComputePass | null = null;
     private downsamplePass: ComputePass | null = null;
     private specularPass: ComputePass | null = null;
     private shPass: ComputePass | null = null;
@@ -236,6 +243,11 @@ export class EnvPrefilterPass extends RenderPass {
     private lastEnvTexture: Texture | null = null;
     private lastPrefiltered: Texture | null = null;
     private lastShBuffer: Buffer | null = null;
+    private lastImportance: Texture | undefined = undefined;
+
+    private effectiveImportanceResolution(res = this.resolution, impRes = this.importanceResolution): number {
+        return impRes > 0 ? impRes : Math.min(kMaxResolution, 2 * res);
+    }
 
     constructor(device: Device, props: Properties = new Properties()) {
         super(device);
@@ -257,6 +269,18 @@ export class EnvPrefilterPass extends RenderPass {
             throw new Error(`EnvPrefilterPass: mipLevels (${mipLevels}) exceeds maximum mip count (${maxMips}) for resolution ${resolution}`);
         }
         const sampleCount = reader.integer("sampleCount", this.sampleCount, kMinSampleCount, kMaxSampleCount);
+        const importanceResolution = reader.structured<number>("importanceResolution", this.importanceResolution, (value) => {
+            if (
+                typeof value !== "number" ||
+                !Number.isInteger(value) ||
+                (value !== 0 && (value < kMinResolution || value > kMaxImportanceResolution || !isPowerOfTwo(value)))
+            ) {
+                throw new Error(
+                    `importanceResolution must be 0 (auto) or a power-of-two integer in [${kMinResolution}, ${kMaxImportanceResolution}] (got ${String(value)})`,
+                );
+            }
+            return value;
+        });
         const updatePolicy = reader.structured<EnvPrefilterUpdatePolicy>("updatePolicy", this.updatePolicy, (value) => {
             if (typeof value !== "string" || !(kUpdatePolicies as readonly string[]).includes(value)) {
                 throw new Error(`unknown updatePolicy '${String(value)}' (${kUpdatePolicies.join(", ")})`);
@@ -265,11 +289,14 @@ export class EnvPrefilterPass extends RenderPass {
         });
         reader.rejectUnknown();
 
-        const layoutChanged = resolution !== this.resolution || mipLevels !== this.mipLevels;
+        const prevImpSize = this.effectiveImportanceResolution();
+        const nextImpSize = this.effectiveImportanceResolution(resolution, importanceResolution);
+        const layoutChanged = resolution !== this.resolution || mipLevels !== this.mipLevels || nextImpSize !== prevImpSize;
         const filterChanged = layoutChanged || sampleCount !== this.sampleCount;
         this.resolution = resolution;
         this.mipLevels = mipLevels;
         this.sampleCount = sampleCount;
+        this.importanceResolution = importanceResolution;
         this.updatePolicy = updatePolicy;
         if (filterChanged) this.invalidateCache();
         if (layoutChanged) this.requestRecompile();
@@ -281,6 +308,7 @@ export class EnvPrefilterPass extends RenderPass {
             mipLevels: this.mipLevels,
             sampleCount: this.sampleCount,
             updatePolicy: this.updatePolicy,
+            ...(this.importanceResolution > 0 ? { importanceResolution: this.importanceResolution } : {}),
         });
     }
 
@@ -318,6 +346,12 @@ export class EnvPrefilterPass extends RenderPass {
             .rawBuffer(kEnvIrradianceSHBytes)
             .bindFlags(ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Persistent);
+        const impSize = this.effectiveImportanceResolution();
+        r.addOutput("envImportance", "Equal-area octahedral luminance mip hierarchy for SampledSkyGGX MIS (A383)")
+            .texture2D(impSize, impSize, 1, 1 + Math.floor(Math.log2(impSize)))
+            .format(ResourceFormat.R32Float)
+            .bindFlags(ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional | FieldFlags.Persistent);
         return r;
     }
 
@@ -343,6 +377,31 @@ export class EnvPrefilterPass extends RenderPass {
         this.lastEnvTexture = null;
         this.lastPrefiltered = null;
         this.lastShBuffer = null;
+        this.lastImportance = undefined;
+    }
+
+    private buildImportance(ctx: RenderContext, map: Texture, sky: Texture, active: boolean): void {
+        this.importanceSetupPass ??= ComputePass.create(this.device, { path: kImportanceShaderFile });
+        const setup = this.importanceSetupPass.getRootVar();
+        setup["CB"]["gSize"] = map.width;
+        setup["CB"]["gClear"] = active ? 0 : 1;
+        setup["gOutput"] = map.getView(0, 1);
+        setup["gSky"] = sky;
+        setup["gSampler"] = this.cubeLinearSampler!;
+        this.importanceSetupPass.execute(ctx, map.width, map.height);
+
+        this.importanceReducePass ??= ComputePass.create(this.device, {
+            path: kImportanceShaderFile,
+            defines: new DefineList().add("REDUCE_IMPORTANCE", 1),
+        });
+        const reduce = this.importanceReducePass.getRootVar();
+        for (let mip = 1; mip < map.mipCount; ++mip) {
+            const size = Math.max(1, map.width >> mip);
+            reduce["CB"]["gSize"] = size;
+            reduce["gPrevious"] = map.getView(mip - 1, 1);
+            reduce["gOutput"] = map.getView(mip, 1);
+            this.importanceReducePass.execute(ctx, size, size);
+        }
     }
 
     private ensureResources(): void {
@@ -388,6 +447,7 @@ export class EnvPrefilterPass extends RenderPass {
     override execute(ctx: RenderContext, renderData: RenderData): void {
         const envPrefiltered = renderData.getTexture("envPrefiltered")!;
         const envIrradianceSH = renderData.getBuffer("envIrradianceSH")!;
+        const envImportance = renderData.getTexture("envImportance");
         const envInput = renderData.getTexture("envMap");
         validateEnvTextureResource("EnvPrefilterPass", "envMap", envInput, ResourceType.Texture2D, this.device);
         const env = envInput ? null : (this.scene && this.scene.useEnvLight ? this.scene.getEnvMap() : null);
@@ -397,11 +457,12 @@ export class EnvPrefilterPass extends RenderPass {
             isOverride: envInput !== undefined,
             sourceTexture: envInput,
             irradianceSH: envIrradianceSH,
+            importance: envImportance,
         });
 
         const cacheKey = envInput
             ? ""
-            : `${env ? `${env.intensity}|${env.tint.join(",")}|${env.rotationDeg.join(",")}` : "none"}|${this.resolution}|${this.mipLevels}|${this.sampleCount}`;
+            : `${env ? `${env.intensity}|${env.tint.join(",")}|${env.rotationDeg.join(",")}` : "none"}|${this.resolution}|${this.mipLevels}|${this.sampleCount}|${this.effectiveImportanceResolution()}`;
 
         if (
             this.updatePolicy === "OnChange" &&
@@ -409,7 +470,8 @@ export class EnvPrefilterPass extends RenderPass {
             cacheKey === this.lastCacheKey &&
             (env?.texture ?? null) === this.lastEnvTexture &&
             envPrefiltered === this.lastPrefiltered &&
-            envIrradianceSH === this.lastShBuffer
+            envIrradianceSH === this.lastShBuffer &&
+            envImportance === this.lastImportance
         ) {
             return;
         }
@@ -441,10 +503,12 @@ export class EnvPrefilterPass extends RenderPass {
             shRoot["gSH"] = envIrradianceSH;
             this.shPass!.execute(ctx, 64, 1, 1);
 
+            if (envImportance) this.buildImportance(ctx, envImportance, srcCube, false);
             this.lastCacheKey = cacheKey;
             this.lastEnvTexture = null;
             this.lastPrefiltered = envPrefiltered;
             this.lastShBuffer = envIrradianceSH;
+            this.lastImportance = envImportance;
             return;
         }
 
@@ -521,10 +585,12 @@ export class EnvPrefilterPass extends RenderPass {
         shRoot["gSH"] = envIrradianceSH;
         this.shPass!.execute(ctx, 64, 1, 1);
 
+        if (envImportance) this.buildImportance(ctx, envImportance, srcCube, true);
         this.lastCacheKey = cacheKey;
         this.lastEnvTexture = env?.texture ?? null;
         this.lastPrefiltered = envPrefiltered;
         this.lastShBuffer = envIrradianceSH;
+        this.lastImportance = envImportance;
     }
 }
 

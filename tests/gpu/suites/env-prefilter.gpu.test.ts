@@ -1304,3 +1304,195 @@ gpuTest("EnvPrefilterPass.rejectsUnproducedExternalPairInGlassTransport", async 
 gpuTest("EnvPrefilterPass.rejectsUnproducedExternalPairInSkyVisibility", async ({ device }) => {
     await rejectUnproducedPair(device, "SkyVisibility");
 });
+
+gpuTest("EnvPrefilterPass.a383SolarPeakMisReducesVarianceAndPreservesFurnaceAndCyclesMean", async ({ device }) => {
+    // Build a flat upward-facing metallic reflector quad (y = 0, normal +Y, roughness 0.35, metallic 1.0, baseColor 1.0).
+    const size = 64;
+    const verts: StaticVertex[] = [
+        { position: new float3(-2, 0, -2), normal: new float3(0, 1, 0), tangent: new float4(1, 0, 0, 1), texCrd: new float2(0, 0) },
+        { position: new float3(2, 0, -2), normal: new float3(0, 1, 0), tangent: new float4(1, 0, 0, 1), texCrd: new float2(1, 0) },
+        { position: new float3(-2, 0, 2), normal: new float3(0, 1, 0), tangent: new float4(1, 0, 0, 1), texCrd: new float2(0, 1) },
+        { position: new float3(2, 0, 2), normal: new float3(0, 1, 0), tangent: new float4(1, 0, 0, 1), texCrd: new float2(1, 1) },
+    ];
+    const indices = new Uint32Array([2, 1, 0, 1, 2, 3]);
+    generateTangents(verts, indices);
+
+    const makeReflectorScene = (envData: Float32Array, w: number, h: number, roughness = 0.35) => {
+        const s = new Scene(
+            device,
+            [{ vertices: verts, indices, materialID: 0 }],
+            [{ basic: { baseColor: new float4(1, 1, 1, 1), specular: new float4(0, roughness, 1, 0) } }],
+            [],
+        );
+        s.setEnvMap(new EnvMap(device, { width: w, height: h, data: envData } as never));
+        s.camera.setPosition(new float3(0, 1.8, 2.2));
+        s.camera.setTarget(new float3(0, 0, 0));
+        s.camera.setFocalLength(35);
+        s.camera.setAspectRatio(1.0);
+        return s;
+    };
+
+    const renderDl = async (
+        scene: Scene,
+        samples: number,
+        seed: number,
+        wireImportance: boolean,
+        samplingMode: "Auto" | "BSDF" | "MIS" = "Auto",
+    ) => {
+        const g = new RenderGraph(device, "A383SolarPeakMIS");
+        g.onResize(size, size);
+        g.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GB");
+        g.addPass(createPass(device, "EnvPrefilterPass", { resolution: 256, mipLevels: 6, sampleCount: 256, importanceResolution: 512 }), "Env");
+        g.addPass(createPass(device, "SkyVisibility", { requirePrefiltered: true, brdf: "Material", analyticLights: false }), "Sky");
+        g.addPass(
+            createPass(device, "DeferredLighting", {
+                requirePrefiltered: true,
+                brdf: "Material",
+                shadowMode: "None",
+                analyticLights: false,
+                envBackground: false,
+                skySpecularSamples: samples,
+                skySpecularSeed: seed,
+                skySpecularSampling: samplingMode,
+            }),
+            "DL",
+        );
+        g.addEdge("GB.vbuffer", "Sky.vbuffer");
+        g.addEdge("GB.viewW", "Sky.viewW");
+        g.addEdge("Env.envPrefiltered", "Sky.envPrefiltered");
+        g.addEdge("Env.envIrradianceSH", "Sky.envIrradianceSH");
+        g.addEdge("Sky.skyIndirect", "DL.skyIndirect");
+        g.addEdge("GB.vbuffer", "DL.vbuffer");
+        g.addEdge("GB.viewW", "DL.viewW");
+        g.addEdge("Env.envPrefiltered", "DL.envPrefiltered");
+        g.addEdge("Env.envIrradianceSH", "DL.envIrradianceSH");
+        if (wireImportance) g.addEdge("Env.envImportance", "DL.envImportance");
+        g.markOutput("DL.color");
+        g.markOutput("GB.mask");
+        g.setScene(scene);
+        await g.init();
+        g.execute(device.renderContext);
+        return {
+            color: await read(device, g.getOutput("DL.color")!),
+            mask: await read(device, g.getOutput("GB.mask")!),
+        };
+    };
+
+    // 1. White furnace energy conservation: MIS matches BSDF on grazing rough metal and preserves unit energy at normal incidence.
+    const furnaceScene = makeReflectorScene(new Float32Array([1, 1, 1, 1]), 1, 1, 0.4);
+    const furnaceBsdf = await renderDl(furnaceScene, 64, 0, false, "BSDF");
+    const furnaceMis = await renderDl(furnaceScene, 64, 0, true, "MIS");
+    const furnaceWiredBsdf = await renderDl(furnaceScene, 64, 0, true, "BSDF");
+    expectEq(bitwiseEqual(furnaceBsdf.color, furnaceWiredBsdf.color), true, "skySpecularSampling='BSDF' matches unwired BSDF bitwise");
+    let fCount = 0, fMisSum = 0, fBsdfSum = 0;
+    for (let i = 0; i < size * size; i++) {
+        if (furnaceMis.mask[i]! !== 1) continue;
+        fCount++;
+        fMisSum += furnaceMis.color[4 * i]!;
+        fBsdfSum += furnaceBsdf.color[4 * i]!;
+    }
+    const fMisMean = fMisSum / fCount, fBsdfMean = fBsdfSum / fCount;
+    expectEq(fCount > 1000 && fMisMean > 0.93 && fMisMean <= 1.005 && Math.abs(fMisMean - fBsdfMean) < 2e-3, true,
+        `white furnace MIS matches BSDF on grazing rough metal (mis=${fMisMean.toFixed(5)}, bsdf=${fBsdfMean.toFixed(5)})`);
+
+    const normalFurnaceScene = makeReflectorScene(new Float32Array([1, 1, 1, 1]), 1, 1, 0.15);
+    normalFurnaceScene.camera.setPosition(new float3(0, 2.5, 0.01));
+    normalFurnaceScene.camera.setTarget(new float3(0, 0, 0));
+    const normalMis = await renderDl(normalFurnaceScene, 64, 0, true, "MIS");
+    let nCount = 0, nSum = 0;
+    for (let i = 0; i < size * size; i++) {
+        if (normalMis.mask[i]! !== 1) continue;
+        nCount++;
+        nSum += normalMis.color[4 * i]!;
+    }
+    const nMean = nSum / nCount;
+    expectEq(nCount > 1000 && Math.abs(nMean - 1.0) < 5e-3, true,
+        `normal-incidence white furnace MIS preserves unit metal energy (mis=${nMean.toFixed(5)})`);
+
+    // 2. Solar-peak HDR sky: 512x256 equirectangular HDRI with a compact ~1.4-deg 4000-nit solar disc near the mirror direction
+    //    (camera at (0, 1.8, 2.2) -> center reflection direction ~ normalize((0, 1.8, -2.2))) over a 0.05-nit sky dome.
+    const envW = 512, envH = 256;
+    const sunDir = (() => {
+        const rx = 0, ry = 1.8, rz = -2.2;
+        const l = Math.hypot(rx, ry, rz);
+        return [rx / l, ry / l, rz / l] as const;
+    })();
+    const cosSunRadius = Math.cos((1.4 * Math.PI) / 180);
+    const hdrData = new Float32Array(envW * envH * 4);
+    for (let y = 0; y < envH; y++) {
+        const theta = ((y + 0.5) / envH) * Math.PI;
+        const sinT = Math.sin(theta), cosT = Math.cos(theta);
+        for (let x = 0; x < envW; x++) {
+            const phi = (((x + 0.5) / envW) * 2.0 - 1.0) * Math.PI;
+            // Falcor world_to_latlong_map: u = (atan2(dir.x, -dir.z) / pi + 1) * 0.5 => dir = (sinT * sin(phi), cosT, -sinT * cos(phi)).
+            const dx = sinT * Math.sin(phi);
+            const dy = cosT;
+            const dz = -sinT * Math.cos(phi);
+            const dotSun = dx * sunDir[0] + dy * sunDir[1] + dz * sunDir[2];
+            const val = dotSun >= cosSunRadius ? 4000.0 : 0.05;
+            const idx = 4 * (y * envW + x);
+            hdrData[idx] = val;
+            hdrData[idx + 1] = val * 0.95;
+            hdrData[idx + 2] = val * 0.85;
+            hdrData[idx + 3] = 1.0;
+        }
+    }
+    const sunScene = makeReflectorScene(hdrData, envW, envH, 0.35);
+
+    // Converged reference: 16-seed x 256-sample (4096 samples/pixel) MIS ensemble mean, cross-checked against 16-seed x 256 BSDF mean.
+    const refMis = new Float64Array(size * size);
+    const refBsdf = new Float64Array(size * size);
+    for (let s = 0; s < 16; s++) {
+        const m = await renderDl(sunScene, 256, s, true, "MIS");
+        const b = await renderDl(sunScene, 256, s, false, "BSDF");
+        for (let i = 0; i < size * size; i++) {
+            refMis[i] += m.color[4 * i]! / 16;
+            refBsdf[i] += b.color[4 * i]! / 16;
+        }
+    }
+
+    // Equal ray budget comparison at skySpecularSamples = 32 (16 BSDF + 16 env-CDF vs 32 BSDF-only).
+    const lowBsdf = await renderDl(sunScene, 32, 3, false, "BSDF");
+    const lowMis = await renderDl(sunScene, 32, 3, true, "MIS");
+    const lowAuto = await renderDl(sunScene, 32, 3, true, "Auto");
+    expectEq(bitwiseEqual(lowMis.color, lowAuto.color), true, "skySpecularSampling='Auto' activates MIS bitwise when envImportance is wired");
+
+    let hitCount = 0, sumRefMis = 0, sumRefBsdf = 0, sumLowMis = 0, sumLowBsdf = 0;
+    let sqErrBsdf = 0, sqErrMis = 0;
+    for (let i = 0; i < size * size; i++) {
+        if (lowMis.mask[i]! !== 1) continue;
+        hitCount++;
+        const rM = refMis[i]!, rB = refBsdf[i]!;
+        const vM = lowMis.color[4 * i]!, vB = lowBsdf.color[4 * i]!;
+        sumRefMis += rM;
+        sumRefBsdf += rB;
+        sumLowMis += vM;
+        sumLowBsdf += vB;
+        sqErrBsdf += (vB - rM) * (vB - rM);
+        sqErrMis += (vM - rM) * (vM - rM);
+    }
+    const meanRefMis = sumRefMis / hitCount;
+    const meanRefBsdf = sumRefBsdf / hitCount;
+    const meanLowMis = sumLowMis / hitCount;
+    const rmseBsdf = Math.sqrt(sqErrBsdf / hitCount);
+    const rmseMis = Math.sqrt(sqErrMis / hitCount);
+    const meanRelDiffRef = Math.abs(meanRefMis - meanRefBsdf) / Math.max(meanRefMis, 1e-6);
+    const meanRelErrLowMis = Math.abs(meanLowMis - meanRefMis) / Math.max(meanRefMis, 1e-6);
+    // Blender 4.4.3 Cycles CPU 4096-spp receipt (a383_cycles_receipt.json: 64x64, filter_width=0.01, max_bounces=1,
+    // glossy_bounces=1, no clamps/denoise, lights=[], valid_pixel_fraction=1.0, top1_pct_energy_share=0.046349,
+    // hit_pixels=3776): cycles_hit_mean_r = 16.101740 (g = 15.296451, b = 13.686694).
+    const kCyclesHitMeanR = 16.10173988342285;
+    const meanRelErrVsCycles = Math.abs(meanRefMis - kCyclesHitMeanR) / kCyclesHitMeanR;
+    console.error(
+        `# A383_SOLAR_PEAK_MIS px=${hitCount} cyclesR=${kCyclesHitMeanR.toFixed(4)} refMis=${meanRefMis.toFixed(4)} refBsdf=${meanRefBsdf.toFixed(4)} ` +
+        `lowMis=${meanLowMis.toFixed(4)} lowBsdf=${(sumLowBsdf / hitCount).toFixed(4)} ` +
+        `rmseBsdf=${rmseBsdf.toFixed(4)} rmseMis=${rmseMis.toFixed(4)} ratio=${(rmseBsdf / Math.max(rmseMis, 1e-8)).toFixed(2)}x`,
+    );
+    expectEq(hitCount > 1000 && meanRefMis > 1.0, true, `solar disc illuminates rough metal (mean=${meanRefMis})`);
+    // SampledSkyGGX scales single-scatter GGX by Turquin directional energy compensation (1/E(NoV)), whereas
+    // Cycles 4.4.3 Principled v2 evaluates a separable multiscatter lobe (~3.6% peak weighting difference at r=0.35).
+    expectEq(meanRelErrVsCycles < 0.05, true, `4096-sample MIS mean matches Blender 4.4.3 Cycles CPU 4096-spp receipt within 5% (relErr=${meanRelErrVsCycles})`);
+    expectEq(meanRelDiffRef < 0.01, true, `4096-sample MIS and BSDF converge to the same unbiased mean within 1% (relDiff=${meanRelDiffRef})`);
+    expectEq(meanRelErrLowMis < 0.01, true, `32-sample MIS mean matches converged reference within 1% (relErr=${meanRelErrLowMis})`);
+    expectEq(rmseMis * 5.0 < rmseBsdf, true, `32-sample MIS cuts solar-peak RMSE by >5x vs equal-budget BSDF (${rmseMis} vs ${rmseBsdf})`);
+});

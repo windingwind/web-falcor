@@ -21,7 +21,23 @@
  * lights project it over the cone. Without a bound cookie the pass compiles and runs exactly as before.
  */
 
-import { readEnvironment, validateEnvironmentProducer, validateSkyReceiver, readSkySampling, readSkyControl, validateSkyControl, type SkyControl, DirectionalOcclusion, validateEnvironmentProfile, skyEnvironmentSources } from "./EnvironmentInputs.js";
+import {
+    readEnvironment,
+    readEnvironmentImportance,
+    reflectEnvironmentImportance,
+    skySamplingModeOf,
+    validateEnvironmentImportance,
+    validateEnvironmentProducer,
+    validateSkyReceiver,
+    readSkySampling,
+    readSkyControl,
+    validateSkyControl,
+    type SkyControl,
+    type SkySamplingProperties,
+    DirectionalOcclusion,
+    validateEnvironmentProfile,
+    skyEnvironmentSources,
+} from "./EnvironmentInputs.js";
 import { getVBufferNormalPolicy } from "../GBuffer/GBufferNormalPolicy.js";
 import { validateSurfaceWetnessProvenance } from "../Weather/SurfaceWetness.js";
 import {
@@ -105,7 +121,7 @@ const kOptionalOutputs = [
 ];
 
 export class DeferredLighting extends RenderPass {
-    private skySampling = { skySpecularSamples: 256, skySpecularSeed: 0 };
+    private skySampling: SkySamplingProperties = { skySpecularSamples: 256, skySpecularSeed: 0 };
     private requirePrefiltered = false;
     private pass: ComputePass | null = null;
     private passKey = "";
@@ -201,6 +217,7 @@ export class DeferredLighting extends RenderPass {
         const envSpecularOcclusion = readSkyControl("DeferredLighting", reader, props, this.envSpecularOcclusion);
         const indirectSpecular = reader.boolean("indirectSpecular", this.indirectSpecular);
         reader.rejectUnknown();
+        if (skySamplingModeOf(skySampling) !== skySamplingModeOf(this.skySampling)) this.requestRecompile();
         this.skySampling = skySampling;
         if (requirePrefiltered !== this.requirePrefiltered) this.requestRecompile();
         this.requirePrefiltered = requirePrefiltered;
@@ -322,6 +339,7 @@ export class DeferredLighting extends RenderPass {
             .rawBuffer(kEnvIrradianceSHBytes)
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(this.requirePrefiltered ? FieldFlags.None : FieldFlags.Optional);
+        reflectEnvironmentImportance(r, skySamplingModeOf(this.skySampling));
         r.addInput("envMap", "Optional full-resolution lat-long environment texture for background when overriding Scene.envMap")
             .texture2D(0, 0, 1, 0)
             .format(envMapFmt)
@@ -445,6 +463,7 @@ export class DeferredLighting extends RenderPass {
         }
         validateEnvironmentProfile("DeferredLighting", this.requirePrefiltered, Boolean(connPrefilter), Boolean(connSH));
         validateEnvironmentProducer("DeferredLighting", compileData);
+        validateEnvironmentImportance("DeferredLighting", compileData, skySamplingModeOf(this.skySampling));
         if (this.requirePrefiltered && this.skyLighting === "SkyVisibility" && !compileData.connectedResources?.getField("skyIndirect"))
             throw new RuntimeError("DeferredLighting: the prefiltered SkyVisibility diffuse profile requires skyIndirect.");
     }
@@ -464,7 +483,14 @@ export class DeferredLighting extends RenderPass {
 
     override execute(ctx: RenderContext, renderData: RenderData): void {
         const color = renderData.getTexture("color")!;
-        const prefilterInfo = readEnvironment("DeferredLighting", renderData, this.device, this.requirePrefiltered)?.info;
+        const envPair = readEnvironment("DeferredLighting", renderData, this.device, this.requirePrefiltered);
+        const prefilterInfo = envPair?.info;
+        const envImportance = readEnvironmentImportance(
+            "DeferredLighting",
+            renderData,
+            skySamplingModeOf(this.skySampling),
+            envPair,
+        );
         if (!this.scene) {
             ctx.clearTexture(color, [0, 0, 0, 0]);
             return;
@@ -618,6 +644,8 @@ export class DeferredLighting extends RenderPass {
                 defines.add("SKY_INDIRECT_SPECULAR", 1);
             }
         }
+        const useEnvImportance = sampled && useEnvPrefiltered && envImportance !== undefined;
+        if (useEnvImportance) defines.add("SKY_IMPORTANCE_MIS", 1);
         const clipBuffer = renderData.getBuffer(kClipBuffer);
         const clipCount = clipBuffer ? Math.floor(clipBuffer.size / kClipStride) : 0;
         const clip = clipBuffer !== undefined && clipCount > 0 && (shadowMode === 2 || rtLights || sampled);
@@ -677,6 +705,7 @@ export class DeferredLighting extends RenderPass {
             root["gEnvPrefilteredSampler"] = this.envCubeSampler;
         }
         if (useEnvIrradianceSH) root["gEnvIrradianceSH"] = envIrradianceSH!;
+        if (useEnvImportance) root["gEnvImportance"] = envImportance!;
         if (useEnvBgMap) {
             this.envLatLongSampler ??= new Sampler(this.device, {
                 magFilter: TextureFilteringMode.Linear,

@@ -46,7 +46,28 @@
  * EnvPrefilterPass supplies the SH projection and glossy cubemap through the graph's environment inputs.
  */
 
-import { validateHistoricalControl, validateSkyReceiver, reflectSkyClip, bindSkyClip, readSkySampling, readSkyControl, validateSkyControl, type SkyControl, DirectionalOcclusion, bindEnvironment, environmentSampler, readEnvironment, reflectEnvironment, validateEnvironment, type EnvironmentInputs } from "../RasterLighting/EnvironmentInputs.js";
+import {
+    validateHistoricalControl,
+    validateSkyReceiver,
+    reflectSkyClip,
+    bindSkyClip,
+    readSkySampling,
+    readSkyControl,
+    validateSkyControl,
+    type SkyControl,
+    type SkySamplingProperties,
+    DirectionalOcclusion,
+    bindEnvironment,
+    environmentSampler,
+    readEnvironment,
+    readEnvironmentImportance,
+    reflectEnvironment,
+    reflectEnvironmentImportance,
+    skySamplingModeOf,
+    validateEnvironment,
+    validateEnvironmentImportance,
+    type EnvironmentInputs,
+} from "../RasterLighting/EnvironmentInputs.js";
 import {
     ComputePass,
     FieldFlags,
@@ -143,7 +164,7 @@ abstract class GlassSettings extends RenderPass {
     protected legacyDiffuseDirections = false;
     protected skyGridSize = 4;
     protected envSpecularOcclusion: SkyControl = "On";
-    protected skySampling = { skySpecularSamples: 256, skySpecularSeed: 0 };
+    protected skySampling: SkySamplingProperties = { skySpecularSamples: 256, skySpecularSeed: 0 };
     protected requirePrefiltered = false;
     protected cubeSampler?: ReturnType<typeof environmentSampler>;
     protected mBackgroundSource = GlassBackgroundSource.RayTraced;
@@ -211,6 +232,7 @@ abstract class GlassSettings extends RenderPass {
         reader.rejectUnknown();
         if (this.useReflectionInput !== reflectionInput) this.requestRecompile();
         this.useReflectionInput = reflectionInput;
+        if (skySamplingModeOf(skySampling) !== skySamplingModeOf(this.skySampling)) this.requestRecompile();
         this.skySampling = skySampling;
         if (envSpecularOcclusion !== this.envSpecularOcclusion) this.requestRecompile();
         this.envSpecularOcclusion = envSpecularOcclusion;
@@ -267,12 +289,14 @@ abstract class GlassSettings extends RenderPass {
     override compile(_ctx: RenderContext, data: CompileData): void {
         validateSkyReceiver("GlassRefraction", data, this.scene);
         validateEnvironment("GlassRefraction", data, this.device, this.requirePrefiltered);
+        validateEnvironmentImportance("GlassRefraction", data, skySamplingModeOf(this.skySampling));
     }
 
     override reflect(compileData: CompileData): RenderPassReflection {
         const reflection = new RenderPassReflection();
         reflectSkyClip(reflection);
         reflectEnvironment(reflection, compileData, this.device, this.requirePrefiltered);
+        reflectEnvironmentImportance(reflection, skySamplingModeOf(this.skySampling));
         const [width, height] = compileData.defaultTexDims;
         const addInput = (name: string, desc: string, optional: boolean): void => {
             const field = reflection.addInput(name, desc).bindFlags(ResourceBindFlags.ShaderResource);
@@ -312,7 +336,7 @@ const receiverKeys = new Set(["skyVisibility","shadowsThroughGlass","brdf","lega
     "envSpecularOcclusionMaxRoughness","envSpecularOcclusionFade"]);
 function memberSettings(p: Properties, receiver: boolean): Properties {
     return new Properties(Object.fromEntries(Object.entries(p.toJSON()).filter(([k]) =>
-        k === "requirePrefiltered" || receiverKeys.has(k) === receiver)));
+        k === "requirePrefiltered" || k === "skySpecularSampling" || receiverKeys.has(k) === receiver)));
 }
 
 const surfaceKeys = ["thickness","thicknessModel","strength"];
@@ -362,6 +386,7 @@ export class GlassRefraction extends GlassSettings {
         const settings = () => trace.getProperties();
         let traced = settings().getOpt("backgroundSource") === "RayTraced";
         let required = settings().get("requirePrefiltered", false);
+        let sampling = settings().get("skySpecularSampling", "Auto");
         const lighting = member(lightingId, "GlassSharpHitLighting", {requirePrefiltered:required});
         const resolve = member(resolveId, "GlassRefractionResolve", {tracedBackground:traced});
         let blur = imported?.get(blurId);
@@ -373,14 +398,19 @@ export class GlassRefraction extends GlassSettings {
                 const state = settings();
                 const background = state.getOpt("backgroundSource") === "RayTraced";
                 const prefiltered = state.get("requirePrefiltered",false);
+                const nextSampling = state.get("skySpecularSampling","Auto");
                 if (traced !== background) resolve.setProperties(new Properties({tracedBackground:background}));
                 if (required !== prefiltered) {
                     const profile = new Properties({requirePrefiltered:prefiltered});
                     receiver.setProperties(profile);
                     lighting.setProperties(profile);
                 }
+                if (sampling !== nextSampling) {
+                    receiver.setProperties(new Properties({skySpecularSampling:nextSampling}));
+                }
                 traced = background;
                 required = prefiltered;
+                sampling = nextSampling;
                 const reflection = connected.has("reflection");
                 if (reflectionConnected !== reflection) {
                     trace.setProperties(new Properties({useReflectionInput:reflection}));
@@ -396,12 +426,13 @@ export class GlassRefraction extends GlassSettings {
                     spec.edges.push([resolveId+".dst",blurId+".sharp"]);
                     for (const field of blurFields) spec.edges.push([resolveId+"."+field,blurId+"."+field]);
                 }
-                for (const port of ["vbuffer","color","background","backgroundPosW","reflection","clipBuffer","envPrefiltered","envIrradianceSH"])
+                for (const port of ["vbuffer","color","background","backgroundPosW","reflection","clipBuffer","envPrefiltered","envIrradianceSH","envImportance"])
                     spec.inputs[port] = [id+"."+port];
                 spec.inputs.vbuffer = [surfaceId+".vbuffer"];
                 spec.inputs.color!.push(resolveId+".color");
                 if (!traced && !connected.has("background")) spec.inputs.color!.push(id+".background");
                 for (const port of ["envPrefiltered","envIrradianceSH","clipBuffer"]) spec.inputs[port]!.push(receiverId+"."+port,lightingId+"."+port);
+                spec.inputs.envImportance!.push(receiverId+".envImportance");
                 spec.outputs = {dst:(traced ? blurId : resolveId)+".dst", transmission:resolveId+".transmission",
                     refractedPixel:resolveId+".refractedPixel"};
             },
@@ -553,13 +584,13 @@ class GlassTransport extends GlassSettings {
     }
     onTopologyChanged?: () => void;
     override setProperties(properties: Properties): void {
-        const oldBackground = this.mBackgroundSource, oldProfile = this.requirePrefiltered;
+        const oldBackground = this.mBackgroundSource, oldProfile = this.requirePrefiltered, oldSampling = skySamplingModeOf(this.skySampling);
         super.setProperties(properties);
         this.surface?.setProperties(selectGlassProperties(properties,surfaceKeys));
         // Old scripts address the first member by the public glass name.
-        if (this.receiver && Object.keys(properties.toJSON()).some(k=>receiverKeys.has(k)))
+        if (this.receiver && Object.keys(properties.toJSON()).some(k=>receiverKeys.has(k) || k === "skySpecularSampling"))
             this.receiver.setProperties(memberSettings(properties,true));
-        if (oldBackground !== this.mBackgroundSource || oldProfile !== this.requirePrefiltered)
+        if (oldBackground !== this.mBackgroundSource || oldProfile !== this.requirePrefiltered || oldSampling !== skySamplingModeOf(this.skySampling))
             this.onTopologyChanged?.();
     }
 
@@ -616,6 +647,7 @@ class GlassTransport extends GlassSettings {
         const reflectionInput = renderData.getTexture("reflection");
         const clip = renderData.getBuffer("clipBuffer");
         const envPair = readEnvironment("GlassTransport", renderData, this.device, this.requirePrefiltered);
+        readEnvironmentImportance("GlassTransport", renderData, skySamplingModeOf(this.skySampling), envPair);
         if (color.width !== renderData.defaultTexDims[0] || color.height !== renderData.defaultTexDims[1])
             throw new RuntimeError(`GlassTransport: color dimensions must match the graph frame.`);
         validateInputSizes(color,[background,backgroundPosition,reflectionInput].filter((v): v is Texture => !!v));
@@ -710,7 +742,7 @@ function checkGlassEnvironment(device: Device, data: CompileData, name: string, 
 class GlassReceiverShading extends GlassSettings {
     override setProperties(p: Properties): void {
         for (const key of Object.keys(p.toJSON()))
-            if (!receiverKeys.has(key) && key !== "requirePrefiltered")
+            if (!receiverKeys.has(key) && key !== "requirePrefiltered" && key !== "skySpecularSampling")
                 throw new RuntimeError(`GlassReceiverShading: unknown property '${key}'.`);
         super.setProperties(p);
     }
@@ -719,6 +751,7 @@ class GlassReceiverShading extends GlassSettings {
     override reflect(data: CompileData): RenderPassReflection {
         const r = new RenderPassReflection();
         reflectEnvironment(r,data,this.device,this.requirePrefiltered);
+        reflectEnvironmentImportance(r,skySamplingModeOf(this.skySampling));
         reflectSkyClip(r);
         r.addInput("receiverHits","Trace receiver intersections").rawBuffer(0).bindFlags(ResourceBindFlags.ShaderResource);
         const rays = data.inputSource ? inputRays(data,"receiverHits") : 1;
@@ -731,16 +764,24 @@ class GlassReceiverShading extends GlassSettings {
         groupCheck(data,this.name,2);
         this.rays = inputRays(data,"receiverHits");
         checkGlassEnvironment(this.device,data,this.name,this.requirePrefiltered);
+        validateEnvironmentImportance(this.name,data,skySamplingModeOf(this.skySampling));
+        const trace = data.tileGroup!.members[1]!;
+        const a = data.inputSource?.("envImportance"), b = data.inputSource?.("envImportance",trace);
+        if (a?.owner !== b?.owner || a?.field !== b?.field)
+            throw new RuntimeError(`GlassProducerMismatch: ${this.name}.envImportance must match Trace.envImportance.`);
     }
     override execute(ctx: RenderContext, data: RenderData): void {
         const scene = this.scene;
         const active = scene?.hasSpecularTransmission();
         const env = readEnvironment("GlassReceiverShading",data,this.device,this.requirePrefiltered);
+        const importance = readEnvironmentImportance("GlassReceiverShading",data,skySamplingModeOf(this.skySampling),env);
         const clip = data.getBuffer("clipBuffer");
         const useEnv = env?.active ?? (!!scene?.getEnvMap() && scene.useEnvLight);
+        const useMis = Boolean(useEnv && env && importance);
         const defines = scene && active ? scene.getSceneDefines().addAll(this.mSampleGenerator.getDefines()).addAll({
             LEGACY_SKY_DIRECTIONS:this.legacyDiffuseDirections ? 1 : 0,
             ...(useEnv && !env && {LEGACY_TEXTURED_SH:1}), ...(env && {ENV_PREFILTERED_INPUT:1}),
+            ...(useMis && {SKY_IMPORTANCE_MIS:1}),
             USE_ENV_LIGHT:useEnv ? 1 : 0, DIRECTIONAL_SKY:this.legacyDiffuseDirections ? 0 : 1,
             ...(clip && {INSTANCE_CLIP:1}), SAMPLED_SKY_GGX:useEnv ? 1 : 0,
             SKY_HIT_GRID:this.skyGridSize,
@@ -761,6 +802,7 @@ class GlassReceiverShading extends GlassSettings {
             bindSkyClip(root,clip);
             if (env) bindEnvironment(root,env,this.cubeSampler ??= environmentSampler(this.device));
             if (useEnv && env) root["gEnvSH"] = env.sh;
+            if (useMis) root["gEnvImportance"] = importance!;
             cb["gSkySpecularSamples"] = this.skySampling.skySpecularSamples;
             cb["gSkySpecularSeed"] = this.skySampling.skySpecularSeed;
             cb["gSkyUnitVisibility"] = this.envSpecularOcclusion === "Off" ? 1 : 0;
