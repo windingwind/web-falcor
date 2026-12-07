@@ -16,7 +16,9 @@ import { getVBufferNormalPolicy } from "../GBuffer/GBufferNormalPolicy.js";
 import {
     ComputePass,
     DefineList,
+    Field,
     FieldFlags,
+    FieldType,
     LightType,
     Properties,
     RenderData,
@@ -30,7 +32,6 @@ import {
     type CompileData,
     type Device,
     type RenderContext,
-    type RenderPassReflectionField,
     type Texture,
     type UIWidgets,
 } from "@web-falcor/falcor";
@@ -123,19 +124,19 @@ export class LocalSpecular extends RenderPass {
         ui.checkbox("Bounce shading", this.bounceShading, (v) => (this.bounceShading = v));
     }
 
-    private validateFloat4Tex2DField(name: string, field: RenderPassReflectionField | undefined, dims: [number, number]): void {
+    private validateFloat4Tex2DField(name: string, field: Field | undefined, dims: [number, number]): void {
         if (!field) return;
-        const t = field.getType();
-        if (t !== ResourceType.Texture2D) {
-            throw new RuntimeError(`LocalSpecular: input '${name}' requires a Texture2D.`);
+        if (field.type_ !== FieldType.Texture2D || field.sampleCount > 1 || field.arraySize > 1) {
+            throw new RuntimeError(
+                `LocalSpecular: input '${name}' must be a single-sampled non-array Texture2D, got ${FieldType[field.type_]} (sampleCount=${field.sampleCount}, arraySize=${field.arraySize}).`,
+            );
         }
-        const fmt = field.getFormat();
-        if (fmt !== ResourceFormat.Unknown && fmt !== ResourceFormat.RGBA32Float && fmt !== ResourceFormat.RGBA16Float) {
-            throw new RuntimeError(`LocalSpecular: input '${name}' requires RGBA32Float or RGBA16Float format.`);
+        if (field.format_ !== ResourceFormat.Unknown && field.format_ !== ResourceFormat.RGBA32Float && field.format_ !== ResourceFormat.RGBA16Float) {
+            const fmtName = ResourceFormat[field.format_] ?? String(field.format_);
+            throw new RuntimeError(`LocalSpecular: input '${name}' requires RGBA32Float or RGBA16Float format, got ${fmtName}.`);
         }
-        const fw = field.getWidth(), fh = field.getHeight();
-        if ((fw > 0 && fw !== dims[0]) || (fh > 0 && fh !== dims[1])) {
-            throw new RuntimeError(`LocalSpecular: input '${name}' dimensions (${fw}x${fh}) must match full-frame dimensions (${dims[0]}x${dims[1]}).`);
+        if ((field.width > 0 && field.width !== dims[0]) || (field.height > 0 && field.height !== dims[1])) {
+            throw new RuntimeError(`LocalSpecular: input '${name}' dimensions (${field.width}x${field.height}) must match full-frame dimensions (${dims[0]}x${dims[1]}).`);
         }
     }
 
@@ -246,7 +247,7 @@ export class LocalSpecular extends RenderPass {
         if (!scene || scene.worldBounds === null) {
             ctx.clearTexture(localSpecOut, [0, 0, 0, 0]);
             if (dstOut || reflOut) {
-                const emptyDefines = new DefineList({
+                const emptyDefines = new DefineList().addAll({
                     EMPTY_SCENE_COMPOSITE: 1,
                     COLOR_INPUT: colorIn ? 1 : 0,
                     SSR_INPUT: ssrIn ? 1 : 0,
