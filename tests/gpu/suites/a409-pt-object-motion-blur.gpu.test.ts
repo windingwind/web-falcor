@@ -125,7 +125,6 @@ gpuTest("A409.translatingQuadAnalyticCoverage", async ({ device }) => {
         samplesPerPixel: 16,
         maxSurfaceBounces: 0,
         useNEE: false,
-        useFixedSeed: false,
     });
     blurGraph.addPass(clock, "Clock");
     blurGraph.addPass(pt, "PT");
@@ -193,7 +192,6 @@ gpuTest("A409.rotatingBarShowsArcNotChord", async ({ device }) => {
         samplesPerPixel: 16,
         maxSurfaceBounces: 0,
         useNEE: false,
-        useFixedSeed: false,
     });
     graph.addPass(clock, "Clock");
     graph.addPass(pt, "PT");
@@ -256,7 +254,7 @@ gpuTest("A409.coMovingCameraAndObjectStaySharp", async ({ device }) => {
         samplesPerPixel: 16,
         maxSurfaceBounces: 0,
         useNEE: false,
-        useFixedSeed: true,
+        fixedSeed: 1,
     });
     graph.addPass(clock, "Clock");
     graph.addPass(pt, "PT");
@@ -345,7 +343,6 @@ gpuTest("A409.movingEmitterNeeBsdfConsistency", async ({ device }) => {
             useBSDFSampling: true,
             useMIS: true,
             emissiveSampler: "Power",
-            useFixedSeed: false,
         });
         g.addPass(clock, "Clock");
         g.addPass(pt, "PT");
