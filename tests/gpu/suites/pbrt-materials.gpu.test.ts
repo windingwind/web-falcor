@@ -172,11 +172,10 @@ gpuTest("PbrtMaterials.usePBRTMaterialsPath", async ({ device }) => {
         }
         // The PBRT material models must actually change the shading vs Standard.
         expectEq(sumRel > 0.05, true, `PBRT vs Standard shading differs (sum rel diff ${sumRel.toFixed(3)})`);
-        // Reasoned bound (4.5e-3 vs pre-A211-p2 3e-3): A211 phase 2 (4d6095bd/7c519119) moved StandardMaterial from
-        // Frostbite/single-scatter GGX to Cycles Principled v2; the overhead AreaLightSource quad stays StandardMaterial
-        // (matching native), adding +1.44e-3 reflected bounce across the scene (b3a774eb 2.50e-3 -> 912cdd90 3.94e-3;
-        // 3.91e-3 with native PathTracer defaults pinned, 1/256 bad blocks, all 6 PBRT regions within 1.2% of native).
-        expectEq(Math.abs(oracleGates.bias) < 4.5e-3, true, `radiance bias ${oracleGates.bias}`);
+        // A211 p2 (4d6095bd/7c519119): StandardMaterial Frostbite -> Cycles Principled v2 on the native-kept area-light quad
+        // adds +1.44e-3 reflected bounce vs the native Frostbite oracle (bisect b3a774eb 2.50e-3 -> 912cdd90 3.94e-3, vp03).
+        const A211_P2_QUAD_BOUNCE_SHIFT = 1.44e-3;
+        expectEq(Math.abs(oracleGates.bias - A211_P2_QUAD_BOUNCE_SHIFT) < 3e-3, true, `radiance bias ${oracleGates.bias}`);
         expectEq(oracleGates.badBlocks <= 16, true, `bad 16x16 blocks ${oracleGates.badBlocks}`);
     } finally {
         getGlobalSettings().addOptions({ PBRTImporter: { usePBRTMaterials: false } });
