@@ -2,23 +2,18 @@
  * pbrt `Texture` directives: a named `imagemap` bound to a material parameter.
  * The pbrt-v4 scenes ship their images as TGA, which browsers cannot decode, so
  * this also covers the CPU TGA path (native gets it from FreeImage).
- *
- * Fetch the images with: npm run download:scenes -- bathroom
  */
 
 import { RenderGraph, createPass, decodeTGA, runPbrtScene } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
-import { gpuTest, expectEq, SkipError } from "../harness/registry.js";
+import { gpuTest, expectEq } from "../harness/registry.js";
+import { principledEnergy } from "./principled-energy-ref.js";
 
 const size = 128;
 
 gpuTest("PBRTTextures.imagemapReachesTheMaterial", async ({ device }) => {
-    if (!(await fetch("/Falcor/media/bathroom/textures/rug.tga", { method: "HEAD" })).ok) {
-        throw new SkipError("Falcor/media/bathroom missing (npm run download:scenes -- bathroom)");
-    }
     const source = await (await fetch("/tests/oracle/assets/pbrt-textured.pbrt")).text();
-    // Texture paths resolve against the media root (the scene references bathroom/textures/).
-    const scene = await runPbrtScene(device, source, "/Falcor/media");
+    const scene = await runPbrtScene(device, source, "/tests/oracle/assets");
     scene.camera.setAspectRatio(1.0);
     expectEq(scene.stats.textures > 0, true, `the imagemap was loaded (${scene.stats.textures} textures)`);
 
@@ -38,11 +33,11 @@ gpuTest("PBRTTextures.imagemapReachesTheMaterial", async ({ device }) => {
     // Ground truth: the decoded TGA itself. Both native Falcor and this port pass
     // pbrt's uvs through unchanged and sample with a top-left origin, so v = 0 is
     // the image's first row (pbrt's own renderer flips v; Falcor does not).
-    const tgaBytes = await (await fetch("/Falcor/media/bathroom/textures/rug.tga")).arrayBuffer();
+    const tgaBytes = await (await fetch("/tests/oracle/assets/pbrt-imagemap.tga")).arrayBuffer();
     const image = decodeTGA(tgaBytes);
     const srgbToLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
 
-    /** Bilinear fetch of the texture's red channel — GBufferRT samples mip 0 by default. */
+    /** The default material sampler repeats and filters after sRGB decoding. */
     const bilinearRed = (u: number, v: number) => {
         const x = u * image.width - 0.5;
         const y = v * image.height - 0.5;
@@ -50,9 +45,11 @@ gpuTest("PBRTTextures.imagemapReachesTheMaterial", async ({ device }) => {
         const y0 = Math.floor(y);
         const fx = x - x0;
         const fy = y - y0;
-        const clampX = (i: number) => Math.max(0, Math.min(image.width - 1, i));
-        const clampY = (i: number) => Math.max(0, Math.min(image.height - 1, i));
-        const at = (i: number, j: number) => image.rgba[(clampY(j) * image.width + clampX(i)) * 4]! / 255;
+        const repeat = (i: number, size: number) => ((i % size) + size) % size;
+        const at = (ix: number, iy: number) => {
+            const offset = (repeat(iy, image.height) * image.width + repeat(ix, image.width)) * 4;
+            return srgbToLinear(image.rgba[offset]! / 255);
+        };
         return (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy) + (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
     };
 
@@ -68,15 +65,19 @@ gpuTest("PBRTTextures.imagemapReachesTheMaterial", async ({ device }) => {
         const r = albedo[i * 4]!;
         if (r === 0 && albedo[i * 4 + 1] === 0 && albedo[i * 4 + 2] === 0) continue;
         compared++;
-        const expected = srgbToLinear(bilinearRed(u, v));
+        // The textured PBRT diffuse material uses StandardMaterial (metallic 0,
+        // roughness 1, IOR 1.5). The G-buffer stores the layered diffuse albedo.
+        const cosTheta = 3 / Math.hypot(3, 2 * u - 1, 2 * v - 1);
+        const diffuseWeight = principledEnergy(0, [1, 1, 1], [0.04, 0.04, 0.04], 1, cosTheta).diffuseWeight;
+        const expected = bilinearRed(u, v) * diffuseWeight;
         sumRendered += r;
         sumExpected += expected;
         const diff = Math.abs(r - expected);
         worst = Math.max(worst, diff);
         if (diff < 0.02) matched++;
     }
-    console.error(`# pbrt imagemap: ${compared} shaded pixels, ${matched} match the bilinear mip-0 fetch, worst |diff| ${worst.toFixed(3)}, mean ${(sumRendered / compared).toFixed(4)} vs ${(sumExpected / compared).toFixed(4)}`);
+    console.error(`# pbrt imagemap: ${compared} shaded pixels, ${matched} match the layered diffuse albedo, worst |diff| ${worst.toFixed(3)}, mean ${(sumRendered / compared).toFixed(4)} vs ${(sumExpected / compared).toFixed(4)}`);
 
-    expectEq(matched / Math.max(compared, 1) > 0.95, true, `the rendered albedo is the sampled texture (${matched}/${compared})`);
+    expectEq(matched / Math.max(compared, 1) > 0.95, true, `the diffuse albedo uses the sampled texture (${matched}/${compared})`);
     expectEq(compared > 5000, true, `the textured quad fills the frame (${compared} shaded pixels)`);
 });

@@ -1,6 +1,6 @@
 # A textured quad: the pbrt `Texture` directive with an `imagemap` bound to a
-# material's reflectance. The image is a TGA from the bathroom scene, which the
-# browser cannot decode natively (fetch it with: npm run download:scenes -- bathroom).
+# material's reflectance. The asymmetric 8x8 TGA fixture exercises the browser's
+# CPU decoder and distinguishes both UV axes.
 LookAt 0 0 3  0 0 0  0 1 0
 Camera "perspective" "float fov" [40]
 WorldBegin
@@ -13,7 +13,7 @@ AttributeBegin
     "integer indices" [0 1 2 0 2 3]
 AttributeEnd
 Texture "rug" "spectrum" "imagemap"
-  "string filename" [ "bathroom/textures/rug.tga" ]
+  "string filename" [ "pbrt-imagemap.tga" ]
 Material "diffuse" "texture reflectance" [ "rug" ]
 Shape "trianglemesh"
   "point3 P" [-1 -1 0  1 -1 0  1 1 0  -1 1 0]
