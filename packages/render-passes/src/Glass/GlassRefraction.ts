@@ -601,25 +601,6 @@ class GlassTransport extends GlassSettings {
         if (this.receiver) this.receiver.validateGraph(name);
         else super.validateGraph(name);
     }
-
-    /**
-     * Returns a declarative, editable `SubgraphSpec` snapshot of this `GlassRefraction`'s expanded member passes,
-     * edges, and public outputs (`dst`, `transmission`, `refractedPixel`). Pair with `graph.detachPassGroup(id)` to
-     * edit/rewire the expanded member passes directly inside the parent `RenderGraph` (A424 / N4).
-     */
-    getSubgraphSpec(id = "Glass"): SubgraphSpec {
-        const spec = this.expandGraph(id, () => {});
-        spec.configure(new Set());
-        return {
-            passes: spec.passes.map(([name, pass]) => ({
-                name,
-                type: pass.type || pass.constructor.name,
-                properties: pass.getProperties().toJSON(),
-            })),
-            edges: spec.edges.map(([s, d]) => [s, d] as const),
-            outputs: { ...spec.outputs },
-        };
-    }
     onTopologyChanged?: () => void;
     override setProperties(properties: Properties): void {
         const oldBackground = this.mBackgroundSource, oldProfile = this.requirePrefiltered, oldSampling = skySamplingModeOf(this.skySampling);

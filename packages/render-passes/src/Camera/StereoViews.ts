@@ -289,7 +289,7 @@ export class StereoViews extends RenderPass {
             eyePipeline: StereoEyePipeline[this.mEyePipeline]!,
             rngMode: StereoRngMode[this.mRngMode]!,
             worldRngQuantizeScale: this.mWorldRngQuantizeScale,
-            viewGraph: (this.mViewGraphSpec ? cloneSubgraphSpec(this.mViewGraphSpec) : null) as unknown as PropertyValue,
+            ...(this.mViewGraphSpec ? { viewGraph: cloneSubgraphSpec(this.mViewGraphSpec) as unknown as PropertyValue } : {}),
         });
     }
 

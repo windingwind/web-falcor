@@ -164,8 +164,8 @@ export class TrueWideAngleProjection extends RenderPass {
         const viewBudgetMiB = readInteger(properties, "viewBudgetMiB", this.mViewBudgetMiB, 1, kMaxViewBudgetMiB);
         let viewGraph = this.mViewGraphSpec;
         if (properties.has("viewGraph")) {
-            const raw = properties.get("viewGraph", null);
-            viewGraph = raw === null ? null : validateSubgraphSpec(this.device, kPassName, raw, [kColorChannel, kPositionChannel]);
+            const raw = properties.getOpt("viewGraph");
+            viewGraph = raw === null || raw === undefined ? null : validateSubgraphSpec(this.device, kPassName, raw, [kColorChannel, kPositionChannel]);
         }
         const viewGraphChanged = JSON.stringify(viewGraph) !== JSON.stringify(this.mViewGraphSpec);
         this.mProjection = projection;
@@ -190,7 +190,7 @@ export class TrueWideAngleProjection extends RenderPass {
             faceResolution: this.mFaceResolution,
             outsideColor: [...this.mOutsideColor],
             viewBudgetMiB: this.mViewBudgetMiB,
-            viewGraph: (this.mViewGraphSpec ? cloneSubgraphSpec(this.mViewGraphSpec) : null) as unknown as PropertyValue,
+            ...(this.mViewGraphSpec ? { viewGraph: cloneSubgraphSpec(this.mViewGraphSpec) as unknown as PropertyValue } : {}),
         });
     }
 

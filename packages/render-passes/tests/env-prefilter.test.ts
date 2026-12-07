@@ -365,7 +365,7 @@ describe("EnvPrefilterPass CPU contract (A191 / AUDIT P0-1)", () => {
         const here = path.dirname(fileURLToPath(import.meta.url));
         const repoRoot = path.resolve(here, "../../..");
 
-        // Check StereoViews.ts and TrueWideAngleProjection.ts built-in view graph factories.
+        // Check StereoViews.ts and TrueWideAngleProjection.ts built-in editable view graph specs.
         for (const rel of [
             "packages/render-passes/src/Camera/StereoViews.ts",
             "packages/render-passes/src/Lens/TrueWideAngleProjection.ts",
@@ -375,10 +375,10 @@ describe("EnvPrefilterPass CPU contract (A191 / AUDIT P0-1)", () => {
             expect(src).toMatch(/resolution:\s*256,\s*mipLevels:\s*6,\s*sampleCount:\s*256,\s*updatePolicy:\s*"OnChange"/);
             expect(src).toContain('"ForwardTranslucency"');
             expect(src).not.toContain('"GlassRefraction"');
-            expect(src).toContain('addEdge("Env.envPrefiltered", "Lighting.envPrefiltered")');
-            expect(src).toContain('addEdge("Env.envIrradianceSH", "Lighting.envIrradianceSH")');
-            expect(src).toContain('addEdge("Env.envPrefiltered", "Translucency.envPrefiltered")');
-            expect(src).toContain('addEdge("Env.envIrradianceSH", "Translucency.envIrradianceSH")');
+            expect(src).toContain('["Env.envPrefiltered", "Lighting.envPrefiltered"]');
+            expect(src).toContain('["Env.envIrradianceSH", "Lighting.envIrradianceSH"]');
+            expect(src).toContain('["Env.envPrefiltered", "Translucency.envPrefiltered"]');
+            expect(src).toContain('["Env.envIrradianceSH", "Translucency.envIrradianceSH"]');
         }
 
         // Check exported physicsRenderGraph() directly.
