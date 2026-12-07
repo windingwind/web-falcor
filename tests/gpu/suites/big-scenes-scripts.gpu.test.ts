@@ -42,6 +42,7 @@ for (const [script, scene, file, maxRel, maxRatio] of kScripts) {
     const sceneName = scene.slice(scene.lastIndexOf("/") + 1, -".pyscene".length);
     const dir = scene === kBistro ? script : `${script}-${sceneName}`;
     gpuTest(`BigScenes.scriptMatchesNative.${dir}`, async ({ device }) => {
+        if (sceneName === "ZeroDay") throw new SkipError("ZeroDay pyscene wrapper not public (NVIDIA internal media)");
         if (!kBigScenes) throw new SkipError("run with EXTRA_QUERY=bigScenes=1");
         await initScripting("/node_modules/pyodide");
         const template = await (await fetch("/tests/oracle/render-native-big-script.py")).text();

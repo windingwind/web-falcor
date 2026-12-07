@@ -23,6 +23,7 @@ const kFrames = 64;
 
 for (const [name, path] of Object.entries(kScenes)) {
     gpuTest(`BigScenes.pathTracerMatchesNative.${name}`, async ({ device }) => {
+        if (name === "ZeroDay") throw new SkipError("ZeroDay pyscene wrapper not public (NVIDIA internal media)");
         if (!kBigScenes) throw new SkipError("run with EXTRA_QUERY=bigScenes=1");
         const [w, h] = [320, 180];
         await initScripting("/node_modules/pyodide");
