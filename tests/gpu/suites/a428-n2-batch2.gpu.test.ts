@@ -87,14 +87,14 @@ gpuTest("A428.batch2GoochHalftoneHatchingKuwaharaRenderFiniteAndDistinct", async
     g.addPass(createPass(device, "Gooch", { cool: 0.7, warm: 0.7, strength: 0.85 }), "Gooch");
     g.addPass(createPass(device, "Halftone", { cell: 6, angle: 0.4, strength: 0.9 }), "Half");
     g.addPass(createPass(device, "Hatching", { angle: 0.8, period: 6, strength: 0.8, cross: 0.5 }), "Hatch");
-    g.addPass(createPass(device, "Kuwahara", { radius: 4 }), "Kuw");
+    g.addPass(createPass(device, "Kuwahara", { radius: 12 }), "Kuw");
 
     g.addEdge("G.vbuffer", "L.vbuffer");
     g.addEdge("L.color", "Gooch.src");
     g.addEdge("L.color", "Gooch.shading");
     g.addEdge("L.color", "Half.src");
     g.addEdge("L.color", "Hatch.src");
-    g.addEdge("L.color", "Kuw.src");
+    g.addEdge("Hatch.dst", "Kuw.src");
 
     g.markOutput("L.color");
     g.markOutput("Gooch.dst");
@@ -110,8 +110,13 @@ gpuTest("A428.batch2GoochHalftoneHatchingKuwaharaRenderFiniteAndDistinct", async
     const hatch = await readOutput(device, g, "Hatch.dst", size, size);
     const kuw = await readOutput(device, g, "Kuw.dst", size, size);
 
-    for (const [name, buf] of [["Gooch", gooch], ["Halftone", half], ["Hatching", hatch], ["Kuwahara", kuw]] as const) {
-        const d = diffL1(base, buf);
+    for (const [name, ref, buf] of [
+        ["Gooch", base, gooch],
+        ["Halftone", base, half],
+        ["Hatching", base, hatch],
+        ["Kuwahara", hatch, kuw],
+    ] as const) {
+        const d = diffL1(ref, buf);
         if (!(d > 0.005)) {
             throw new Error(`Expected ${name} to visibly modify rendered image (diffL1=${d.toFixed(5)})`);
         }
