@@ -226,12 +226,14 @@ bool projectDirectionToPixel(const float3 direction, out float2 pixel)
  * direction on a miss (the pixel centre behind the camera); it is not clamped to the frame.
  */
 float3 tracedBackground(const uint2 pixel, const GlassSurface glass, const float3 incident, const float3 transmitted,
-                        const float slabLength, const bool displaces, out float pathLength, inout float2 samplePosition)
+                        const float slabLength, const bool displaces, const float entryFresnel, out float pathLength,
+                        out float exitTransmittance, inout float2 samplePosition)
 {
     float3 hitPosW = glass.posW;
     bool hit = false;
     float3 radiance = float3(0.f);
     pathLength = slabLength;
+    exitTransmittance = 1.f;
     // A parallel-sided slab sends the ray on along the view direction (GlassOptics.slabLateralShift).
     float3 exitDirection = incident;
 #if TRACE_SCENE
@@ -241,7 +243,7 @@ float3 tracedBackground(const uint2 pixel, const GlassSurface glass, const float
     {
         TriangleHit opaqueHit;
         float bodyLength;
-        const uint outcome = traceGlassBody(glass.posW, glass.faceNormal, glass.eta, transmitted, exitPoint, exitDirection, bodyLength, opaqueHit);
+        const uint outcome = traceGlassBody(glass.posW, glass.faceNormal, glass.eta, transmitted, exitPoint, exitDirection, bodyLength, exitTransmittance, opaqueHit);
         useSlab = outcome == kBodyOpen;
         if (outcome == kBodyOpaque)
         {
@@ -259,6 +261,7 @@ float3 tracedBackground(const uint2 pixel, const GlassSurface glass, const float
         {
             exitPoint = glass.posW;
             exitDirection = incident;
+            exitTransmittance = 1.f - entryFresnel;
         }
     }
     if (useSlab)
@@ -270,6 +273,11 @@ float3 tracedBackground(const uint2 pixel, const GlassSurface glass, const float
             hit = true;
             hitPosW = glass.posW + transmitted * insideT;
             radiance = recordHit(insideHit, transmitted);
+            exitTransmittance = 1.f;
+        }
+        else
+        {
+            exitTransmittance = 1.f - entryFresnel;
         }
         exitPoint = glass.posW + transmitted * slabLength;
     }
@@ -452,6 +460,8 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
     float cosTransmitted;
     const bool refracts = refractDirection(incident, glass.normal, cosIncident, glass.eta, transmitted, cosTransmitted);
 
+    const float fresnel = fresnelDielectric(cosIncident, glass.eta);
+
     // transmission = transmittance * background; the blur dispatch recombines the two for rough glass.
     float3 transmittance = float3(0.f);
     float3 background = float3(0.f);
@@ -465,19 +475,20 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         const bool displaces = !glass.thin && glass.eta != 1.f;
         const float slabLength = thickness / cosTransmitted;
         float pathLength = slabLength;
+        float exitTransmittance = 1.f;
         if (gBackgroundSource == kBackgroundRayTraced)
         {
-            background = tracedBackground(pixel, glass, incident, transmitted, slabLength, displaces, pathLength, samplePosition);
+            background = tracedBackground(pixel, glass, incident, transmitted, slabLength, displaces, fresnel, pathLength, exitTransmittance, samplePosition);
         }
         else
         {
             const float3 shift = displaces ? thickness * (transmitted / cosTransmitted - incident / cosIncident) : float3(0.f);
             background = screenSpaceBackground(pixel, glass, incident, shift, samplePosition);
+            exitTransmittance = displaces ? (1.f - fresnel) : 1.f;
         }
-        transmittance = glass.transmissionColor * exp(-glass.absorption * pathLength);
+        transmittance = glass.transmissionColor * exp(-glass.absorption * pathLength) * exitTransmittance;
     }
 
-    const float fresnel = fresnelDielectric(cosIncident, glass.eta);
     gWavePath = 1u;
     gWaveRay = 0u;
     const float3 reflected = reflectedRadiance(pixel, glass);

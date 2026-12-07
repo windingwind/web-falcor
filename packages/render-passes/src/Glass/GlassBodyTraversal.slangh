@@ -1,11 +1,12 @@
 #pragma once
 uint traceGlassBody(const float3 posW, const float3 faceNormalW, const float eta, const float3 transmitted, out float3 position, out float3 direction,
-                    out float pathLength, out TriangleHit opaqueHit)
+                    out float pathLength, out float exitTransmittance, out TriangleHit opaqueHit)
 {
     float3 origin = computeRayOrigin(posW, -faceNormalW);
     direction = transmitted;
     position = origin;
     pathLength = 0.f;
+    exitTransmittance = 1.f;
     // TriangleHit has no default constructor; a defined value for the outcomes that carry no opaque hit.
     opaqueHit.instanceID.index = 0;
     opaqueHit.primitiveIndex = 0;
@@ -33,6 +34,7 @@ uint traceGlassBody(const float3 posW, const float3 faceNormalW, const float eta
         {
             position = computeRayOrigin(position, -faceNormal);
             direction = outgoing;
+            exitTransmittance = 1.f - fresnelDielectric(cosIncident, 1.f / eta);
             return kBodyExit;
         }
         direction = reflect(direction, normal);

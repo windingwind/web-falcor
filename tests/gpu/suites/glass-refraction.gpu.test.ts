@@ -370,8 +370,10 @@ gpuTest("GlassRefraction.slabOffsetMatchesSnell", async ({ device }) => {
         const fresnel = fresnelDielectric(cosIncident, 1 / kTintedGlass.ior);
         const pathLength = kSlabTop / refraction.cosTransmitted;
         const behind = bilinear(layout.background, expectedX, expectedY);
+        // Two-interface Fresnel for a thick slab (entry + exit, equal by reciprocity for parallel faces).
+        const twoInterfaceTransmittance = (1 - fresnel) * (1 - fresnel);
         const expected = [0, 1, 2].map(
-            (c) => (1 - fresnel) * kTintedGlass.tint[c]! * Math.exp(-kTintedGlass.absorption[c]! * pathLength) * behind[c]!,
+            (c) => twoInterfaceTransmittance * kTintedGlass.tint[c]! * Math.exp(-kTintedGlass.absorption[c]! * pathLength) * behind[c]!,
         ) as GlassVector3;
         const colorError = maxDifference(rgbAt(frame.dst, index), expected);
         maxColorError = Math.max(maxColorError, colorError);
@@ -760,8 +762,10 @@ gpuTest("GlassRefraction.seeThroughShowsBackdropShifted", async ({ device }) => 
         // No light, no env, nothing above the sheet: the reflection is black and the hit returns its emission only.
         const emission = kStripeColors[stripe % kStripeColors.length]!;
         const fresnel = fresnelDielectric(cosIncident, 1 / kSeeThroughGlass.ior);
+        // Two-interface Fresnel for a thick slab (entry + exit, equal by reciprocity for parallel faces).
+        const twoInterfaceTransmittance = (1 - fresnel) * (1 - fresnel);
         const expected = [0, 1, 2].map(
-            (c) => (1 - fresnel) * kSeeThroughGlass.tint[c]! * Math.exp(-kSeeThroughGlass.absorption[c]! * insideLength) * emission[c]!,
+            (c) => twoInterfaceTransmittance * kSeeThroughGlass.tint[c]! * Math.exp(-kSeeThroughGlass.absorption[c]! * insideLength) * emission[c]!,
         ) as GlassVector3;
         const error = maxDifference(rgbAt(frame.dst, index), expected);
         maxColorError = Math.max(maxColorError, error);
@@ -1144,8 +1148,10 @@ gpuTest("GlassRefraction.seeThroughSolidSphereRefracts", async ({ device }) => {
         if (stripe !== stripeIndex(straight[0])) inverted++;
         const emission = kStripeColors[stripe % kStripeColors.length]!;
         const fresnel = fresnelDielectric(cosIncident, 1 / kGlassIor);
+        // Solid glass sphere: entry and exit angles are equal by spherical symmetry, so exit Fresnel equals entry Fresnel.
+        const twoInterfaceTransmittance = (1 - fresnel) * (1 - fresnel);
         const expected = [0, 1, 2].map(
-            (c) => fresnel * reflected[c]! + (1 - fresnel) * Math.exp(-kSphereGlass.absorption[c]! * chord) * emission[c]!,
+            (c) => fresnel * reflected[c]! + twoInterfaceTransmittance * Math.exp(-kSphereGlass.absorption[c]! * chord) * emission[c]!,
         ) as GlassVector3;
         if (maxDifference(value, expected) <= kSphereColorTolerance) matched++;
     }
