@@ -123,7 +123,7 @@ describe("A424 (N4): SubgraphSpec validation and editable subgraphs", () => {
             passes: [
                 { name: "GBuffer", type: "GBufferRaster", properties: { samplePattern: "Center" } },
                 { name: "Lighting", type: "DeferredLighting", properties: { shadowMode: "None", envLighting: true } },
-                { name: "TM", type: "ToneMapper", properties: { operator: "ACES" } },
+                { name: "TM", type: "ToneMapper", properties: { operator: "Aces" } },
             ],
             edges: [
                 ["GBuffer.vbuffer", "Lighting.vbuffer"],
