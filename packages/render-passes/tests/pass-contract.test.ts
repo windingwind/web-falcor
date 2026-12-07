@@ -24,12 +24,22 @@ import "../src/index.js";
 
 const kStubDevice = {
     createSampler: () => ({}),
+    createTexture2D: () => ({}),
     programManager: {
         createProgram: () => ({
             addDefine: () => {},
             removeDefine: () => {},
             setDefines: () => {},
             getDefines: () => new Map(),
+            getActiveVersion: () => ({
+                getReflector: () => ({
+                    getDefaultParameterBlock: () => ({
+                        getResourceRangeCount: () => 0,
+                        getSize: () => 0,
+                        getMembers: () => new Map(),
+                    }),
+                }),
+            }),
         }),
     },
 } as unknown as Device;
@@ -412,33 +422,33 @@ const kContractCases: readonly PassContractCase[] = [
     {
         type: "SSGI",
         nonDefault: {
-            rays: 4,
-            steps: 16,
-            maxRadius: 4.5,
-            thickness: 0.25,
             intensity: 1.5,
-            temporalAlpha: 0.2,
-            clampHistory: false,
-            halfRes: false,
+            mode: "painted",
+            resolution: "half",
+            sliceCount: 6,
+            stepCount: 12,
+            radius: 3.5,
+            thickness: 0.25,
+            denoiseIterations: 3,
+            temporal: false,
+            temporalAlpha: 0.5,
         },
     },
     {
         type: "EdgeAwareFilter",
         nonDefault: {
-            iterations: 4,
-            depthSigma: 0.15,
-            normalPower: 48,
-            albedoSigma: 0.25,
-            colorSigma: 2.5,
-            modulateAlbedo: true,
+            method: "bilateralGrid",
+            radius: 8,
+            eps: 0.02,
+            cellSize: 12,
+            sigmaR: 0.15,
+            detail: 1.5,
+            strength: 0.75,
         },
     },
     {
         type: "GlassRoughBlur",
-        nonDefault: {
-            roughnessBlur: 0.35,
-            offscreen: "Clamp",
-        },
+        nonDefault: {},
     },
     {
         type: "RigidBodies",
