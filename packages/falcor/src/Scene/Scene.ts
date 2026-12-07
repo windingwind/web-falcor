@@ -603,7 +603,7 @@ function cloneAnalyticLight(l: AnalyticLight): AnalyticLight {
         intensity: l.intensity.clone(),
         posW: l.posW?.clone(),
         dirW: l.dirW?.clone(),
-        angle: l.angle,
+        angularDiameterDeg: l.angularDiameterDeg,
         openingAngle: l.openingAngle,
         penumbraAngle: l.penumbraAngle,
         radius: l.radius,

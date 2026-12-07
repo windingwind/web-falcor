@@ -8,7 +8,7 @@ import {
     EnvMap, FieldFlags, LightType, Properties, RenderData, RenderPass, RenderPassReflection, ResourceFormat,
     SpotFalloff, cross, float3, float4x4, normalize3, registerRenderPass,
     kDefaultLightRadius, kDefaultSunAngularDiameterDeg, kMaxAngularDiameterDeg,
-    angularDiameterDegToHalfAngleRad, checkLightRadius, checkAngularDiameterDeg,
+    checkLightRadius, checkAngularDiameterDeg,
     type AnalyticLight, type CompileData, type Device, type PropertyValue, type RenderContext, type Scene,
 } from "@web-falcor/falcor";
 import { PropertyReader, type Vector2, type Vector3 } from "../Utils/PropertyReader.js";
@@ -151,7 +151,7 @@ function cloneLight(l: Readonly<AnalyticLight>): AnalyticLight {
         intensity: l.intensity.clone(),
         posW: l.posW?.clone(),
         dirW: l.dirW?.clone(),
-        angle: l.angle,
+        angularDiameterDeg: l.angularDiameterDeg,
         openingAngle: l.openingAngle,
         penumbraAngle: l.penumbraAngle,
         radius: l.radius,
@@ -371,7 +371,7 @@ export class LightEdit extends RenderPass {
                     ...common,
                     type: LightType.Distant,
                     dirW: normalize3(new float3(p.direction[0], p.direction[1], p.direction[2])),
-                    angle: angularDiameterDegToHalfAngleRad(angDeg),
+                    angularDiameterDeg: angDeg,
                 };
             }
             case "Rectangle": {
@@ -520,7 +520,7 @@ export class LightEdit extends RenderPass {
         if (p.range !== undefined) target.range = p.range > 0 ? p.range : undefined;
         if (p.radius !== undefined) target.radius = p.radius;
         if (p.angularDiameterDeg !== undefined) {
-            target.angle = angularDiameterDegToHalfAngleRad(p.angularDiameterDeg);
+            target.angularDiameterDeg = p.angularDiameterDeg;
             if (target.type === LightType.Directional && p.angularDiameterDeg > 0) target.type = LightType.Distant;
         }
         if (p.outerConeDeg !== undefined || p.innerConeDeg !== undefined) {
