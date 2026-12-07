@@ -454,6 +454,8 @@ struct MaterialSystem : IBsdfLut
     static const uint kMaterialExtensionNormalScale = 0x40;
     static const uint kMaterialExtensionVolumeThickness = 0x80;
     static const uint kVolumeThicknessSectionOffset = kOcclusionSectionOffset + 16;
+    static const uint kMaterialExtensionDiffuseTransmission = 0x100;
+    static const uint kDiffuseTransmissionSectionOffset = kVolumeThicknessSectionOffset + 48;
 
     /** True when the basic material has an extension record with a texture-slot section. */
     bool hasTextureSlotMapping(const BasicMaterialData data)
@@ -705,6 +707,31 @@ struct MaterialSystem : IBsdfLut
         float footprint;
         const float2 mapped = loadTextureMapping(at + 16, uv, uv1, footprint);
         thickness = asfloat(volume.x) * sampleTexture(TextureHandle(volume.y), s, mapped, float4(1.f), lod, footprint).g;
+        return true;
+    }
+
+    /** WebFalcor: KHR_materials_diffuse_transmission of a basic material at uv, when its extension record has the section.
+        \param[out] factor diffuseTransmissionFactor times the diffuseTransmissionTexture A channel.
+        \param[out] color diffuseTransmissionColorFactor times the diffuseTransmissionColorTexture.
+        \return False without the section (the constant diffuseTransmission and transmission colour apply).
+    */
+    bool getDiffuseTransmissionExtension<L:ITextureSampler>(const BasicMaterialData data, SamplerState s,
+        const float2 uv, const float2 uv1, L lod, out float factor, out float3 color)
+    {
+        factor = 0.f;
+        color = float3(1.f);
+        if (data.extensionIndex == 0) return false;
+        const uint base = (data.extensionIndex - 1) * 16;
+        if (((materialBuffer0.Load(base) >> 16) & kMaterialExtensionDiffuseTransmission) == 0) return false;
+        const uint at = base + kDiffuseTransmissionSectionOffset;
+        const float4 constants = asfloat(materialBuffer0.Load4(at)); // factor, colour r g b
+        const uint2 handles = materialBuffer0.Load2(at + 16);
+        float footprint;
+        const float2 mappedFactor = loadTextureMapping(at + 32, uv, uv1, footprint);
+        factor = constants.x * sampleTexture(TextureHandle(handles.x), s, mappedFactor, float4(1.f), lod, footprint).a;
+        float footprintColor;
+        const float2 mappedColor = loadTextureMapping(at + 64, uv, uv1, footprintColor);
+        color = constants.yzw * sampleTexture(TextureHandle(handles.y), s, mappedColor, float4(1.f), lod, footprintColor).rgb;
         return true;
     }
 

@@ -790,3 +790,43 @@ gpuTest("GltfKhrMaterials.blendTerminatorShiftsOnlyDiffuse", async ({ device }) 
         }
     }
 });
+
+/** Mean linear radiance of the central 16x16 pixels of a unit panel under a uniform sky (MinimalPathTracer, 1 spp per pixel). */
+async function ptPatchMean(device: Device, material: GltfMaterialInput, behind: boolean, sky: number): Promise<number[]> {
+    const manager = new TextureManager();
+    const materials = await buildGltfMaterials([material], [], manager);
+    const scene = await sceneWith(device, [panel()], materials, [], manager);
+    scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([sky, sky, sky, 1]) } as never));
+    scene.camera.setPosition(new float3(0, 0, behind ? -2 : 2));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    const graph = buildGraph(device, scene, [["MinimalPathTracer", "PT", { maxBounces: 3 }]], [["G.vbuffer", "PT.vbuffer"], ["G.viewW", "PT.viewW"]], ["PT.color"], kSize, kSize);
+    graph.execute(device.renderContext);
+    const color = await readOutput(device, graph, "PT.color");
+    const mean = [0, 0, 0];
+    for (let y = kSize / 2 - 8; y < kSize / 2 + 8; y++) {
+        for (let x = kSize / 2 - 8; x < kSize / 2 + 8; x++) for (let c = 0; c < 3; c++) mean[c]! += color[(y * kSize + x) * 4 + c]! / 256;
+    }
+    return mean;
+}
+
+gpuTest("GltfKhrMaterials.diffuseTransmissionTintsWhatShowsThroughThePanel", async ({ device }) => {
+    // A351: KHR_materials_diffuse_transmission on a white, rough dielectric under a uniform sky (white furnace).
+    // The material instance sends a diffuseTransmission share of the diffuse energy through the thin surface, tinted by
+    // diffuseTransmissionColor, and keeps (1 - factor) as diffuse reflection (Blender mapping: Mix(Principled, Translucent)).
+    const base = { pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 1 }, doubleSided: true };
+    const dt = (factor: number, color: number[]): GltfMaterialInput => ({ ...base, extensions: { KHR_materials_diffuse_transmission: { diffuseTransmissionFactor: factor, diffuseTransmissionColorFactor: color } } });
+    const L = 1;
+    const control = await ptPatchMean(device, base, false, L);
+    const white = await ptPatchMean(device, dt(1, [1, 1, 1]), false, L);
+    const red = await ptPatchMean(device, dt(1, [1, 0, 0]), false, L);
+    const half = await ptPatchMean(device, dt(0.5, [1, 0, 0]), false, L);
+    const redBehind = await ptPatchMean(device, dt(1, [1, 0, 0]), true, L);
+    const fmt = (v: number[]) => v.map((x) => x.toFixed(4)).join(",");
+    console.log(`[diffTrans] control=${fmt(control)} white=${fmt(white)} red=${fmt(red)} half=${fmt(half)} redBehind=${fmt(redBehind)}`);
+    expectEq(control.every((v) => v > 0.8), true, `furnace control keeps the energy (${control})`);
+    expectEq(close(white, control, 0.1), true, `a white transmitter conserves the furnace energy (${white} vs ${control})`);
+    expectEq(red[0]! > 0.8 && red[1]! < 0.2 && red[2]! < 0.2, true, `red transmission shows red sky and only specular otherwise (${red})`);
+    expectEq(half[0]! > 0.8 && half[1]! > 0.3 && half[1]! < 0.75, true, `factor 0.5 keeps about half the green as diffuse reflection (${half})`);
+    expectEq(close(redBehind, red, 0.1), true, `thin transmission is symmetric between the two sides (${redBehind} vs ${red})`);
+});

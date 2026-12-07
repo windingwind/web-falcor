@@ -12,3 +12,6 @@ material JSON is copied; no geometry or images.
 | `AttenuationTest` | `Models/AttenuationTest/glTF/AttenuationTest.gltf` | CC-BY-4.0, © 2021 Analytical Graphics, Inc. (Ed Mackey) |
 | `IORTestGrid` | `Models/IORTestGrid/glTF/IORTestGrid.gltf` | CC0-1.0 |
 | `SheenChair` | `Models/SheenChair/glTF/SheenChair.gltf` | CC0-1.0 (Wayfair, LLC; Eric Chadwick) |
+| `DiffuseTransmissionTest` | `Models/DiffuseTransmissionTest/glTF/DiffuseTransmissionTest.gltf` | CC-BY-4.0, © 2025 Darmstadt Graphics Group GmbH |
+| `DiffuseTransmissionPlant` | `Models/DiffuseTransmissionPlant/glTF/DiffuseTransmissionPlant.gltf` | CC-BY-4.0, © 2024 Darmstadt Graphics Group GmbH (with a CC0 component) |
+| `DiffuseTransmissionTeacup` | `Models/DiffuseTransmissionTeacup/glTF/DiffuseTransmissionTeacup.gltf` | CC0-1.0 (2023) |

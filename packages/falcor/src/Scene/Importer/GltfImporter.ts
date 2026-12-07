@@ -189,6 +189,7 @@ export const kSupportedGltfExtensions = new Set<string>([
     "KHR_materials_anisotropy",
     "KHR_materials_transmission",
     "KHR_materials_volume",
+    "KHR_materials_diffuse_transmission",
     "EXT_mesh_gpu_instancing",
     "EXT_texture_webp",
     "MSFT_texture_dds",

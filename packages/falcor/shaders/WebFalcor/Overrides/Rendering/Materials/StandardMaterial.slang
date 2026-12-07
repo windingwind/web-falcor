@@ -86,6 +86,12 @@ struct StandardMaterial : MaterialBase, IMaterial
         // WebFalcor: a transmission-weight texture (glTF transmissionTexture) replaces the constant; without one the
         // sample returns the constant unchanged.
         d.specularTransmission = ms.getSpecularTransmission(data, s, sd.uv, sd.uv1, lod);
+        // WebFalcor: KHR_materials_diffuse_transmission replaces the constant factor with its per-texel factor and tints the
+        // transmitted light by its own colour (the glTF diffuse BTDF), unless specular transmission needs the base-colour tint.
+        float dtFactor;
+        float3 dtColor;
+        const bool hasDiffuseTransmissionExtension = ms.getDiffuseTransmissionExtension(data, s, sd.uv, sd.uv1, lod, dtFactor, dtColor);
+        if (hasDiffuseTransmissionExtension) d.diffuseTransmission = dtFactor;
 
         // Calculate the specular reflectance for dielectrics from the IoR, as in the Disney BSDF [Burley 2015].
         // UE4 uses 0.08 multiplied by a default specular value of 0.5, hence F0=0.04 as default. The default IoR=1.5 gives the same result.
@@ -117,6 +123,7 @@ struct StandardMaterial : MaterialBase, IMaterial
             // A186: glTF/Principled transmission applies only to the dielectric share (1 - metallic),
             // evaluated per texel so metallicRoughnessTexture masks out transmission on metal regions.
             d.specularTransmission *= (1.f - spec.b);
+            if (hasDiffuseTransmissionExtension) d.diffuseTransmission *= (1.f - spec.b); // the dielectric share only, as the glTF mix
             // KHR_materials_specular as Blender imports it into the Principled BSDF (IOR Level = weight / 2, Specular
             // Tint = colour) and Cycles renders it: F0 = saturate(F0(ior) * weight * colour) with F90 = 1, and no
             // dielectric specular lobe at all for weight 0 (the material instance's specularScale).
@@ -148,7 +155,7 @@ struct StandardMaterial : MaterialBase, IMaterial
 #endif
         if (d.diffuseTransmission > 0.f || d.specularTransmission > 0.f)
         {
-            d.transmission = ms.getTransmissionColor(data, s, sd.uv, sd.uv1, lod);
+            d.transmission = (hasDiffuseTransmissionExtension && d.specularTransmission <= 0.f) ? dtColor : ms.getTransmissionColor(data, s, sd.uv, sd.uv1, lod);
         }
 
 #if defined(SCENE_DIFFUSE_ALBEDO_MULTIPLIER)
@@ -266,6 +273,10 @@ struct StandardMaterial : MaterialBase, IMaterial
         d.diffuseTransmission = gradIO.getFloat(data.diffuseTransmission, StandardMaterialParamLayout.diffuseTransmission);
         float _specularTransmission = no_diff ms.getSpecularTransmission(data, s, sd.uv, sd.uv1, lod);
         d.specularTransmission = gradIO.getFloat(_specularTransmission, StandardMaterialParamLayout.specularTransmission);
+        float dtFactor;
+        float3 dtColor;
+        const bool hasDiffuseTransmissionExtension = no_diff ms.getDiffuseTransmissionExtension(data, s, sd.uv, sd.uv1, lod, dtFactor, dtColor);
+        if (hasDiffuseTransmissionExtension) d.diffuseTransmission = gradIO.getFloat(dtFactor, StandardMaterialParamLayout.diffuseTransmission);
 
         // Calculate the specular reflectance for dielectrics from the IoR, as in the Disney BSDF [Burley 2015].
         // UE4 uses 0.08 multiplied by a default specular value of 0.5, hence F0=0.04 as default. The default IoR=1.5 gives the same result.
@@ -296,6 +307,7 @@ struct StandardMaterial : MaterialBase, IMaterial
             d.diffuse = lerp(baseColor, float3(0), metallic);
             // A186: match primal setupMaterialInstance — glTF/Principled transmission applies only to the dielectric share.
             d.specularTransmission *= (1.f - metallic);
+            if (hasDiffuseTransmissionExtension) d.diffuseTransmission *= (1.f - metallic);
             // KHR_materials_specular scales the IoR-derived F0 (Cycles: saturate(F0 * weight * colour)); without it F0
             // (and its IoR gradient) is unchanged.
             float3 dielectric = float3(F0);
@@ -324,7 +336,7 @@ struct StandardMaterial : MaterialBase, IMaterial
         // TODO: Handle texture gradients.
         if (d.diffuseTransmission > 0.f || d.specularTransmission > 0.f)
         {
-            float3 _transmission = no_diff ms.getTransmissionColor(data, s, sd.uv, sd.uv1, lod);
+            float3 _transmission = (hasDiffuseTransmissionExtension && d.specularTransmission <= 0.f) ? dtColor : no_diff ms.getTransmissionColor(data, s, sd.uv, sd.uv1, lod);
             d.transmission = gradIO.getFloat(_transmission, StandardMaterialParamLayout.transmissionColor);
         }
 

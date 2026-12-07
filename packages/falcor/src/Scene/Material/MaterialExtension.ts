@@ -26,6 +26,9 @@
  *   [flag 0x40] normalScale in header bytes 8..11 (f32, glTF normalTexture.scale != 1)
  *   [flag 0x80] glTF volume thickness section (48 B): f32 thicknessFactor, u32 texture handle, 8 B reserved,
  *       then a 32 B texture-slot mapping. Existing section offsets are unchanged.
+ *   [flag 0x100] KHR_materials_diffuse_transmission section at kDiffuseTransmissionSectionOffset (96 B; reserves the
+ *       volume section before it): f32 diffuseTransmissionFactor, f32 colour r, g, b, u32 factor texture handle (A channel),
+ *       u32 colour texture handle (sRGB RGB), 8 B reserved, then two 32 B texture-slot mappings (factor, colour).
  */
 
 /** Material texture slots that can carry their own UV set and transform. */
@@ -55,6 +58,10 @@ export enum TextureSlot {
     /** glTF 2.0 occlusionTexture (R channel, linear, modulated by occlusionStrength). */
     Occlusion = 13,
     VolumeThickness = 14,
+    /** KHR_materials_diffuse_transmission diffuseTransmissionTexture (A times diffuseTransmissionFactor); mapped inside its own section. */
+    DiffuseTransmissionFactor = 15,
+    /** KHR_materials_diffuse_transmission diffuseTransmissionColorTexture (sRGB RGB times the colour factor); mapped inside its own section. */
+    DiffuseTransmissionColor = 16,
 }
 // The volume mapping is stored with its appended section so older records keep their offsets.
 export const kTextureSlotCount = TextureSlot.VolumeThickness;
@@ -90,6 +97,11 @@ const kMaterialExtensionVolumeThickness = 0x80;
 const kVolumeThicknessSectionOffset = kOcclusionSectionOffset + kOcclusionSectionBytes;
 const kVolumeThicknessMappingOffset = 16;
 const kVolumeThicknessSectionBytes = kVolumeThicknessMappingOffset + kTextureSlotBytes;
+/** Section flag: the record carries the KHR_materials_diffuse_transmission section. */
+export const kMaterialExtensionDiffuseTransmission = 0x100;
+export const kDiffuseTransmissionSectionOffset = kVolumeThicknessSectionOffset + kVolumeThicknessSectionBytes;
+const kDiffuseTransmissionMappingOffset = 32;
+export const kDiffuseTransmissionSectionBytes = kDiffuseTransmissionMappingOffset + 2 * kTextureSlotBytes;
 
 /** KHR_texture_transform of one slot plus the UV set it reads. */
 export interface TextureSlotMapping {
@@ -146,6 +158,17 @@ export interface MaterialExtensionDesc {
     readonly normalScale?: number;
     /** KHR_materials_volume thickness in object units, multiplied by the texture's G channel. */
     readonly volumeThickness?: { readonly factor: number; readonly texture?: number };
+    /**
+     * KHR_materials_diffuse_transmission: the share of the diffuse lobe that transmits (factor, times the texture's A
+     * channel) and the colour of the transmitted light (colour, times the colour texture). Packed texture handles; the
+     * shader multiplies by the constants.
+     */
+    readonly diffuseTransmission?: {
+        readonly factor: number;
+        readonly color: readonly [number, number, number];
+        readonly texFactor?: number;
+        readonly texColor?: number;
+    };
 }
 
 /**
@@ -170,9 +193,12 @@ export function packMaterialExtension(desc: MaterialExtensionDesc | undefined): 
     const anisotropy = desc?.anisotropy;
     const occlusion = desc?.occlusion;
     const volumeThickness = desc?.volumeThickness;
+    const diffuseTransmission = desc?.diffuseTransmission;
     const hasNormalScale = desc?.normalScale !== undefined && desc.normalScale !== 1;
-    if (!hasSlots && !specular && !clearcoat && !sheen && !anisotropy && !occlusion && !hasNormalScale && !volumeThickness) return undefined;
-    const length = volumeThickness
+    if (!hasSlots && !specular && !clearcoat && !sheen && !anisotropy && !occlusion && !hasNormalScale && !volumeThickness && !diffuseTransmission) return undefined;
+    const length = diffuseTransmission
+      ? kDiffuseTransmissionSectionOffset + kDiffuseTransmissionSectionBytes
+      : volumeThickness
         ? kVolumeThicknessSectionOffset + kVolumeThicknessSectionBytes
         : occlusion
           ? kOcclusionSectionOffset + kOcclusionSectionBytes
@@ -197,7 +223,8 @@ export function packMaterialExtension(desc: MaterialExtensionDesc | undefined): 
             (anisotropy ? kMaterialExtensionAnisotropy : 0) |
             (occlusion ? kMaterialExtensionOcclusion : 0) |
             (hasNormalScale ? kMaterialExtensionNormalScale : 0) |
-            (volumeThickness ? kMaterialExtensionVolumeThickness : 0),
+            (volumeThickness ? kMaterialExtensionVolumeThickness : 0) |
+            (diffuseTransmission ? kMaterialExtensionDiffuseTransmission : 0),
         true,
     );
     view.setUint32(4, length, true);
@@ -247,6 +274,14 @@ export function packMaterialExtension(desc: MaterialExtensionDesc | undefined): 
         view.setFloat32(at, volumeThickness.factor, true);
         view.setUint32(at + 4, volumeThickness.texture ?? 0, true);
         packMapping(TextureSlot.VolumeThickness, at + kVolumeThicknessMappingOffset);
+    }
+    if (diffuseTransmission) {
+        const at = kDiffuseTransmissionSectionOffset;
+        [diffuseTransmission.factor, ...diffuseTransmission.color].forEach((value, index) => view.setFloat32(at + index * 4, value, true));
+        view.setUint32(at + 16, diffuseTransmission.texFactor ?? 0, true);
+        view.setUint32(at + 20, diffuseTransmission.texColor ?? 0, true);
+        packMapping(TextureSlot.DiffuseTransmissionFactor, at + kDiffuseTransmissionMappingOffset);
+        packMapping(TextureSlot.DiffuseTransmissionColor, at + kDiffuseTransmissionMappingOffset + kTextureSlotBytes);
     }
     return bytes;
 }

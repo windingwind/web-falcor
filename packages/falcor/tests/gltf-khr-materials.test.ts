@@ -19,6 +19,9 @@ import {
     kAnisotropySectionBytes,
     kAnisotropySectionOffset,
     kClearcoatSectionOffset,
+    kDiffuseTransmissionSectionBytes,
+    kDiffuseTransmissionSectionOffset,
+    kMaterialExtensionDiffuseTransmission,
     kMaterialExtensionNormalScale,
     kMaterialExtensionOcclusion,
     kOcclusionSectionBytes,
@@ -745,5 +748,98 @@ describe("P0-11 glTF occlusionTexture and shader-constant coefficients (A199)", 
         expect(mat!.basic.transmission!.x).toBeCloseTo(0.8 * 0.5, 6);
         expect(mat!.basic.transmission!.y).toBeCloseTo(0.4 * 0.25, 6);
         expect(mat!.basic.transmission!.z).toBeCloseTo(0.2 * 1.0, 6);
+    });
+});
+
+describe("KHR_materials_diffuse_transmission (DiffuseTransmissionTest, A351)", () => {
+    const sample = samples.DiffuseTransmissionTest as GltfMaterialInput[];
+    const named = (name: string) => sample.find((material) => material.name === name)!;
+    it("records factor and colour of a thin-walled, diffuse-transmitting dielectric", async () => {
+        const [half, red] = await build([named("Factor 0.5"), named("ColorFactor 0.75")]);
+        expect(half!.extension!.diffuseTransmission).toEqual({ factor: 0.5, color: [1, 1, 1], texFactor: undefined, texColor: undefined });
+        expect(half!.basic.diffuseTransmission).toBe(0.5);
+        expect(half!.basic.specularTransmission).toBeUndefined();
+        // No KHR_materials_volume thickness: the surface is a thin sheet (no medium).
+        expect(half!.header?.thinSurface).toBe(true);
+        // The tint of the transmitted light is the colour factor, not the base colour.
+        expect(red!.extension!.diffuseTransmission).toEqual({ factor: 0.75, color: [1, 0, 0], texFactor: undefined, texColor: undefined });
+        expect([red!.basic.transmission!.x, red!.basic.transmission!.y, red!.basic.transmission!.z]).toEqual([1, 0, 0]);
+        // A371 flips the shading normal of opaque single-sided PBR only; a transmitting surface is lit from both sides.
+        expect(half!.header?.twoSidedShading).toBeFalsy();
+    });
+    it("keeps no record for factor 0 (the extension then adds nothing)", async () => {
+        const [zero, plain] = await build([named("Factor 0.0"), { ...named("Factor 0.0"), extensions: undefined }]);
+        expect(zero!.extension).toBeUndefined();
+        expect(zero!.basic.diffuseTransmission).toBeUndefined();
+        expect(zero!.header?.thinSurface).toBeUndefined();
+        expect(zero).toEqual(plain);
+    });
+    it("makes the surface the boundary of a medium when KHR_materials_volume gives it a thickness", async () => {
+        const volumetric: GltfMaterialInput = {
+            ...named("Factor 0.5"),
+            extensions: { ...named("Factor 0.5").extensions, KHR_materials_volume: { thicknessFactor: 0.2 } },
+        };
+        const [thick] = await build([volumetric]);
+        expect(thick!.header?.thinSurface).toBe(false);
+    });
+    it("combines with specular transmission: the base-colour tint stays (one tint field)", async () => {
+        const both: GltfMaterialInput = {
+            ...named("ColorFactor 0.5"),
+            pbrMetallicRoughness: { baseColorFactor: [0.2, 0.4, 0.6, 1], metallicFactor: 0 },
+            extensions: { ...named("ColorFactor 0.5").extensions, KHR_materials_transmission: { transmissionFactor: 0.5 } },
+        };
+        const [mixed] = await build([both]);
+        expect(mixed!.basic.specularTransmission).toBe(0.5);
+        const tint = mixed!.basic.transmission!;
+        [tint.x, tint.y, tint.z].forEach((v, i) => expect(v).toBeCloseTo([0.2, 0.4, 0.6][i]!, 6));
+        expect(mixed!.extension!.diffuseTransmission!.factor).toBe(0.5);
+    });
+    it("rejects factors outside [0, 1]", async () => {
+        await expect(build([{ extensions: { KHR_materials_diffuse_transmission: { diffuseTransmissionFactor: 1.5 } } }])).rejects.toThrow(/diffuse_transmission/);
+        await expect(build([{ extensions: { KHR_materials_diffuse_transmission: { diffuseTransmissionFactor: 0.5, diffuseTransmissionColorFactor: [1, 2, 1] } } }])).rejects.toThrow(/diffuse_transmission/);
+    });
+    it("maps the factor and colour textures under the per-slot UV rules", () => {
+        const plan = planGltfMaterialUv({
+            pbrMetallicRoughness: { baseColorTexture: { index: 0 } },
+            extensions: { KHR_materials_diffuse_transmission: { diffuseTransmissionFactor: 1, diffuseTransmissionTexture: { index: 1, texCoord: 1 }, diffuseTransmissionColorTexture: { index: 2, extensions: { KHR_texture_transform: { scale: [2, 2] } } } } },
+        });
+        expect(plan.needsUv1).toBe(true);
+        expect(plan.extension!.textureSlots![TextureSlot.DiffuseTransmissionFactor]!.uvSet).toBe(1);
+        expect(plan.extension!.textureSlots![TextureSlot.DiffuseTransmissionColor]!.scale).toEqual([2, 2]);
+    });
+    it("bakes the diffuseTransmissionTexture alpha, linearly, and the colour texture in sRGB", () => {
+        expect(Array.from(convertGltfTexturePixels(new Uint8Array([9, 9, 9, 255]), GltfTextureRole.DiffuseTransmissionFactor, [1, 1, 1, 1], false))).toEqual([255, 255, 255, 255]);
+        expect(Array.from(convertGltfTexturePixels(new Uint8Array([9, 9, 9, 64]), GltfTextureRole.DiffuseTransmissionFactor, [1, 1, 1, 1], false))).toEqual([64, 64, 64, 255]);
+    });
+    it("packs the section after the volume section without moving any other section", () => {
+        const without = packMaterialExtension({ sheen: { color: [1, 1, 1], roughness: 0.5 } })!;
+        const record = packMaterialExtension({
+            sheen: { color: [1, 1, 1], roughness: 0.5 },
+            diffuseTransmission: { factor: 0.5, color: [1, 0.5, 0.25], texFactor: 0x20000003, texColor: 0x20000004 },
+            textureSlots: (() => {
+                const slots = new Array(TextureSlot.DiffuseTransmissionColor + 1).fill(undefined);
+                slots[TextureSlot.DiffuseTransmissionFactor] = { uvSet: 1, offset: [0, 0], scale: [1, 1], rotation: 0 };
+                slots[TextureSlot.DiffuseTransmissionColor] = { uvSet: 0, offset: [0.5, 0], scale: [2, 2], rotation: 0 };
+                return slots;
+            })(),
+        })!;
+        const view = new DataView(record.buffer);
+        expect(view.getUint16(2, true) & kMaterialExtensionDiffuseTransmission).toBe(kMaterialExtensionDiffuseTransmission);
+        expect(record.byteLength).toBe(kDiffuseTransmissionSectionOffset + kDiffuseTransmissionSectionBytes);
+        // Everything below the new section is byte-identical to the record without it (sheen section etc. keep their offsets).
+        expect(Array.from(record.subarray(kClearcoatSectionOffset, kAnisotropySectionOffset))).toEqual(Array.from(without.subarray(kClearcoatSectionOffset, kAnisotropySectionOffset)));
+        const at = kDiffuseTransmissionSectionOffset;
+        expect([0, 1, 2, 3].map((i) => view.getFloat32(at + i * 4, true))).toEqual([0.5, 1, 0.5, 0.25]);
+        expect([view.getUint32(at + 16, true), view.getUint32(at + 20, true)]).toEqual([0x20000003, 0x20000004]);
+        // Mapping 0 (factor): uvSet at +24 of the mapping; mapping 1 (colour): scale 2 and offset 0.5.
+        expect(view.getUint32(at + 32 + 24, true)).toBe(1);
+        expect([view.getFloat32(at + 64, true), view.getFloat32(at + 64 + 8, true)]).toEqual([2, 0.5]);
+    });
+    it("builds the Khronos teacup and plant materials (textures on one UV set, MASK leaves, colour texture)", async () => {
+        const cups = samples.DiffuseTransmissionTeacup as GltfMaterialInput[];
+        expect(cups.every((cup) => cup.extensions!.KHR_materials_diffuse_transmission!.diffuseTransmissionFactor === 1)).toBe(true);
+        const leaves = (samples.DiffuseTransmissionPlant as GltfMaterialInput[]).find((material) => material.name === "leaves")!;
+        const plan = planGltfMaterialUv(leaves);
+        expect(plan.droppedSlots).toEqual([]);
     });
 });

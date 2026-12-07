@@ -303,3 +303,31 @@ the switch is deleted once D90 is adopted. Off, the shader, its program key and 
 - **Material model (StandardMaterialInstance):** Falcor's `AnisotropicGGX` in the base tangent frame with the same
   Cycles alpha formula, sampled by albedo weight against the other base lobes with combined pdf.
 - Not modelled at secondary hits (sky-ray bounce, glass hits): anisotropy.
+
+## KHR_materials_diffuse_transmission (A351)
+
+Spec: https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_diffuse_transmission/README.md
+(`diffuseTransmissionFactor` x `diffuseTransmissionTexture`.A, `diffuseTransmissionColorFactor` x
+`diffuseTransmissionColorTexture`.RGB (sRGB); the lobe is a Lambertian transmission on the back side, thin-walled unless
+`KHR_materials_volume` gives a thickness).
+
+- **Reference renderers.** The Khronos Sample Renderer evaluates a second diffuse lobe on the back side, tinted by the
+  colour and weighted by the factor, and scales the diffuse reflection by `1 - factor`; with volume it adds an attenuated
+  transmitted ray. three.js's GLTFLoader behaviour was not verified for this change (no local copy to test against); the
+  importer follows the Khronos spec and the Sample Renderer.
+- **Blender 4.4.3.** Its glTF importer does not import this extension, so the Cycles anchor is a hand-built
+  Mix Shader (Principled, Translucent BSDF; Fac = factor, Translucent colour = diffuseTransmissionColor). The web
+  material follows that mapping: Principled v2 keeps `(1 - factor)` of the diffuse reflection and
+  `factor x colour` of the diffuse energy leaves through the back side.
+- **Importer.** A diffuse-transmission section follows the volume section in the extension record
+  (`kDiffuseTransmissionSectionOffset`, 96 B: factor, colour, two texture handles, two per-slot mappings; texture slots 15
+  and 16, `kTextureSlotCount` stays 14). Factor 0 keeps no record. Header `thinSurface` is true unless a volume
+  thickness is present. The factor/colour fold into `basic.diffuseTransmission` and `basic.transmission` (the colour);
+  textures on TEXCOORD_2 or higher are dropped and counted like the other extensions.
+- **Material model.** `StandardMaterial.slang` (`setupMaterialInstance` and `setupDiffMaterialInstance`) reads the record
+  through `MaterialSystem.getDiffuseTransmissionExtension`, scales by `1 - metallic`, and uses the colour as the
+  transmission tint when there is no specular transmission. `StandardMaterialInstance` and the p3 raster passes pick it
+  up through the existing diffuseTransmission lobe; no new BSDF code.
+- **Limits.** The transmission tint is one field: with both `KHR_materials_transmission` and diffuse transmission the
+  base-colour tint of specular transmission wins. The raster passes show the lobe only as reduced diffuse reflection
+  (they have no back-lit light gathering); the path tracer shows it fully.

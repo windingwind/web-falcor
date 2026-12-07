@@ -74,6 +74,12 @@ export interface GltfMaterialInput {
             specularColorTexture?: GltfMaterialTextureInfo;
         };
         KHR_materials_transmission?: { transmissionFactor?: number; transmissionTexture?: GltfMaterialTextureInfo };
+        KHR_materials_diffuse_transmission?: {
+            diffuseTransmissionFactor?: number;
+            diffuseTransmissionTexture?: GltfMaterialTextureInfo;
+            diffuseTransmissionColorFactor?: number[];
+            diffuseTransmissionColorTexture?: GltfMaterialTextureInfo;
+        };
         KHR_materials_volume?: {
             thicknessFactor?: number;
             thicknessTexture?: GltfMaterialTextureInfo;
@@ -107,6 +113,10 @@ export enum GltfTextureRole {
     Occlusion,
     /** KHR_materials_volume thicknessTexture: linear G times thicknessFactor. */
     VolumeThickness,
+    /** KHR_materials_diffuse_transmission diffuseTransmissionTexture: linear A times the factor (shader side). */
+    DiffuseTransmissionFactor,
+    /** KHR_materials_diffuse_transmission diffuseTransmissionColorTexture: sRGB colour times the factor (shader side). */
+    DiffuseTransmissionColor,
 }
 
 /** A common UV transform can be baked into the renderer's one retained UV set. */
@@ -164,6 +174,8 @@ function gltfTextureSlots(material: GltfMaterialInput): [TextureSlot, GltfMateri
         [TextureSlot.Anisotropy, material.extensions?.KHR_materials_anisotropy?.anisotropyTexture],
         [TextureSlot.Occlusion, material.occlusionTexture],
         [TextureSlot.VolumeThickness, material.extensions?.KHR_materials_volume?.thicknessTexture],
+        [TextureSlot.DiffuseTransmissionFactor, material.extensions?.KHR_materials_diffuse_transmission?.diffuseTransmissionTexture],
+        [TextureSlot.DiffuseTransmissionColor, material.extensions?.KHR_materials_diffuse_transmission?.diffuseTransmissionColorTexture],
     ];
 }
 
@@ -262,13 +274,14 @@ export function convertGltfTexturePixels(
             output[pixel + 2] = Math.round((z * 0.5 + 0.5) * kByteMaximum);
         } else if (
             role === GltfTextureRole.SpecularFactor ||
+            role === GltfTextureRole.DiffuseTransmissionFactor ||
             role === GltfTextureRole.ClearcoatFactor ||
             role === GltfTextureRole.ClearcoatRoughness ||
             role === GltfTextureRole.SheenRoughness
         ) {
             // One data channel (specular A, clearcoat R, clearcoat roughness G, sheen roughness A) times the factor, to RGB.
             const channel =
-                role === GltfTextureRole.SpecularFactor || role === GltfTextureRole.SheenRoughness ? 3 : role === GltfTextureRole.ClearcoatFactor ? 0 : 1;
+                role === GltfTextureRole.SpecularFactor || role === GltfTextureRole.SheenRoughness || role === GltfTextureRole.DiffuseTransmissionFactor ? 3 : role === GltfTextureRole.ClearcoatFactor ? 0 : 1;
             const value = Math.round((source[pixel + channel]! / kByteMaximum) * (factors[0] ?? 1) * kByteMaximum);
             output[pixel] = output[pixel + 1] = output[pixel + 2] = value;
         } else {
@@ -389,12 +402,16 @@ export async function buildGltfMaterials(
         }
         const srgb =
             !assumeLinearSpaceTextures &&
-            (role === GltfTextureRole.BaseColor || role === GltfTextureRole.Emissive || role === GltfTextureRole.SpecularColor);
+            (role === GltfTextureRole.BaseColor ||
+                role === GltfTextureRole.Emissive ||
+                role === GltfTextureRole.SpecularColor ||
+                role === GltfTextureRole.DiffuseTransmissionColor);
         // Roles that ignore alpha must force alpha=255 if the source has alpha<255, because Canvas2D/bitmap
         // paths erase RGB at alpha=0 (no factor baking: RGB bytes stay bit-exact).
         const needsAlpha =
             (role === GltfTextureRole.BaseColor && !opaque) ||
             role === GltfTextureRole.SpecularFactor ||
+            role === GltfTextureRole.DiffuseTransmissionFactor ||
             role === GltfTextureRole.SheenRoughness;
         let forceOpaque = false;
         if (!needsAlpha && source.previewExact !== false) {
@@ -505,6 +522,7 @@ export async function buildGltfMaterials(
         const sheen = await buildGltfSheen(material, texture);
         const anisotropy = await buildGltfAnisotropy(material, texture);
         const occlusion = await buildGltfOcclusion(material, texture);
+        const diffuseTransmission = await buildGltfDiffuseTransmission(material, texture);
         const volume = material.extensions?.KHR_materials_volume;
         const thickness = volume?.thicknessFactor ?? 0;
         const volumeThickness = transmission && thickness > 0
@@ -512,20 +530,21 @@ export async function buildGltfMaterials(
             : undefined;
         const hasNormalScale = normalScale !== undefined && normalScale !== 1;
         const extension =
-            specular || clearcoat || sheen || anisotropy || occlusion || hasNormalScale || volumeThickness
-                ? { ...plan.extension, specular, clearcoat, sheen, anisotropy, occlusion, volumeThickness, ...(hasNormalScale && { normalScale }) }
+            specular || clearcoat || sheen || anisotropy || occlusion || hasNormalScale || volumeThickness || diffuseTransmission
+                ? { ...plan.extension, specular, clearcoat, sheen, anisotropy, occlusion, volumeThickness, diffuseTransmission, ...(hasNormalScale && { normalScale }) }
                 : plan.extension;
         const isEmissive = emissive.some((value) => value > 0) && strength > 0;
         const texSpecularTransmission = transmission && (await texture(transmission.texture, GltfTextureRole.TransmissionWeight));
         // A371: preserve authored doubleSided for culling (RaytracingInline / GBufferRasterCull), while letting
         // already-accepted opaque non-transmissive backfaces flip their shading normal to match Cycles 4.4.3.
         const opaqueTwoSidedShading =
-            (material.alphaMode ?? "OPAQUE") === "OPAQUE" && !effectiveAlphaBlend && !transmission && !(material.doubleSided ?? false);
+            (material.alphaMode ?? "OPAQUE") === "OPAQUE" && !effectiveAlphaBlend && !transmission && !diffuseTransmission && !(material.doubleSided ?? false);
         results.push({
             name: material.name,
             extension,
             header: {
-                thinSurface: transmission?.thin,
+                // Diffuse transmission alone is thin-walled unless KHR_materials_volume gives the surface a thickness.
+                thinSurface: transmission?.thin ?? (diffuseTransmission !== undefined ? thickness === 0 : undefined),
                 ior: getGltfIor(material),
                 ...(nestedPriority !== undefined && { nestedPriority }),
                 doubleSided: material.doubleSided ?? false,
@@ -545,6 +564,11 @@ export async function buildGltfMaterials(
                 // Shader-constant baseColorFactor whenever textured or MASK/BLEND (A199: no 8-bit CPU baking).
                 ...((pbr.baseColorTexture !== undefined || material.alphaMode === "MASK" || effectiveAlphaBlend) && {
                     applyBaseColorFactor: true,
+                }),
+                ...(diffuseTransmission && {
+                    diffuseTransmission: diffuseTransmission.factor,
+                    // The lobe's tint; with specular transmission the base-colour tint below stays (one tint field).
+                    transmission: new float3(...diffuseTransmission.color),
                 }),
                 ...(transmission && {
                     specularTransmission: transmission.weight,
@@ -752,6 +776,11 @@ function withoutTextureSlots(material: GltfMaterialInput, slots: readonly Textur
                 ...transmission,
                 transmissionTexture: drop(TextureSlot.TransmissionWeight, transmission.transmissionTexture),
             },
+            KHR_materials_diffuse_transmission: material.extensions.KHR_materials_diffuse_transmission && {
+                ...material.extensions.KHR_materials_diffuse_transmission,
+                diffuseTransmissionTexture: drop(TextureSlot.DiffuseTransmissionFactor, material.extensions.KHR_materials_diffuse_transmission.diffuseTransmissionTexture),
+                diffuseTransmissionColorTexture: drop(TextureSlot.DiffuseTransmissionColor, material.extensions.KHR_materials_diffuse_transmission.diffuseTransmissionColorTexture),
+            },
         },
     };
 }
@@ -817,6 +846,31 @@ async function buildGltfSheen(material: GltfMaterialInput, texture: GltfTextureL
         roughness,
         texColor: await texture(extension.sheenColorTexture, GltfTextureRole.SpecularColor),
         texRoughness: await texture(extension.sheenRoughnessTexture, GltfTextureRole.SheenRoughness),
+    };
+}
+
+/**
+ * KHR_materials_diffuse_transmission, or undefined without it (factor 0 and no factor texture: nothing transmits).
+ * glTF mixes the dielectric's diffuse BRDF with a diffuse BTDF by diffuseTransmissionFactor (times the texture's A
+ * channel); the transmitted light is tinted by diffuseTransmissionColor (times its sRGB texture), not by the base
+ * colour. The standard material's diffuse-transmission lobe has the same weight split, with its tint in the material's
+ * transmission colour; the extension record carries the per-texel factor and colour (see MaterialExtension.ts).
+ */
+async function buildGltfDiffuseTransmission(material: GltfMaterialInput, texture: GltfTextureLoader): Promise<MaterialExtensionDesc["diffuseTransmission"]> {
+    const extension = material.extensions?.KHR_materials_diffuse_transmission;
+    if (!extension) return undefined;
+    const factor = extension.diffuseTransmissionFactor ?? 0;
+    const color = extension.diffuseTransmissionColorFactor ?? [1, 1, 1];
+    if (!Number.isFinite(factor) || factor < 0 || factor > 1 || color.length !== 3 || !color.every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) {
+        throw new Error("glTF KHR_materials_diffuse_transmission factors must be in [0, 1]");
+    }
+    // A zero factor with a texture still transmits nothing (texture A times 0); without a texture there is nothing to add.
+    if (factor === 0) return undefined;
+    return {
+        factor,
+        color: [color[0]!, color[1]!, color[2]!],
+        texFactor: await texture(extension.diffuseTransmissionTexture, GltfTextureRole.DiffuseTransmissionFactor),
+        texColor: await texture(extension.diffuseTransmissionColorTexture, GltfTextureRole.DiffuseTransmissionColor),
     };
 }
 
