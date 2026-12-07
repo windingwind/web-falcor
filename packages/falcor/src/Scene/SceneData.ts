@@ -8,6 +8,7 @@ import { float2, float3, float4, length3 } from "../Utils/Math/Vector.js";
 import { float4x4, inverse, matrixFromRotationAxisAngle, transformPoint, transformVector, transpose } from "../Utils/Math/Matrix.js";
 import { f32tof16 } from "./Material/MaterialData.js";
 import type { LightPropertyAnimation } from "./Animation/LightAnimation.js";
+import { angularDiameterDegToHalfAngleRad, checkAngularDiameterDeg, checkLightRadius } from "./LightSize.js";
 
 export interface StaticVertex {
     position: float3;
@@ -253,11 +254,11 @@ export interface AnalyticLight {
     /** Emitted radiance/intensity. */
     intensity: float3;
     /**
-     * Half-angle subtended by a sun (radians). Distant lights always use it (default: the sun, 0.265 deg). A Directional
-     * light is a delta light while it is 0 or unset and becomes a cone-sampled sun (packed as Distant) when it is positive.
-     * Blender's sun "angle" is the full angular diameter: angle = angularDiameter / 2 (A401).
+     * Full angular diameter of a sun in degrees (Blender's sun angle; see LightSize.ts). Distant lights always use it (default: the
+     * sun, 0.53 deg). A Directional light is a delta light while it is 0 or unset and becomes a cone-sampled sun (packed as
+     * Distant) when it is positive.
      */
-    angle?: number;
+    angularDiameterDeg?: number;
     /**
      * Point/spot light: radius of the emitting sphere in scene units (A401). 0 or unset keeps the delta light. With radius
      * r > 0 the light is packed as a Sphere area light of radiance intensity / (pi r^2), so the far-field intensity stays
@@ -302,7 +303,7 @@ export class SceneLight implements AnalyticLight {
     private _posW?: float3;
     private _dirW?: float3;
     private _intensity: float3;
-    private _angle?: number;
+    private _angularDiameterDeg?: number;
     private _radius?: number;
     private _openingAngle?: number;
     private _penumbraAngle?: number;
@@ -320,8 +321,8 @@ export class SceneLight implements AnalyticLight {
         this._posW = desc.posW;
         this._dirW = desc.dirW;
         this._intensity = desc.intensity;
-        this._angle = checkLightSize("angle", desc.angle);
-        this._radius = checkLightSize("radius", desc.radius);
+        this._angularDiameterDeg = checkAngularDiameterDeg(desc.angularDiameterDeg);
+        this._radius = checkLightRadius(desc.radius);
         this._openingAngle = desc.openingAngle;
         this._penumbraAngle = desc.penumbraAngle;
         this._radius = desc.radius;
@@ -336,13 +337,10 @@ export class SceneLight implements AnalyticLight {
     set dirW(v: float3 | undefined) { this._dirW = v; this.changed(); }
     get intensity(): float3 { return this._intensity; }
     set intensity(v: float3) { this._intensity = vec3(v); this.changed(); }
-    get angle(): number | undefined { return this._angle; }
-    set angle(v: number | undefined) { this._angle = checkLightSize("angle", v); this.changed(); }
-    /** Full angular diameter of a sun in radians (Blender's sun angle); the half-angle `angle` is half of it. */
-    get angularDiameter(): number | undefined { return this._angle === undefined ? undefined : 2 * this._angle; }
-    set angularDiameter(v: number | undefined) { this.angle = v === undefined ? undefined : checkLightSize("angularDiameter", v)! / 2; }
+    get angularDiameterDeg(): number | undefined { return this._angularDiameterDeg; }
+    set angularDiameterDeg(v: number | undefined) { this._angularDiameterDeg = checkAngularDiameterDeg(v); this.changed(); }
     get radius(): number | undefined { return this._radius; }
-    set radius(v: number | undefined) { this._radius = checkLightSize("radius", v); this.changed(); }
+    set radius(v: number | undefined) { this._radius = checkLightRadius(v); this.changed(); }
     get openingAngle(): number | undefined { return this._openingAngle; }
     set openingAngle(v: number | undefined) { this._openingAngle = v; this.changed(); }
     get penumbraAngle(): number | undefined { return this._penumbraAngle; }
@@ -371,26 +369,19 @@ export class SceneLight implements AnalyticLight {
 
 const vec3 = (v: { x: number; y: number; z: number }) => new float3(Number(v.x), Number(v.y), Number(v.z));
 
-/** A light size must be a finite number >= 0 (rejects NaN/negative/Infinity instead of packing garbage). */
-export function checkLightSize(name: string, v: number | undefined): number | undefined {
-    if (v === undefined) return undefined;
-    if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new RangeError(`Light ${name} must be a finite number >= 0, got ${String(v)}`);
-    return v;
-}
-
 /**
  * The type the light is packed as (A401): a Point/spot light with a radius is a Sphere area light, a Directional light with an
  * angle is a Distant (cone-sampled) sun; everything else keeps its type. A zero size keeps the delta light bit-exact.
  */
-export function effectiveLightType(light: Pick<AnalyticLight, "type" | "radius" | "angle">): LightType {
+export function effectiveLightType(light: Pick<AnalyticLight, "type" | "radius" | "angularDiameterDeg">): LightType {
     if (light.type === LightType.Point && (light.radius ?? 0) > 0) return LightType.Sphere;
-    if (light.type === LightType.Directional && (light.angle ?? 0) > 0) return LightType.Distant;
+    if (light.type === LightType.Directional && (light.angularDiameterDeg ?? 0) > 0) return LightType.Distant;
     return light.type;
 }
 
 /** A sun with an angular size: a Distant light with a positive (or default) angle, or a Directional light with a positive angle. */
-export function isSoftSun(light: Pick<AnalyticLight, "type" | "radius" | "angle">): boolean {
-    return effectiveLightType(light) === LightType.Distant && (light.angle === undefined || light.angle > 0);
+export function isSoftSun(light: Pick<AnalyticLight, "type" | "radius" | "angularDiameterDeg">): boolean {
+    return effectiveLightType(light) === LightType.Distant && (light.angularDiameterDeg === undefined || light.angularDiameterDeg > 0);
 }
 
 /** Local-to-world matrix of the sphere a sized point/spot light is packed as: uniform scale `radius`, translation `posW`. */
@@ -414,7 +405,7 @@ export function packedLightView(light: AnalyticLight): AnalyticLight {
     const type = effectiveLightType(light);
     if (type === light.type) return light;
     if (type === LightType.Distant) {
-        return { type, name: light.name, dirW: light.dirW, intensity: light.intensity, castShadow: light.castShadow, angle: light.angle, active: light.active, nodeID: light.nodeID };
+        return { type, name: light.name, dirW: light.dirW, intensity: light.intensity, castShadow: light.castShadow, angularDiameterDeg: light.angularDiameterDeg, active: light.active, nodeID: light.nodeID };
     }
     const radius = light.radius ?? 0;
     const posW = light.posW ?? new float3(0, 0, 0);
@@ -445,8 +436,8 @@ export function packLights(lights: AnalyticLight[]): ArrayBuffer {
         const type = effectiveLightType(light);
         const isArea = type === LightType.Rect || type === LightType.Disc || type === LightType.Sphere;
         // A401: a point/spot light with a radius is a sphere of that radius at posW.
-        const radius = checkLightSize("radius", light.radius) ?? 0;
-        checkLightSize("angle", light.angle);
+        const radius = checkLightRadius(light.radius) ?? 0;
+        checkAngularDiameterDeg(light.angularDiameterDeg);
         const sizedPoint = light.type === LightType.Point && type === LightType.Sphere;
         // Area lights derive posW from the transform's translation (shader samples
         // the shape via transMat; posW is only used for culling/UI).
@@ -470,7 +461,7 @@ export function packLights(lights: AnalyticLight[]): ArrayBuffer {
         dv.setFloat32(base + 40, light.intensity.z * radiance, true);
         dv.setFloat32(base + 44, Math.cos(openingAngle), true); // cosOpeningAngle
         // cosSubtendedAngle: distant lights use cos(half-angle); default = sun.
-        const cosSubtended = type === LightType.Distant && light.angle !== undefined ? Math.cos(light.angle) : 0.9999893;
+        const cosSubtended = type === LightType.Distant && light.angularDiameterDeg !== undefined ? Math.cos(angularDiameterDegToHalfAngleRad(light.angularDiameterDeg)) : 0.9999893;
         dv.setFloat32(base + 48, cosSubtended, true);
         dv.setFloat32(base + 52, light.penumbraAngle ?? 0, true); // penumbraAngle
 

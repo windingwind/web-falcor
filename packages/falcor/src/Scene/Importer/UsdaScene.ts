@@ -15,6 +15,7 @@ import { float3, normalize3 } from "../../Utils/Math/Vector.js";
 import { extractEulerAngleXYZ, float4x4, inverse, matrixFromRotationAxisAngle, matrixFromScaling, matrixFromTranslation, mulMat, transformPoint, transformVector } from "../../Utils/Math/Matrix.js";
 import { matrixFromQuat, mulQuat, quatFromAngleAxis, quatf, slerp } from "../../Utils/Math/Quaternion.js";
 import { decomposeTRS } from "../Animation/SceneAnimation.js";
+import { checkAngularDiameterDeg } from "../LightSize.js";
 import { LightType, type AnalyticLight } from "../SceneData.js";
 import type { SceneMetadata } from "../Scene.js";
 import { Logger } from "../../Utils/Logger.js";
@@ -285,7 +286,7 @@ export function extractUsdCamerasAndLights(text: string): { cameras: UsdaCamera[
             }
             case "DistantLight": {
                 const angle = attrNumber(b, ["inputs:angle", "angle"], 0);
-                lights.push({ type: LightType.Distant, name: p.name, intensity: lightIntensity(b), dirW: normalize3(transformVector(p.world, new float3(0, 0, -1))), angle: 0.5 * angle * deg });
+                lights.push({ type: LightType.Distant, name: p.name, intensity: lightIntensity(b), dirW: normalize3(transformVector(p.world, new float3(0, 0, -1))), angularDiameterDeg: checkAngularDiameterDeg(angle) });
                 break;
             }
             case "SphereLight": {

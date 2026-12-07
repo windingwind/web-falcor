@@ -99,7 +99,7 @@ def Camera "Cam"
         close(transformVector(disk!.transMat!, new float3(1, 1, 1)), [-2, 2, -1]);
         expect(sun!.type).toBe(LightType.Distant);
         close(sun!.dirW!, [0, -1, 0]); // -Z rotated -90 degrees about X
-        expect(sun!.angle).toBeCloseTo((0.5 * Math.PI) / 180, 8);
+        expect(sun!.angularDiameterDeg).toBe(1);
         expect(domeLight).toMatchObject({ file: "sky.hdr", intensity: 2, tint: [1, 1, 1] });
         const cam = cameras[0]!;
         close(cam.position, [0, 1, 10]);

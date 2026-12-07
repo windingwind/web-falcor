@@ -42,8 +42,8 @@ function light(kind: Kind, size: number): AnalyticLight {
             openingAngle: (35 * Math.PI) / 180, penumbraAngle: (15 * Math.PI) / 180, spotFalloff: SpotFalloff.Khronos, radius: size,
         };
     }
-    // `size` is the sun's full angular diameter (Blender's angle); the light stores the half-angle.
-    return { type: LightType.Directional, dirW: new float3(0.6, -0.8, 0), intensity: new float3(3, 3, 3), angle: size / 2 };
+    // `size` is the sun's full angular diameter in radians (the Cycles reference keys); the light takes it in degrees (LightSize.ts).
+    return { type: LightType.Directional, dirW: new float3(0.6, -0.8, 0), intensity: new float3(3, 3, 3), angularDiameterDeg: (size * 180) / Math.PI };
 }
 
 async function penumbraScene(device: Device, kind: Kind, size: number, extra: Partial<AnalyticLight> = {}, withoutSize = false) {
@@ -58,7 +58,7 @@ async function penumbraScene(device: Device, kind: Kind, size: number, extra: Pa
     const l = { ...light(kind, size), ...extra };
     if (withoutSize) {
         delete l.radius;
-        delete l.angle;
+        delete l.angularDiameterDeg;
     }
     const scene = new Scene(device, [floor, plate], materials, [l], manager);
     scene.camera.setPosition(new float3(1.5, 4, 0.6));

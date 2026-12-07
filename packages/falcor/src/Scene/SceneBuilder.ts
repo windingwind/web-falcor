@@ -28,7 +28,8 @@ import { optimizeMaterialTextures, removeDuplicateMaterials } from "./Material/M
 import { TextureManager } from "./Material/TextureManager.js";
 import { EnvMap } from "./Lights/EnvMap.js";
 import { generateTangents, generateTangentsAndMerge, loadMikkTSpace } from "./TangentSpace.js";
-import { LightType, PackedVertex, checkLightSize, copyVertex, copyVertexArray, createPackedVertices, kPackedVertexFloats, type AnalyticLight, type StaticVertex } from "./SceneData.js";
+import { checkAngularDiameterDeg, checkLightRadius, halfAngleRadToAngularDiameterDeg, angularDiameterDegToHalfAngleRad, kDistantDefaultAngularDiameterDeg } from "./LightSize.js";
+import { LightType, PackedVertex, copyVertex, copyVertexArray, createPackedVertices, kPackedVertexFloats, type AnalyticLight, type StaticVertex } from "./SceneData.js";
 import { WorkerPool } from "../Utils/Threading/WorkerPool.js";
 import { MaterialType, ShadingModel, packTextureHandle, TextureHandleMode } from "./Material/MaterialData.js";
 import { getTextureSlotSrgb } from "./Material/TextureSlots.js";
@@ -613,20 +614,20 @@ export class LightBridge {
     private _position = new float3(0, 0, 0);
     private _intensity = new float3(1, 1, 1);
     private _direction = new float3(0, -1, 0);
-    /** DistantLight: half-angle (radians); default = sun (DistantLight ctor). A DirectionalLight stays a delta light until it is set. */
-    private _angle = 0.5 * 0.53 * (Math.PI / 180);
-    private angleSet = false;
-    /** True once `angle` / `angularDiameter` was assigned. */
-    get angleExplicit(): boolean { return this.angleSet; }
-    get angle(): number { return this._angle; }
-    set angle(v: number) { this._angle = checkLightSize("angle", Number(v))!; this.angleSet = true; }
-    /** Full angular diameter of a sun in radians (Blender's sun angle); angle is half of it. */
-    get angularDiameter(): number { return 2 * this._angle; }
-    set angularDiameter(v: number) { this.angle = checkLightSize("angularDiameter", Number(v))! / 2; }
+    /** Sun: full angular diameter in degrees (LightSize.ts); default = the DistantLight ctor's sun. A DirectionalLight stays a delta light until it is set. */
+    private _angularDiameterDeg = kDistantDefaultAngularDiameterDeg;
+    private angularDiameterSet = false;
+    /** True once `angularDiameterDeg` was assigned. */
+    get angularDiameterExplicit(): boolean { return this.angularDiameterSet; }
+    get angularDiameterDeg(): number { return this._angularDiameterDeg; }
+    set angularDiameterDeg(v: number) { this._angularDiameterDeg = checkAngularDiameterDeg(Number(v))!; this.angularDiameterSet = true; }
+    /** Falcor's DistantLight `angle` (half-angle, radians): a converting alias of `angularDiameterDeg`, no storage of its own. */
+    get angle(): number { return angularDiameterDegToHalfAngleRad(this._angularDiameterDeg); }
+    set angle(v: number) { this.angularDiameterDeg = halfAngleRadToAngularDiameterDeg(Number(v)); }
     /** Point/spot light: radius of the emitting sphere in scene units (A401); 0 keeps the delta light. */
     private _radius = 0;
     get radius(): number { return this._radius; }
-    set radius(v: number) { this._radius = checkLightSize("radius", Number(v))!; }
+    set radius(v: number) { this._radius = checkLightRadius(Number(v))!; }
     /** PointLight spot cone: cutoff half-angle (PI = omnidirectional) + penumbra. */
     openingAngle = Math.PI;
     penumbraAngle = 0;
@@ -2250,7 +2251,7 @@ export class SceneBuilderBridge {
                 dirW: l.getDirection(),
                 intensity: l.getIntensity(),
                 // A Directional light is a sun only once its angle was set (A401); a Distant light always has one.
-                angle: l.lightType === LightType.Directional && !l.angleExplicit ? undefined : l.angle,
+                angularDiameterDeg: l.lightType === LightType.Directional && !l.angularDiameterExplicit ? undefined : l.angularDiameterDeg,
                 radius: l.lightType === LightType.Point ? l.radius : undefined,
                 openingAngle: l.lightType === LightType.Point ? l.openingAngle : undefined,
                 penumbraAngle: l.penumbraAngle,
@@ -2269,9 +2270,9 @@ export class SceneBuilderBridge {
                 if (edit.prop === "active") l.active = !!v;
                 else if (edit.prop === "animated") l.animated = !!v;
                 else if (edit.prop === "intensity" && typeof v === "object") l.intensity = new float3(Number(v.x), Number(v.y), Number(v.z));
-                else if (edit.prop === "radius" && typeof v === "number") l.radius = checkLightSize("radius", v);
-                else if (edit.prop === "angle" && typeof v === "number") l.angle = checkLightSize("angle", v);
-                else if (edit.prop === "angularDiameter" && typeof v === "number") l.angle = checkLightSize("angularDiameter", v)! / 2;
+                else if (edit.prop === "radius" && typeof v === "number") l.radius = checkLightRadius(v);
+                else if (edit.prop === "angularDiameterDeg" && typeof v === "number") l.angularDiameterDeg = checkAngularDiameterDeg(v);
+                else if (edit.prop === "angle" && typeof v === "number") l.angularDiameterDeg = checkAngularDiameterDeg(halfAngleRadToAngularDiameterDeg(v));
                 else Logger.warning(`Imported light ${l.name}.${edit.prop}: unsupported on the web bridge; ignored`);
             }
         }

@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
     LightType,
     SceneLight,
-    checkLightSize,
     effectiveLightType,
     isSoftSun,
     kLightDataSize,
@@ -11,6 +10,7 @@ import {
     packedLightView,
     type AnalyticLight,
 } from "../src/Scene/SceneData.js";
+import { angularDiameterDegToHalfAngleRad, checkAngularDiameterDeg, checkLightRadius, halfAngleRadToAngularDiameterDeg, kCompatSunAngularDiameterDeg, kDefaultLightRadius, kDefaultSunAngularDiameterDeg } from "../src/Scene/LightSize.js";
 import { LightBridge } from "../src/Scene/SceneBuilder.js";
 import { GltfImporter } from "../src/Scene/Importer/GltfImporter.js";
 import { buildLightAnimationGltf } from "./fixtures/light-animation-gltf.js";
@@ -32,12 +32,12 @@ describe("A401 light size: zero size is the old light, bit for bit", () => {
 
     it("a directional light packs identically without an angle and with angle 0", () => {
         const base: AnalyticLight = { type: LightType.Directional, dirW: new float3(0.6, -0.8, 0), intensity: I };
-        expect(pack({ ...base, angle: 0 })).toEqual(pack(base));
+        expect(pack({ ...base, angularDiameterDeg: 0 })).toEqual(pack(base));
         expect(u32(base)[3]).toBe(LightType.Directional);
     });
 
     it("distant, rect, disc and sphere lights ignore the new fields", () => {
-        const distant: AnalyticLight = { type: LightType.Distant, dirW: new float3(0, -1, 0), intensity: I, angle: 0.01 };
+        const distant: AnalyticLight = { type: LightType.Distant, dirW: new float3(0, -1, 0), intensity: I, angularDiameterDeg: 0.57 };
         expect(pack({ ...distant, radius: 5 })).toEqual(pack(distant));
         const sphere: AnalyticLight = { type: LightType.Sphere, intensity: I };
         expect(pack({ ...sphere, radius: 5 })).toEqual(pack(sphere));
@@ -83,14 +83,14 @@ describe("A401 light size: sized lights are packed as the shapes the shaders sam
 
     it("a directional light with an angle is a Distant sun with that half-angle", () => {
         const half = (0.526 * Math.PI) / 360;
-        const l: AnalyticLight = { type: LightType.Directional, dirW: new float3(0, -1, 0), intensity: I, angle: half };
+        const l: AnalyticLight = { type: LightType.Directional, dirW: new float3(0, -1, 0), intensity: I, angularDiameterDeg: kCompatSunAngularDiameterDeg };
         expect(effectiveLightType(l)).toBe(LightType.Distant);
         expect(isSoftSun(l)).toBe(true);
         expect(u32(l)[3]).toBe(LightType.Distant);
         expect(f32(l)[12]).toBeCloseTo(Math.cos(half), 6);
-        expect(isSoftSun({ type: LightType.Directional, angle: 0 })).toBe(false);
+        expect(isSoftSun({ type: LightType.Directional, angularDiameterDeg: 0 })).toBe(false);
         expect(isSoftSun({ type: LightType.Directional })).toBe(false);
-        expect(isSoftSun({ type: LightType.Distant, angle: 0 })).toBe(false);
+        expect(isSoftSun({ type: LightType.Distant, angularDiameterDeg: 0 })).toBe(false);
     });
 
     it("the host view used by the path light sampler matches the packed shape", () => {
@@ -108,31 +108,34 @@ describe("A401 light size: sized lights are packed as the shapes the shaders sam
 });
 
 describe("A401 light size: properties are settable and reject bad values", () => {
-    it("SceneLight radius / angle / angularDiameter round-trip and mark the buffer dirty", () => {
+    it("SceneLight radius / angularDiameterDeg round-trip and mark the buffer dirty", () => {
         let dirty = 0;
         const light = new SceneLight({ type: LightType.Directional, dirW: new float3(0, -1, 0), intensity: I }, () => dirty++);
-        light.angularDiameter = (0.526 * Math.PI) / 180;
-        expect(light.angle).toBeCloseTo((0.263 * Math.PI) / 180, 8);
-        expect(light.angularDiameter).toBeCloseTo((0.526 * Math.PI) / 180, 8);
+        light.angularDiameterDeg = kCompatSunAngularDiameterDeg;
+        expect(light.angularDiameterDeg).toBe(0.526);
         light.radius = 0.2;
         expect(light.radius).toBe(0.2);
         expect(dirty).toBe(2);
     });
 
     it.each([-1, Number.NaN, Number.POSITIVE_INFINITY])("rejects %s", (bad) => {
-        expect(() => checkLightSize("radius", bad)).toThrow(RangeError);
+        expect(() => checkLightRadius(bad)).toThrow(RangeError);
         const light = new SceneLight({ type: LightType.Point, intensity: I });
         expect(() => (light.radius = bad)).toThrow(RangeError);
-        expect(() => (light.angle = bad)).toThrow(RangeError);
+        expect(() => (light.angularDiameterDeg = bad)).toThrow(RangeError);
+        expect(() => checkAngularDiameterDeg(bad)).toThrow(RangeError);
         expect(() => packLights([{ type: LightType.Point, intensity: I, radius: bad }])).toThrow(RangeError);
     });
 
     it("pyscene lights: a DirectionalLight stays a delta light until its angle is set; a sized PointLight takes its radius", () => {
         const sun = new LightBridge(LightType.Directional, "sun");
-        expect(sun.angleExplicit).toBe(false);
-        sun.angularDiameter = 0.00918;
-        expect(sun.angleExplicit).toBe(true);
-        expect(sun.angle).toBeCloseTo(0.00459, 8);
+        expect(sun.angularDiameterExplicit).toBe(false);
+        sun.angularDiameterDeg = 0.526;
+        expect(sun.angularDiameterExplicit).toBe(true);
+        expect(sun.angularDiameterDeg).toBe(0.526);
+        expect(sun.angle).toBeCloseTo((0.263 * Math.PI) / 180, 8); // Falcor's half-angle alias, no storage of its own
+        sun.angle = (0.5 * Math.PI) / 180;
+        expect(sun.angularDiameterDeg).toBeCloseTo(1, 8);
         const point = new LightBridge(LightType.Point, "p");
         expect(point.radius).toBe(0);
         point.radius = 0.1;
@@ -154,15 +157,15 @@ describe("A401 light size: glTF scenes may record a size in light.extras (KHR_li
 
     it("glTF stays 0 unless the scene records a size", async () => {
         const { lights } = await GltfImporter.parseToDescs(build([undefined, undefined]));
-        expect(lights.map((l) => [l.radius, l.angle])).toEqual([[undefined, undefined], [undefined, undefined]]);
+        expect(lights.map((l) => [l.radius, l.angularDiameterDeg])).toEqual([[undefined, undefined], [undefined, undefined]]);
         expect(lights.map((l) => effectiveLightType(l))).toEqual([LightType.Point, LightType.Directional]);
     });
 
-    it("extras.radius sizes a point or spot light and extras.angularDiameter a sun", async () => {
-        const { lights } = await GltfImporter.parseToDescs(build([{ radius: 0.25 }, { angularDiameter: 0.00918 }, { radius: 0.1 }], ["point", "directional", "spot"]));
+    it("extras.radius sizes a point or spot light and extras.angularDiameterDeg a sun", async () => {
+        const { lights } = await GltfImporter.parseToDescs(build([{ radius: 0.25 }, { angularDiameterDeg: 0.526 }, { radius: 0.1 }], ["point", "directional", "spot"]));
         expect(lights[0]!.radius).toBe(0.25);
         expect(effectiveLightType(lights[0]!)).toBe(LightType.Sphere);
-        expect(lights[1]!.angle).toBeCloseTo(0.00459, 8);
+        expect(lights[1]!.angularDiameterDeg).toBe(0.526);
         expect(effectiveLightType(lights[1]!)).toBe(LightType.Distant);
         expect(lights[2]!.radius).toBe(0.1);
         expect(lights[2]!.openingAngle).toBeCloseTo(0.5, 6);
@@ -170,5 +173,24 @@ describe("A401 light size: glTF scenes may record a size in light.extras (KHR_li
 
     it("a negative size in the scene is an error, not a silent default", async () => {
         await expect(GltfImporter.parseToDescs(build([{ radius: -1 }]))).rejects.toThrow(RangeError);
+    });
+});
+
+describe("A401 light size: one definition (LightSize.ts)", () => {
+    it("defaults are zero and the COMPAT sun is Blender's 0.526 deg", () => {
+        expect(kDefaultLightRadius).toBe(0);
+        expect(kDefaultSunAngularDiameterDeg).toBe(0);
+        expect(kCompatSunAngularDiameterDeg).toBe(0.526);
+    });
+
+    it("degrees (full angle) and the half-angle in radians convert both ways", () => {
+        expect(angularDiameterDegToHalfAngleRad(0.526)).toBeCloseTo((0.263 * Math.PI) / 180, 12);
+        expect(halfAngleRadToAngularDiameterDeg(angularDiameterDegToHalfAngleRad(1.5))).toBeCloseTo(1.5, 12);
+    });
+
+    it("the range check rejects a full angle of 180 degrees or more", () => {
+        expect(() => checkAngularDiameterDeg(180)).toThrow(RangeError);
+        expect(checkAngularDiameterDeg(179.9)).toBe(179.9);
+        expect(checkAngularDiameterDeg(undefined)).toBeUndefined();
     });
 });
