@@ -20,6 +20,7 @@ import {
     ComputePass,
     FieldFlags,
     FieldType,
+    readFrameClockState,
     bindEnvImportanceMap,
     createEnvImportanceSampler,
     EmissivePowerSampler,
@@ -67,6 +68,7 @@ import {
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 import {
+    computeCyclesShutterWindow,
     kDefaultMotionSteps,
     kDefaultShutterPosition,
     kDefaultShutterTime,
@@ -498,19 +500,26 @@ export class PathTracer extends RenderPass {
         if (reflectionChanged) this.requestRecompile();
     }
 
+    private usesShutterRays(): boolean {
+        return this.cameraShutter || this.objectMotionBlur;
+    }
+
     override reflect(compileData: CompileData): RenderPassReflection {
         const r = new RenderPassReflection();
         const [w, h] = calculateIOSize(this.outputSize, this.fixedOutputSize, compileData.defaultTexDims);
-        const usesShutterRays = this.cameraShutter || this.objectMotionBlur;
+        const usesShutterRays = this.usesShutterRays();
         if (!usesShutterRays) {
             r.addInput("vbuffer", "Fullscreen V-buffer for the primary hits").bindFlags(ResourceBindFlags.ShaderResource);
         }
+        r.addInput("clock", "Optional FrameClock / HitStopClock / MultiClockShutter clock for objectMotionBlur shutter window")
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         r.addInput("lightDistribution", "Optional PathLightSampler distribution. Unwired graphs use uniform next-event selection")
             .rawBuffer(0).bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
         r.addInput("environmentImportance", "PathLightSampler environment luminance hierarchy")
             .texture2D(0, 0, 1, 0).format(ResourceFormat.R32Float)
             .bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
-        if (!this.cameraShutter) {
+        if (!usesShutterRays) {
             r.addInput("viewW", "World-space view direction (xyz float format)")
                 .bindFlags(ResourceBindFlags.ShaderResource)
                 .flags(FieldFlags.Optional);
@@ -833,7 +842,7 @@ export class PathTracer extends RenderPass {
             ROULETTE_MODE: this.rouletteMode,
             ...(this.rngMode === "WorldSpace" ? { RNG_MODE_WORLD_SPACE: 1 } : {}),
             USE_PATH_LIGHT_DISTRIBUTION: this.hasLightDistribution ? 1 : 0,
-            ...(this.cameraShutter ? { PT_CAMERA_SHUTTER: 1 } : {}),
+            ...(this.usesShutterRays() ? { PT_CAMERA_SHUTTER: 1 } : {}),
             USE_RTXDI: this.rtxdi ? 1 : 0,
             USE_ALPHA_TEST: this.useAlphaTest ? 1 : 0,
             USE_LIGHTS_IN_DIELECTRIC_VOLUMES: this.useLightsInDielectricVolumes ? 1 : 0,
@@ -886,7 +895,7 @@ export class PathTracer extends RenderPass {
         p["screenTiles"] = tiles;
         p["frameCount"] = this.frameCount;
         p["seed"] = this.params.useFixedSeed ? this.params.fixedSeed : this.frameCount;
-        if (!this.cameraShutter) var_["vbuffer"] = vbuffer;
+        if (!this.usesShutterRays()) var_["vbuffer"] = vbuffer;
         var_["outputColor"] = outputColor;
 
         if (!this.dummyTexFloat) {
@@ -901,7 +910,7 @@ export class PathTracer extends RenderPass {
             this.dummyBufferB = buf();
             this.dummySampler = new Sampler(this.device, {});
         }
-        if (!this.cameraShutter) var_["viewDir"] = this.viewDirInput ?? this.dummyTexFloat;
+        if (!this.usesShutterRays()) var_["viewDir"] = this.viewDirInput ?? this.dummyTexFloat;
         var_["sampleCount"] = this.sampleCountInput ?? this.dummyTexUint;
         var_["sampleOffset"] = this.sampleOffset ?? this.dummyTexUint;
         var_["sampleColor"] = this.sampleColor ?? this.dummyBufferA;
@@ -995,8 +1004,39 @@ export class PathTracer extends RenderPass {
 
     override execute(ctx: RenderContext, renderData: RenderData): void {
         if (!this.scene) return;
-        if (this.cameraShutter && kNRDOutputs.some(([name]) => renderData.getTexture(name))) {
-            throw new Error("PathTracer: cameraShutter does not support NRD outputs");
+        const usesShutterRays = this.usesShutterRays();
+        if (usesShutterRays && kNRDOutputs.some(([name]) => renderData.getTexture(name))) {
+            throw new Error("PathTracer: cameraShutter/objectMotionBlur does not support NRD outputs");
+        }
+        // A409: prepare or clear object motion-blur BVH before compiling programs so SCENE_HAS_MOTION_BLUR matches.
+        const clock = readFrameClockState(renderData, "clock", "PathTracer");
+        if (this.objectMotionBlur) {
+            let openTime: number;
+            let closeTime: number;
+            let frameTimeNormalized = this.shutterPosition === "Center" ? 0.5 : this.shutterPosition === "Start" ? 0.0 : 1.0;
+            if (clock) {
+                if (clock.resetMotion) {
+                    openTime = clock.sourceTime;
+                    closeTime = clock.sourceTime;
+                } else if (clock.shutterOpenTime !== undefined && clock.shutterCloseTime !== undefined) {
+                    const srcOffset = clock.sourceTime - clock.presentationTime;
+                    openTime = clock.shutterOpenTime + srcOffset;
+                    closeTime = clock.shutterCloseTime + srcOffset;
+                    const span = closeTime - openTime;
+                    frameTimeNormalized = span > 1e-9 ? Math.min(1, Math.max(0, (clock.sourceTime - openTime) / span)) : 0.5;
+                } else {
+                    const w = computeCyclesShutterWindow(clock.sourceTime, 1 / clock.frameRate, this.shutterTime, this.shutterPosition);
+                    openTime = w.open;
+                    closeTime = w.close;
+                }
+            } else {
+                const w = computeCyclesShutterWindow(0, 1 / 24, this.shutterTime, this.shutterPosition);
+                openTime = w.open;
+                closeTime = w.close;
+            }
+            this.scene.prepareMotionBlur(openTime, closeTime, this.motionSteps, frameTimeNormalized);
+        } else if (this.scene.isMotionBlurActive()) {
+            this.scene.clearMotionBlur();
         }
         const color = renderData.getTexture("color")!;
         const vbuffer = renderData.getTexture("vbuffer");
@@ -1057,8 +1097,8 @@ export class PathTracer extends RenderPass {
         const useViewDir = this.scene.camera.getApertureRadius() > 0 && this.viewDirInput !== null;
         const wetnessMap = renderData.getTexture("wetnessMap") ?? null;
         const wetNormal = renderData.getTexture("wetNormal") ?? null;
-        if (this.cameraShutter && (wetnessMap || wetNormal)) {
-            throw new Error("PathTracer: cameraShutter traces its own primary rays and cannot be combined with SurfaceWetness inputs.");
+        if (usesShutterRays && (wetnessMap || wetNormal)) {
+            throw new Error("PathTracer: cameraShutter/objectMotionBlur traces its own primary rays and cannot be combined with SurfaceWetness inputs.");
         }
         if (Boolean(wetnessMap) !== Boolean(wetNormal)) {
             throw new Error("PathTracer: 'wetnessMap' and 'wetNormal' must be connected together (from SurfaceWetness).");
@@ -1081,7 +1121,7 @@ export class PathTracer extends RenderPass {
         const outputNRDData = kNRDDataOutputs.some((name) => renderData.getTexture(name) !== undefined);
         const outputNRDAdditionalData = kNRDOutputs.some(([name, , , , additional]) => additional && renderData.getTexture(name) !== undefined);
         // Mirrors PathTracer::beginFrame: the VBuffer producer's adjustShadingNormals (default false).
-        const gbufferAdjustShadingNormals = this.cameraShutter ? this.adjustShadingNormals
+        const gbufferAdjustShadingNormals = usesShutterRays ? this.adjustShadingNormals
             : renderData.dictionary.get(kRenderPassGBufferAdjustShadingNormals) === true;
         this.nrdRegions = new Map(kNRDOutputs.filter(([name]) => renderData.getTexture(name) !== undefined).map(([name], i, arr) => [name, arr.findIndex(([n]) => n === name)]));
         // The resolve reads the primary-hit diffuse reflectance, so it always gets a region with NRD data.
@@ -1146,7 +1186,7 @@ export class PathTracer extends RenderPass {
                 this.lightBVHVersion = this.scene.emissiveVersion;
             }
             const defines = this.getStaticDefines();
-            if (!this.cameraShutter || !this.fixedSampleCount) {
+            if (!usesShutterRays || !this.fixedSampleCount) {
                 this.generatePass = ComputePass.create(this.device, { path: kGeneratePathsFile, defines });
             }
             this.tracePass = ComputePass.create(this.device, { path: kTracePassFile, defines });
@@ -1241,7 +1281,7 @@ export class PathTracer extends RenderPass {
         if (this.generatePass) {
             const root = this.generatePass.getRootVar();
             const generator = root["CB"]["gPathGenerator"] as ShaderVar;
-            if (this.cameraShutter) {
+            if (usesShutterRays) {
                 generator["params"]["frameDim"] = frameDim;
                 generator["sampleCount"] = this.sampleCountInput!;
                 generator["sampleOffset"] = this.sampleOffset!;
@@ -1272,12 +1312,12 @@ export class PathTracer extends RenderPass {
             if (this.rtxdi) this.rtxdi.setShaderData(root, mvec);
             this.bindStats(root, frameDim);
             const block = root["gPathTracer"] as ShaderVar;
-            if (this.cameraShutter) {
+            if (usesShutterRays) {
                 const camera = this.scene!.camera;
                 const shutter = block["cameraShutter"] as ShaderVar;
-                const motion = camera.getShutterMotion();
+                const motion = this.cameraShutter ? camera.getShutterMotion() : null;
                 const rotation = motion?.previousRotation;
-                shutter["interval"] = camera.shutterInterval;
+                shutter["interval"] = this.cameraShutter ? camera.shutterInterval : [0, 1];
                 shutter["previousOffset"] = motion ? [motion.previousOffset.x, motion.previousOffset.y, motion.previousOffset.z] : [0, 0, 0];
                 shutter["previousRotation"] = rotation ? [rotation.x, rotation.y, rotation.z, rotation.w] : [0, 0, 0, 1];
                 shutter["isMoving"] = motion ? 1 : 0;
@@ -1290,7 +1330,7 @@ export class PathTracer extends RenderPass {
             }
             controls["sampleClampDirect"] = this.sampleClampDirect;
             controls["sampleClampIndirect"] = this.sampleClampIndirect;
-            if (this.rngMode === "WorldSpace" && !this.cameraShutter) {
+            if (this.rngMode === "WorldSpace" && !usesShutterRays) {
                 const cam = this.scene!.camera;
                 const camPos = cam.getPosition();
                 const origin = this.worldRngOrigin ?? [camPos.x, camPos.y, camPos.z];
