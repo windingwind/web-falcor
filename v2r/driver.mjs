@@ -78,6 +78,23 @@ createServer(async (req, res) => {
             const out = await page.evaluate((u) => window.V2R.loadPass(u).catch((e) => ({ error: String(e?.stack ?? e) })), `/${dir}/${q.name}.ts`);
             return send(200, { out, dir, wallMs: performance.now() - t0, console: consoleLines.slice(-80) });
         }
+        if (req.url === "/project/run") {
+            const projectDir = resolve(q.projectDir);
+            const toFsUrl = (absPath) => `/@fs${absPath.startsWith("/") ? "" : "/"}${absPath.replace(/\\/g, "/")}`;
+            const payload = {
+                sceneUrl: toFsUrl(resolve(projectDir, q.scene)),
+                graphUrl: toFsUrl(resolve(projectDir, q.graph ?? "graph.ts")),
+                passUrls: (q.passes ?? []).map((p) => toFsUrl(resolve(projectDir, p))),
+                width: q.width,
+                height: q.height,
+                frameIndex: q.frameIndex ?? 0,
+                frameRate: q.frameRate ?? 24,
+                outputs: q.outputs ?? [],
+                inspect: q.inspect ?? [],
+            };
+            const out = await page.evaluate((p) => window.V2R.runProject(p), payload);
+            return send(200, { out, wallMs: performance.now() - t0, console: consoleLines.slice(-80) });
+        }
         if (req.url === "/reload") { await openPage(); return send(200, { reloaded: true, wallMs: performance.now() - t0 }); }
         if (req.url === "/quit") { send(200, { bye: true }); return shutdown(); }
         send(404, { error: "unknown" });

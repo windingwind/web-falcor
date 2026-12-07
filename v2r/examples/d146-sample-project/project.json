@@ -1,0 +1,16 @@
+{
+  "schema": "v2r-project/1",
+  "id": "d146-sample-studio",
+  "description": "D146 unified item format sample project. Lights, materials, time, and camera are explicit graph nodes in graph.ts. refs/style_ref.png depicts a different scene (ITEM_RULES.md: never a same-scene reference render).",
+  "scene": "scene/studio_box.scene.js",
+  "width": 128,
+  "height": 128,
+  "frameRate": 24,
+  "frames": [0, 12],
+  "outputs": ["Grade.dst"],
+  "refs": ["refs/style_ref.png"],
+  "editableScope": {
+    "mode": "params_only",
+    "maxEmbeddedNumbers": 128
+  }
+}

@@ -17,7 +17,7 @@ import {
     Buffer, Device, Profiler, initProgramSystem, GltfImporter, EnvMap, RenderGraph, createPass, float3,
     RenderPass, RenderPassReflection, ResourceBindFlags, ResourceFormat, registerRenderPass, Properties,
     loadPluginLibrary, getRegisteredRenderPasses, PluginManager, FieldVisibility, FieldType,
-    initScripting, runSceneScript, runPbrtScene, runMitsubaScene,
+    initScripting, runSceneScript, runSceneModule, runPbrtScene, runMitsubaScene,
     type Scene, type CompileData, type RenderContext, type RenderData,
 } from "@web-falcor/falcor";
 import { WorldParticlePhysics } from "@web-falcor/render-passes";
@@ -395,7 +395,8 @@ const V2R = {
         const lightAnimation = parseLightAnimationMode(options.lightAnimation);
         const t0 = performance.now();
         const lower = url.toLowerCase(); const base = url.slice(0, url.lastIndexOf("/"));
-        if (/\.(gltf|glb)$/.test(lower) && route !== "importer") scene =await GltfImporter.importFromUrl(device, url);
+        if (/\.(gltf|glb)$/.test(lower) && route !== "importer") scene = await GltfImporter.importFromUrl(device, url);
+        else if (lower.endsWith(".scene.js")) scene = await runSceneModule(device, url, { baseUrl: base, path: url });
         else {
             if (!(globalThis as unknown as { __scnPy?: boolean }).__scnPy) { await initScripting("/node_modules/pyodide"); (globalThis as unknown as { __scnPy?: boolean }).__scnPy = true; }
             const src = async () => (await fetch(url)).text();
@@ -599,6 +600,81 @@ const V2R = {
     },
     runBistroUnitVisibility(ir: IR, options: StillOptions) {
         return renderStill(ir, options, "BistroUnitVisibility");
+    },
+    /**
+     * D146 unified project runner (v2r-project/1): loads scene + graph.ts (+ optional passes/),
+     * executes ONLY the RenderGraph returned by buildGraph(ctx) with zero hidden passes and zero
+     * driver side-channels (lights, materials, time, and camera are explicit nodes in graph.ts).
+     */
+    async runProject(req: {
+        sceneUrl: string;
+        graphUrl: string;
+        passUrls?: readonly string[];
+        width: number;
+        height: number;
+        frameIndex?: number;
+        frameRate?: number;
+        outputs?: readonly string[];
+        inspect?: readonly string[];
+    }) {
+        const t0 = performance.now();
+        logs.length = 0;
+        const errs: string[] = [];
+        const width = req.width;
+        const height = req.height;
+        const frameIndex = req.frameIndex ?? 0;
+        const frameRate = req.frameRate ?? 24;
+        const cacheBust = `?v2r_t=${Date.now()}_${Math.random().toString(36).slice(2)}`;
+
+        await V2R.loadSceneAny(req.sceneUrl, null, width / height);
+        const activeScene = scene!;
+
+        for (const pUrl of req.passUrls ?? []) {
+            await import(/* @vite-ignore */ `${pUrl}${cacheBust}`);
+        }
+        const graphMod = (await import(/* @vite-ignore */ `${req.graphUrl}${cacheBust}`)) as {
+            buildGraph?: (ctx: { device: Device; scene: Scene; width: number; height: number; frameIndex: number; frameRate: number }) => RenderGraph;
+            default?: (ctx: { device: Device; scene: Scene; width: number; height: number; frameIndex: number; frameRate: number }) => RenderGraph;
+        };
+        const builder = graphMod.buildGraph ?? graphMod.default;
+        if (typeof builder !== "function") {
+            throw new Error(`D146 graph.ts at '${req.graphUrl}' must export buildGraph(ctx) or default(ctx)`);
+        }
+
+        const g = builder({ device, scene: activeScene, width, height, frameIndex, frameRate });
+        g.onResize(width, height);
+        for (const port of req.outputs ?? []) g.markOutput(port);
+        for (const port of req.inspect ?? []) g.markOutput(port);
+        g.setScene(activeScene);
+
+        const ctx = device.renderContext;
+        device.gpuDevice.pushErrorScope("validation");
+        let outputImages: Record<string, unknown> = {};
+        let inspectImages: Record<string, unknown> = {};
+        try {
+            g.execute(ctx);
+            const outNames = req.outputs && req.outputs.length > 0 ? [...req.outputs] : g.getOutputNames();
+            const inspectNames = [...(req.inspect ?? [])];
+            outputImages = await readGraphOutputs(g, outNames);
+            if (inspectNames.length > 0) {
+                inspectImages = await readGraphOutputs(g, inspectNames);
+            }
+        } catch (e) {
+            errs.push(String((e as Error)?.stack ?? e).slice(0, 60000));
+        } finally {
+            g.releaseResources(ctx);
+        }
+        const ve = await device.gpuDevice.popErrorScope();
+        if (ve) errs.push(`WebGPU validation: ${ve.message.slice(0, 2000)}`);
+
+        return {
+            ok: errs.length === 0,
+            wallMs: performance.now() - t0,
+            outputs: outputImages,
+            inspect: inspectImages,
+            logs: [...logs],
+            errors: errs,
+        };
     },
 };
 (window as unknown as { V2R: typeof V2R }).V2R = V2R;
