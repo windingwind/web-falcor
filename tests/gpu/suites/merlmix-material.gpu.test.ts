@@ -18,7 +18,7 @@ import { Buffer, ComputePass, MemoryType, MaterialType, ResourceBindFlags, Scene
 import "@web-falcor/render-passes";
 import { gpuTest, expectEq, expectClose, SkipError } from "../harness/registry.js";
 
-const kMerlDir = "/Falcor/media/merl/";
+const kMerlDir = "/tests/gpu/generated/merl-fixtures/merl/";
 /** The fixtures' albedos, in the order the mix stores them. */
 const kAlbedos = [
     [0.6, 0.5, 0.4],
@@ -56,7 +56,7 @@ async function evalBSDF(device: ConstructorParameters<typeof Scene>[0], scene: S
 gpuTest("MERLMixMaterial.selectsTheBrdfPerTexelAndStacksAlbedoLUTs", async ({ device }) => {
     for (const file of [...kFiles, "merl-index-map.tga"]) {
         if (!(await fetch(`${kMerlDir}${file}`, { method: "HEAD" })).ok) {
-            throw new SkipError(`Falcor/media/merl/${file} missing (node scripts/gen-assets.mjs)`);
+            throw new SkipError(`generated merl fixture ${file} missing (node scripts/gen-assets.mjs merl --dest tests/gpu/generated/merl-fixtures)`);
         }
     }
     const brdfs = [];
@@ -135,14 +135,14 @@ gpuTest("MERLMixMaterial.selectsTheBrdfPerTexelAndStacksAlbedoLUTs", async ({ de
 gpuTest("MERLMixMaterial.pysceneLoadsTheBrdfListAndIndexMap", async ({ device }) => {
     for (const file of [...kFiles, "merl-index-map.tga"]) {
         if (!(await fetch(`${kMerlDir}${file}`, { method: "HEAD" })).ok) {
-            throw new SkipError(`Falcor/media/merl/${file} missing (node scripts/gen-assets.mjs)`);
+            throw new SkipError(`generated merl fixture ${file} missing (node scripts/gen-assets.mjs merl --dest tests/gpu/generated/merl-fixtures)`);
         }
     }
     // The scene script drives the whole host path: the MERLMixMaterial binding
     // with its list of paths, the Index texture slot, and the TGA decode.
     await initScripting("/node_modules/pyodide");
     const source = await (await fetch("/tests/oracle/assets/merlmix.pyscene")).text();
-    const scene = await runSceneScript(device, source, "/Falcor/media");
+    const scene = await runSceneScript(device, source, "/tests/gpu/generated/merl-fixtures");
     expectEq(scene.stats.materials, 1, "one material");
     expectEq(scene.getSceneDefines().get("WEBFALCOR_MTL_MERLMIX"), "1", "MERLMix material type define");
 

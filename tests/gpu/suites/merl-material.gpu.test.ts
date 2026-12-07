@@ -17,7 +17,7 @@ import { BSDFIntegrator, Buffer, ComputePass, MemoryType, MaterialType, Resource
 import "@web-falcor/render-passes";
 import { gpuTest, expectEq, expectClose, SkipError } from "../harness/registry.js";
 
-const kMerlDir = "/Falcor/media/merl/";
+const kMerlDir = "/tests/gpu/generated/merl-fixtures/merl/";
 
 /** Single triangle: enough geometry for a valid scene; the probes shade directly. */
 function makeScene(device: ConstructorParameters<typeof Scene>[0], merl: Awaited<ReturnType<typeof loadMERLBinary>>) {
@@ -90,7 +90,7 @@ async function evalBSDF(device: ConstructorParameters<typeof Scene>[0], scene: S
 
 gpuTest("MERLMaterial.lambertEvaluatesAndIntegratesToItsAlbedo", async ({ device }) => {
     if (!(await fetch(`${kMerlDir}merl-lambert.binary`, { method: "HEAD" })).ok) {
-        throw new SkipError("Falcor/media/merl/merl-lambert.binary missing (node scripts/gen-assets.mjs)");
+        throw new SkipError("generated merl fixture merl-lambert.binary missing (node scripts/gen-assets.mjs merl --dest tests/gpu/generated/merl-fixtures)");
     }
     const merl = await loadMERLBinary(`${kMerlDir}merl-lambert.binary`);
     expectEq(merl.data.length, 1458000 * 3, "sample count");
@@ -141,7 +141,7 @@ gpuTest("MERLMaterial.lambertEvaluatesAndIntegratesToItsAlbedo", async ({ device
 
 gpuTest("MERLMaterial.indexProbeMatchesTheBinMapping", async ({ device }) => {
     if (!(await fetch(`${kMerlDir}merl-index-probe.binary`, { method: "HEAD" })).ok) {
-        throw new SkipError("Falcor/media/merl/merl-index-probe.binary missing (node scripts/gen-assets.mjs)");
+        throw new SkipError("generated merl fixture merl-index-probe.binary missing (node scripts/gen-assets.mjs merl --dest tests/gpu/generated/merl-fixtures)");
     }
     const merl = await loadMERLBinary(`${kMerlDir}merl-index-probe.binary`);
     const scene = makeScene(device, merl);
