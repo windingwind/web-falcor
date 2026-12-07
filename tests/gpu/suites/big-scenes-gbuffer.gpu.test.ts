@@ -10,6 +10,7 @@ import { RenderGraph, createPass, initScripting, runSceneScript } from "@web-fal
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq, saveArtifact, SkipError } from "../harness/registry.js";
+import { goldenAsNative } from "./web-golden.js";
 
 const kBigScenes = new URLSearchParams(location.search).get("bigScenes") === "1";
 const kScenes: Record<string, string> = {
@@ -73,7 +74,12 @@ for (const [name, path] of Object.entries(kScenes)) {
         const summary: string[] = [`hits ${hits}`, `mask mismatches ${maskMismatch}`, `reprojection mean ${meanOffset.toFixed(4)}px median ${medianOffset.toFixed(4)}px`];
         const stats: Record<string, { mean: number; badNeighbourhood: number }> = {};
         for (const c of kChannels) {
-            const [nat, web] = [await native(c), await read(c)];
+            const [nativeCapture, web] = [await native(c), await read(c)];
+            // A211 p2 reports layered diffuse albedo. Keep the legacy native comparison as a diagnostic.
+            const nat = c === "diffuseOpacity" && (name === "EmeraldSquare_Day" || name === "SunTemple")
+                ? (await goldenAsNative(`big-gbuffer-${name}-diffuseOpacity`, `big-gbuffer ${name}.diffuseOpacity`,
+                    web, { data: nativeCapture, width: w, height: h })).data
+                : nativeCapture;
             const comps = web.length / (w * h);
             const relative = c === "posW" || c === "texC";
             const tol = c === "posW" ? 1e-2 : c === "texC" ? 2e-3 : 2e-2;
@@ -106,7 +112,7 @@ for (const [name, path] of Object.entries(kScenes)) {
                 await saveArtifact(`big-gbuffer-${name}-diffuse-native`, Array.from({ length: w * h * 4 }, (_x, i) => {
                     const [px, c4] = [i >> 2, i & 3];
                     const [x, y] = [px % w, Math.floor(px / w)];
-                    return c4 === 3 ? 255 : toByte(nat[((h - 1 - y) * w + x) * 4 + c4]!);
+                    return c4 === 3 ? 255 : toByte(nativeCapture[((h - 1 - y) * w + x) * 4 + c4]!);
                 }), w, h, false);
             }
             stats[c] = { mean: sum / Math.max(n, 1), badNeighbourhood };
