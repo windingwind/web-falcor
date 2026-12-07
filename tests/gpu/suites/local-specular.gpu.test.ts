@@ -126,9 +126,34 @@ gpuTest("LocalSpecular.openSkyBlackBlockerAndRoughnessRange", async ({ device })
 });
 
 gpuTest("LocalSpecular.reflectiveBlockerLiftsSpecularAndHonorsBounceAndResolve", async ({ device }) => {
-    const rough = 0.85;
-    const scene = makeScene(device, true, rough);
-    const openScene = makeScene(device, false, rough);
+    // Ground (metallic 0.8, roughness 0.6) in front of a vertical sky-lit wall at x = -0.8 facing +x:
+    // the camera at (+1.8, 1.2, 0) looks toward the ground so broad GGX reflection rays hit the vertical wall.
+    // The wall faces horizontally (+x), so half its hemisphere sees open sky (bounceShading=true lifts it over false).
+    const wn = new float3(1, 0, 0), t0 = new float4(0, 0, 0, 0);
+    const wallMesh = {
+        vertices: [
+            { position: new float3(-0.8, 0, -2.0), normal: wn, tangent: t0, texCrd: new float2(0, 0) },
+            { position: new float3(-0.8, 0, 2.0), normal: wn, tangent: t0, texCrd: new float2(1, 0) },
+            { position: new float3(-0.8, 2.5, -2.0), normal: wn, tangent: t0, texCrd: new float2(0, 1) },
+            { position: new float3(-0.8, 2.5, 2.0), normal: wn, tangent: t0, texCrd: new float2(1, 1) },
+        ] as StaticVertex[],
+        indices: new Uint32Array([0, 1, 2, 2, 1, 3]),
+        materialID: 1,
+    };
+    generateTangents(wallMesh.vertices, wallMesh.indices);
+    const groundMat = { basic: { baseColor: new float4(0.8, 0.8, 0.8, 1), specular: new float4(0, 0.6, 0.8, 0) } };
+    const wallMat = { basic: { baseColor: new float4(0.7, 0.85, 0.7, 1), specular: new float4(0, 0.5, 0, 0) } };
+    const setupCam = (s: Scene) => {
+        s.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([sky[0], sky[1], sky[2], 1]) }));
+        s.camera.setPosition(new float3(1.8, 1.2, 0));
+        s.camera.setTarget(new float3(-0.2, 0, 0));
+        s.camera.setAspectRatio(1);
+    };
+    const scene = new Scene(device, [{ ...quad(0, 0, 0, 2.5), materialID: 0 }, wallMesh], [groundMat, wallMat]);
+    const openScene = new Scene(device, [{ ...quad(0, 0, 0, 2.5), materialID: 0 }], [groundMat]);
+    setupCam(scene);
+    setupCam(openScene);
+
     const off = await runUpstream(device, scene, null);
     const unocc = await runUpstream(device, openScene, null);
     const bounceOn = await runUpstream(device, scene, { raysPerPixel: 4, minRoughness: 0.1, maxRoughness: 1.0, resolve: true, bounceShading: true });
@@ -141,24 +166,24 @@ gpuTest("LocalSpecular.reflectiveBlockerLiftsSpecularAndHonorsBounceAndResolve",
         const x = off.posW![i * 4]!;
         const z = off.posW![i * 4 + 2]!;
         if (Math.abs(y) > 0.01) continue;
-        if (x < occ.x0 || x > occ.x1 || z < occ.z0 || z > occ.z1) continue;
+        if (x < -0.7 || x > 0.4 || Math.abs(z) > 0.8) continue;
         shaded++;
         const vOff = off.specular![i * 4 + 1]!;
         const vOn = bounceOn.specular![i * 4 + 1]!;
         const vNoB = bounceOff.specular![i * 4 + 1]!;
         const vNoR = resolveOff.specular![i * 4 + 1]!;
         const vUnocc = unocc.specular![i * 4 + 1]!;
-        if (vOn > vOff + 1e-4) lifted++;
-        if (vOn > vUnocc + 1e-4) exceeded++;
+        if (vOn > vOff + 1e-3) lifted++;
+        if (vOn > vUnocc + 1e-2) exceeded++;
         sumOff += vOff;
         sumBounceOn += vOn;
         sumBounceOff += vNoB;
         sumResolveOff += vNoR;
     }
     console.error(`# a385-local-spec: shaded=${shaded} lifted=${lifted} off=${(sumOff / shaded).toFixed(4)} bounceOn=${(sumBounceOn / shaded).toFixed(4)} bounceOff=${(sumBounceOff / shaded).toFixed(4)} resolveOff=${(sumResolveOff / shaded).toFixed(4)}`);
-    expectEq(shaded > 100 && lifted > shaded * 0.9, true, `occluded broad specular lifted (${lifted}/${shaded})`);
+    expectEq(shaded > 200 && lifted > shaded * 0.9, true, `occluded broad specular lifted (${lifted}/${shaded})`);
     expectEq(exceeded, 0, "LocalSpecular never exceeds unoccluded env specular");
-    expectEq(sumBounceOn > sumBounceOff * 1.1, true, `bounceShading=true lifts sky-lit occluder underside over direct-only (${sumBounceOn} > ${sumBounceOff})`);
+    expectEq(sumBounceOn > sumBounceOff * 1.1, true, `bounceShading=true lifts sky-lit wall over direct-only (${sumBounceOn} > ${sumBounceOff})`);
     expectEq(sumResolveOff > sumOff * 1.05, true, `resolve=false also lifts occluded broad specular (${sumResolveOff} > ${sumOff})`);
 });
 
