@@ -1028,6 +1028,10 @@
       "url": "/packages/render-passes/src/RasterLighting/LightCookiePattern.cs.slang"
     },
     {
+      "path": "RenderPasses/RasterLighting/LocalSpecular.cs.slang",
+      "url": "/packages/render-passes/src/RasterLighting/LocalSpecular.cs.slang"
+    },
+    {
       "path": "RenderPasses/RasterLighting/SampledSkyGGX.slangh",
       "url": "/packages/render-passes/src/RasterLighting/SampledSkyGGX.slangh"
     },

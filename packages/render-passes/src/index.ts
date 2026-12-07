@@ -53,6 +53,7 @@ export * from "./RasterLighting/EnvPrefilterPass.js";
 export * from "./RasterLighting/ForwardAlphaBlend.js";
 export * from "./RasterLighting/SceneColorPyramid.js";
 export * from "./RasterLighting/SkyVisibility.js";
+export * from "./RasterLighting/LocalSpecular.js";
 export * from "./RasterLighting/VisibilityService.js";
 export * from "./RasterLighting/VisibilityQuery.js";
 export * from "./RasterLighting/LightCookiePattern.js";
