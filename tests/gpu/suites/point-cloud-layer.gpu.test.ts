@@ -635,7 +635,8 @@ gpuTest("PointCloudLayer.unlitPointsKeepTheirColour", async ({ device }) => {
     // and Shaded), a plain lit panel keeps its albedo, and a genuinely black lit material stays black.
     const orange: V3 = [1, 0.3, 0.05];
     const inputs = [
-        { name: "plain", pbrMetallicRoughness: { baseColorFactor: [...orange, 1], metallicFactor: 0, roughnessFactor: 0.5 } },
+        // A211 p2: Albedo points show the layered diffuse albedo; ior 1 removes the dielectric layer (diffuse = base colour).
+        { name: "plain", pbrMetallicRoughness: { baseColorFactor: [...orange, 1], metallicFactor: 0, roughnessFactor: 0.5 }, extensions: { KHR_materials_ior: { ior: 1 } } },
         { name: "unlit", pbrMetallicRoughness: { baseColorFactor: [...orange, 1] }, extensions: { KHR_materials_unlit: {} } },
         { name: "black", pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: 0.5 } },
     ];

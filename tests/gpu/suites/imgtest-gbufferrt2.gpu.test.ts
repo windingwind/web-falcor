@@ -20,6 +20,7 @@ import { initScripting, runGraphScript, runSceneScript } from "@web-falcor/falco
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
+import { goldenAsNative } from "./web-golden.js";
 
 const size = 256;
 
@@ -46,6 +47,7 @@ gpuTest("ImageTestGBufferRT2.matchesNativeOracle", async ({ device }) => {
     const ctx = device.renderContext;
     graph!.execute(ctx);
 
+    const kGolden = new Set(["diffuseOpacity", "specRough"]);
     // [channel, comparedComponents, meanTol, badTol, fp16?]
     const kCompare: [string, number, number, number, boolean?][] = [
         ["posW", 3, 1e-3, 200],
@@ -70,7 +72,9 @@ gpuTest("ImageTestGBufferRT2.matchesNativeOracle", async ({ device }) => {
         const webComponents = web.length / (size * size);
 
         const res = await fetch(`/tests/oracle/out-native/oracle-imgtest-gbufferrt2.GBufferRT.${channel}.0.exr`);
-        const { data, width, height } = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+        const nativeExr = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+        // A211 p2: the reported diffuse/specular albedo is the layered BSDF's (Cycles > Falcor); those channels compare with the web golden (option B).
+        const { data, width, height } = kGolden.has(channel) ? await goldenAsNative(`imgtest-gbufferrt-${channel}`, `imgtestGBufferRT2.${channel}`, web, nativeExr) : nativeExr;
         expectEq(width, size, `${channel} oracle resolution`);
 
         let sum = 0;

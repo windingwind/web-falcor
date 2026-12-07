@@ -17,6 +17,7 @@ import { initScripting, runGraphScript, runSceneScript } from "@web-falcor/falco
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
+import { goldenAsNative } from "./web-golden.js";
 
 const size = 256;
 
@@ -83,7 +84,8 @@ gpuTest("FeatureSVGF.matchesNativeOracle", async ({ device }) => {
     const web = Float32Array.from(raw, halfToFloat);
 
     const res = await fetch(encodeURI("/tests/oracle/out-native/oracle-feature-svgf.SVGFPass.Filtered image.0.exr"));
-    const { data, width, height } = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    const nativeExr = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    const { data, width, height } = await goldenAsNative("feature-svgf-filtered", "featureSVGF", web, nativeExr);
     expectEq(width, size, "oracle resolution");
 
     let sum = 0;

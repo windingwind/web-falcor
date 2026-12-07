@@ -12,6 +12,7 @@ import { initScripting, runGraphScript, runSceneScript } from "@web-falcor/falco
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq, saveArtifact } from "../harness/registry.js";
+import { goldenAsNative } from "./web-golden.js";
 
 const kDebugGraph = `
 from falcor import *
@@ -88,7 +89,8 @@ gpuTest("FeatureDisplaced.shadedMatchesNative", async ({ device }) => {
 
     const web = new Float32Array((await ctx.readTextureSubresource(graph!.getOutput("ToneMapper.dst")!)).buffer);
     const res = await fetch("/tests/oracle/out-native/oracle-displaced-mpt.ToneMapper.dst.0.exr");
-    const { data, width, height } = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    const nativeExr = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    const { data, width, height } = await goldenAsNative("feature-displaced-shaded", "featureDisplaced.shaded", web, nativeExr);
     expectEq(width, size, "oracle resolution");
 
     let signed = 0;

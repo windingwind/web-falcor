@@ -13,6 +13,7 @@ import { Properties, SAMPLE_GENERATOR_TINY_UNIFORM, initScripting, runGraphScrip
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq, saveArtifact } from "../harness/registry.js";
+import { goldenAsNative } from "./web-golden.js";
 
 const kGraph = `
 from falcor import *
@@ -93,7 +94,8 @@ gpuTest("FeatureCurves.shadedMatchesNative", async ({ device }) => {
 
     const web = new Float32Array((await ctx.readTextureSubresource(graph!.getOutput("ToneMapper.dst")!)).buffer);
     const res = await fetch("/tests/oracle/out-native/oracle-curves-mpt.ToneMapper.dst.0.exr");
-    const { data, width, height } = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    const nativeExr = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    const { data, width, height } = await goldenAsNative("feature-curves-shaded", "featureCurves.shaded", web, nativeExr);
     expectEq(width, size, "oracle resolution");
 
     // Custom-primitive boxes render web-only (stripped above natively too? no:
@@ -150,7 +152,8 @@ gpuTest("FeatureCurves.pathTracerMatchesNative", async ({ device }) => {
 
     const web = new Float32Array((await ctx.readTextureSubresource(graph!.getOutput("PathTracer.color")!)).buffer);
     const res = await fetch("/tests/oracle/out-native/oracle-curves-pt.PathTracer.color.0.exr");
-    const { data, width, height } = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    const nativeExr = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    const { data, width, height } = await goldenAsNative("feature-curves-pt", "featureCurves.pt", web, nativeExr);
     expectEq(width, size, "oracle resolution");
 
     let signed = 0;

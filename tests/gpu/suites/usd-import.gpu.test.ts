@@ -14,6 +14,7 @@ import { initScripting, runGraphScript, runSceneScript } from "@web-falcor/falco
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq, saveArtifact } from "../harness/registry.js";
+import { goldenAsNative } from "./web-golden.js";
 
 // The camera and SphereLight come from the .usda itself, as natively (UsdaScene.ts).
 const kScene = `sceneBuilder.importScene('oracle-usd.usda')`;
@@ -81,7 +82,8 @@ gpuTest("UsdImport.matchesNativeOracle", async ({ device }) => {
 
     const web = new Float32Array((await ctx.readTextureSubresource(graph!.getOutput("ToneMapper.dst")!)).buffer);
     const res = await fetch("/tests/oracle/out-native/oracle-usd.ToneMapper.dst.0.exr");
-    const { data, width, height } = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    const nativeExr = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    const { data, width, height } = await goldenAsNative("usd-import-pt", "usdImport.pt", web, nativeExr);
     expectEq(width, size, "oracle resolution");
 
     // Stochastic sphere-light NEE decorrelates across implementations (the

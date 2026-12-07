@@ -17,6 +17,7 @@ import { RenderGraph, createPass, initScripting, runSceneScript, usdTexCoordTran
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq, expectClose } from "../harness/registry.js";
+import { goldenAsNative } from "./web-golden.js";
 
 gpuTest("UsdChannels.matchesNativeOracle", async ({ device }) => {
     const [w, h] = [128, 64];
@@ -80,7 +81,9 @@ gpuTest("UsdChannels.matchesNativeOracle", async ({ device }) => {
     for (const [c, components, tol] of channels) {
         const web = await read(c);
         const webComponents = web.length / (w * h);
-        const nat = await native(c);
+        // A211 p2: the reported diffuse/specular albedo is the layered BSDF's (Cycles > Falcor): web golden (option B).
+        const natRaw = await native(c);
+        const nat = c === "diffuseOpacity" || c === "specRough" ? (await goldenAsNative(`usd-channels-${c}`, `usdChannels.${c}`, web, { data: natRaw, width: w, height: h })).data : natRaw;
         let max = 0;
         for (let y = 0; y < h; y++) {
             for (let x = 0; x < w; x++) {

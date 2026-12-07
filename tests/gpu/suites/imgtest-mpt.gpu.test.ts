@@ -13,6 +13,7 @@ import { initScripting, runGraphScript, runSceneScript } from "@web-falcor/falco
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
+import { checkAgainstGolden } from "./web-golden.js";
 
 gpuTest("ImageTestMPT.matchesNativeOracle", async ({ device }) => {
     const size = 256;
@@ -36,23 +37,5 @@ gpuTest("ImageTestMPT.matchesNativeOracle", async ({ device }) => {
     const { data, width, height } = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
     expectEq(width, size, "oracle resolution");
 
-    let sum = 0;
-    let badPixels = 0;
-    for (let y = 0; y < size; y++) {
-        for (let x = 0; x < size; x++) {
-            const webIdx = (y * size + x) * 4;
-            const natIdx = ((height - 1 - y) * width + x) * 4;
-            let pixelMax = 0;
-            for (let c = 0; c < 3; c++) {
-                const d = Math.abs(web[webIdx + c]! - data[natIdx + c]!);
-                sum += d;
-                pixelMax = Math.max(pixelMax, d);
-            }
-            if (pixelMax > 0.05) badPixels++;
-        }
-    }
-    const mean = sum / (size * size * 3);
-    console.error(`# imgtestMPT: meanAbs=${mean.toExponential(2)} bad=${badPixels}`);
-    expectEq(mean < 5e-3, true, `mean abs diff ${mean}`);
-    expectEq(badPixels < size * 4, true, `bad pixels ${badPixels}`);
+    await checkAgainstGolden({ name: "imgtest-mpt-tonemapped", label: "imgtestMPT", web, size, native: { data, width, height }, badBound: size * 4 });
 });

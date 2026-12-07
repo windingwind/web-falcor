@@ -10,6 +10,7 @@ import { initScripting, runGraphScript, runSceneScript } from "@web-falcor/falco
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
+import { goldenAsNative } from "./web-golden.js";
 
 gpuTest("ImageTestBSDFViewer.matchesNativeOracle", async ({ device }) => {
     const size = 256;
@@ -28,7 +29,8 @@ gpuTest("ImageTestBSDFViewer.matchesNativeOracle", async ({ device }) => {
     const web = new Float32Array((await ctx.readTextureSubresource(graph!.getOutput("AccumulatePass.output")!)).buffer);
 
     const res = await fetch("/tests/oracle/out-native/oracle-imgtest-bsdfviewer.AccumulatePass.output.0.exr");
-    const { data, width, height } = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    const nativeExr = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    const { data, width, height } = await goldenAsNative("imgtest-bsdfviewer", "imgtestBSDFViewer", web, nativeExr);
     expectEq(width, size, "oracle resolution");
 
     let sum = 0;

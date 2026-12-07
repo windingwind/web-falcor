@@ -13,6 +13,7 @@ import { RenderGraph, createPass, initScripting, runSceneScript } from "@web-fal
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
+import { goldenAsNative } from "./web-golden.js";
 
 gpuTest("UsdCompose.matchesNativeOracle", async ({ device }) => {
     const [w, h] = [192, 96];
@@ -53,7 +54,9 @@ gpuTest("UsdCompose.matchesNativeOracle", async ({ device }) => {
     expectEq(maskMismatch <= 8, true, `hit masks match (${maskMismatch})`);
     // The capture is half precision.
     for (const [c, tol] of [["posW", 1e-2], ["normW", 2e-3], ["diffuseOpacity", 2e-3]] as const) {
-        const [nat, web] = [await native(c), await read(c)];
+        const [natRaw, web] = [await native(c), await read(c)];
+        // A211 p2: the reported diffuse albedo is the layered BSDF's (Cycles > Falcor): web golden (option B).
+        const nat = c === "diffuseOpacity" ? (await goldenAsNative("usd-compose-diffuseopacity", "usdCompose.diffuseOpacity", web, { data: natRaw, width: w, height: h })).data : natRaw;
         let max = 0;
         let bad = 0;
         for (let y = 0; y < h; y++) {

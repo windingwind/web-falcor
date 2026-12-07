@@ -7,6 +7,7 @@ import { SAMPLE_GENERATOR_TINY_UNIFORM, RenderGraph, createPass, float3, initScr
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
+import { checkAgainstGolden } from "./web-golden.js";
 
 gpuTest("MirrorDeltaEmissive.matchesNativeOracle", async ({ device }) => {
     const size = 256;
@@ -31,26 +32,5 @@ gpuTest("MirrorDeltaEmissive.matchesNativeOracle", async ({ device }) => {
     const res = await fetch("/tests/oracle/out-native/oracle-mirror-em.PathTracer.color.0.exr");
     const { data, width, height } = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
     expectEq(width, size, "oracle resolution");
-    let sum = 0;
-    let badPixels = 0;
-    const samples: string[] = [];
-    for (let y = 0; y < size; y++) {
-        for (let x = 0; x < size; x++) {
-            const wi = (y * size + x) * 4;
-            const ni = ((height - 1 - y) * width + x) * 4;
-            let pixelMax = 0;
-            for (let c = 0; c < 3; c++) {
-                const d = Math.abs(web[wi + c]! - data[ni + c]!);
-                sum += d;
-                pixelMax = Math.max(pixelMax, d);
-            }
-            if (pixelMax > 0.05) {
-                badPixels++;
-                if (samples.length < 4 && pixelMax > 0.2) samples.push(`(${x},${y}) web=(${web[wi]?.toFixed(2)},${web[wi+1]?.toFixed(2)},${web[wi+2]?.toFixed(2)}) nat=(${data[ni]?.toFixed(2)},${data[ni+1]?.toFixed(2)},${data[ni+2]?.toFixed(2)})`);
-            }
-        }
-    }
-    console.error(`# mirrorEmPT: meanAbs=${(sum / (size * size * 3)).toExponential(2)} bad=${badPixels}`);
-    expectEq(sum / (size * size * 3) < 2e-3, true, "mean");
-    expectEq(badPixels < 128, true, `bad pixels ${badPixels}`);
+    await checkAgainstGolden({ name: "mirror-em-pt", label: "mirrorEmPT", web, size, native: { data, width, height }, meanBound: 2e-3, badBound: 128 });
 });

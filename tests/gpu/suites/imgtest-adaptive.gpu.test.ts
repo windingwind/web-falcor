@@ -11,6 +11,7 @@
 import { Properties, SAMPLE_GENERATOR_TINY_UNIFORM, initScripting, runGraphScript, runSceneScript } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
+import { goldenAsBytes } from "./web-golden.js";
 
 const size = 256;
 
@@ -45,7 +46,8 @@ gpuTest("ImageTestAdaptive.matchesNativeOracle", async ({ device }) => {
     const canvas = new OffscreenCanvas(size, size);
     const c2d = canvas.getContext("2d", { willReadFrequently: true })!;
     c2d.drawImage(bitmap, 0, 0);
-    const nat = c2d.getImageData(0, 0, size, size).data;
+    const natPng = c2d.getImageData(0, 0, size, size).data;
+    const nat = await goldenAsBytes("imgtest-adaptive-tonemapped", "imgtestAdaptive", web, natPng);
 
     let mse = 0;
     let bad = 0;

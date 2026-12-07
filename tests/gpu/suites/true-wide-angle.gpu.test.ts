@@ -134,6 +134,8 @@ function makeRoomScene(device: Device): Scene {
         return rectangle(frame.center, frame.right, frame.up, marker.halfSize, marker.halfSize, index + 1);
     });
     const materials = [kWallAlbedo, ...kMarkers.map((marker) => marker.albedo)].map((albedo) => ({
+        // A211 p2: the reported diffuse albedo is the layered BSDF's (diffuse x (1 - dielectric specular albedo)); ior 1 removes the dielectric layer, so it equals the base colour.
+        header: { ior: 1 },
         basic: { baseColor: new float4(albedo[0], albedo[1], albedo[2], 1), specular: new float4(0, 0.6, 0, 0) },
     }));
     const scene = new Scene(device, [...walls, ...markers], materials, [

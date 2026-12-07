@@ -36,7 +36,7 @@ function box(min: V3, max: V3, materialID: number, nodeID?: number) {
         quad([[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]], [-1, 0, 0], materialID, nodeID),
     ];
 }
-const kMats = ([[0.6, 0.65, 0.6], [0.85, 0.3, 0.1], [0.15, 0.35, 0.85]] as V3[]).map((c) => ({ basic: { baseColor: new float4(c[0], c[1], c[2], 1) } }));
+const kMats = ([[0.6, 0.65, 0.6], [0.85, 0.3, 0.1], [0.15, 0.35, 0.85]] as V3[]).map((c) => ({ header: { ior: 1 }, basic: { baseColor: new float4(c[0], c[1], c[2], 1) } })); // A211 p2: the reported diffuse albedo is the layered BSDF's (diffuse x (1 - dielectric specular albedo)); ior 1 removes the dielectric layer, so it equals the base colour
 const kLight = () => [{ type: LightType.Directional, dirW: new float3(0.2, -1, 0.3), intensity: new float3(2, 2, 2) }];
 const kFloor = (s: number) => quad([[-s, 0, s], [s, 0, s], [s, 0, -s], [-s, 0, -s]], [0, 1, 0], 0);
 

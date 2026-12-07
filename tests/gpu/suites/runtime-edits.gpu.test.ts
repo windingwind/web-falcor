@@ -13,6 +13,7 @@ import { Properties, SAMPLE_GENERATOR_TINY_UNIFORM, initScripting, runGraphScrip
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
+import { goldenAsNative } from "./web-golden.js";
 
 gpuTest("RuntimeEdits.matchesNativeOracle", async ({ device }) => {
     const size = 256;
@@ -41,7 +42,8 @@ gpuTest("RuntimeEdits.matchesNativeOracle", async ({ device }) => {
 
     const web = new Float32Array((await ctx.readTextureSubresource(graph!.getOutput("ToneMapper.dst")!)).buffer);
     const res = await fetch("/tests/oracle/out-native/oracle-runtime-edits.ToneMapper.dst.0.exr");
-    const { data, width, height } = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    const nativeExr = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    const { data, width, height } = await goldenAsNative("runtime-edits", "runtimeEdits", web, nativeExr);
     expectEq(width, size, "oracle resolution");
 
     let sum = 0;
@@ -90,7 +92,8 @@ gpuTest("RuntimeEdits.emissiveRebuildMatchesNative", async ({ device }) => {
 
     const web = new Float32Array((await ctx.readTextureSubresource(graph!.getOutput("PathTracer.color")!)).buffer);
     const res = await fetch("/tests/oracle/out-native/oracle-emissive-edit.PathTracer.color.0.exr");
-    const { data, width, height } = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    const nativeExr = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    const { data, width, height } = await goldenAsNative("runtime-edits-emissive", "runtimeEdits.emissive", web, nativeExr);
     expectEq(width, size, "oracle resolution");
 
     let signed = 0;
