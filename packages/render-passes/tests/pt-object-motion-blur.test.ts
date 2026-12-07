@@ -2,12 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
     Properties,
     RenderData,
+    Texture,
     createPass,
     readFrameClockState,
     type Device,
     type FrameClockState,
     type RenderContext,
-    type Texture,
 } from "@web-falcor/falcor";
 import {
     composeRowMajorMatrixTRS,
@@ -171,9 +171,9 @@ describe("A409 PT object motion blur: Cycles shutter math, TRS slerp, and PathTr
 
         const passDict = new Map<string, unknown>();
         const execDict = new Map<string, unknown>();
-        const tFc = {} as Texture;
-        const tHs = {} as Texture;
-        const tMcs = {} as Texture;
+        const tFc = Object.create(Texture.prototype) as Texture;
+        const tHs = Object.create(Texture.prototype) as Texture;
+        const tMcs = Object.create(Texture.prototype) as Texture;
         const makeRD = (map: Record<string, Texture>) => new RenderData(new Map(Object.entries(map)), [64, 64], passDict, execDict);
 
         fc.execute(ctx, makeRD({ clock: tFc }));
