@@ -1,11 +1,13 @@
 /**
- * SurfaceWetness (A405 / G71): pre-lighting wet surface, puddle, and rain-ripple render-graph node shared by
- * PathTracer and DeferredLighting.
+ * SurfaceWetness (A405 / G71): primary-surface-only pre-lighting wet surface, puddle, and rain-ripple render-graph
+ * node shared by PathTracer and DeferredLighting.
  *
  * Computes per-pixel wetness, puddle mask, porosity diffuse darkening, gloss roughness scaling, and
- * ripple-perturbed puddle normals directly from the V-buffer (and optional RainOcclusionMap / ray-traced sky
- * occlusion). Downstream PathTracer and DeferredLighting consume `wetnessMap` and `wetNormal` BEFORE lighting
- * so direct highlights, shadows, sky IBL, sharp/broad reflections, and multi-bounce GI all respond physically.
+ * ripple-perturbed puddle normals directly from the primary V-buffer (and optional RainOcclusionMap / ray-traced sky
+ * occlusion). Downstream PathTracer (primary hit only; secondary/bounced hits are unaffected) and DeferredLighting
+ * consume `wetnessMap` and `wetNormal` BEFORE lighting so direct highlights, shadows, sky IBL, sharp/broad
+ * reflections, and primary-surface PT bounces respond physically. Consumers verify V-buffer provenance via
+ * `surfaceWetnessVBufferSources(renderData)` so `wetnessMap`/`wetNormal` must come from the same V-buffer.
  *
  * Identity: wetness == 0 and puddleCoverage == 0 output dry neutral values (diffuseScale=1, glossScale=1,
  * puddleRoughness=-1), leaving downstream PathTracer and DeferredLighting bitwise unchanged.
@@ -23,12 +25,26 @@ import {
     type CompileData,
     type Device,
     type RenderContext,
+    type Texture,
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { getVBufferNormalPolicy } from "../GBuffer/GBufferNormalPolicy.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 import { planarBasis } from "./RainWetness.js";
 import { addRainOcclusionInputs, requireRainOcclusionResources, validateRainOcclusionInputs } from "./RainOcclusionMap.js";
+
+/** Dictionary key mapping SurfaceWetness output textures to the primary V-buffer texture that produced them. */
+export const kSurfaceWetnessVBufferSources = "WebFalcor.SurfaceWetness.vbufferSources";
+
+/** Returns the per-frame WeakMap tracking which V-buffer produced each SurfaceWetness output texture. */
+export function surfaceWetnessVBufferSources(renderData: RenderData): WeakMap<Texture, Texture> {
+    let map = renderData.dictionary.get(kSurfaceWetnessVBufferSources) as WeakMap<Texture, Texture> | undefined;
+    if (!map) {
+        map = new WeakMap<Texture, Texture>();
+        renderData.dictionary.set(kSurfaceWetnessVBufferSources, map);
+    }
+    return map;
+}
 
 const kShaderFile = "RenderPasses/Weather/SurfaceWetness.cs.slang";
 
@@ -151,6 +167,10 @@ export class SurfaceWetness extends RenderPass {
         const wetnessMap = renderData.getTexture("wetnessMap");
         const wetNormal = renderData.getTexture("wetNormal");
         if (!wetnessMap || !wetNormal) return;
+        const vbuffer = renderData.getTexture("vbuffer")!;
+        const vbufSources = surfaceWetnessVBufferSources(renderData);
+        vbufSources.set(wetnessMap, vbuffer);
+        vbufSources.set(wetNormal, vbuffer);
         const scene = this.scene;
         if (!scene || scene.worldBounds === null) {
             ctx.clearTexture(wetnessMap, [0, 0, 1, 1]);
@@ -158,7 +178,6 @@ export class SurfaceWetness extends RenderPass {
             return;
         }
 
-        const vbuffer = renderData.getTexture("vbuffer")!;
         const viewW = renderData.getTexture("viewW");
         const useOccMap = this.p.skyOcclusion === "OcclusionMap";
         const occ = useOccMap ? requireRainOcclusionResources("SurfaceWetness", renderData) : null;

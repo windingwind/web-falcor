@@ -23,6 +23,7 @@
 
 import { readEnvironment, validateEnvironmentProducer, validateSkyReceiver, readSkySampling, readSkyControl, validateSkyControl, type SkyControl, DirectionalOcclusion, validateEnvironmentProfile, skyEnvironmentSources } from "./EnvironmentInputs.js";
 import { getVBufferNormalPolicy } from "../GBuffer/GBufferNormalPolicy.js";
+import { surfaceWetnessVBufferSources } from "../Weather/SurfaceWetness.js";
 import {
     ComputePass,
     FieldFlags,
@@ -551,12 +552,18 @@ export class DeferredLighting extends RenderPass {
         }
         if (wetnessMap && wetNormal) {
             for (const [name, tex] of [["wetnessMap", wetnessMap], ["wetNormal", wetNormal]] as const) {
-                if (tex.type !== ResourceType.Texture2D || (tex.format !== ResourceFormat.RGBA32Float && tex.format !== ResourceFormat.RGBA16Float)) {
-                    throw new RuntimeError(`DeferredLighting: input '${name}' requires a Texture2D with RGBA32Float or RGBA16Float format.`);
+                if (tex.type !== ResourceType.Texture2D || tex.sampleCount > 1 || tex.arraySize > 1 || (tex.format !== ResourceFormat.RGBA32Float && tex.format !== ResourceFormat.RGBA16Float)) {
+                    throw new RuntimeError(`DeferredLighting: input '${name}' requires a single-sampled non-array Texture2D with RGBA32Float or RGBA16Float format.`);
                 }
                 if (tex.width !== color.width || tex.height !== color.height) {
                     throw new RuntimeError(`DeferredLighting: input '${name}' dimensions (${tex.width}x${tex.height}) must match output (${color.width}x${color.height}).`);
                 }
+            }
+            const vbufSources = surfaceWetnessVBufferSources(renderData);
+            const srcMap = vbufSources.get(wetnessMap);
+            const srcNorm = vbufSources.get(wetNormal);
+            if ((srcMap && srcMap !== vbuffer) || (srcNorm && srcNorm !== vbuffer)) {
+                throw new RuntimeError("DeferredLighting: 'wetnessMap'/'wetNormal' were produced from a different V-buffer than 'vbuffer'.");
             }
         }
         const useSurfaceWetness = wetnessMap !== undefined && wetNormal !== undefined;

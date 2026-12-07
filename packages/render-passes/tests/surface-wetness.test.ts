@@ -1,6 +1,7 @@
 /** A405 (G71): SurfaceWetness pre-lighting render-graph pass property validation and reflection contract. */
 import { describe, expect, it } from "vitest";
-import { Properties, RenderPassReflection, ResourceFormat, createPass, type PropertyValue, type RenderContext } from "@web-falcor/falcor";
+import { Properties, RenderData, RenderPassReflection, ResourceFormat, createPass, type PropertyValue, type RenderContext, type Texture } from "@web-falcor/falcor";
+import { surfaceWetnessVBufferSources } from "../src/Weather/SurfaceWetness.js";
 import { kStubDevice } from "./helpers/propertyContract.js";
 
 const make = (props: Record<string, PropertyValue> = {}) => createPass(kStubDevice, "SurfaceWetness", new Properties(props));
@@ -82,5 +83,71 @@ describe("SurfaceWetness contract (A405)", () => {
             defaultTexFormat: ResourceFormat.RGBA32Float,
             connectedResources: partial,
         })).toThrow(/wetnessMap.*wetNormal/);
+    });
+
+    it("PathTracer.compile rejects cameraShutter+wetness, unpaired wetness, bad formats, mismatched dims, and arrayed/MS inputs", () => {
+        const ptShutter = createPass(kStubDevice, "PathTracer", new Properties({ cameraShutter: true }));
+        const shutterConn = new RenderPassReflection();
+        shutterConn.addInput("wetnessMap", "").texture2D(256, 256).format(ResourceFormat.RGBA32Float);
+        shutterConn.addInput("wetNormal", "").texture2D(256, 256).format(ResourceFormat.RGBA32Float);
+        expect(() => ptShutter.compile({} as RenderContext, {
+            defaultTexDims: [256, 256],
+            defaultTexFormat: ResourceFormat.RGBA32Float,
+            connectedResources: shutterConn,
+        })).toThrow(/cameraShutter/);
+
+        const pt = createPass(kStubDevice, "PathTracer", new Properties());
+        const unpaired = new RenderPassReflection();
+        unpaired.addInput("wetnessMap", "").texture2D(256, 256).format(ResourceFormat.RGBA32Float);
+        expect(() => pt.compile({} as RenderContext, {
+            defaultTexDims: [256, 256],
+            defaultTexFormat: ResourceFormat.RGBA32Float,
+            connectedResources: unpaired,
+        })).toThrow(/wetnessMap.*wetNormal/);
+
+        const badFmt = new RenderPassReflection();
+        badFmt.addInput("wetnessMap", "").texture2D(256, 256).format(ResourceFormat.R32Float);
+        badFmt.addInput("wetNormal", "").texture2D(256, 256).format(ResourceFormat.RGBA32Float);
+        expect(() => pt.compile({} as RenderContext, {
+            defaultTexDims: [256, 256],
+            defaultTexFormat: ResourceFormat.RGBA32Float,
+            connectedResources: badFmt,
+        })).toThrow(/RGBA32Float or RGBA16Float/);
+
+        const badSize = new RenderPassReflection();
+        badSize.addInput("wetnessMap", "").texture2D(1, 1).format(ResourceFormat.RGBA32Float);
+        badSize.addInput("wetNormal", "").texture2D(256, 256).format(ResourceFormat.RGBA32Float);
+        expect(() => pt.compile({} as RenderContext, {
+            defaultTexDims: [256, 256],
+            defaultTexFormat: ResourceFormat.RGBA32Float,
+            connectedResources: badSize,
+        })).toThrow(/dimensions/);
+
+        const arrayed = new RenderPassReflection();
+        arrayed.addInput("wetnessMap", "").texture2D(256, 256, 1, 1, 2).format(ResourceFormat.RGBA32Float);
+        arrayed.addInput("wetNormal", "").texture2D(256, 256).format(ResourceFormat.RGBA32Float);
+        expect(() => pt.compile({} as RenderContext, {
+            defaultTexDims: [256, 256],
+            defaultTexFormat: ResourceFormat.RGBA32Float,
+            connectedResources: arrayed,
+        })).toThrow(/single-sampled non-array Texture2D/);
+
+        const valid = new RenderPassReflection();
+        valid.addInput("wetnessMap", "").texture2D(256, 256).format(ResourceFormat.RGBA16Float);
+        valid.addInput("wetNormal", "").texture2D(256, 256).format(ResourceFormat.RGBA16Float);
+        expect(() => pt.compile({} as RenderContext, {
+            defaultTexDims: [256, 256],
+            defaultTexFormat: ResourceFormat.RGBA32Float,
+            connectedResources: valid,
+        })).not.toThrow();
+    });
+
+    it("tracks primary V-buffer provenance per RenderData dictionary", () => {
+        const rd = new RenderData(new Map(), [64, 64], ResourceFormat.RGBA32Float);
+        const vbA = {} as Texture, vbB = {} as Texture, wetMap = {} as Texture;
+        const sources = surfaceWetnessVBufferSources(rd);
+        sources.set(wetMap, vbA);
+        expect(surfaceWetnessVBufferSources(rd).get(wetMap)).toBe(vbA);
+        expect(surfaceWetnessVBufferSources(rd).get(wetMap)).not.toBe(vbB);
     });
 });

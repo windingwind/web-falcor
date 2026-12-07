@@ -66,6 +66,7 @@ import {
     kRenderPassGBufferAdjustShadingNormals
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
+import { surfaceWetnessVBufferSources } from "../Weather/SurfaceWetness.js";
 import { pathLightBufferSize, readPathLightDistribution, type PathLightSamplerMode } from "./PathLightSampler.js";
 import {
     GridVolumeTracing,
@@ -500,14 +501,16 @@ export class PathTracer extends RenderPass {
             .format(ResourceFormat.R8Uint)
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
-        r.addInput("wetnessMap", "Optional SurfaceWetness.wetnessMap (pre-lighting wetness/puddle/darkening/gloss)")
-            .format(ResourceFormat.RGBA32Float)
-            .bindFlags(ResourceBindFlags.ShaderResource)
-            .flags(FieldFlags.Optional);
-        r.addInput("wetNormal", "Optional SurfaceWetness.wetNormal (pre-lighting wet world normal + puddleRoughness)")
-            .format(ResourceFormat.RGBA32Float)
-            .bindFlags(ResourceBindFlags.ShaderResource)
-            .flags(FieldFlags.Optional);
+        if (!this.cameraShutter) {
+            r.addInput("wetnessMap", "Optional primary-surface SurfaceWetness.wetnessMap (pre-lighting wetness/puddle/darkening/gloss)")
+                .format(ResourceFormat.RGBA32Float)
+                .bindFlags(ResourceBindFlags.ShaderResource)
+                .flags(FieldFlags.Optional);
+            r.addInput("wetNormal", "Optional primary-surface SurfaceWetness.wetNormal (pre-lighting wet world normal + puddleRoughness)")
+                .format(ResourceFormat.RGBA32Float)
+                .bindFlags(ResourceBindFlags.ShaderResource)
+                .flags(FieldFlags.Optional);
+        }
         r.addOutput("color", "Output color (linear)")
             .texture2D(w, h)
             .format(ResourceFormat.RGBA32Float)
@@ -564,8 +567,8 @@ export class PathTracer extends RenderPass {
                 throw new Error("PathTracer: cameraShutter supports up to 4096 pixels per axis");
             }
             const connected = data.connectedResources;
-            if (["vbuffer", "viewW", "mvec"].some((name) => connected?.getField(name))) {
-                throw new Error("PathTracer: cameraShutter traces its own primary rays; disconnect vbuffer, viewW, and mvec");
+            if (["vbuffer", "viewW", "mvec", "wetnessMap", "wetNormal"].some((name) => connected?.getField(name))) {
+                throw new Error("PathTracer: cameraShutter traces its own primary rays; disconnect vbuffer, viewW, mvec, wetnessMap, and wetNormal");
             }
             const samples = connected?.getField("sampleCount");
             if (samples && (samples.type_ !== FieldType.Texture2D
@@ -573,6 +576,27 @@ export class PathTracer extends RenderPass {
                 || (samples.width || defaultWidth) !== width || (samples.height || defaultHeight) !== height
                 || samples.arraySize !== 1 || samples.sampleCount !== 1)) {
                 throw new Error("PathTracer: cameraShutter sampleCount must be a single-sampled R8Uint texture matching the output size");
+            }
+        }
+        const [defaultWidth, defaultHeight] = data.defaultTexDims;
+        const [configuredWidth, configuredHeight] = calculateIOSize(this.outputSize, this.fixedOutputSize, data.defaultTexDims);
+        const outW = configuredWidth || defaultWidth;
+        const outH = configuredHeight || defaultHeight;
+        const wetMapField = data.connectedResources?.getField("wetnessMap");
+        const wetNormField = data.connectedResources?.getField("wetNormal");
+        if (Boolean(wetMapField) !== Boolean(wetNormField)) {
+            throw new Error("PathTracer: 'wetnessMap' and 'wetNormal' must be connected together (from SurfaceWetness).");
+        }
+        for (const [name, field] of [["wetnessMap", wetMapField], ["wetNormal", wetNormField]] as const) {
+            if (!field) continue;
+            if (field.type_ !== FieldType.Texture2D || field.sampleCount > 1 || field.arraySize > 1) {
+                throw new Error(`PathTracer: input '${name}' must be a single-sampled non-array Texture2D.`);
+            }
+            if (field.format_ !== ResourceFormat.Unknown && field.format_ !== ResourceFormat.RGBA32Float && field.format_ !== ResourceFormat.RGBA16Float) {
+                throw new Error(`PathTracer: input '${name}' requires RGBA32Float or RGBA16Float format.`);
+            }
+            if ((field.width > 0 && field.width !== outW) || (field.height > 0 && field.height !== outH)) {
+                throw new Error(`PathTracer: input '${name}' dimensions (${field.width}x${field.height}) must match output (${outW}x${outH}).`);
             }
         }
         const input = data.connectedResources?.getField("lightDistribution");
@@ -995,17 +1019,26 @@ export class PathTracer extends RenderPass {
         const useViewDir = this.scene.camera.getApertureRadius() > 0 && this.viewDirInput !== null;
         const wetnessMap = renderData.getTexture("wetnessMap") ?? null;
         const wetNormal = renderData.getTexture("wetNormal") ?? null;
+        if (this.cameraShutter && (wetnessMap || wetNormal)) {
+            throw new Error("PathTracer: cameraShutter traces its own primary rays and cannot be combined with SurfaceWetness inputs.");
+        }
         if (Boolean(wetnessMap) !== Boolean(wetNormal)) {
             throw new Error("PathTracer: 'wetnessMap' and 'wetNormal' must be connected together (from SurfaceWetness).");
         }
         if (wetnessMap && wetNormal) {
             for (const [name, tex] of [["wetnessMap", wetnessMap], ["wetNormal", wetNormal]] as const) {
-                if (tex.type !== ResourceType.Texture2D || (tex.format !== ResourceFormat.RGBA32Float && tex.format !== ResourceFormat.RGBA16Float)) {
-                    throw new Error(`PathTracer: input '${name}' requires a Texture2D with RGBA32Float or RGBA16Float format.`);
+                if (tex.type !== ResourceType.Texture2D || tex.sampleCount > 1 || tex.arraySize > 1 || (tex.format !== ResourceFormat.RGBA32Float && tex.format !== ResourceFormat.RGBA16Float)) {
+                    throw new Error(`PathTracer: input '${name}' requires a single-sampled non-array Texture2D with RGBA32Float or RGBA16Float format.`);
                 }
                 if (tex.width !== frameDim[0] || tex.height !== frameDim[1]) {
                     throw new Error(`PathTracer: input '${name}' dimensions (${tex.width}x${tex.height}) must match output (${frameDim[0]}x${frameDim[1]}).`);
                 }
+            }
+            const vbufSources = surfaceWetnessVBufferSources(renderData);
+            const srcMap = vbufSources.get(wetnessMap);
+            const srcNorm = vbufSources.get(wetNormal);
+            if ((srcMap && srcMap !== vbuffer) || (srcNorm && srcNorm !== vbuffer)) {
+                throw new Error("PathTracer: 'wetnessMap'/'wetNormal' were produced from a different V-buffer than 'vbuffer'.");
             }
         }
         this.wetnessMapInput = wetnessMap;
