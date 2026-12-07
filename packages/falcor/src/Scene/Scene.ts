@@ -18,7 +18,7 @@ import type { ShaderVar } from "../Core/Program/ParameterBlock.js";
 import { Camera, fovYToFocalLength } from "./Camera/Camera.js";
 import { FirstPersonCameraController, OrbiterCameraController, SixDoFCameraController, UpDirection, toControllerKeyEvent, toControllerMouseEvent, type CameraController } from "./Camera/CameraController.js";
 import { KeyboardEventType, ModifierFlags, type GamepadEvent, type GamepadState, type KeyboardEvent, type MouseEvent } from "../Utils/UI/InputTypes.js";
-import { float4x4, transpose, inverse } from "../Utils/Math/Matrix.js";
+import { float4x4, transpose, inverse, mulMat } from "../Utils/Math/Matrix.js";
 import { buildBvh, buildBvhParallel, buildAabbBvh, buildMotionBvh, bvhTriangleCount, PackedBvhTriangleWriter, type PackedBvhTriangles, refitBvh, refitBvhIndexed, refreshStitchedBvh, stitchBvhs, bvhStackDepth, kBvhTraversalStackSize, type BvhBuildResult, type BvhTriangle } from "./SoftwareRT/Bvh.js";
 import { computeSweptRigidBounds, decomposeRowMajorMatrixTRS, sampleShutterStepTimes, validateMotionSteps, type DecomposedTRS } from "./SoftwareRT/MotionBlur.js";
 import { GpuBvhRefit } from "./SoftwareRT/GpuBvhRefit.js";
@@ -1218,6 +1218,10 @@ export class Scene {
     private sourceMeshes: SceneMeshDesc[] | null = null;
     /** Triangle meshes as passed to the constructor (bind pose), one per mesh instance; see getTriangleMeshSources(). */
     private mTriangleMeshSources: readonly SceneMeshDesc[] = [];
+    /** Authored scene-graph nodes as passed to the constructor (for object-name lookup in KeyframeAnimation / ObjectEdit / Sculpt). */
+    private mImportedNodes: readonly SceneNode[] = [];
+    /** Active mesh list when ObjectEdit adds duplicated or primitive meshes; equals `mTriangleMeshSources` otherwise. */
+    private mActiveTriangleMeshes: readonly SceneMeshDesc[] = [];
     private animData: SceneAnimations | null = null;
     private animNodeCount = 0;
     /** Optional CPU snapshots only; default scenes retain no additional poses. */
@@ -1494,10 +1498,12 @@ export class Scene {
         this.cameraNodeID = cameraNodeID;
         this.sdfGrids = sdfGrids;
         this.objectMaterials = deriveObjectMaterials(nodes, meshes);
+        this.mImportedNodes = nodes;
         // Vertices normalize to f32 up front (native holds f32 StaticVertexData):
         // vertex packing, the BVH build, and the scene cache then agree bit-exactly.
         Scene.roundVertices(meshes);
         this.mTriangleMeshSources = meshes;
+        this.mActiveTriangleMeshes = meshes;
         // Geometry-less scenes are legal (pure-volume scenes like smoke.pyscene):
         // buffers pad to one zeroed struct and ray queries simply miss.
         this.hasEmissiveMaterials = materials.some((m) => m.header?.emissive ?? false);
@@ -2302,8 +2308,21 @@ export class Scene {
     private _importedCamera: ImportedCameraBaseline;
     /** Pre-chain camera state captured on first CameraEdit/CameraShake/DollyZoom mutation (A418). */
     private ownedCameraBeforeChain: ImportedCameraBaseline | null = null;
-    /** Pre-chain deformation state captured on first WorldBend node mutation (A418). */
-    private ownedDeformationBeforeChain: { readonly stage: DeformationStage | null; readonly poseTime: number } | null = null;
+    /** Pre-chain deformation state captured on first WorldBend / Sculpt node mutation (A418 / A429). */
+    private ownedDeformationBeforeChain: {
+        readonly stage: DeformationStage | null;
+        readonly vertexPoses: Map<number, { current: StaticVertex[]; previous: { position: float3 }[] }>;
+        readonly poseTime: number;
+    } | null = null;
+    /** Per-mesh transform overrides owned by KeyframeAnimation nodes (A429). */
+    private ownedMeshTransformOverrides = new Map<number, { readonly matrix: float4x4; readonly mode: "Additive" | "Replace" }>();
+    private ownedAnimationApplied = false;
+    /** ObjectEdit owned state (A429): transforms, hidden instances, user-added mesh IDs, and added-geometry cache signature. */
+    private ownedObjectTransforms = new Map<number, { readonly matrix: float4x4; readonly mode: "Additive" | "Replace" }>();
+    private ownedHiddenMeshes = new Set<number>();
+    private ownedUserObjectMeshIndex = new Map<string, number>();
+    private ownedAddedMeshSignature = "";
+    private ownedObjectEditApplied = false;
     /** Stable light IDs (`scene:N` or `user:<name>`) aligned 1:1 with `this.analyticLights` (A223). */
     private analyticLightIds: string[] = [];
     /** Per-target ownership sets tracking only state mutated by MaterialEdit / LightEdit nodes (A223). */
@@ -2341,25 +2360,378 @@ export class Scene {
         applyCameraBaseline(this.camera, prev);
     }
 
-    /** Captures pre-chain deformation state before the first WorldBend node mutates `scene.deformationStage` (A418). */
+    /** Captures pre-chain deformation state before the first WorldBend / Sculpt node mutates `scene.deformationStage` / `vertexPoses` (A418 / A429). */
     markDeformationEditApplied(poseTime = 0): void {
         if (this.ownedDeformationBeforeChain === null) {
-            this.ownedDeformationBeforeChain = { stage: this.deformationStage, poseTime };
+            this.ownedDeformationBeforeChain = {
+                stage: this.deformationStage,
+                vertexPoses: new Map(this.vertexPoses),
+                poseTime,
+            };
         }
     }
-    /** True when a WorldBend graph node installed a deformation stage in the prior execution. */
+    /** True when a WorldBend / Sculpt graph node installed a deformation stage or vertex poses in the prior execution. */
     get hasDeformationEditOverrides(): boolean { return this.ownedDeformationBeforeChain !== null; }
-    /** Restores ONLY deformation state owned by prior WorldBend nodes (preserving unrelated API deformation stages). */
+    /** Restores ONLY deformation state owned by prior WorldBend / Sculpt nodes (preserving unrelated API deformation stages). */
     restoreOwnedDeformationEdit(): void {
         if (this.ownedDeformationBeforeChain === null) return;
         const prev = this.ownedDeformationBeforeChain;
         this.ownedDeformationBeforeChain = null;
         this.setDeformationStage(prev.stage);
+        this.vertexPoses = new Map(prev.vertexPoses);
+        this.invalidateAnimation();
+        this.bumpUpdates();
         // Re-pose twice so both current and previous vertex buffers immediately reflect the restored (undeformed) stage.
         if (this.isAnimated()) {
             this.animate(prev.poseTime);
             this.animate(prev.poseTime);
         }
+    }
+
+    /** Installs world-space sculpted vertex poses (A429) on the deformation pipeline without requiring physics-only constraints. */
+    setSculptVertexPoses(poses: ReadonlyMap<number, { current: StaticVertex[]; previous: { position: float3 }[] }>): void {
+        if (poses.size === 0 && this.vertexPoses.size === 0) return;
+        if (poses.size > 0 && !this.deformationEnabled) this.enableDeformation();
+        const next = new Map(this.vertexPoses);
+        for (const [meshIdx, pose] of poses) {
+            next.set(meshIdx, pose);
+        }
+        this.gpuRefitRequested = false;
+        this.vertexPoses = next;
+        this.invalidateAnimation();
+        this.bumpUpdates();
+    }
+
+    /** Stable object IDs (`scene:0..N-1` plus any active `user:<name>` instances from ObjectEdit). */
+    getObjectIds(): readonly string[] {
+        const ids = Array.from({ length: this.mTriangleMeshSources.length }, (_, i) => `scene:${i}`);
+        for (const id of this.ownedUserObjectMeshIndex.keys()) ids.push(id);
+        return ids;
+    }
+
+    /**
+     * Resolves an object target (`"All"`, `"scene:<idx>"`, `"user:<name>"`, or authored node name)
+     * to active mesh instance indices. Throws on unknown targets so typos never silently no-op.
+     */
+    resolveMeshTargetIndices(target: string, caller = "Scene"): number[] {
+        const active = this.mActiveTriangleMeshes;
+        if (target === "All") {
+            return Array.from({ length: active.length }, (_, i) => i);
+        }
+        if (target.startsWith("scene:")) {
+            const raw = target.slice("scene:".length);
+            if (!/^\d+$/.test(raw)) throw new RuntimeError(`${caller}: invalid scene object id '${target}'`);
+            const idx = Number(raw);
+            if (idx < 0 || idx >= this.mTriangleMeshSources.length) {
+                throw new RuntimeError(`${caller}: object id '${target}' out of range [0, ${this.mTriangleMeshSources.length - 1}]`);
+            }
+            return [idx];
+        }
+        if (target.startsWith("user:")) {
+            const idx = this.ownedUserObjectMeshIndex.get(target);
+            if (idx === undefined) throw new RuntimeError(`${caller}: unknown user object id '${target}'`);
+            return [idx];
+        }
+        // Match authored scene-graph node name (direct or ancestor node).
+        const nodes = this.mImportedNodes;
+        const matchingNodes = new Set<number>();
+        for (let i = 0; i < nodes.length; i++) {
+            if (nodes[i]?.name === target) matchingNodes.add(i);
+        }
+        if (matchingNodes.size > 0) {
+            const matches: number[] = [];
+            for (let meshIdx = 0; meshIdx < active.length; meshIdx++) {
+                let cur = active[meshIdx]!.nodeID;
+                while (cur !== undefined && cur >= 0 && cur < nodes.length) {
+                    if (matchingNodes.has(cur)) { matches.push(meshIdx); break; }
+                    cur = nodes[cur]!.parent;
+                }
+            }
+            if (matches.length > 0) return matches;
+        }
+        throw new RuntimeError(`${caller}: unknown object target '${target}'`);
+    }
+
+    /** Applies KeyframeAnimation-owned per-mesh transform overrides (A429) and promotes static scenes if needed. */
+    applyOwnedMeshTransforms(
+        entries: ReadonlyMap<number, { readonly matrix: float4x4; readonly mode: "Additive" | "Replace" }>,
+        merge = false,
+    ): void {
+        if (!this.deformationEnabled) this.enableDeformation();
+        if (!merge) this.ownedMeshTransformOverrides.clear();
+        for (const [meshIdx, entry] of entries) {
+            this.ownedMeshTransformOverrides.set(meshIdx, entry);
+        }
+        this.ownedAnimationApplied = true;
+        this.invalidateAnimation();
+        this.bumpUpdates();
+    }
+
+    /** True when a KeyframeAnimation node applied transform overrides in the prior execution. */
+    get hasAnimationEditOverrides(): boolean { return this.ownedAnimationApplied; }
+
+    /** Restores ONLY transform overrides owned by prior KeyframeAnimation nodes. */
+    restoreOwnedAnimationEdit(): void {
+        if (!this.ownedAnimationApplied) return;
+        this.ownedAnimationApplied = false;
+        this.ownedMeshTransformOverrides.clear();
+        this.invalidateAnimation();
+        this.bumpUpdates();
+        if (this.isAnimated()) {
+            const t = Number.isFinite(this.lastAnimateTime) ? this.lastAnimateTime : 0;
+            this.animate(t);
+            this.animate(t);
+        }
+    }
+
+    /** True when an ObjectEdit node mutated scene instances in the prior execution. */
+    get hasObjectEditOverrides(): boolean { return this.ownedObjectEditApplied; }
+
+    /**
+     * Applies ObjectEdit-owned scene instance edits (A429): transforms, visibility/removals, and
+     * optional duplicated/primitive meshes with stable `user:<name>` IDs. Rebuilds GPU geometry buffers
+     * only when `addedSignature` changes, avoiding redundant allocations on steady-state frames.
+     */
+    applyOwnedObjectEdits(spec: {
+        readonly transforms: ReadonlyMap<number, { readonly matrix: float4x4; readonly mode: "Additive" | "Replace" }>;
+        readonly hidden: ReadonlySet<number>;
+        readonly addedMeshes: readonly { readonly id: string; readonly mesh: SceneMeshDesc }[];
+        readonly addedSignature: string;
+    }): void {
+        if (spec.addedSignature !== this.ownedAddedMeshSignature) {
+            const augmented: SceneMeshDesc[] = [...this.mTriangleMeshSources];
+            const userMap = new Map<string, number>();
+            for (const entry of spec.addedMeshes) {
+                const idx = augmented.length;
+                augmented.push(entry.mesh);
+                userMap.set(entry.id, idx);
+            }
+            this.ownedUserObjectMeshIndex = userMap;
+            this.ownedAddedMeshSignature = spec.addedSignature;
+            this.rebuildTriangleGeometry(augmented);
+        } else if (!this.deformationEnabled) {
+            this.enableDeformation();
+        }
+        this.ownedObjectTransforms = new Map(spec.transforms);
+        this.ownedHiddenMeshes = new Set(spec.hidden);
+        this.ownedObjectEditApplied = true;
+        this.invalidateAnimation();
+        this.bumpUpdates();
+        const t = Number.isFinite(this.lastAnimateTime) ? this.lastAnimateTime : 0;
+        this.animate(t);
+        this.animate(t);
+    }
+
+    /** Restores ONLY instance edits owned by prior ObjectEdit nodes. */
+    restoreOwnedObjectEdits(): void {
+        if (!this.ownedObjectEditApplied && this.ownedAddedMeshSignature === "") return;
+        this.ownedObjectEditApplied = false;
+        this.ownedObjectTransforms.clear();
+        this.ownedHiddenMeshes.clear();
+        this.ownedUserObjectMeshIndex.clear();
+        if (this.ownedAddedMeshSignature !== "") {
+            this.ownedAddedMeshSignature = "";
+            this.rebuildTriangleGeometry([...this.mTriangleMeshSources]);
+        } else {
+            this.invalidateAnimation();
+            this.bumpUpdates();
+            if (this.isAnimated()) {
+                const t = Number.isFinite(this.lastAnimateTime) ? this.lastAnimateTime : 0;
+                this.animate(t);
+                this.animate(t);
+            }
+        }
+    }
+
+    /** Rebuilds triangle mesh GPU buffers, draw list, world matrices, and BVH for ObjectEdit add/duplicate/restore (A429). */
+    private rebuildTriangleGeometry(meshes: SceneMeshDesc[]): void {
+        Scene.roundVertices(meshes);
+        this.mActiveTriangleMeshes = meshes;
+        const allVertices: StaticVertex[] = [];
+        const allIndices: number[] = [];
+        const meshDescs: MeshDescData[] = [];
+        const instances: GeometryInstance[] = [];
+        meshes.forEach((mesh, meshID) => {
+            const vbOffset = allVertices.length;
+            const ibOffset = allIndices.length;
+            for (const v of mesh.vertices) allVertices.push(v);
+            for (const i of mesh.indices) allIndices.push(i);
+            meshDescs.push({
+                vbOffset,
+                ibOffset,
+                vertexCount: mesh.vertices.length,
+                indexCount: mesh.indices.length,
+                prevVbOffset: vbOffset,
+                materialID: mesh.materialID,
+            });
+            const displaced = this.materialDescs[mesh.materialID]?.basic.texDisplacement !== undefined;
+            instances.push({
+                type: displaced ? GeometryType.DisplacedTriangleMesh : GeometryType.TriangleMesh,
+                globalMatrixID: meshID,
+                materialID: mesh.materialID,
+                instanceMask: mesh.instanceMask,
+                geometryID: meshID,
+                vbOffset,
+                ibOffset,
+                instanceIndex: meshID,
+                geometryIndex: 0,
+                flags: mesh.skin || mesh.morph ? 0x2 : 0,
+            });
+        });
+        const meshIDOf = new Map<StaticVertex[], number>();
+        this.meshIDs = Uint32Array.from(meshes, (m) => {
+            let id = meshIDOf.get(m.vertices);
+            if (id === undefined) meshIDOf.set(m.vertices, (id = meshIDOf.size));
+            return id;
+        });
+        this.meshMaterialIDs = meshDescs.map((d) => d.materialID);
+        this.meshCounts = meshDescs.map((d) => ({ vertexCount: d.vertexCount, indexCount: d.indexCount }));
+        this.vertexTotal = allVertices.length;
+        this.triangleTotal = allIndices.length / 3;
+        this.maxPrimitiveCount = Math.max(0, ...meshes.map((m) => m.indices.length / 3), ...this.sceneCurves.map((c) => c.indices.length));
+
+        this.sdfInstanceFirst = instances.length;
+        this.sdfGrids.forEach((desc, i) => {
+            instances.push({
+                type: GeometryType.SDFGrid,
+                globalMatrixID: meshes.length + i,
+                materialID: desc.materialID,
+                instanceMask: desc.instanceMask,
+                geometryID: i,
+                vbOffset: 0,
+                ibOffset: 0,
+                instanceIndex: meshes.length + i,
+                geometryIndex: 0,
+            });
+        });
+        this.curveInstanceFirst = instances.length;
+        let curveVbOffset = 0;
+        let curveIbOffset = 0;
+        this.sceneCurves.forEach((curve, i) => {
+            instances.push({
+                type: GeometryType.Curve,
+                globalMatrixID: meshes.length + this.sdfGrids.length + i,
+                materialID: curve.materialID,
+                instanceMask: curve.instanceMask,
+                geometryID: i,
+                vbOffset: curveVbOffset,
+                ibOffset: curveIbOffset,
+                instanceIndex: meshes.length + this.sdfGrids.length + i,
+                geometryIndex: 0,
+            });
+            curveVbOffset += curve.positionsRadii.length / 4;
+            curveIbOffset += curve.indices.length;
+        });
+        this.instanceCount = instances.length;
+        this.drawList = meshDescs.map((m, i) => ({
+            indexCount: m.indexCount,
+            firstIndex: m.ibOffset,
+            baseVertex: m.vbOffset,
+            firstInstance: i,
+        }));
+        this.meshWorldCenters = meshes.map((mesh) => {
+            if (mesh.vertices.length === 0) return [0, 0, 0] as [number, number, number];
+            let minX = Infinity, minY = Infinity, minZ = Infinity;
+            let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+            const m = (mesh.transform ?? float4x4.identity()).toArray();
+            for (const v of mesh.vertices) {
+                const px = v.position.x, py = v.position.y, pz = v.position.z;
+                const wx = m[0]! * px + m[1]! * py + m[2]! * pz + m[3]!;
+                const wy = m[4]! * px + m[5]! * py + m[6]! * pz + m[7]!;
+                const wz = m[8]! * px + m[9]! * py + m[10]! * pz + m[11]!;
+                if (wx < minX) minX = wx; if (wx > maxX) maxX = wx;
+                if (wy < minY) minY = wy; if (wy > maxY) maxY = wy;
+                if (wz < minZ) minZ = wz; if (wz > maxZ) maxZ = wz;
+            }
+            return [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5] as [number, number, number];
+        });
+
+        const storage = ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedAccess;
+        const make = (name: string, data: ArrayBufferView | ArrayBuffer, structSize: number, extraFlags = ResourceBindFlags.None) => {
+            let bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+            if (bytes.byteLength === 0) bytes = new Uint8Array(Math.max(structSize, 4));
+            const buf = new Buffer(this.device, { size: bytes.byteLength, structSize, bindFlags: storage | extraFlags, memoryType: MemoryType.DeviceLocal, name: `Scene::${name}` });
+            buf.setBlob(bytes);
+            this.buffers[name] = buf;
+            return buf;
+        };
+
+        make("vertices", packStaticVertices(allVertices), 48, ResourceBindFlags.Vertex);
+        if (this.hasUv1) {
+            const uv1 = new Float32Array(Math.max(allVertices.length, 1) * 2);
+            meshDescs.forEach((desc, meshID) => {
+                const mesh = meshes[meshID]!;
+                for (let i = 0; i < desc.vertexCount; i++) {
+                    const at = (desc.vbOffset + i) * 2;
+                    if (mesh.texCrd1) [uv1[at], uv1[at + 1]] = [mesh.texCrd1[i * 2]!, mesh.texCrd1[i * 2 + 1]!];
+                    else [uv1[at], uv1[at + 1]] = [mesh.vertices[i]!.texCrd.x, mesh.vertices[i]!.texCrd.y];
+                }
+            });
+            make("texCrd1", uv1, 8);
+        }
+        make("indices", new Uint32Array(allIndices), 4, ResourceBindFlags.Index);
+        make("drawIDs", new Uint32Array(instances.map((inst) => inst.instanceIndex)), 4, ResourceBindFlags.Vertex);
+        make("meshes", packMeshDescs(meshDescs), 32);
+        make("geometryInstances", packGeometryInstances(instances), 32);
+        this.geometryInstanceList = instances;
+
+        const nodeCount = meshes.length + this.sdfGrids.length + this.sceneCurves.length;
+        const world = new Float32Array(nodeCount * 2 * 16);
+        meshes.forEach((mesh, i) => putNodeMatrix(world, nodeCount, i, mesh.transform ?? float4x4.identity()));
+        this.sdfGrids.forEach((desc, i) => putNodeMatrix(world, nodeCount, meshes.length + i, desc.transform ?? float4x4.identity()));
+        this.sceneCurves.forEach((desc, i) => putNodeMatrix(world, nodeCount, meshes.length + this.sdfGrids.length + i, desc.transform ?? float4x4.identity()));
+        make("worldMatrices", world, 64);
+        make("prevWorldMatrices", world, 64);
+        this.lastWorldMats = world;
+        this.invTransposeOffset = nodeCount;
+        this.sdfInstanceBase = meshes.length;
+
+        const prevVerts = packPrevVertices(allVertices);
+        make("prevVertices", prevVerts, 16);
+
+        const { bvhTris } = Scene.collectBvhGeometry(meshes, this.materialDescs, false);
+        const bvh = buildBvh(bvhTris);
+        const curveBytes = this.curveBvhBytes;
+        const bvhMerged = new Float32Array(bvh.nodes.length + bvh.tris.length + (curveBytes?.length ?? 0));
+        bvhMerged.set(bvh.nodes, 0);
+        bvhMerged.set(bvh.tris, bvh.nodes.length);
+        this.bvhTrisOffset = bvh.nodes.length / 4;
+        if (curveBytes && curveBytes.length > 0) {
+            bvhMerged.set(curveBytes, bvh.nodes.length + bvh.tris.length);
+            this.curveBvhOffset = (bvh.nodes.length + bvh.tris.length) / 4;
+        }
+        const numTris = this.triangleTotal;
+        this.bvhCapacityBytes = ((2 * numTris + 2) * 8 + numTris * 12) * 4 + (curveBytes?.byteLength ?? 0);
+        const bvhBuf = new Buffer(this.device, {
+            size: Math.max(this.bvhCapacityBytes, bvhMerged.byteLength, 16),
+            structSize: 16,
+            bindFlags: storage,
+            memoryType: MemoryType.DeviceLocal,
+            name: "Scene::bvhNodes",
+        });
+        bvhBuf.setBlob(bvhMerged);
+        this.buffers["bvhNodes"] = bvhBuf;
+
+        this.lcMeshes = meshes;
+        this.sourceMeshes = meshes;
+        this.animNodeCount = nodeCount;
+        if (!this.animData) {
+            this.animData = { nodes: [], channels: [], start: 0, duration: 0, weightTracks: [] };
+        }
+        this.selfAnimatedMeshes = this.computeDynamicMeshes();
+        this.deformedMeshes = this.selfAnimatedMeshes.map(() => false);
+        this.dynamicMeshes = this.selfAnimatedMeshes.map(() => true);
+        this.hasDynamicGeometry = undefined;
+        this.animatedBvh = this.uploadedBvh = this.staticBvh = this.dynamicBvh = null;
+        this.staticWorldMats = this.staticLcInputs = null;
+        this.dynamicVerts = this.dynamicTriVerts = null;
+        this.dynamicVertBase.clear();
+        this.deformationEnabled = true;
+        if (this.hasEmissiveMaterials) {
+            this.rebuildLightCollection();
+        }
+        this.invalidateAnimation();
+        this.bumpUpdates();
     }
 
     /** Marks that a MaterialEdit graph node applied overrides to `materialIndex` (restored on next frame start). */
@@ -3087,8 +3459,30 @@ export class Scene {
                   ? applyMorph(mesh.vertices, mesh.morph, sampleMorphWeights(mesh.morph, this.animData.weightTracks, nodeTime ? nodeTime(mesh.morph.nodeID) : sampleTime))
                   : mesh.vertices;
             const isEmissive = this.materialDescs[mesh.materialID]?.header?.emissive === true;
+            if (this.ownedHiddenMeshes.has(meshID)) {
+                // Hidden by ObjectEdit: collapse BVH triangles to degenerate (0,0,0) and omit from emissive light collection.
+                if (this.deformationEnabled) {
+                    baseWorldMats.push(float4x4.identity());
+                    deformedNow.push(false);
+                }
+                worldMats.push(float4x4.identity());
+                if (this.gpuRefitRequested) worldPos.push([]);
+                else if (this.dynamicVerts) {
+                    const b = this.dynamicVertBase.get(meshID)! * 3;
+                    this.dynamicVerts.fill(0, b, b + mesh.vertices.length * 3);
+                    worldPos.push([]);
+                } else worldPos.push(mesh.vertices.map(() => new float3(0, 0, 0)));
+                lcInputs.push({ ...mesh, vertices: [], indices: new Uint32Array(0), transform: undefined });
+                if (isEmissive) emissiveChanged = true;
+                vbOffset += mesh.vertices.length;
+                continue;
+            }
             const skinned = mesh.skin ? skinVertices(base, mesh.skin, computeSkinMatrices(mesh.skin, globals)) : null;
-            const nodeMatrix = mesh.nodeID !== undefined && globals[mesh.nodeID] ? globals[mesh.nodeID]! : (mesh.transform ?? float4x4.identity());
+            let nodeMatrix = mesh.nodeID !== undefined && globals[mesh.nodeID] ? globals[mesh.nodeID]! : (mesh.transform ?? float4x4.identity());
+            const objOv = this.ownedObjectTransforms.get(meshID);
+            if (objOv) nodeMatrix = objOv.mode === "Replace" ? objOv.matrix : mulMat(objOv.matrix, nodeMatrix);
+            const animOv = this.ownedMeshTransformOverrides.get(meshID);
+            if (animOv) nodeMatrix = animOv.mode === "Replace" ? animOv.matrix : mulMat(animOv.matrix, nodeMatrix);
             if (this.deformationEnabled) {
                 const baseMatrix = skinned ? float4x4.identity() : nodeMatrix;
                 baseWorldMats.push(baseMatrix);
@@ -4928,6 +5322,11 @@ export class Scene {
         return this.mTriangleMeshSources;
     }
 
+    /** Active triangle meshes including any ObjectEdit-added `user:<name>` meshes (A429). */
+    getActiveTriangleMeshes(): readonly Readonly<SceneMeshDesc>[] {
+        return this.mActiveTriangleMeshes;
+    }
+
     /** Raster draw data (mirrors Scene::rasterize): buffers + per-mesh indexed draws. */
     getMeshDrawData(): {
         vertexBuffer: Buffer;
@@ -4939,7 +5338,9 @@ export class Scene {
             vertexBuffer: this.buffers["vertices"]!,
             drawIDBuffer: this.buffers["drawIDs"]!,
             indexBuffer: this.buffers["indices"]!,
-            draws: this.drawList,
+            draws: this.ownedHiddenMeshes.size === 0
+                ? this.drawList
+                : this.drawList.filter((d) => !this.ownedHiddenMeshes.has(d.firstInstance)),
         };
     }
 }

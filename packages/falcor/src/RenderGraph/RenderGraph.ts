@@ -944,12 +944,17 @@ export class RenderGraph {
         const profiler = ctx.device.profilerHook;
         profiler?.startEvent("RenderGraphExe::execute()");
         const executionDictionary = new Map<string, unknown>();
-        // A223 / A418: restore any prior MaterialEdit / LightEdit / WorldBend overrides before executing the outermost
+        // A223 / A418 / A429: restore any prior graph-owned scene overrides before executing the outermost
         // graph so removing/disconnecting edit nodes or running an unedited graph on the same Scene is cleanly isolated.
         if (gExecuteDepth === 0 && this.scene) {
             this.scene.restoreImportedMaterials();
             this.scene.restoreImportedLighting();
             this.scene.restoreOwnedDeformationEdit();
+            this.scene.restoreOwnedAnimationEdit();
+            const hasObjectEdit = this.compiled!.some((step) => (step.pass.type || step.pass.constructor.name) === "ObjectEdit");
+            if (!hasObjectEdit) {
+                this.scene.restoreOwnedObjectEdits();
+            }
         }
         gExecuteDepth++;
         try {

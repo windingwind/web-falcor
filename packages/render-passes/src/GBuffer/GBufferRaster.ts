@@ -282,7 +282,10 @@ export class GBufferRaster extends RenderPass {
         r.addInput("cameraState", "CameraEdit / CameraShake / DollyZoom ordering dependency")
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
-        r.addInput("deformState", "WorldBend ordering dependency")
+        r.addInput("deformState", "WorldBend / Sculpt ordering dependency")
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
+        r.addInput("sceneState", "ObjectEdit / KeyframeAnimation ordering dependency")
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
         const depth = r.addOutput("depth", "Depth buffer")

@@ -88,6 +88,7 @@ export * from "./Utils/PropertyReader.js";
 export * from "./Utils/V1GraphMigration.js";
 export * from "./Deformation/WorldBend.js";
 export * from "./Deformation/WorldBendNode.js";
+export * from "./Deformation/SculptNode.js";
 export * from "./Clock/FrameClock.js";
 export * from "./Clock/HitStopClock.js";
 export * from "./Clock/MultiClockShutterNode.js";
@@ -160,6 +161,9 @@ export * from "./SensorNoise/SensorNoiseModel.js";
 export * from "./Lighting/SceneLighting.js";
 export * from "./SceneEdit/MaterialEdit.js";
 export * from "./SceneEdit/LightEdit.js";
+export * from "./SceneEdit/ClayOverride.js";
+export * from "./SceneEdit/KeyframeAnimationNode.js";
+export * from "./SceneEdit/ObjectEdit.js";
 export * from "./SceneEdit/SceneEditConverters.js";
 
 export * from "./Film/FilmHalation.js";

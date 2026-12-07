@@ -243,6 +243,74 @@ const kContractCases: readonly PassContractCase[] = [
         nonDefault: { inputSpace: "ACEScg", display: "DisplayP3", outputFormat: "RGB10A2Unorm" },
     },
     {
+        type: "ClayOverride",
+        nonDefault: {
+            enabled: false,
+            albedo: [0.72, 0.48, 0.36],
+            roughness: 0.92,
+            metallic: 0.05,
+            ior: 1.52,
+            preserveCutouts: false,
+            preserveEmissives: false,
+            preserveGlass: true,
+            preserveNormals: true,
+            excludeMaterials: ["WindowGlass"],
+        },
+    },
+    {
+        type: "KeyframeAnimation",
+        nonDefault: {
+            enabled: false,
+            time: 1.25,
+            previousTime: 1.2,
+            tracks: [
+                {
+                    target: "scene:0",
+                    mode: "Replace",
+                    interpolation: "Hermite",
+                    preInfinity: "Cycle",
+                    postInfinity: "Oscillate",
+                    keyframes: [
+                        { time: 0, translation: [0, 0, 0], rotationEulerDeg: [0, 0, 0], scale: [1, 1, 1] },
+                        { time: 1, translation: [0, 2, 0], rotationEulerDeg: [0, 90, 0], scale: [1.5, 1.5, 1.5] },
+                    ],
+                },
+            ],
+        },
+    },
+    {
+        type: "ObjectEdit",
+        nonDefault: {
+            enabled: false,
+            operations: [
+                { op: "transform", id: "scene:0", mode: "Replace", translation: [1, 2, 3], scale: [2, 2, 2] },
+                { op: "set_visible", id: "scene:0", visible: false },
+                { op: "add_primitive", id: "user:pedestal", primitive: "Cylinder", size: [1, 2, 1], segments: 16, materialIndex: 0, translation: [0, 1, 0] },
+            ],
+        },
+    },
+    {
+        type: "Sculpt",
+        nonDefault: {
+            enabled: false,
+            target: "scene:0",
+            recomputeNormals: false,
+            maxDisplacement: 4.5,
+            strengthScale: 0.75,
+            strokes: [
+                {
+                    brush: "Inflate",
+                    center: [0, 1, 0],
+                    end: [0.5, 1, 0],
+                    radius: 0.8,
+                    strength: 0.25,
+                    falloff: "Sphere",
+                    symmetry: "X",
+                },
+            ],
+        },
+    },
+    {
         type: "GBufferRaster",
         nonDefault: {
             outputSize: "Fixed",
