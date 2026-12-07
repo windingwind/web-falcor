@@ -20,7 +20,7 @@ interface Gen {
 }
 
 describe("BSDF energy tables regenerate from their definitions (A211 phase 4)", () => {
-    for (const [table, stride, bound] of [["ggxE", 53, 2e-3], ["ggxEavg", 7, 2e-3], ["genSchlickIorS", 211, 2e-3], ["genSchlickS", 211, 2e-3]] as const) {
+    for (const [table, stride, bound, samples] of [["ggxE", 53, 2e-3, 16384], ["ggxEavg", 7, 2e-3, 262144], ["genSchlickIorS", 211, 2e-3, 16384], ["genSchlickS", 211, 2e-3, 16384]] as const) {
         it(`${table} matches the shipped data (sparse cells)`, async () => {
             const gen = (await import(/* @vite-ignore */ kGen)) as Gen;
             const L = gen.kLayout[table]!;
@@ -29,7 +29,7 @@ describe("BSDF energy tables regenerate from their definitions (A211 phase 4)", 
             for (let i = 0; i < total; i += stride) cells.push(i);
             // The grazing/degenerate corners are where float32 behaviour matters: always include the first and last cell and the first z slice.
             cells.push(total - 1, 1, L.nx * L.ny - 1);
-            const out = gen.generate(table, 8192, cells);
+            const out = gen.generate(table, samples, cells);
             let max = 0;
             cells.forEach((flat, k) => { max = Math.max(max, Math.abs(out[k]! - kBsdfLutTables[L.offset + flat]!)); });
             expect(max).toBeLessThan(bound);
