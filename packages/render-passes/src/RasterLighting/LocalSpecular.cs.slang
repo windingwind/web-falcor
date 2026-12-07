@@ -193,7 +193,11 @@ void trace(uint3 dispatchThreadId: SV_DispatchThreadID)
 #endif
     let mi = gScene.materials.getMaterialInstance(sd, lod, hints);
     const BSDFProperties props = mi.getProperties(sd);
+#if ADJUST_VBUFFER_SHADING_NORMALS
+    const float3 specN = ensureValidSpecularReflection(sd.getOrientedFaceNormal(), sd.V, props.guideNormal);
+#else
     const float3 specN = props.guideNormal;
+#endif
     const float linearDepth = length(sd.posW - gCamPos);
     gGuideOut[pixel] = float4(specN, linearDepth);
 
@@ -339,7 +343,16 @@ void composite(uint3 dispatchThreadId: SV_DispatchThreadID)
             lobeMetallic = 1.f;
             lobeDielectricF0 = float3(0.f);
         }
-        const PrincipledEnergy energy = gScene.materials.bsdfEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, dot(props.guideNormal, sd.V));
+        const PrincipledEnergy energy = gScene.materials.bsdfEnergy(
+            lobeMetallic,
+            lobeBase,
+            lobeDielectricF0,
+            props.roughness,
+#if ADJUST_VBUFFER_SHADING_NORMALS
+            dot(ensureValidSpecularReflection(sd.getOrientedFaceNormal(), sd.V, props.guideNormal), sd.V));
+#else
+            dot(props.guideNormal, sd.V));
+#endif
         specBvh = w * loc.a * energy.specularAlbedo * energy.multiscatter * loc.rgb;
     }
 #if SSR_INPUT
