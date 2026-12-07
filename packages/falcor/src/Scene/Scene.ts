@@ -3342,7 +3342,7 @@ export class Scene {
             this.clearMotionBlur();
             return false;
         }
-        const key = `${openTime.toFixed(6)}|${closeTime.toFixed(6)}|${motionSteps}|${frameTimeNormalized.toFixed(4)}|${this.animationEpoch}`;
+        const key = `${openTime.toFixed(6)}|${closeTime.toFixed(6)}|${motionSteps}|${frameTimeNormalized.toFixed(4)}|${this.updateVersion}`;
         if (this.motionBlurActive && this.lastMotionKey === key) return true;
 
         const stepTimes = sampleShutterStepTimes(openTime, closeTime, motionSteps);
@@ -3471,8 +3471,8 @@ export class Scene {
         }
 
         const bvhTris: BvhTriangle[] = [];
-        const triMin = new Float64Array(totalTris * 3);
-        const triMax = new Float64Array(totalTris * 3);
+        const triMin = new Float32Array(totalTris * 3);
+        const triMax = new Float32Array(totalTris * 3);
         let triCursor = 0;
 
         for (let meshID = 0; meshID < instanceCount; meshID++) {

@@ -567,7 +567,7 @@ export function buildBvh(triangles: BvhTriangles): BvhBuildResult {
  * Builds a software BVH using caller-supplied conservative motion AABBs (`triMin`, `triMax`, 3 floats per
  * triangle) while storing the frame-time world vertices from `triangles` in `bvh.tris` (A409 / A3).
  */
-export function buildMotionBvh(triangles: BvhTriangle[], triMin: Float64Array, triMax: Float64Array): BvhBuildResult {
+export function buildMotionBvh(triangles: BvhTriangle[], triMin: Float32Array, triMax: Float32Array): BvhBuildResult {
     const count = triangles.length;
     if (count === 0) return emptyBvh();
     const cent = new Float64Array(count * 3);
