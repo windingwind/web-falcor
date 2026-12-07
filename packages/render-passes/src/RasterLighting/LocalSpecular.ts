@@ -19,7 +19,6 @@ import {
     Field,
     FieldFlags,
     FieldType,
-    LightType,
     Properties,
     RenderData,
     RenderPass,
@@ -284,7 +283,7 @@ export class LocalSpecular extends RenderPass {
 
         const baseDefines = scene.getSceneDefines().addAll({
             ADJUST_VBUFFER_SHADING_NORMALS: adjNormals,
-            HAS_FINITE_EMITTERS: scene.activeLights.some((light) => light.type >= LightType.Distant) ? 1 : 0,
+            HAS_FINITE_EMITTERS: scene.hasFiniteEmitters ? 1 : 0,
             USE_ANALYTIC_LIGHTS: this.analyticLights && scene.useAnalyticLights ? 1 : 0,
             USE_ENV_LIGHT: useEnv ? 1 : 0,
             USE_EMISSIVE: this.emissive ? 1 : 0,

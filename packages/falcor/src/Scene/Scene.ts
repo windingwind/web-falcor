@@ -23,7 +23,7 @@ import { buildBvh, buildBvhParallel, buildAabbBvh, buildMotionBvh, bvhTriangleCo
 import { computeSweptRigidBounds, decomposeRowMajorMatrixTRS, sampleShutterStepTimes, validateMotionSteps, type DecomposedTRS } from "./SoftwareRT/MotionBlur.js";
 import { GpuBvhRefit } from "./SoftwareRT/GpuBvhRefit.js";
 import { WorkerPool } from "../Utils/Threading/WorkerPool.js";
-import { packLights, kLightDataSize, LightType, PackedVertex, SceneLight, type AnalyticLight } from "./SceneData.js";
+import { packLights, kLightDataSize, LightType, PackedVertex, SceneLight, effectiveLightType, type AnalyticLight } from "./SceneData.js";
 import { TextureManager, kMaxTextureBuckets } from "./Material/TextureManager.js";
 import type { EnvMap } from "./Lights/EnvMap.js";
 import { buildLightCollection } from "./Lights/LightCollection.js";
@@ -2265,6 +2265,14 @@ export class Scene {
             });
         }
         this.buffers["lights"]!.setBlob(packed);
+    }
+
+    /**
+     * True when a packed analytic light is a finite emitter (Distant, Rect, Disc, Sphere), i.e. the shaders' HAS_FINITE_EMITTERS.
+     * It uses the packed type (A401): a point light with a radius is a Sphere and a Directional light with an angle is Distant.
+     */
+    get hasFiniteEmitters(): boolean {
+        return this.activeLights.some((light) => effectiveLightType(light) >= LightType.Distant);
     }
 
     /** Mirrors Scene::getActiveLights: the lights in the light buffer, in its order. */

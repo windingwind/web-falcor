@@ -10,6 +10,7 @@ import {
     buildEnvImportanceMap,
     createEnvImportanceSetup,
     float3,
+    packedLightView,
     registerRenderPass,
     transformVector,
     type AnalyticLight,
@@ -94,7 +95,9 @@ function estimatedPower(light: AnalyticLight, sceneArea: number): number {
             if (light.type === LightType.Disc) return intensity * Math.PI ** 2 * areaXY;
             const tz = m ? transformVector(m, new float3(0, 0, 1)) : new float3(0, 0, 1);
             const x = Math.hypot(tx.x, tx.y, tx.z), y = Math.hypot(ty.x, ty.y, ty.z), z = Math.hypot(tz.x, tz.y, tz.z);
-            return intensity * 4 * Math.PI ** 2 * ((x * y) ** 1.6 / 3 + (y * z) ** 1.6 / 3 + (z * x) ** 1.6 / 3) ** (1 / 1.6);
+            // A401: a spot light with a radius keeps its cone, as Point does (USD/Falcor spheres leave openingAngle unset).
+            const cone = light.openingAngle === undefined ? 1 : Math.sin(Math.min(light.openingAngle, Math.PI) / 2) ** 2;
+            return cone * intensity * 4 * Math.PI ** 2 * ((x * y) ** 1.6 / 3 + (y * z) ** 1.6 / 3 + (z * x) ** 1.6 / 3) ** (1 / 1.6);
         }
     }
 }
@@ -241,7 +244,7 @@ export class PathLightSampler extends RenderPass {
             return;
         }
 
-        const lights = scene?.useAnalyticLights ? scene.activeLights : [];
+        const lights = scene?.useAnalyticLights ? scene.activeLights.map(packedLightView) : [];
         const powers = lights.map((light) => estimatedPower(light, sceneArea));
         const envPower = env ? env.intensity * sceneArea * luminance(
             env.integratedRadiance[0] * env.tint[0],

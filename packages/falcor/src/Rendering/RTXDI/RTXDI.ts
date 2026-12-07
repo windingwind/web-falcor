@@ -17,7 +17,7 @@ import type { ShaderVar } from "../../Core/Program/ParameterBlock.js";
 import type { Scene } from "../../Scene/Scene.js";
 import { RuntimeError } from "../../Core/Error.js";
 import type { CameraData } from "../../Scene/Camera/Camera.js";
-import { LightType } from "../../Scene/SceneData.js";
+import { LightType, effectiveLightType } from "../../Scene/SceneData.js";
 import { DefineList } from "../../Core/Program/DefineList.js";
 import { PixelDebug } from "../../Utils/Debug/PixelDebug.js";
 
@@ -426,8 +426,11 @@ export class RTXDI {
         const localIDs: number[] = [];
         const infiniteIDs: number[] = [];
         this.scene.activeLights.forEach((light, lightID) => {
-            if (light.type === LightType.Point) localIDs.push(lightID);
-            else if (light.type === LightType.Directional || light.type === LightType.Distant) infiniteIDs.push(lightID);
+            // A401: a point light with a radius is packed as a Sphere (a finite emitter, which RTXDI does not sample), and a
+            // Directional light with an angle as Distant; the packed type decides.
+            const type = effectiveLightType(light);
+            if (type === LightType.Point) localIDs.push(lightID);
+            else if (type === LightType.Directional || type === LightType.Distant) infiniteIDs.push(lightID);
         });
         const emissiveLightCount = this.scene.useEmissiveLights ? this.scene.emissiveActiveTriangleCount : 0;
         const envLightPresent = this.scene.useEnvLight;

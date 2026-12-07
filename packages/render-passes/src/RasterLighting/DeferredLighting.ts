@@ -602,7 +602,7 @@ export class DeferredLighting extends RenderPass {
             ADJUST_VBUFFER_SHADING_NORMALS: getVBufferNormalPolicy(renderData, vbuffer) ? 1 : 0,
             SHADOW_MODE: shadowMode,
             SHADOW_TERMINATOR_GEOMETRY_OFFSET: this.shadowTerminatorGeometryOffset,
-            HAS_FINITE_EMITTERS: scene.activeLights.some((light) => light.type >= LightType.Distant) ? 1 : 0,
+            HAS_FINITE_EMITTERS: scene.hasFiniteEmitters ? 1 : 0,
             AREA_LIGHT_GRID: this.mAreaGrid,
             USE_ANALYTIC_LIGHTS: this.analyticLights && scene.useAnalyticLights ? 1 : 0,
             USE_ENV_LIGHT: useEnv ? 1 : 0,

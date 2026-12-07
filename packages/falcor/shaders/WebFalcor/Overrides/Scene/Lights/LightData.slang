@@ -65,7 +65,7 @@ struct LightData
     uint32_t shadowDisabled     = 0u;               ///< Allows light to illuminate through geometric occluders.
 
     // Extra parameters for analytic area lights
-    float3   tangent            = float3(0);        ///< Tangent vector of the light shape
+    float3   tangent            = float3(0);        ///< Tangent vector of the light shape. A Sphere with tangent.x == 0 is a point/spot light with a radius (A401).
     float    surfaceArea        = 0.f;              ///< Surface area of the light shape
     float3   bitangent          = float3(0);        ///< Bitangent vector of the light shape
     uint32_t spotFalloff        = uint(SpotFalloff::Falcor); ///< Spot angular falloff model.

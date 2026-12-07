@@ -38,6 +38,7 @@ import {
     Topology,
     InputClass,
     LightType,
+    isSoftSun,
     Logger,
     float4x4,
     makeRootVar,
@@ -308,8 +309,9 @@ export class CascadedShadowMap extends RenderPass {
     /** Index into the scene's active (GPU) light list of the shadowed directional light, or -1. */
     private findLight(): number {
         const lights = this.scene!.activeLights;
+        // A401: a sun with an angular size has a penumbra a fixed PCF kernel cannot give; DeferredLighting samples its cone with rays.
         const castsDirectionalShadow = (light: (typeof lights)[number]) =>
-            (light.type === LightType.Directional || light.type === LightType.Distant) && light.castShadow !== false;
+            (light.type === LightType.Directional || light.type === LightType.Distant) && light.castShadow !== false && !isSoftSun(light);
         if (this.lightIndex >= 0) {
             const light = lights[this.lightIndex];
             return light && castsDirectionalShadow(light) ? this.lightIndex : -1;

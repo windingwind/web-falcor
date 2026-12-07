@@ -524,7 +524,7 @@ _matProps = {'baseColor', 'specularParams', 'transmissionColor', 'emissiveColor'
              'nestedPriority', 'volumeAbsorption', 'volumeScattering', 'volumeAnisotropy', 'alphaMode', 'alphaThreshold', 'textureTransform',
              'displacementScale', 'displacementOffset', 'lightProfileEnabled', 'name'}
 _lightProps = {'name', 'active', 'animated', 'position', 'intensity', 'direction', 'angle',
-               'openingAngle', 'penumbraAngle', 'scaling', 'rotation'}
+               'angularDiameter', 'radius', 'openingAngle', 'penumbraAngle', 'scaling', 'rotation'}
 _camProps = {'name', 'position', 'target', 'up', 'focalLength', 'focalDistance', 'apertureRadius', 'shutterSpeed', 'ISOSpeed',
              'nearPlane', 'farPlane', 'aspectRatio', 'frameHeight', 'frameWidth', 'animated'}
 StandardMaterial = _guarded(StandardMaterial, _matProps, ('name', 'model'))
