@@ -73,6 +73,7 @@ import {
     kMaxMotionSteps,
     kMinMotionSteps,
     kMotionBlurShutterPositions,
+    validateMotionSteps,
     type MotionBlurShutterPosition,
 } from "./MotionBlurShutter.js";
 import { validateSurfaceWetnessProvenance } from "../Weather/SurfaceWetness.js";
@@ -441,7 +442,7 @@ export class PathTracer extends RenderPass {
             objectMotionBlur: reader.boolean("objectMotionBlur", this.objectMotionBlur),
             shutterTime: reader.number("shutterTime", this.shutterTime, 0, 1),
             shutterPosition: readOptionName(reader, "shutterPosition", this.shutterPosition, kMotionBlurShutterPositions),
-            motionSteps: reader.integer("motionSteps", this.motionSteps, kMinMotionSteps, kMaxMotionSteps),
+            motionSteps: validateMotionSteps(reader.integer("motionSteps", this.motionSteps, kMinMotionSteps, kMaxMotionSteps)),
             useRTXDI: reader.boolean("useRTXDI", this.useRTXDI),
             rtxdiOptions: reader.structured("RTXDIOptions", this.rtxdiOptions, (value) => readRTXDIOptions(value, this.rtxdiOptions)),
             primaryLodMode: readEnumIndex(reader, "primaryLodMode", this.primaryLodMode, kTexLODModes),
@@ -500,7 +501,8 @@ export class PathTracer extends RenderPass {
     override reflect(compileData: CompileData): RenderPassReflection {
         const r = new RenderPassReflection();
         const [w, h] = calculateIOSize(this.outputSize, this.fixedOutputSize, compileData.defaultTexDims);
-        if (!this.cameraShutter) {
+        const usesShutterRays = this.cameraShutter || this.objectMotionBlur;
+        if (!usesShutterRays) {
             r.addInput("vbuffer", "Fullscreen V-buffer for the primary hits").bindFlags(ResourceBindFlags.ShaderResource);
         }
         r.addInput("lightDistribution", "Optional PathLightSampler distribution. Unwired graphs use uniform next-event selection")
@@ -520,7 +522,7 @@ export class PathTracer extends RenderPass {
             .format(ResourceFormat.R8Uint)
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
-        if (!this.cameraShutter) {
+        if (!usesShutterRays) {
             r.addInput("wetnessMap", "Optional primary-surface SurfaceWetness.wetnessMap (pre-lighting wetness/puddle/darkening/gloss)")
                 .format(ResourceFormat.RGBA32Float)
                 .bindFlags(ResourceBindFlags.ShaderResource)
@@ -589,24 +591,25 @@ export class PathTracer extends RenderPass {
     }
 
     override compile(_ctx: RenderContext, data: CompileData): void {
-        if (this.cameraShutter) {
+        if (this.cameraShutter || this.objectMotionBlur) {
+            const label = this.objectMotionBlur && !this.cameraShutter ? "objectMotionBlur" : "cameraShutter";
             const [defaultWidth, defaultHeight] = data.defaultTexDims;
             const [configuredWidth, configuredHeight] = calculateIOSize(this.outputSize, this.fixedOutputSize, data.defaultTexDims);
             const width = configuredWidth || defaultWidth;
             const height = configuredHeight || defaultHeight;
             if (width > 4096 || height > 4096) {
-                throw new Error("PathTracer: cameraShutter supports up to 4096 pixels per axis");
+                throw new Error(`PathTracer: ${label} supports up to 4096 pixels per axis`);
             }
             const connected = data.connectedResources;
             if (["vbuffer", "viewW", "mvec", "wetnessMap", "wetNormal"].some((name) => connected?.getField(name))) {
-                throw new Error("PathTracer: cameraShutter traces its own primary rays; disconnect vbuffer, viewW, mvec, wetnessMap, and wetNormal");
+                throw new Error(`PathTracer: ${label} traces its own primary rays; disconnect vbuffer, viewW, mvec, wetnessMap, and wetNormal`);
             }
             const samples = connected?.getField("sampleCount");
             if (samples && (samples.type_ !== FieldType.Texture2D
                 || (samples.format_ !== ResourceFormat.Unknown && samples.format_ !== ResourceFormat.R8Uint)
                 || (samples.width || defaultWidth) !== width || (samples.height || defaultHeight) !== height
                 || samples.arraySize !== 1 || samples.sampleCount !== 1)) {
-                throw new Error("PathTracer: cameraShutter sampleCount must be a single-sampled R8Uint texture matching the output size");
+                throw new Error(`PathTracer: ${label} sampleCount must be a single-sampled R8Uint texture matching the output size`);
             }
         }
         const [defaultWidth, defaultHeight] = data.defaultTexDims;

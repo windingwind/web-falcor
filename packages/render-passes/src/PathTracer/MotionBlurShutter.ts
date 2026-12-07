@@ -15,9 +15,19 @@ export type MotionBlurShutterPosition = "Center" | "Start" | "End";
 export const kMotionBlurShutterPositions = ["Center", "Start", "End"] as const;
 export const kDefaultShutterTime = 0.5;
 export const kDefaultShutterPosition: MotionBlurShutterPosition = "Center";
-export const kDefaultMotionSteps = 2;
-export const kMinMotionSteps = 2;
+export const kDefaultMotionSteps = 3;
+export const kMinMotionSteps = 3;
 export const kMaxMotionSteps = 65;
+/** Cycles Object::compute_bounds sweeps 128 transform samples across the shutter. */
+export const kCyclesMotionBoundsSweepSteps = 128;
+
+/** Validates odd motionSteps >= 3 (Cycles convention so one key falls on the frame). */
+export function validateMotionSteps(steps: number): number {
+    if (!Number.isInteger(steps) || steps < kMinMotionSteps || steps > kMaxMotionSteps || (steps & 1) === 0) {
+        throw new Error(`motionSteps must be an odd integer in [${kMinMotionSteps}, ${kMaxMotionSteps}], got ${steps}`);
+    }
+    return steps;
+}
 
 export interface ShutterWindow {
     readonly open: number;
@@ -52,11 +62,9 @@ export function computeCyclesShutterWindow(
     }
 }
 
-/** Evenly spaced sample times in [open, close] for `motionSteps` steps. */
+/** Evenly spaced sample times in [open, close] for odd `motionSteps` >= 3. */
 export function sampleShutterStepTimes(open: number, close: number, motionSteps: number): number[] {
-    if (!Number.isInteger(motionSteps) || motionSteps < kMinMotionSteps || motionSteps > kMaxMotionSteps) {
-        throw new Error(`sampleShutterStepTimes: motionSteps must be an integer in [${kMinMotionSteps}, ${kMaxMotionSteps}], got ${motionSteps}`);
-    }
+    validateMotionSteps(motionSteps);
     const out: number[] = [];
     const denom = motionSteps - 1;
     for (let i = 0; i < motionSteps; i++) {
@@ -194,6 +202,63 @@ export function slerpQuat(
         a[2] * w0 + bz * w1,
         a[3] * w0 + bw * w1,
     ];
+}
+
+/** Interpolates a piecewise TRS key array at normalized shutter time `t` in [0, 1] (Cycles transform_motion_array_interpolate). */
+export function interpolateTRSArray(steps: readonly DecomposedTRS[], t: number): DecomposedTRS {
+    const n = steps.length;
+    if (n === 0) throw new Error("interpolateTRSArray requires at least one step");
+    if (n === 1) return steps[0]!;
+    const clamped = Math.min(1, Math.max(0, t));
+    const scaled = clamped * (n - 1);
+    const seg = Math.min(Math.floor(scaled), n - 2);
+    const frac = scaled - seg;
+    const a = steps[seg]!;
+    const b = steps[seg + 1]!;
+    return {
+        translation: [
+            a.translation[0] + (b.translation[0] - a.translation[0]) * frac,
+            a.translation[1] + (b.translation[1] - a.translation[1]) * frac,
+            a.translation[2] + (b.translation[2] - a.translation[2]) * frac,
+        ],
+        rotation: slerpQuat(a.rotation, b.rotation, frac),
+        scale: [
+            a.scale[0] + (b.scale[0] - a.scale[0]) * frac,
+            a.scale[1] + (b.scale[1] - a.scale[1]) * frac,
+            a.scale[2] + (b.scale[2] - a.scale[2]) * frac,
+        ],
+    };
+}
+
+/**
+ * Computes conservative swept world-space AABB for an object-space point set (e.g. a triangle's 3 vertices
+ * or an object's 8 local AABB corners) over a rigid TRS motion array by sampling `sweepSteps` (default 128,
+ * matching Cycles `Object::compute_bounds`) across [0, 1].
+ */
+export function computeSweptRigidBounds(
+    localPoints: readonly (readonly [number, number, number])[],
+    trsSteps: readonly DecomposedTRS[],
+    sweepSteps: number = kCyclesMotionBoundsSweepSteps,
+): { min: [number, number, number]; max: [number, number, number] } {
+    const min: [number, number, number] = [Infinity, Infinity, Infinity];
+    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    const samples = Math.max(2, sweepSteps);
+    for (let s = 0; s < samples; s++) {
+        const t = s / (samples - 1);
+        const m = composeRowMajorMatrixTRS(interpolateTRSArray(trsSteps, t));
+        for (const [lx, ly, lz] of localPoints) {
+            const wx = m[0]! * lx + m[1]! * ly + m[2]! * lz + m[3]!;
+            const wy = m[4]! * lx + m[5]! * ly + m[6]! * lz + m[7]!;
+            const wz = m[8]! * lx + m[9]! * ly + m[10]! * lz + m[11]!;
+            if (wx < min[0]) min[0] = wx;
+            if (wy < min[1]) min[1] = wy;
+            if (wz < min[2]) min[2] = wz;
+            if (wx > max[0]) max[0] = wx;
+            if (wy > max[1]) max[1] = wy;
+            if (wz > max[2]) max[2] = wz;
+        }
+    }
+    return { min, max };
 }
 
 /** Interpolates two row-major 4x4 matrices via TRS decomposition (T lerp, R slerp, S lerp). */
