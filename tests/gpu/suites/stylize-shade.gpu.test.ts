@@ -194,14 +194,15 @@ function ensureValidReflection(Ng: V3, I: V3, N: V3): V3 {
 }
 
 /** CPU StyleShade for one pixel (no env light, no shadows, one directional light). Returns rgb and a "near a threshold" flag. */
-function cpuPixel(r: Rec, rawN: V3, V: V3, faceN: V3, albedo: V3, F0: V3, rough: number, refD: V3, refS: V3): { rgb: V3; edge: boolean } {
+function cpuPixel(r: Rec, N: V3, V: V3, faceN: V3, albedo: V3, F0: V3, rough: number, refD: V3, refS: V3): { rgb: V3; edge: boolean } {
     const L = norm3(kLightDirW.map((x) => -x));
     const fN = dot(faceN, V) >= 0 ? faceN : (faceN.map((x) => -x) as V3);
-    // Match StyleShade.cs.slang ADJUST_VBUFFER_SHADING_NORMALS (A333): Cycles ensureValidReflection on the shading normal.
-    const N = ensureValidReflection(fN, V, rawN);
+    // Match StyleShade.cs.slang (A333): N is G.guideNormalW (AdjustShadingNormal), specN applies ensureValidSpecularReflection.
+    const specN = ensureValidReflection(fN, V, N);
     const NoL = dot(N, L), NoV = dot(N, V);
+    const sNoL = dot(specN, L), sNoV = dot(specN, V);
     const culled = dot(fN, L) <= kMinCos;
-    const edge = Math.abs(NoL) < 1e-3 || Math.abs(NoV) < 1e-3 || Math.abs(dot(fN, L)) < 1e-3;
+    const edge = Math.abs(NoL) < 1e-3 || Math.abs(NoV) < 1e-3 || Math.abs(sNoL) < 1e-3 || Math.abs(sNoV) < 1e-3 || Math.abs(dot(fN, L)) < 1e-3;
     // Reference direct terms (A211 phase 3): the material BSDF's diffuse and specular parts per unit light, taken from
     // DeferredLighting's diffuse/specular AOVs of the same pixel (env off, one light, no shadow; DeferredLighting is
     // validated against the path tracer BSDF by DeferredLighting.lambertGgxMatchesPathTracerBsdf).
@@ -214,13 +215,13 @@ function cpuPixel(r: Rec, rawN: V3, V: V3, faceN: V3, albedo: V3, F0: V3, rough:
     let near = false;
     if (r.specModel !== "ggx") {
         spec = [0, 0, 0];
-        if (!culled && NoL > kMinCos && NoV > kMinCos) {
+        if (!culled && sNoL > kMinCos && sNoV > kMinCos) {
             const H = norm3([V[0] + L[0], V[1] + L[1], V[2] + L[2]]);
-            const NoH = Math.min(Math.max(dot(N, H), 0), 1);
+            const NoH = Math.min(Math.max(dot(specN, H), 0), 1);
             const a = Math.max(rough * rough, 0.0064);
             const n = r.shininess > 0 ? r.shininess : Math.max(2 / (a * a) - 2, 1);
             const lobe = Math.pow(NoH, n);
-            if (r.specModel === "blinn") spec = F0.map((f) => (f * (n + 8)) / (8 * Math.PI) * lobe * NoL) as V3;
+            if (r.specModel === "blinn") spec = F0.map((f) => (f * (n + 8)) / (8 * Math.PI) * lobe * sNoL) as V3;
             else {
                 spec = F0.map((f) => f * sstep(r.hardThreshold - r.hardSoftness, r.hardThreshold + r.hardSoftness, lobe)) as V3;
                 near = Math.abs(lobe - r.hardThreshold) < r.hardSoftness + 1e-3 && r.hardSoftness < 1e-3;
@@ -238,7 +239,7 @@ function cpuPixel(r: Rec, rawN: V3, V: V3, faceN: V3, albedo: V3, F0: V3, rough:
     return { rgb, edge: edge || near };
 }
 
-const kGOut = ["G.normW", "G.viewW", "G.faceNormalW", "G.diffuseOpacity", "G.specRough", "G.posW"];
+const kGOut = ["G.guideNormalW", "G.viewW", "G.faceNormalW", "G.diffuseOpacity", "G.specRough", "G.posW"];
 
 gpuTest("StyleShade.matchesCpuReference", async ({ device }) => {
     const scene = shadeScene(device);
