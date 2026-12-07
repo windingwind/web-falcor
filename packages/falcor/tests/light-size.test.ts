@@ -12,6 +12,8 @@ import {
     type AnalyticLight,
 } from "../src/Scene/SceneData.js";
 import { LightBridge } from "../src/Scene/SceneBuilder.js";
+import { GltfImporter } from "../src/Scene/Importer/GltfImporter.js";
+import { buildLightAnimationGltf } from "./fixtures/light-animation-gltf.js";
 import { float3 } from "../src/Utils/Math/Vector.js";
 
 const I = new float3(50, 40, 30);
@@ -136,5 +138,37 @@ describe("A401 light size: properties are settable and reject bad values", () =>
         point.radius = 0.1;
         expect(point.radius).toBe(0.1);
         expect(() => (point.radius = -0.1)).toThrow(RangeError);
+    });
+});
+
+describe("A401 light size: glTF scenes may record a size in light.extras (KHR_lights_punctual has none)", () => {
+    const build = (extras: unknown[], types: ("point" | "spot" | "directional")[] = ["point", "directional"]) => {
+        const doc = JSON.parse(new TextDecoder().decode(buildLightAnimationGltf({
+            lights: types.map((type) => ({ type, intensity: 5, ...(type === "spot" ? { spot: { innerConeAngle: 0.2, outerConeAngle: 0.5 } } : {}) })),
+            nodes: types.map((_t, i) => ({ light: i, translation: [i, 2, 0] as const })),
+            channels: [],
+        })));
+        doc.extensions.KHR_lights_punctual.lights.forEach((l: { extras?: unknown }, i: number) => { if (extras[i] !== undefined) l.extras = extras[i]; });
+        return new TextEncoder().encode(JSON.stringify(doc));
+    };
+
+    it("glTF stays 0 unless the scene records a size", async () => {
+        const { lights } = await GltfImporter.parseToDescs(build([undefined, undefined]));
+        expect(lights.map((l) => [l.radius, l.angle])).toEqual([[undefined, undefined], [undefined, undefined]]);
+        expect(lights.map((l) => effectiveLightType(l))).toEqual([LightType.Point, LightType.Directional]);
+    });
+
+    it("extras.radius sizes a point or spot light and extras.angularDiameter a sun", async () => {
+        const { lights } = await GltfImporter.parseToDescs(build([{ radius: 0.25 }, { angularDiameter: 0.00918 }, { radius: 0.1 }], ["point", "directional", "spot"]));
+        expect(lights[0]!.radius).toBe(0.25);
+        expect(effectiveLightType(lights[0]!)).toBe(LightType.Sphere);
+        expect(lights[1]!.angle).toBeCloseTo(0.00459, 8);
+        expect(effectiveLightType(lights[1]!)).toBe(LightType.Distant);
+        expect(lights[2]!.radius).toBe(0.1);
+        expect(lights[2]!.openingAngle).toBeCloseTo(0.5, 6);
+    });
+
+    it("a negative size in the scene is an error, not a silent default", async () => {
+        await expect(GltfImporter.parseToDescs(build([{ radius: -1 }]))).rejects.toThrow(RangeError);
     });
 });
