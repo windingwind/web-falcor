@@ -169,11 +169,12 @@ describe("A409 PT object motion blur: Cycles shutter math, TRS slerp, and PathTr
         const hs = createPass(mockDevice, "HitStopClock", { frameRate: 24, frameCount: 24, events: [{ frame: 2, holdFrames: 3 }] });
         const mcs = createPass(mockDevice, "MultiClockShutter", { frameRate: 24, shutterAngleDegrees: 180, subSampleCount: 4, subSampleIndex: 1 });
 
+        const passDict = new Map<string, unknown>();
         const execDict = new Map<string, unknown>();
         const tFc = {} as Texture;
         const tHs = {} as Texture;
         const tMcs = {} as Texture;
-        const makeRD = (map: Record<string, Texture>) => new RenderData(new Map(Object.entries(map)), new Map(), execDict);
+        const makeRD = (map: Record<string, Texture>) => new RenderData(new Map(Object.entries(map)), [64, 64], passDict, execDict);
 
         fc.execute(ctx, makeRD({ clock: tFc }));
         hs.execute(ctx, makeRD({ inClock: tFc, clock: tHs }));
