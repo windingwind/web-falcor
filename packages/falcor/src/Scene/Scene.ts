@@ -2237,6 +2237,8 @@ export class Scene {
     private readonly ownedMaterialEditIndices = new Set<number>();
     private readonly ownedAddedLightIds = new Set<string>();
     private readonly ownedModifiedLights = new Map<string, { readonly index: number; readonly light: AnalyticLight }>();
+    /** Stable pre-chain light ID order captured on the first LightEdit mutation so multi-remove restores exact order. */
+    private ownedLightOrderBeforeChain: string[] | null = null;
     private readonly ownedEmissiveEditIndices = new Set<number>();
     private ownedEnvEdit = false;
 
@@ -2252,11 +2254,19 @@ export class Scene {
     /** Marks that a MaterialEdit graph node applied overrides to `materialIndex` (restored on next frame start). */
     markMaterialEditApplied(materialIndex: number): void { this.ownedMaterialEditIndices.add(materialIndex); }
     /** Marks that a LightEdit graph node added a `user:<name>` light. */
-    markLightEditAdded(lightId: string): void { this.ownedAddedLightIds.add(lightId); }
-    /** Captures pre-edit state and position of an existing light (`scene:N` or API-added `user:<name>`) before LightEdit mutates/removes it. */
-    markLightEditModified(lightId: string, index: number, preEditLight: AnalyticLight): void {
+    markLightEditAdded(lightId: string): void {
+        if (this.ownedLightOrderBeforeChain === null) this.ownedLightOrderBeforeChain = [...this.analyticLightIds];
+        this.ownedAddedLightIds.add(lightId);
+    }
+    /** Captures pre-edit state and stable pre-chain position of an existing light (`scene:N` or API-added `user:<name>`). */
+    markLightEditModified(lightId: string, fallbackIndex: number, preEditLight: AnalyticLight): void {
+        if (this.ownedLightOrderBeforeChain === null) this.ownedLightOrderBeforeChain = [...this.analyticLightIds];
         if (this.ownedAddedLightIds.has(lightId) || this.ownedModifiedLights.has(lightId)) return;
-        this.ownedModifiedLights.set(lightId, { index, light: cloneAnalyticLight(preEditLight) });
+        const preChainIdx = this.ownedLightOrderBeforeChain.indexOf(lightId);
+        this.ownedModifiedLights.set(lightId, {
+            index: preChainIdx >= 0 ? preChainIdx : fallbackIndex,
+            light: cloneAnalyticLight(preEditLight),
+        });
     }
     /** Marks that a LightEdit graph node modified an `emissive:N` material's emissive factor. */
     markEmissiveEditApplied(materialIndex: number): void { this.ownedEmissiveEditIndices.add(materialIndex); }
@@ -2293,6 +2303,7 @@ export class Scene {
             const modified = new Map(this.ownedModifiedLights);
             this.ownedAddedLightIds.clear();
             this.ownedModifiedLights.clear();
+            this.ownedLightOrderBeforeChain = null;
             // Keep all lights NOT added by LightEdit; restore any modified light (scene:N or pre-existing user:<name>) in place.
             const kept: { id: string; light: AnalyticLight }[] = [];
             const presentIds = new Set<string>();

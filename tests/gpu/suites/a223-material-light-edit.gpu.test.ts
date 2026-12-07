@@ -429,4 +429,45 @@ gpuTest("A223.restoresRemovedApiUserLight", async ({ device }) => {
     if (!scene.getLightIds().includes("user:apiFill")) {
         throw new Error(`Expected user:apiFill to be restored in scene.getLightIds(), got ${JSON.stringify(scene.getLightIds())}`);
     }
+
+    // 3. Multi-remove ordering regression: from [scene:0, user:apiFill, user:apiRim], remove two lights in BOTH orders
+    //    (scene:0 then user:apiFill, AND user:apiFill then scene:0) and assert exact restored ID order [scene:0, user:apiFill, user:apiRim].
+    const apiRim: AnalyticLight = {
+        type: LightType.Directional,
+        name: "ApiRim",
+        dirW: new float3(0, -1, 0),
+        intensity: new float3(0, 3, 0),
+        active: true,
+        castShadow: false,
+    };
+    const ids2 = scene.getLightIds();
+    scene.replaceAnalyticLights([
+        ...scene.lights.map((light, i) => ({ id: ids2[i] ?? `scene:${i}`, light })),
+        { id: "user:apiRim", light: apiRim },
+    ]);
+    const expectedOrder = ["scene:0", "user:apiFill", "user:apiRim"];
+    for (const [firstId, secondId] of [
+        ["scene:0", "user:apiFill"],
+        ["user:apiFill", "scene:0"],
+    ] as const) {
+        const g = new RenderGraph(device, `A223 multi-remove ${firstId} then ${secondId}`);
+        g.onResize(size, size);
+        g.addPass(createPass(device, "LightEdit", { lightId: firstId, action: "Remove" }), "R0");
+        g.addPass(createPass(device, "LightEdit", { lightId: secondId, action: "Remove" }), "R1");
+        g.addEdge("R0.state", "R1.inState");
+        g.addPass(createPass(device, "GBufferRaster", {}), "G");
+        g.addPass(createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" }), "L");
+        g.addEdge("R1.state", "L.lightingState");
+        g.addEdge("G.vbuffer", "L.vbuffer");
+        g.markOutput("L.color");
+        g.setScene(scene);
+        g.execute(device.getRenderContext());
+        if (JSON.stringify(scene.getLightIds()) !== JSON.stringify(["user:apiRim"])) {
+            throw new Error(`Expected only user:apiRim after removing ${firstId} and ${secondId}, got ${JSON.stringify(scene.getLightIds())}`);
+        }
+        uneditedGraph.execute(device.getRenderContext());
+        if (JSON.stringify(scene.getLightIds()) !== JSON.stringify(expectedOrder)) {
+            throw new Error(`Expected exact restored light order ${JSON.stringify(expectedOrder)} after removing ${firstId} then ${secondId}, got ${JSON.stringify(scene.getLightIds())}`);
+        }
+    }
 });
