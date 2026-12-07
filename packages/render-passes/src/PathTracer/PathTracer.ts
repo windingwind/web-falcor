@@ -512,6 +512,12 @@ export class PathTracer extends RenderPass {
                 .bindFlags(ResourceBindFlags.ShaderResource)
                 .flags(FieldFlags.Optional);
         }
+        r.addInput("materialState", "MaterialEdit ordering dependency")
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
+        r.addInput("lightingState", "LightEdit / SceneLighting ordering dependency")
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         r.addOutput("color", "Output color (linear)")
             .texture2D(w, h)
             .format(ResourceFormat.RGBA32Float)

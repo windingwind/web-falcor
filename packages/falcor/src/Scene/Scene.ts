@@ -491,6 +491,73 @@ export interface SceneMaterialDesc {
     propertyAnimation?: MaterialPropertyAnimation;
 }
 
+/** Read-only snapshot of one imported material (owned by Scene, read by MaterialEdit / LightEdit). */
+export interface ImportedMaterialBaseline {
+    readonly index: number;
+    readonly name: string;
+    readonly header: Readonly<Partial<MaterialHeaderDesc>>;
+    readonly basic: Readonly<BasicMaterialDesc>;
+    readonly extension?: Readonly<MaterialExtensionDesc>;
+}
+
+/** Read-only snapshot of one imported analytic light (owned by Scene, read by LightEdit). */
+export interface ImportedLightBaseline {
+    readonly id: string;
+    readonly index: number;
+    readonly light: Readonly<AnalyticLight>;
+}
+
+/** Read-only snapshot of the imported environment map state (owned by Scene, read by LightEdit). */
+export interface ImportedEnvironmentBaseline {
+    readonly envMap: EnvMap | null;
+    readonly intensity: number;
+    readonly rotationDeg: readonly [number, number, number];
+}
+
+/**
+ * Documented read-only snapshot of the scene's imported materials, lights, and environment (A223).
+ * Owned by the Scene/loader; edit nodes only read it to restore baseline or layer non-destructive overrides.
+ */
+export interface SceneImportedBaseline {
+    readonly materials: readonly ImportedMaterialBaseline[];
+    readonly lights: readonly ImportedLightBaseline[];
+    readonly environment: ImportedEnvironmentBaseline;
+}
+
+function cloneBasicDesc(b: BasicMaterialDesc): BasicMaterialDesc {
+    return {
+        ...b,
+        ...(b.baseColor && { baseColor: new float4(b.baseColor.x, b.baseColor.y, b.baseColor.z, b.baseColor.w) }),
+        ...(b.specular && { specular: new float4(b.specular.x, b.specular.y, b.specular.z, b.specular.w) }),
+        ...(b.emissive && { emissive: new float3(b.emissive.x, b.emissive.y, b.emissive.z) }),
+        ...(b.transmission && { transmission: new float3(b.transmission.x, b.transmission.y, b.transmission.z) }),
+        ...(b.volumeAbsorption && { volumeAbsorption: new float3(b.volumeAbsorption.x, b.volumeAbsorption.y, b.volumeAbsorption.z) }),
+        ...(b.volumeScattering && { volumeScattering: new float3(b.volumeScattering.x, b.volumeScattering.y, b.volumeScattering.z) }),
+    };
+}
+
+function cloneAnalyticLight(l: AnalyticLight): AnalyticLight {
+    return {
+        type: l.type,
+        name: l.name,
+        active: l.active,
+        animated: l.animated,
+        intensity: l.intensity.clone(),
+        posW: l.posW?.clone(),
+        dirW: l.dirW?.clone(),
+        angle: l.angle,
+        openingAngle: l.openingAngle,
+        penumbraAngle: l.penumbraAngle,
+        radius: l.radius,
+        spotFalloff: l.spotFalloff,
+        range: l.range,
+        castShadow: l.castShadow,
+        transMat: l.transMat?.clone(),
+        nodeID: l.nodeID,
+        propertyAnimation: l.propertyAnimation,
+    };
+}
+
 /** The textureID of a Texture-mode handle, else undefined (uniform and invalid handles have none). */
 const textureIDOf = (handle: number | undefined): number | undefined =>
     handle !== undefined && ((handle >>> 29) & 0x3) === TextureHandleMode.Texture ? handle & 0x1fffffff : undefined;
@@ -1660,6 +1727,28 @@ export class Scene {
         // material records its byte offsets (§9: no binding arrays in WGSL).
         this.materialCount = materials.length;
         this.materialDescs = materials;
+        // Capture read-only imported baseline (A223) before any graph edit nodes execute.
+        this._importedMaterials = Object.freeze(
+            materials.map((m, index) =>
+                Object.freeze({
+                    index,
+                    name: m.name ?? "",
+                    header: Object.freeze({ ...(m.header ?? {}) }),
+                    basic: Object.freeze(cloneBasicDesc(m.basic)),
+                    ...(m.extension && { extension: Object.freeze({ ...m.extension }) }),
+                }),
+            ),
+        );
+        this._importedLights = Object.freeze(
+            this.analyticLights.map((l, index) =>
+                Object.freeze({
+                    id: `scene:${index}`,
+                    index,
+                    light: Object.freeze(cloneAnalyticLight(l)),
+                }),
+            ),
+        );
+        this.analyticLightIds = this.analyticLights.map((_, index) => `scene:${index}`);
         // Every measured material appends its arrays; offsets are handed to the shader.
         const regions: { at: number; data: ArrayBufferView }[] = [];
         let bufferSize = 0;
@@ -1861,16 +1950,25 @@ export class Scene {
     }
 
     /** Mirrors Scene::setEnvMap; python's setEnvMap(path) (Scene::loadEnvMap) loads asynchronously. */
-    setEnvMap(envMap: EnvMap | string | null): boolean | void {
+    setEnvMap(envMap: EnvMap | string | null, options?: { readonly isOverride?: boolean }): boolean | void {
         if (typeof envMap !== "string") {
             this.mEnvMap = envMap;
+            if (!options?.isOverride && !this._importedEnvCaptured && envMap !== null) {
+                this._importedEnvCaptured = true;
+                this._importedEnvironment = Object.freeze({
+                    envMap,
+                    intensity: envMap.intensity,
+                    rotationDeg: Object.freeze([...envMap.rotationDeg] as [number, number, number]),
+                });
+            }
             this.bumpUpdates();
             return;
         }
         const path = envMap;
         this.pendingEnvMap = (async () => {
             const { EnvMap } = await import("./Lights/EnvMap.js");
-            this.mEnvMap = await EnvMap.createFromUrl(this.device, await resolveAssetUrl(path, "", AssetCategory.Any));
+            const loaded = await EnvMap.createFromUrl(this.device, await resolveAssetUrl(path, "", AssetCategory.Any));
+            this.setEnvMap(loaded, options);
         })().catch((err) => Logger.warning(`Failed to load environment map from '${path}': ${err}`));
         return true;
     }
@@ -2125,6 +2223,44 @@ export class Scene {
 
     /** Set by SceneLight edits; the buffer is repacked before the next bind. */
     private lightsDirty = false;
+    private readonly _importedMaterials: readonly ImportedMaterialBaseline[];
+    private readonly _importedLights: readonly ImportedLightBaseline[];
+    private _importedEnvCaptured = false;
+    private _importedEnvironment: ImportedEnvironmentBaseline = Object.freeze({
+        envMap: null,
+        intensity: 1,
+        rotationDeg: Object.freeze([0, 0, 0] as const),
+    });
+    /** Stable light IDs (`scene:N` or `user:<name>`) aligned 1:1 with `this.analyticLights` (A223). */
+    private analyticLightIds: string[] = [];
+
+    /** Documented read-only snapshot of the scene's imported materials, lights, and environment (A223). */
+    get importedBaseline(): SceneImportedBaseline {
+        return Object.freeze({
+            materials: this._importedMaterials,
+            lights: this._importedLights,
+            environment: this._importedEnvironment,
+        });
+    }
+
+    /** Stable light IDs aligned with `scene.lights` (`scene:N` for imported lights, `user:<name>` for added lights). */
+    getLightIds(): readonly string[] {
+        return this.analyticLightIds;
+    }
+
+    /** Replaces the scene's analytic light list with explicit stable IDs and repacks the GPU light buffer (A223). */
+    replaceAnalyticLights(entries: readonly { readonly id: string; readonly light: AnalyticLight }[]): void {
+        this.analyticLights.length = 0;
+        this.analyticLightIds = [];
+        for (const entry of entries) {
+            const wrapped = entry.light instanceof SceneLight
+                ? entry.light
+                : new SceneLight(entry.light, () => (this.lightsDirty = true));
+            this.analyticLights.push(wrapped);
+            this.analyticLightIds.push(entry.id);
+        }
+        this.updateLights();
+    }
 
     /** A material record as a SceneMaterial (native property names; edits repack it). */
     private wrapMaterial(m: SceneMaterialDesc): SceneMaterial {

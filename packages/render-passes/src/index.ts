@@ -136,6 +136,9 @@ export * from "./Stylize/PaperOverlay.js";
 export * from "./SensorNoise/SensorNoise.js";
 export * from "./SensorNoise/SensorNoiseModel.js";
 export * from "./Lighting/SceneLighting.js";
+export * from "./SceneEdit/MaterialEdit.js";
+export * from "./SceneEdit/LightEdit.js";
+export * from "./SceneEdit/SceneEditConverters.js";
 
 export * from "./Film/FilmHalation.js";
 export * from "./Film/FilmLightLeak.js";

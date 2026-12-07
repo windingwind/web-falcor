@@ -263,6 +263,12 @@ export class ForwardAlphaBlend extends RenderPass {
             .rawBuffer(kCascadeDataBytes)
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
+        r.addInput("materialState", "MaterialEdit ordering dependency")
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
+        r.addInput("lightingState", "LightEdit / SceneLighting ordering dependency")
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         r.addOutput("dst", "Scene radiance with alpha-blended surfaces composited")
             .texture2D(w, h)
             .format(ResourceFormat.RGBA32Float)

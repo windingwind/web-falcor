@@ -283,6 +283,9 @@ export class CascadedShadowMap extends RenderPass {
             .rawBuffer(0)
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
+        r.addInput("lightingState", "LightEdit / SceneLighting ordering dependency")
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         return r;
     }
 

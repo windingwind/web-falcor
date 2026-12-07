@@ -306,6 +306,9 @@ export class EnvPrefilterPass extends RenderPass {
             .format(inFormat)
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
+        r.addInput("lightingState", "LightEdit / SceneLighting ordering dependency")
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         r.addOutput("envPrefiltered", "Filament PMREM GGX prefiltered specular cubemap")
             .textureCube(this.resolution, this.resolution, this.mipLevels)
             .format(outFormat)
