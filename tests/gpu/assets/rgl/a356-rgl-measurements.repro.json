@@ -1,0 +1,6 @@
+{
+  "testSet": [
+    "RGLMaterial.isotropicMeasurementEvaluates",
+    "RGLMaterial.anisotropicMeasurementEvaluates"
+  ]
+}

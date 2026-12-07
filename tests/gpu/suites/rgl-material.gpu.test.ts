@@ -11,14 +11,14 @@
  * its sampling must agree with its own pdf and evaluation, and the integrated
  * albedo must be a plausible energy-conserving reflectance.
  *
- * Fetch the measurements with: npm run download:assets -- rgl
+ * The two public measurements are pinned under tests/gpu/assets/rgl.
  */
 
 import { BSDFIntegrator, Buffer, ComputePass, MaterialType, MemoryType, ResourceBindFlags, Scene, float2, float3, float4, loadRGLFile } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
-import { gpuTest, expectEq, expectClose, SkipError } from "../harness/registry.js";
+import { gpuTest, expectEq, expectClose, type GpuTestFn } from "../harness/registry.js";
 
-const kRglDir = "/Falcor/media/rgl/";
+const kRglDir = "/tests/gpu/assets/rgl/";
 
 function makeScene(device: ConstructorParameters<typeof Scene>[0], rgl: Awaited<ReturnType<typeof loadRGLFile>>) {
     const vertices = [
@@ -93,14 +93,8 @@ function hemisphereDirections(count: number): number[][] {
     return dirs;
 }
 
-for (const [file, grid] of [
-    ["acrylic_felt_green_rgb.bsdf", "isotropic"],
-    ["aniso_morpho_melenaus_rgb.bsdf", "anisotropic"],
-] as const) {
-    gpuTest(`RGLMaterial.${grid}MeasurementEvaluates`, async ({ device }) => {
-        if (!(await fetch(kRglDir + file, { method: "HEAD" })).ok) {
-            throw new SkipError(`Falcor/media/rgl/${file} missing (npm run download:assets -- rgl)`);
-        }
+function measurement(file: string, grid: "isotropic" | "anisotropic"): GpuTestFn {
+    return async ({ device }) => {
         const rgl = await loadRGLFile(kRglDir + file);
         console.error(`# RGL ${file}: "${rgl.description}" isotropic=${rgl.isotropic} theta=${rgl.thetaI.length} phi=${rgl.phiI.length} vndf=${rgl.vndfSize.join("x")} lumi=${rgl.lumiSize.join("x")}`);
         expectEq(rgl.isotropic, grid === "isotropic", "isotropy matches the measurement");
@@ -201,5 +195,8 @@ for (const [file, grid] of [
         const reported = withLut[3]!;
         console.error(`# RGL reported albedo (G, normal incidence): ${reported.toFixed(4)}`);
         expectEq(Number.isFinite(reported) && reported >= 0 && reported <= 1.2, true, `LUT albedo in range (${reported})`);
-    });
+    };
 }
+
+gpuTest("RGLMaterial.isotropicMeasurementEvaluates", measurement("acrylic_felt_green_rgb.bsdf", "isotropic"));
+gpuTest("RGLMaterial.anisotropicMeasurementEvaluates", measurement("aniso_morpho_melenaus_rgb.bsdf", "anisotropic"));
