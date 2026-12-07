@@ -28,13 +28,17 @@ import {
     RenderPassReflection,
     ResourceBindFlags,
     ResourceFormat,
-    createPass,
+    buildRenderGraphFromSpec,
+    cloneSubgraphSpec,
     registerRenderPass,
+    validateSubgraphSpec,
     type CompileData,
     type DerivedView,
     type Device,
+    type PropertyValue,
     type RenderContext,
     type RenderData,
+    type SubgraphSpec,
     type Texture,
     type ViewGraphBuilder,
 } from "@web-falcor/falcor";
@@ -95,82 +99,105 @@ const kResourceFormats: Readonly<Record<StereoOutputFormat, ResourceFormat>> = {
 };
 
 /**
- * The default eye graph: a center-sampled G-buffer and deferred lighting with ray-traced shadows, i.e. the usual mono
- * raster graph. Shadow maps would be fitted to each eye's frustum separately and could disagree between the eyes;
- * ray-traced visibility does not depend on the view. GBuffer.viewW is deliberately not connected: GBufferRaster
- * clears it to zero where there is no geometry, and DeferredLighting would then look the env map up in the zero
- * direction (one flat colour instead of the sky). Without it DeferredLighting takes each pixel's direction from the
- * eye camera (computeRayPinhole, which includes the off-axis shift), for geometry and background alike.
+ * Builds the editable declarative `SubgraphSpec` for a StereoViews preset (`RasterLit`, `RasterFull`, `PathTraced`).
+ * Shadow maps would be fitted to each eye's frustum separately and could disagree between the eyes;
+ * ray-traced visibility does not depend on the view.
  */
-function buildPresetEyeGraph(
-    device: Device,
-    view: DerivedView,
+function presetEyeGraphSpec(
     pipeline: StereoEyePipeline,
     rngMode: StereoRngMode,
     quantizeScale: number,
-    initialOrigin: [number, number, number],
-    worldRngPasses: RenderPass[],
-): RenderGraph {
+    initialOrigin: [number, number, number] = [0, 0, 0],
+): SubgraphSpec {
     const modeName = rngMode === StereoRngMode.WorldSpace ? "WorldSpace" : "ScreenSpace";
-    const graph = new RenderGraph(device, `${kPassName}:${view.name}`);
     if (pipeline === StereoEyePipeline.PathTraced) {
-        graph.addPass(createPass(device, "VBufferRT", { samplePattern: "Center", useAlphaTest: true }), "VBuffer");
-        const pt = createPass(device, "PathTracer", {
-            samplesPerPixel: 4,
-            fixedSeed: 1,
-            rngMode: modeName,
-            worldRngQuantizeScale: quantizeScale,
-            worldRngOrigin: initialOrigin,
-        });
-        worldRngPasses.push(pt);
-        graph.addPass(pt, "PT");
-        graph.addEdge("VBuffer.vbuffer", "PT.vbuffer");
-        return graph;
+        return {
+            passes: [
+                { name: "VBuffer", type: "VBufferRT", properties: { samplePattern: "Center", useAlphaTest: true } },
+                {
+                    name: "PT",
+                    type: "PathTracer",
+                    properties: {
+                        samplesPerPixel: 4,
+                        fixedSeed: 1,
+                        rngMode: modeName,
+                        worldRngQuantizeScale: quantizeScale,
+                        worldRngOrigin: [...initialOrigin],
+                    },
+                },
+            ],
+            edges: [["VBuffer.vbuffer", "PT.vbuffer"]],
+            outputs: { color: "PT.color" },
+        };
     }
 
     const full = pipeline === StereoEyePipeline.RasterFull;
-    graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center", alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" }), "GBuffer");
-    graph.addPass(createPass(device, "EnvPrefilterPass", { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" }), "Env");
-    const sky = createPass(device, "SkyVisibility", {
-        requirePrefiltered: true,
-        directionalOcclusion: "BentNormal",
-        brdf: "Material",
-        ...(full ? { bounces: 3 } : {}),
-        rngMode: modeName,
-        worldRngQuantizeScale: quantizeScale,
-        worldRngOrigin: initialOrigin,
-    });
-    worldRngPasses.push(sky);
-    graph.addPass(sky, "Sky");
-    graph.addPass(createPass(device, "DeferredLighting", {
-        requirePrefiltered: true,
-        skySpecularSamples: 256,
-        skySpecularSeed: 0,
-        shadowMode: "RayTraced",
-        skyLighting: "SkyVisibility",
-        ...(full ? { indirectSpecular: true } : {}),
-    }), "Lighting");
-    graph.addPass(createPass(device, "SceneColorPyramid", {}), "Opaque");
-    graph.addPass(createPass(device, "ForwardTranslucency", { requirePrefiltered: true, shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Translucency");
-    graph.addEdge("GBuffer.vbuffer", "Sky.vbuffer");
-    graph.addEdge("Env.envPrefiltered", "Sky.envPrefiltered");
-    graph.addEdge("Env.envIrradianceSH", "Sky.envIrradianceSH");
-    graph.addEdge("Env.envPrefiltered", "Lighting.envPrefiltered");
-    graph.addEdge("Env.envIrradianceSH", "Lighting.envIrradianceSH");
-    graph.addEdge("Env.envPrefiltered", "Translucency.envPrefiltered");
-    graph.addEdge("Env.envIrradianceSH", "Translucency.envIrradianceSH");
-    graph.addEdge("Sky.skyIndirect", "Lighting.skyIndirect");
-    if (full) graph.addEdge("Sky.skyBounce", "Lighting.skyBounce");
-    graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
-    graph.addEdge("Lighting.color", "Opaque.color");
-    graph.addEdge("Opaque.pyramid", "Translucency.color");
-    graph.addEdge("GBuffer.depth", "Translucency.depth");
-    graph.addEdge("Sky.skyIndirect", "Translucency.skyIndirect");
-    return graph;
+    return {
+        passes: [
+            { name: "GBuffer", type: "GBufferRaster", properties: { samplePattern: "Center", alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" } },
+            { name: "Env", type: "EnvPrefilterPass", properties: { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" } },
+            {
+                name: "Sky",
+                type: "SkyVisibility",
+                properties: {
+                    requirePrefiltered: true,
+                    directionalOcclusion: "BentNormal",
+                    brdf: "Material",
+                    ...(full ? { bounces: 3 } : {}),
+                    rngMode: modeName,
+                    worldRngQuantizeScale: quantizeScale,
+                    worldRngOrigin: [...initialOrigin],
+                },
+            },
+            {
+                name: "Lighting",
+                type: "DeferredLighting",
+                properties: {
+                    requirePrefiltered: true,
+                    skySpecularSamples: 256,
+                    skySpecularSeed: 0,
+                    shadowMode: "RayTraced",
+                    skyLighting: "SkyVisibility",
+                    ...(full ? { indirectSpecular: true } : {}),
+                },
+            },
+            { name: "Opaque", type: "SceneColorPyramid", properties: {} },
+            { name: "Translucency", type: "ForwardTranslucency", properties: { requirePrefiltered: true, shadowMode: "RayTraced", skyLighting: "SkyVisibility" } },
+        ],
+        edges: [
+            ["GBuffer.vbuffer", "Sky.vbuffer"],
+            ["Env.envPrefiltered", "Sky.envPrefiltered"],
+            ["Env.envIrradianceSH", "Sky.envIrradianceSH"],
+            ["Env.envPrefiltered", "Lighting.envPrefiltered"],
+            ["Env.envIrradianceSH", "Lighting.envIrradianceSH"],
+            ["Env.envPrefiltered", "Translucency.envPrefiltered"],
+            ["Env.envIrradianceSH", "Translucency.envIrradianceSH"],
+            ["Sky.skyIndirect", "Lighting.skyIndirect"],
+            ...(full ? ([["Sky.skyBounce", "Lighting.skyBounce"]] as [string, string][]) : []),
+            ["GBuffer.vbuffer", "Lighting.vbuffer"],
+            ["Lighting.color", "Opaque.color"],
+            ["Opaque.pyramid", "Translucency.color"],
+            ["GBuffer.depth", "Translucency.depth"],
+            ["Sky.skyIndirect", "Translucency.skyIndirect"],
+        ],
+        outputs: { color: "Translucency.dst" },
+    };
 }
 
-function presetEyeOutput(pipeline: StereoEyePipeline): string {
-    return pipeline === StereoEyePipeline.PathTraced ? "PT.color" : "Translucency.dst";
+function buildEyeGraphFromSpec(
+    device: Device,
+    view: DerivedView,
+    spec: SubgraphSpec,
+    worldRngPasses: RenderPass[],
+): RenderGraph {
+    const graph = buildRenderGraphFromSpec(device, `${kPassName}:${view.name}`, spec);
+    for (const p of spec.passes) {
+        const node = graph.getPass(p.name);
+        if (node && node.getProperties().has("worldRngOrigin")) {
+            worldRngPasses.push(node);
+        }
+    }
+    return graph;
 }
 
 /** A stereoscopic pair from the scene camera; see the file comment. */
@@ -186,6 +213,7 @@ export class StereoViews extends RenderPass {
     private mRngMode = StereoRngMode.WorldSpace;
     private mWorldRngQuantizeScale = 1.0;
 
+    private mViewGraphSpec: SubgraphSpec | null = null;
     private mCustomEyeGraph: { build: ViewGraphBuilder; output: string } | null = null;
     private mWorldRngPasses: RenderPass[] = [];
     /** Bumped by setViewGraph or preset changes so that the next execute rebuilds the eyes. */
@@ -226,18 +254,25 @@ export class StereoViews extends RenderPass {
         const eyePipeline = reader.enumeration("eyePipeline", this.mEyePipeline, StereoEyePipeline);
         const rngMode = reader.enumeration("rngMode", this.mRngMode, StereoRngMode);
         const worldRngQuantizeScale = reader.number("worldRngQuantizeScale", this.mWorldRngQuantizeScale, 0.25, 4.0);
+        const viewGraph = reader.structured<SubgraphSpec | null>(
+            "viewGraph",
+            this.mViewGraphSpec,
+            (value) => (value === null ? null : validateSubgraphSpec(this.device, kPassName, value, [kEyeChannel])),
+        );
         reader.rejectUnknown();
         const presetChanged =
             eyePipeline !== this.mEyePipeline ||
             rngMode !== this.mRngMode ||
             worldRngQuantizeScale !== this.mWorldRngQuantizeScale;
+        const viewGraphChanged = JSON.stringify(viewGraph) !== JSON.stringify(this.mViewGraphSpec);
         this.mRig = { interpupillaryDistance, convergenceDistance, projection };
         this.mOutputFormat = outputFormat;
         this.mViewBudgetMiB = viewBudgetMiB;
         this.mEyePipeline = eyePipeline;
         this.mRngMode = rngMode;
         this.mWorldRngQuantizeScale = worldRngQuantizeScale;
-        if (presetChanged) {
+        this.mViewGraphSpec = viewGraph;
+        if (presetChanged || viewGraphChanged) {
             this.mCustomEyeGraph = null;
             this.mEyeGraphGeneration++;
         }
@@ -254,7 +289,18 @@ export class StereoViews extends RenderPass {
             eyePipeline: StereoEyePipeline[this.mEyePipeline]!,
             rngMode: StereoRngMode[this.mRngMode]!,
             worldRngQuantizeScale: this.mWorldRngQuantizeScale,
+            viewGraph: (this.mViewGraphSpec ? cloneSubgraphSpec(this.mViewGraphSpec) : null) as unknown as PropertyValue,
         });
+    }
+
+    /**
+     * Returns an editable deep copy of the active per-eye `SubgraphSpec` (either the custom `viewGraph` property
+     * or the current `eyePipeline` preset). Mutate passes/properties/edges and pass back via `setProperties({ viewGraph })`.
+     */
+    getViewGraphSpec(): SubgraphSpec {
+        return cloneSubgraphSpec(
+            this.mViewGraphSpec ?? presetEyeGraphSpec(this.mEyePipeline, this.mRngMode, this.mWorldRngQuantizeScale),
+        );
     }
 
     /** The current rig parameters. */
@@ -354,11 +400,11 @@ export class StereoViews extends RenderPass {
         this.mEyes?.dispose(context);
         this.mWorldRngPasses = [];
         const custom = this.mCustomEyeGraph;
+        const activeSpec = this.mViewGraphSpec ?? presetEyeGraphSpec(this.mEyePipeline, this.mRngMode, this.mWorldRngQuantizeScale, initialOrigin);
         const buildGraph: ViewGraphBuilder = custom
             ? custom.build
-            : (device, view) =>
-                buildPresetEyeGraph(device, view, this.mEyePipeline, this.mRngMode, this.mWorldRngQuantizeScale, initialOrigin, this.mWorldRngPasses);
-        const eyeOutput = custom ? custom.output : presetEyeOutput(this.mEyePipeline);
+            : (device, view) => buildEyeGraphFromSpec(device, view, activeSpec, this.mWorldRngPasses);
+        const eyeOutput = custom ? custom.output : activeSpec.outputs[kEyeChannel]!;
         this.mEyes = new MultiViewSubgraph(this.device, {
             views,
             width,

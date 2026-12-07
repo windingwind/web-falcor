@@ -22,24 +22,26 @@ import {
     FieldFlags,
     MultiViewSubgraph,
     Properties,
-    RenderGraph,
     RenderPass,
     RenderPassReflection,
     ResourceBindFlags,
     ResourceFormat,
     TextureFilteringMode,
     TextureAddressingMode,
+    buildRenderGraphFromSpec,
+    cloneSubgraphSpec,
     createCubeFaceViews,
-    createPass,
     cubeFaceTanHalfFov,
     kCubeFaceBases,
     registerRenderPass,
+    validateSubgraphSpec,
     type CompileData,
-    type DerivedView,
     type Device,
+    type PropertyValue,
     type RenderContext,
     type RenderData,
     type Sampler,
+    type SubgraphSpec,
     type Texture,
     type ViewGraphBuilder,
 } from "@web-falcor/falcor";
@@ -85,37 +87,39 @@ export interface WideAngleViewOutputs {
 }
 
 /**
- * The default per-face graph: a center-sampled G-buffer and deferred lighting with ray-traced shadows. Shadow maps
- * would be fitted to each face's frustum separately and disagree at face seams; ray-traced visibility does not
- * depend on the view.
+ * Builds the editable declarative `SubgraphSpec` for the default per-face lit graph:
+ * a center-sampled G-buffer, sky visibility, deferred lighting with ray-traced shadows, and forward translucency.
  */
-function litFaceGraph(device: Device, view: DerivedView): RenderGraph {
-    const graph = new RenderGraph(device, `${kPassName}:${view.name}`);
-    graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center", alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" }), "GBuffer");
-    graph.addPass(createPass(device, "EnvPrefilterPass", { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" }), "Env");
-    graph.addPass(createPass(device, "SkyVisibility", { requirePrefiltered: true, directionalOcclusion: "BentNormal", brdf: "Material" }), "Sky");
-    graph.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, skySpecularSamples: 256, skySpecularSeed: 0, shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Lighting");
-    graph.addPass(createPass(device, "SceneColorPyramid", {}), "Opaque");
-    graph.addPass(createPass(device, "ForwardTranslucency", { requirePrefiltered: true, shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Translucency");
-    graph.addEdge("GBuffer.vbuffer", "Sky.vbuffer");
-    graph.addEdge("GBuffer.viewW", "Sky.viewW");
-    graph.addEdge("Env.envPrefiltered", "Sky.envPrefiltered");
-    graph.addEdge("Env.envIrradianceSH", "Sky.envIrradianceSH");
-    graph.addEdge("Env.envPrefiltered", "Lighting.envPrefiltered");
-    graph.addEdge("Env.envIrradianceSH", "Lighting.envIrradianceSH");
-    graph.addEdge("Env.envPrefiltered", "Translucency.envPrefiltered");
-    graph.addEdge("Env.envIrradianceSH", "Translucency.envIrradianceSH");
-    graph.addEdge("Sky.skyIndirect", "Lighting.skyIndirect");
-    graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
-    graph.addEdge("GBuffer.viewW", "Lighting.viewW");
-    graph.addEdge("Lighting.color", "Opaque.color");
-    graph.addEdge("Opaque.pyramid", "Translucency.color");
-    graph.addEdge("GBuffer.depth", "Translucency.depth");
-    graph.addEdge("Sky.skyIndirect", "Translucency.skyIndirect");
-    return graph;
+function defaultFaceGraphSpec(): SubgraphSpec {
+    return {
+        passes: [
+            { name: "GBuffer", type: "GBufferRaster", properties: { samplePattern: "Center", alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" } },
+            { name: "Env", type: "EnvPrefilterPass", properties: { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" } },
+            { name: "Sky", type: "SkyVisibility", properties: { requirePrefiltered: true, directionalOcclusion: "BentNormal", brdf: "Material" } },
+            { name: "Lighting", type: "DeferredLighting", properties: { requirePrefiltered: true, skySpecularSamples: 256, skySpecularSeed: 0, shadowMode: "RayTraced", skyLighting: "SkyVisibility" } },
+            { name: "Opaque", type: "SceneColorPyramid", properties: {} },
+            { name: "Translucency", type: "ForwardTranslucency", properties: { requirePrefiltered: true, shadowMode: "RayTraced", skyLighting: "SkyVisibility" } },
+        ],
+        edges: [
+            ["GBuffer.vbuffer", "Sky.vbuffer"],
+            ["GBuffer.viewW", "Sky.viewW"],
+            ["Env.envPrefiltered", "Sky.envPrefiltered"],
+            ["Env.envIrradianceSH", "Sky.envIrradianceSH"],
+            ["Env.envPrefiltered", "Lighting.envPrefiltered"],
+            ["Env.envIrradianceSH", "Lighting.envIrradianceSH"],
+            ["Env.envPrefiltered", "Translucency.envPrefiltered"],
+            ["Env.envIrradianceSH", "Translucency.envIrradianceSH"],
+            ["Sky.skyIndirect", "Lighting.skyIndirect"],
+            ["GBuffer.vbuffer", "Lighting.vbuffer"],
+            ["GBuffer.viewW", "Lighting.viewW"],
+            ["Lighting.color", "Opaque.color"],
+            ["Opaque.pyramid", "Translucency.color"],
+            ["GBuffer.depth", "Translucency.depth"],
+            ["Sky.skyIndirect", "Translucency.skyIndirect"],
+        ],
+        outputs: { color: "Translucency.dst", position: "GBuffer.posW" },
+    };
 }
-
-const kLitFaceOutputs: WideAngleViewOutputs = { color: "Translucency.dst", position: "GBuffer.posW" };
 
 /** Fisheye / wide-angle image assembled from cube faces rendered around the camera. */
 export class TrueWideAngleProjection extends RenderPass {
@@ -126,9 +130,9 @@ export class TrueWideAngleProjection extends RenderPass {
     private mOutsideColor: Color4 = [0, 0, 0, 1];
     private mViewBudgetMiB = kDefaultViewBudgetMiB;
 
-    private mBuildFaceGraph: ViewGraphBuilder = litFaceGraph;
-    private mFaceOutputs: WideAngleViewOutputs = kLitFaceOutputs;
-    /** Bumped by setViewGraph so that the next execute rebuilds the faces with the new graph. */
+    private mViewGraphSpec: SubgraphSpec | null = null;
+    private mCustomFaceGraph: { build: ViewGraphBuilder; outputs: WideAngleViewOutputs } | null = null;
+    /** Bumped by setViewGraph or viewGraph property changes so that the next execute rebuilds the faces. */
     private mFaceGraphGeneration = 0;
     private mSubgraph: MultiViewSubgraph | null = null;
     private mSubgraphKey = "";
@@ -158,12 +162,23 @@ export class TrueWideAngleProjection extends RenderPass {
         const faceResolution = readInteger(properties, "faceResolution", this.mFaceResolution, kMinFaceResolution, kMaxFaceResolution);
         const outsideColor = readColor(properties, "outsideColor", this.mOutsideColor);
         const viewBudgetMiB = readInteger(properties, "viewBudgetMiB", this.mViewBudgetMiB, 1, kMaxViewBudgetMiB);
+        let viewGraph = this.mViewGraphSpec;
+        if (properties.has("viewGraph")) {
+            const raw = properties.get("viewGraph", null);
+            viewGraph = raw === null ? null : validateSubgraphSpec(this.device, kPassName, raw, [kColorChannel, kPositionChannel]);
+        }
+        const viewGraphChanged = JSON.stringify(viewGraph) !== JSON.stringify(this.mViewGraphSpec);
         this.mProjection = projection;
         this.mFieldOfViewDegrees = fieldOfView;
         this.mFraming = framing;
         this.mFaceResolution = faceResolution;
         this.mOutsideColor = outsideColor;
         this.mViewBudgetMiB = viewBudgetMiB;
+        this.mViewGraphSpec = viewGraph;
+        if (viewGraphChanged) {
+            this.mCustomFaceGraph = null;
+            this.mFaceGraphGeneration++;
+        }
     }
 
     /** Every property with enums by name; feeding it back to setProperties is a no-op. */
@@ -175,7 +190,16 @@ export class TrueWideAngleProjection extends RenderPass {
             faceResolution: this.mFaceResolution,
             outsideColor: [...this.mOutsideColor],
             viewBudgetMiB: this.mViewBudgetMiB,
+            viewGraph: (this.mViewGraphSpec ? cloneSubgraphSpec(this.mViewGraphSpec) : null) as unknown as PropertyValue,
         });
+    }
+
+    /**
+     * Returns an editable deep copy of the active per-face `SubgraphSpec` (either the custom `viewGraph` property
+     * or the default lit cube-face graph). Mutate passes/properties/edges and pass back via `setProperties({ viewGraph })`.
+     */
+    getViewGraphSpec(): SubgraphSpec {
+        return cloneSubgraphSpec(this.mViewGraphSpec ?? defaultFaceGraphSpec());
     }
 
     /**
@@ -190,8 +214,7 @@ export class TrueWideAngleProjection extends RenderPass {
                 throw new Error(`${kPassName}: setViewGraph output '${label}' must be "Pass.field", got ${JSON.stringify(reference)}`);
             }
         }
-        this.mBuildFaceGraph = buildGraph;
-        this.mFaceOutputs = { color: outputs.color, position: outputs.position };
+        this.mCustomFaceGraph = { build: buildGraph, outputs: { color: outputs.color, position: outputs.position } };
         this.mFaceGraphGeneration++;
     }
 
@@ -249,12 +272,20 @@ export class TrueWideAngleProjection extends RenderPass {
         const key = `${this.mFaceResolution}:${this.mViewBudgetMiB}:${this.mFaceGraphGeneration}`;
         if (this.mSubgraph && key === this.mSubgraphKey) return this.mSubgraph;
         this.mSubgraph?.dispose(context);
+        const custom = this.mCustomFaceGraph;
+        const activeSpec = this.mViewGraphSpec ?? defaultFaceGraphSpec();
+        const buildGraph: ViewGraphBuilder = custom
+            ? custom.build
+            : (device, view) => buildRenderGraphFromSpec(device, `${kPassName}:${view.name}`, activeSpec);
+        const channels = custom
+            ? { [kColorChannel]: custom.outputs.color, [kPositionChannel]: custom.outputs.position }
+            : { [kColorChannel]: activeSpec.outputs[kColorChannel]!, [kPositionChannel]: activeSpec.outputs[kPositionChannel]! };
         this.mSubgraph = new MultiViewSubgraph(this.device, {
             views: createCubeFaceViews(cubeFaceTanHalfFov(this.mFaceResolution, kGuardBandPixels)),
             width: this.mFaceResolution,
             height: this.mFaceResolution,
-            channels: { [kColorChannel]: this.mFaceOutputs.color, [kPositionChannel]: this.mFaceOutputs.position },
-            buildGraph: this.mBuildFaceGraph,
+            channels,
+            buildGraph,
             maxBytes: this.mViewBudgetMiB * kBytesPerMiB,
             name: `${kPassName}::faces`,
         });
@@ -309,7 +340,7 @@ export class TrueWideAngleProjection extends RenderPass {
     }
 }
 
-const kPropertyNames: readonly string[] = ["projection", "fieldOfView", "framing", "faceResolution", "outsideColor", "viewBudgetMiB"];
+const kPropertyNames: readonly string[] = ["projection", "fieldOfView", "framing", "faceResolution", "outsideColor", "viewBudgetMiB", "viewGraph"];
 
 /** A misspelt property would otherwise be ignored silently. */
 function rejectUnknownProperties(properties: Properties): void {

@@ -314,6 +314,34 @@ export class RenderGraph {
         this.syncRoutes();
     }
 
+    /** Returns true if `id` is currently an attached macro pass group (e.g. `GlassRefraction`). */
+    isPassGroup(id: string): boolean {
+        return this.aliases.has(id);
+    }
+
+    /**
+     * Detaches an expanded macro pass group (e.g. `GlassRefraction`) into first-class editable nodes and edges
+     * (A424 / N4). Once detached, member passes can be rewired, interposed, or edited freely and `exportScript()`
+     * serializes the edited graph directly without `restorePassGroup`.
+     */
+    detachPassGroup(id: string): {
+        readonly members: readonly string[];
+        readonly edges: readonly (readonly [string, string])[];
+        readonly inputs: Readonly<Record<string, readonly string[]>>;
+        readonly outputs: Readonly<Record<string, string>>;
+    } {
+        const alias = this.aliases.get(id);
+        if (!alias) throw new ArgumentError(`RenderGraph '${this.name}': '${id}' is not an attached pass group.`);
+        const snapshot = {
+            members: alias.spec.passes.map(([name]) => name),
+            edges: alias.spec.edges.map(([s, d]) => [s, d] as const),
+            inputs: Object.fromEntries(Object.entries(alias.spec.inputs).map(([k, v]) => [k, [...v]])),
+            outputs: { ...alias.spec.outputs },
+        };
+        this.detachGroup(id);
+        return snapshot;
+    }
+
     private memberOwner(name: string): string | undefined {
         for (const [id,{spec}] of this.aliases)
             if (spec.passes.some(([member])=>member===name)) return id;
