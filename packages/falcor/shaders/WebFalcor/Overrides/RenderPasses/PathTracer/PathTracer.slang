@@ -75,6 +75,9 @@ struct WorldRngData
     float quantizeScale;
 };
 #endif
+#if USE_SURFACE_WETNESS
+#include "RenderPasses/Weather/SurfaceWetness.slangh"
+#endif
 
 /** WebFalcor: sample-clamp and Russian-roulette controls. A member of PathTracer and PathGenerator, not a global
     cbuffer: a global cbuffer is its own bind group, and TracePass with RTXDI needs the group (WebGPU allows 4). */
@@ -165,6 +168,10 @@ struct PathTracer
 #if !PT_CAMERA_SHUTTER
     Texture2D<PackedHitInfo> vbuffer;               ///< Fullscreen V-buffer for the primary hits.
     Texture2D<float3> viewDir;                      ///< Optional view direction. Only valid when kUseViewDir == true.
+#endif
+#if USE_SURFACE_WETNESS
+    Texture2D<float4> wetnessMap;                   ///< Optional SurfaceWetness.wetnessMap (pre-lighting wetness/puddle/darkening/gloss).
+    Texture2D<float4> wetNormal;                    ///< Optional SurfaceWetness.wetNormal (pre-lighting wet normal + puddleRoughness).
 #endif
     Texture2D<uint> sampleCount;                    ///< Optional input sample count buffer. Only valid when kSamplesPerPixel == 0.
     Texture2D<uint> sampleOffset;                   ///< Output offset into per-sample buffers. Only valid when kSamplesPerPixel == 0.
@@ -1124,7 +1131,40 @@ struct PathTracer
 
         // Create BSDF instance and query its properties.
         let hints = getMaterialInstanceHints(path.hit, isPrimaryHit);
-        const IMaterialInstance mi = gScene.materials.getMaterialInstance(sd, lod, hints);
+        IMaterialInstance mi = gScene.materials.getMaterialInstance(sd, lod, hints);
+#if USE_SURFACE_WETNESS
+        if (isPrimaryHit)
+        {
+            const uint2 pixel = path.getPixel();
+            const WetnessSample wet = decodeSurfaceWetness(wetnessMap[pixel], wetNormal[pixel]);
+            StandardMaterialInstance smi;
+            if (wet.isActive() && gScene.materials.getStandardMaterialInstance(sd, lod, hints, smi))
+            {
+                float lobeMetallic = 0.f;
+                float3 lobeBase = float3(0.f), lobeDielectricF0 = smi.energy.specularDielectricF0;
+                if (!gScene.materials.getPrincipledLobes(sd.materialID, sd.uv, sd.uv1, lod, lobeMetallic, lobeBase, lobeDielectricF0))
+                {
+                    lobeMetallic = smi.energy.specularMetallic;
+                    lobeBase = smi.data.specular;
+                }
+                const float wetRough = applyWetnessRoughness(smi.data.roughness, wet);
+                const float3 wetF0 = applyWetnessF0(lobeDielectricF0, wet);
+                const float3 wetN = applyWetnessNormal(smi.sf.N, wet);
+                smi.data.diffuse *= wet.diffuseScale;
+                smi.data.roughness = wetRough;
+                smi.data.specular = lerp(wetF0, lobeBase, lobeMetallic);
+                smi.energy.specularDielectricF0 = wetF0;
+                smi.sf = rebuildWetShadingFrame(smi.sf, wetN);
+                const float3 wetSpecN = ensureValidSpecularReflection(sd.getOrientedFaceNormal(), sd.V, smi.sf.N);
+                const PrincipledEnergy wetSpecE = gScene.materials.bsdfEnergy(lobeMetallic, lobeBase, wetF0, wetRough, dot(wetSpecN, sd.V));
+                const PrincipledEnergy wetDiffE = gScene.materials.bsdfEnergy(lobeMetallic, lobeBase, wetF0, wetRough, dot(smi.sf.N, sd.V));
+                smi.energy.specularMultiscatter = wetSpecE.multiscatter;
+                smi.energy.specularAlbedo = wetSpecE.specularAlbedo;
+                smi.energy.diffuseLayerWeight = wetDiffE.diffuseWeight;
+                mi = smi;
+            }
+        }
+#endif
         BSDFProperties bsdfProperties = mi.getProperties(sd);
 
         // Disable specular lobes if caustics are disabled and path already contains a diffuse vertex.

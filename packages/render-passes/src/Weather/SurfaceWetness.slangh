@@ -1,0 +1,78 @@
+/**
+ * A405 (G71): shared pre-lighting SurfaceWetness material modification helpers for PathTracer and DeferredLighting.
+ *
+ * Texture layout produced by SurfaceWetness.cs.slang:
+ *  - wetnessMap (RGBA32Float):
+ *      .r = wet              [0, 1]  porosity wetness weight (facing * skyOcclusion * wetness)
+ *      .g = puddle           [0, 1]  standing-water puddle mask
+ *      .b = diffuseScale     [0, 1]  1 - darkening * max(wet, puddle)
+ *      .a = glossScale       [0, 1]  1 - gloss * wet (roughness multiplier before puddle blend)
+ *  - wetNormal (RGBA32Float):
+ *      .xyz = world-space modified shading normal (puddle flattened toward up + ripple slope)
+ *      .w   = puddleRoughness (>= 0 when active; < 0 when pixel has zero wetness and zero puddle)
+ */
+#pragma once
+
+struct WetnessSample
+{
+    float wet;
+    float puddle;
+    float diffuseScale;
+    float glossScale;
+    float3 normalW;
+    float puddleRoughness;
+
+    bool isActive() { return puddleRoughness >= 0.f && (wet > 0.f || puddle > 0.f); }
+};
+
+WetnessSample decodeSurfaceWetness(const float4 wMap, const float4 wNorm)
+{
+    WetnessSample s;
+    s.wet = saturate(wMap.r);
+    s.puddle = saturate(wMap.g);
+    s.diffuseScale = saturate(wMap.b);
+    s.glossScale = saturate(wMap.a);
+    s.normalW = wNorm.xyz;
+    s.puddleRoughness = wNorm.w;
+    return s;
+}
+
+float applyWetnessRoughness(const float baseRoughness, const WetnessSample w)
+{
+    if (!w.isActive()) return baseRoughness;
+    return lerp(baseRoughness * w.glossScale, w.puddleRoughness, w.puddle);
+}
+
+float3 applyWetnessF0(const float3 baseF0, const WetnessSample w)
+{
+    if (!w.isActive()) return baseF0;
+    return lerp(baseF0, float3(0.02f), w.puddle);
+}
+
+float3 applyWetnessNormal(const float3 baseN, const WetnessSample w)
+{
+    if (!w.isActive()) return baseN;
+    const float len2 = dot(w.normalW, w.normalW);
+    return len2 > 1e-8f ? w.normalW * rsqrt(len2) : baseN;
+}
+
+ShadingFrame rebuildWetShadingFrame(const ShadingFrame baseFrame, const float3 wetN)
+{
+    ShadingFrame f;
+    f.N = wetN;
+    const float3 projT = baseFrame.T - wetN * dot(wetN, baseFrame.T);
+    const float projLen2 = dot(projT, projT);
+    if (projLen2 > 1e-8f)
+    {
+        f.T = projT * rsqrt(projLen2);
+        const float handedness = dot(cross(baseFrame.N, baseFrame.T), baseFrame.B) < 0.f ? -1.f : 1.f;
+        f.B = cross(f.N, f.T) * handedness;
+        return f;
+    }
+    const float sgn = wetN.z >= 0.f ? 1.f : -1.f;
+    const float a = -1.f / (sgn + wetN.z);
+    const float b = wetN.x * wetN.y * a;
+    f.T = float3(1.f + sgn * wetN.x * wetN.x * a, sgn * b, -sgn * wetN.x);
+    f.B = float3(b, sgn + wetN.y * wetN.y * a, -wetN.y);
+    return f;
+}

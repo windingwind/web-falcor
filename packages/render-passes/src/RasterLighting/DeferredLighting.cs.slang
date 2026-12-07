@@ -146,6 +146,11 @@ Texture2D<float4> gAO; // SSAO or ContactAO visibility in red for the SH sky pat
 #ifdef AO_BENT_NORMAL_INPUT
 Texture2D<float4> gBentNormal; // SSAO.bentNormal (.xyz = unit world-space bent normal for SH sky AO).
 #endif
+#if USE_SURFACE_WETNESS
+#include "RenderPasses/Weather/SurfaceWetness.slangh"
+Texture2D<float4> gWetnessMap; // SurfaceWetness.wetnessMap (.r=wet, .g=puddle, .b=diffuseScale, .a=glossScale)
+Texture2D<float4> gWetNormal;  // SurfaceWetness.wetNormal (.xyz=wet world normal, .w=puddleRoughness or <0)
+#endif
 
 WTexture2D<float4> gOutputColor;
 WTexture2D<float> gVisibility;     // optional: visibility of the shadowed light
@@ -575,7 +580,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         // that flipped normal without the normal map: the clearcoat's normal when it has no clearcoatNormalTexture (glTF:
         // the coat ignores the base map).
         const float3 geometricN = (!sd.frontFacing && (sd.mtl.isDoubleSided() || sd.mtl.isTwoSidedShading())) ? -sd.frame.N : sd.frame.N;
-        const float3 shadingN = props.guideNormal;
+        float3 shadingN = props.guideNormal;
 #else
         // A1c (always on since render-fix step 5; the backFaceShadingNormal switch is gone). glTF and the material's own
         // flipShadingNormal reverse the normal on back faces of double-sided materials, as Cycles reverses N and Ng on
@@ -584,7 +589,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         // Q1/Q3, NEMO 8969738). The env lobes obey the view hemisphere for the same reason (below). The earlier COMPAT
         // regressions with A1c were the missing pieces it exposed (sky occlusion, bounce, rough specular occlusion; render-fix
         // ROOT_CAUSE_PLAN P3/P4), not the flip.
-        const float3 shadingN = (!sd.frontFacing && (sd.mtl.isDoubleSided() || sd.mtl.isTwoSidedShading())) ? -sd.frame.N : sd.frame.N;
+        float3 shadingN = (!sd.frontFacing && (sd.mtl.isDoubleSided() || sd.mtl.isTwoSidedShading())) ? -sd.frame.N : sd.frame.N;
 #endif
         float lobeMetallic = 0.f;
         float3 lobeBase = float3(0.f), lobeDielectricF0 = props.specularReflectance;
@@ -593,6 +598,35 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             lobeMetallic = 1.f;
             lobeDielectricF0 = float3(0.f);
         }
+#if USE_SURFACE_WETNESS
+        {
+            const WetnessSample wet = decodeSurfaceWetness(gWetnessMap[pixel], gWetNormal[pixel]);
+            if (wet.isActive())
+            {
+                props.diffuseReflectionAlbedo *= wet.diffuseScale;
+                props.roughness = applyWetnessRoughness(props.roughness, wet);
+                lobeDielectricF0 = applyWetnessF0(lobeDielectricF0, wet);
+                props.specularReflectance = lerp(lobeDielectricF0, lobeBase, lobeMetallic);
+                shadingN = applyWetnessNormal(shadingN, wet);
+#if BRDF_MODEL != 0
+                if (stdMtl)
+                {
+                    smi.data.diffuse *= wet.diffuseScale;
+                    smi.data.roughness = props.roughness;
+                    smi.data.specular = props.specularReflectance;
+                    smi.energy.specularDielectricF0 = lobeDielectricF0;
+                    smi.sf = rebuildWetShadingFrame(smi.sf, shadingN);
+                    const float3 wetSpecN = ensureValidSpecularReflection(sd.getOrientedFaceNormal(), sd.V, smi.sf.N);
+                    const PrincipledEnergy wetSpecE = gScene.materials.bsdfEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, dot(wetSpecN, sd.V));
+                    const PrincipledEnergy wetDiffE = gScene.materials.bsdfEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, dot(smi.sf.N, sd.V));
+                    smi.energy.specularMultiscatter = wetSpecE.multiscatter;
+                    smi.energy.specularAlbedo = wetSpecE.specularAlbedo;
+                    smi.energy.diffuseLayerWeight = wetDiffE.diffuseWeight;
+                }
+#endif
+            }
+        }
+#endif
 #if ADJUST_VBUFFER_SHADING_NORMALS
         const float3 specularN = ensureValidSpecularReflection(sd.getOrientedFaceNormal(), sd.V, shadingN);
 #else

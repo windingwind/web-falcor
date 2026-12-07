@@ -304,6 +304,14 @@ export class DeferredLighting extends RenderPass {
             .format(bentFmt)
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
+        r.addInput("wetnessMap", "Optional SurfaceWetness.wetnessMap (pre-lighting wetness/puddle/darkening/gloss)")
+            .format(ResourceFormat.RGBA32Float)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
+        r.addInput("wetNormal", "Optional SurfaceWetness.wetNormal (pre-lighting wet world normal + puddleRoughness)")
+            .format(ResourceFormat.RGBA32Float)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         r.addInput("envPrefiltered", "EnvPrefilterPass.envPrefiltered (Filament PMREM GGX specular cubemap)")
             .textureCube(0, 0, 0)
             .format(prefilterFmt)
@@ -372,6 +380,13 @@ export class DeferredLighting extends RenderPass {
         this.validateFloat4Tex2DField("skyIndirect", compileData.connectedResources?.getField("skyIndirect"));
         this.validateFloat4Tex2DField("skyBounce", compileData.connectedResources?.getField("skyBounce"));
         this.validateFloat4Tex2DField("bentNormal", compileData.connectedResources?.getField("bentNormal"));
+        const wetMapField = connected?.getField("wetnessMap");
+        const wetNormField = connected?.getField("wetNormal");
+        if (Boolean(wetMapField) !== Boolean(wetNormField)) {
+            throw new RuntimeError("DeferredLighting: 'wetnessMap' and 'wetNormal' must be connected together (from SurfaceWetness).");
+        }
+        this.validateFloat4Tex2DField("wetnessMap", wetMapField);
+        this.validateFloat4Tex2DField("wetNormal", wetNormField);
         if (connected?.getField("bentNormal") && !connected.getField("ao")) {
             throw new RuntimeError(
                 "DeferredLighting: unknown specular input 'bentNormal'; connect 'ao' for SSAO SH bent normals or remove the obsolete edge.",
@@ -529,6 +544,22 @@ export class DeferredLighting extends RenderPass {
             throw new RuntimeError(`DeferredLighting: input 'bentNormal' requires a Texture2D with RGBA32Float or RGBA16Float format.`);
         }
         const ao = renderData.getTexture("ao");
+        const wetnessMap = renderData.getTexture("wetnessMap");
+        const wetNormal = renderData.getTexture("wetNormal");
+        if (Boolean(wetnessMap) !== Boolean(wetNormal)) {
+            throw new RuntimeError("DeferredLighting: 'wetnessMap' and 'wetNormal' must both be bound.");
+        }
+        if (wetnessMap && wetNormal) {
+            for (const [name, tex] of [["wetnessMap", wetnessMap], ["wetNormal", wetNormal]] as const) {
+                if (tex.type !== ResourceType.Texture2D || (tex.format !== ResourceFormat.RGBA32Float && tex.format !== ResourceFormat.RGBA16Float)) {
+                    throw new RuntimeError(`DeferredLighting: input '${name}' requires a Texture2D with RGBA32Float or RGBA16Float format.`);
+                }
+                if (tex.width !== color.width || tex.height !== color.height) {
+                    throw new RuntimeError(`DeferredLighting: input '${name}' dimensions (${tex.width}x${tex.height}) must match output (${color.width}x${color.height}).`);
+                }
+            }
+        }
+        const useSurfaceWetness = wetnessMap !== undefined && wetNormal !== undefined;
         if (ao && !useEnv) {
             throw new RuntimeError("DeferredLighting: 'ao' requires an enabled scene environment. Enable environment lighting or disconnect 'ao'.");
         }
@@ -576,6 +607,7 @@ export class DeferredLighting extends RenderPass {
         if (rtLights) defines.add("RT_LIGHT_VISIBILITY", 1);
         const useAoBentNormal = !useSkyIndirect && useEnv && ao !== undefined && bentNormalTex !== undefined;
         if (useAoBentNormal) defines.add("AO_BENT_NORMAL_INPUT", 1);
+        if (useSurfaceWetness) defines.add("USE_SURFACE_WETNESS", 1);
         if (sampled) {
             defines.add("SAMPLED_SKY_GGX", 1);
             if (useSkyBounce) {
@@ -624,6 +656,10 @@ export class DeferredLighting extends RenderPass {
         if (useSkyIndirect) root["gSkyIndirect"] = skyIndirect!;
         if (useSkyBounce) root["gSkyBounce"] = skyBounce!;
         if (useAoBentNormal) root["gBentNormal"] = bentNormalTex!;
+        if (useSurfaceWetness) {
+            root["gWetnessMap"] = wetnessMap!;
+            root["gWetNormal"] = wetNormal!;
+        }
         if (useEnvPrefiltered) {
             this.envCubeSampler ??= new Sampler(this.device, {
                 magFilter: TextureFilteringMode.Linear,

@@ -1360,6 +1360,14 @@
       "url": "/packages/render-passes/src/Weather/RainWetness.cs.slang"
     },
     {
+      "path": "RenderPasses/Weather/SurfaceWetness.cs.slang",
+      "url": "/packages/render-passes/src/Weather/SurfaceWetness.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Weather/SurfaceWetness.slangh",
+      "url": "/packages/render-passes/src/Weather/SurfaceWetness.slangh"
+    },
+    {
       "path": "RenderPasses/WorldDistortion/HeatHazeField.slang",
       "url": "/packages/render-passes/src/WorldDistortion/HeatHazeField.slang"
     },

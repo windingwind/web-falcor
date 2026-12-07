@@ -266,6 +266,9 @@ export class PathTracer extends RenderPass {
     private statsEnabled = false;
     private viewDirInput: Texture | null = null;
     private useViewDir = false;
+    private wetnessMapInput: Texture | null = null;
+    private wetNormalInput: Texture | null = null;
+    private useSurfaceWetness = false;
     private statsBuffer: Buffer | null = null;
     private statsResolvePass: ComputePass | null = null;
     private pixelStats: PixelStats | null = null;
@@ -495,6 +498,14 @@ export class PathTracer extends RenderPass {
         }
         r.addInput("sampleCount", "Sample count buffer (integer format)")
             .format(ResourceFormat.R8Uint)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
+        r.addInput("wetnessMap", "Optional SurfaceWetness.wetnessMap (pre-lighting wetness/puddle/darkening/gloss)")
+            .format(ResourceFormat.RGBA32Float)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
+        r.addInput("wetNormal", "Optional SurfaceWetness.wetNormal (pre-lighting wet world normal + puddleRoughness)")
+            .format(ResourceFormat.RGBA32Float)
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
         r.addOutput("color", "Output color (linear)")
@@ -788,6 +799,7 @@ export class PathTracer extends RenderPass {
             USE_SDF_GRIDS: scene.hasGeometryType(GeometryType.SDFGrid) ? 1 : 0,
             USE_HAIR_MATERIAL: scene.getMaterialCountByType(MaterialType.Hair) > 0 ? 1 : 0,
             USE_VIEW_DIR: this.useViewDir ? 1 : 0,
+            ...(this.useSurfaceWetness ? { USE_SURFACE_WETNESS: 1 } : {}),
             OUTPUT_GUIDE_DATA: this.outputGuideData ? 1 : 0,
             OUTPUT_NRD_DATA: this.outputNRDData ? 1 : 0,
             OUTPUT_NRD_ADDITIONAL_DATA: this.outputNRDAdditionalData ? 1 : 0,
@@ -828,6 +840,10 @@ export class PathTracer extends RenderPass {
             this.dummySampler = new Sampler(this.device, {});
         }
         if (!this.cameraShutter) var_["viewDir"] = this.viewDirInput ?? this.dummyTexFloat;
+        if (this.useSurfaceWetness) {
+            var_["wetnessMap"] = this.wetnessMapInput!;
+            var_["wetNormal"] = this.wetNormalInput!;
+        }
         var_["sampleCount"] = this.sampleCountInput ?? this.dummyTexUint;
         var_["sampleOffset"] = this.sampleOffset ?? this.dummyTexUint;
         var_["sampleColor"] = this.sampleColor ?? this.dummyBufferA;
@@ -981,6 +997,24 @@ export class PathTracer extends RenderPass {
         // Mirrors native USE_VIEW_DIR: DoF needs the per-pixel thin-lens dirs from the viewW input.
         this.viewDirInput = renderData.getTexture("viewW") ?? null;
         const useViewDir = this.scene.camera.getApertureRadius() > 0 && this.viewDirInput !== null;
+        const wetnessMap = renderData.getTexture("wetnessMap") ?? null;
+        const wetNormal = renderData.getTexture("wetNormal") ?? null;
+        if (Boolean(wetnessMap) !== Boolean(wetNormal)) {
+            throw new Error("PathTracer: 'wetnessMap' and 'wetNormal' must be connected together (from SurfaceWetness).");
+        }
+        if (wetnessMap && wetNormal) {
+            for (const [name, tex] of [["wetnessMap", wetnessMap], ["wetNormal", wetNormal]] as const) {
+                if (tex.type !== ResourceType.Texture2D || (tex.format !== ResourceFormat.RGBA32Float && tex.format !== ResourceFormat.RGBA16Float)) {
+                    throw new Error(`PathTracer: input '${name}' requires a Texture2D with RGBA32Float or RGBA16Float format.`);
+                }
+                if (tex.width !== frameDim[0] || tex.height !== frameDim[1]) {
+                    throw new Error(`PathTracer: input '${name}' dimensions (${tex.width}x${tex.height}) must match output (${frameDim[0]}x${frameDim[1]}).`);
+                }
+            }
+        }
+        this.wetnessMapInput = wetnessMap;
+        this.wetNormalInput = wetNormal;
+        const useSurfaceWetness = wetnessMap !== null && wetNormal !== null;
         // Mirrors beginFrame's mOutputNRDData / mOutputNRDAdditionalData.
         const outputNRDData = kNRDDataOutputs.some((name) => renderData.getTexture(name) !== undefined);
         const outputNRDAdditionalData = kNRDOutputs.some(([name, , , , additional]) => additional && renderData.getTexture(name) !== undefined);
@@ -997,6 +1031,7 @@ export class PathTracer extends RenderPass {
             fixedSampleCount !== this.fixedSampleCount ||
             statsEnabled !== this.statsEnabled ||
             useViewDir !== this.useViewDir ||
+            useSurfaceWetness !== this.useSurfaceWetness ||
             gbufferAdjustShadingNormals !== this.gbufferAdjustShadingNormals
         ) {
             this.gbufferAdjustShadingNormals = gbufferAdjustShadingNormals;
@@ -1006,6 +1041,7 @@ export class PathTracer extends RenderPass {
             this.fixedSampleCount = fixedSampleCount;
             this.statsEnabled = statsEnabled;
             this.useViewDir = useViewDir;
+            this.useSurfaceWetness = useSurfaceWetness;
             this.recreatePrograms();
         }
 
