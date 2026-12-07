@@ -23,7 +23,7 @@
 
 import { readEnvironment, validateEnvironmentProducer, validateSkyReceiver, readSkySampling, readSkyControl, validateSkyControl, type SkyControl, DirectionalOcclusion, validateEnvironmentProfile, skyEnvironmentSources } from "./EnvironmentInputs.js";
 import { getVBufferNormalPolicy } from "../GBuffer/GBufferNormalPolicy.js";
-import { surfaceWetnessVBufferSources } from "../Weather/SurfaceWetness.js";
+import { validateSurfaceWetnessProvenance } from "../Weather/SurfaceWetness.js";
 import {
     ComputePass,
     FieldFlags,
@@ -560,12 +560,7 @@ export class DeferredLighting extends RenderPass {
                     throw new RuntimeError(`DeferredLighting: input '${name}' dimensions (${tex.width}x${tex.height}) must match output (${color.width}x${color.height}).`);
                 }
             }
-            const vbufSources = surfaceWetnessVBufferSources(renderData);
-            const srcMap = vbufSources.get(wetnessMap);
-            const srcNorm = vbufSources.get(wetNormal);
-            if ((srcMap && srcMap !== vbuffer) || (srcNorm && srcNorm !== vbuffer)) {
-                throw new RuntimeError("DeferredLighting: 'wetnessMap'/'wetNormal' were produced from a different V-buffer than 'vbuffer'.");
-            }
+            validateSurfaceWetnessProvenance("DeferredLighting", renderData, wetnessMap, wetNormal, vbuffer);
         }
         const useSurfaceWetness = wetnessMap !== undefined && wetNormal !== undefined;
         if (ao && !useEnv) {

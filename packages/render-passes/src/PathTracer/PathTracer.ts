@@ -66,7 +66,7 @@ import {
     kRenderPassGBufferAdjustShadingNormals
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
-import { surfaceWetnessVBufferSources } from "../Weather/SurfaceWetness.js";
+import { validateSurfaceWetnessProvenance } from "../Weather/SurfaceWetness.js";
 import { pathLightBufferSize, readPathLightDistribution, type PathLightSamplerMode } from "./PathLightSampler.js";
 import {
     GridVolumeTracing,
@@ -1034,12 +1034,7 @@ export class PathTracer extends RenderPass {
                     throw new Error(`PathTracer: input '${name}' dimensions (${tex.width}x${tex.height}) must match output (${frameDim[0]}x${frameDim[1]}).`);
                 }
             }
-            const vbufSources = surfaceWetnessVBufferSources(renderData);
-            const srcMap = vbufSources.get(wetnessMap);
-            const srcNorm = vbufSources.get(wetNormal);
-            if ((srcMap && srcMap !== vbuffer) || (srcNorm && srcNorm !== vbuffer)) {
-                throw new Error("PathTracer: 'wetnessMap'/'wetNormal' were produced from a different V-buffer than 'vbuffer'.");
-            }
+            validateSurfaceWetnessProvenance("PathTracer", renderData, wetnessMap, wetNormal, vbuffer!);
         }
         this.wetnessMapInput = wetnessMap;
         this.wetNormalInput = wetNormal;

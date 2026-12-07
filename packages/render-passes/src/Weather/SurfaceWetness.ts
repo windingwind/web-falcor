@@ -21,6 +21,7 @@ import {
     RenderPassReflection,
     ResourceBindFlags,
     ResourceFormat,
+    RuntimeError,
     registerRenderPass,
     type CompileData,
     type Device,
@@ -33,17 +34,61 @@ import { PropertyReader } from "../Utils/PropertyReader.js";
 import { planarBasis } from "./RainWetness.js";
 import { addRainOcclusionInputs, requireRainOcclusionResources, validateRainOcclusionInputs } from "./RainOcclusionMap.js";
 
-/** Dictionary key mapping SurfaceWetness output textures to the primary V-buffer texture that produced them. */
-export const kSurfaceWetnessVBufferSources = "WebFalcor.SurfaceWetness.vbufferSources";
+/** Per-execution provenance record for one SurfaceWetness output pair. */
+export interface SurfaceWetnessProvenance {
+    readonly producer: SurfaceWetness;
+    readonly vbuffer: Texture;
+    readonly wetnessMap: Texture;
+    readonly wetNormal: Texture;
+}
 
-/** Returns the per-frame WeakMap tracking which V-buffer produced each SurfaceWetness output texture. */
-export function surfaceWetnessVBufferSources(renderData: RenderData): WeakMap<Texture, Texture> {
-    let map = renderData.dictionary.get(kSurfaceWetnessVBufferSources) as WeakMap<Texture, Texture> | undefined;
+/** Per-execution dictionary key mapping SurfaceWetness output textures to their producer and primary V-buffer. */
+export const kSurfaceWetnessProvenance = "WebFalcor.SurfaceWetness.provenance";
+
+/** Returns the per-execution WeakMap (scoped to `renderData.executionDictionary`, reset every `RenderGraph.execute()`)
+ *  tracking which SurfaceWetness producer and V-buffer generated each output texture in the current frame. */
+export function surfaceWetnessProvenanceMap(renderData: RenderData): WeakMap<Texture, SurfaceWetnessProvenance> {
+    let map = renderData.executionDictionary.get(kSurfaceWetnessProvenance) as WeakMap<Texture, SurfaceWetnessProvenance> | undefined;
     if (!map) {
-        map = new WeakMap<Texture, Texture>();
-        renderData.dictionary.set(kSurfaceWetnessVBufferSources, map);
+        map = new WeakMap<Texture, SurfaceWetnessProvenance>();
+        renderData.executionDictionary.set(kSurfaceWetnessProvenance, map);
     }
     return map;
+}
+
+/** Validates that `wetnessMap` and `wetNormal` were produced in the current graph execution by the same
+ *  `SurfaceWetness` instance from the same primary `vbuffer` (rejecting missing, stale, swapped, or mismatched pairs). */
+export function validateSurfaceWetnessProvenance(
+    consumerName: string,
+    renderData: RenderData,
+    wetnessMap: Texture,
+    wetNormal: Texture,
+    vbuffer: Texture,
+): void {
+    const map = renderData.executionDictionary.get(kSurfaceWetnessProvenance) as WeakMap<Texture, SurfaceWetnessProvenance> | undefined;
+    const provMap = map?.get(wetnessMap);
+    const provNorm = map?.get(wetNormal);
+    if (!provMap || !provNorm) {
+        throw new RuntimeError(
+            `${consumerName}: 'wetnessMap'/'wetNormal' lack current-execution SurfaceWetness provenance (stale or untracked textures are rejected).`,
+        );
+    }
+    if (
+        provMap.producer !== provNorm.producer ||
+        provMap.wetnessMap !== wetnessMap ||
+        provMap.wetNormal !== wetNormal ||
+        provNorm.wetnessMap !== wetnessMap ||
+        provNorm.wetNormal !== wetNormal
+    ) {
+        throw new RuntimeError(
+            `${consumerName}: 'wetnessMap' and 'wetNormal' must come as a matching pair from the same SurfaceWetness producer.`,
+        );
+    }
+    if (provMap.vbuffer !== vbuffer || provNorm.vbuffer !== vbuffer) {
+        throw new RuntimeError(
+            `${consumerName}: 'wetnessMap'/'wetNormal' were produced from a different V-buffer than 'vbuffer'.`,
+        );
+    }
 }
 
 const kShaderFile = "RenderPasses/Weather/SurfaceWetness.cs.slang";
@@ -168,9 +213,10 @@ export class SurfaceWetness extends RenderPass {
         const wetNormal = renderData.getTexture("wetNormal");
         if (!wetnessMap || !wetNormal) return;
         const vbuffer = renderData.getTexture("vbuffer")!;
-        const vbufSources = surfaceWetnessVBufferSources(renderData);
-        vbufSources.set(wetnessMap, vbuffer);
-        vbufSources.set(wetNormal, vbuffer);
+        const prov: SurfaceWetnessProvenance = { producer: this, vbuffer, wetnessMap, wetNormal };
+        const provMap = surfaceWetnessProvenanceMap(renderData);
+        provMap.set(wetnessMap, prov);
+        provMap.set(wetNormal, prov);
         const scene = this.scene;
         if (!scene || scene.worldBounds === null) {
             ctx.clearTexture(wetnessMap, [0, 0, 1, 1]);

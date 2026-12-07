@@ -1,7 +1,7 @@
 /** A405 (G71): SurfaceWetness pre-lighting render-graph pass property validation and reflection contract. */
 import { describe, expect, it } from "vitest";
 import { Properties, RenderData, RenderPassReflection, ResourceFormat, createPass, type PropertyValue, type RenderContext, type Texture } from "@web-falcor/falcor";
-import { surfaceWetnessVBufferSources } from "../src/Weather/SurfaceWetness.js";
+import { SurfaceWetness, surfaceWetnessProvenanceMap, validateSurfaceWetnessProvenance } from "../src/Weather/SurfaceWetness.js";
 import { kStubDevice } from "./helpers/propertyContract.js";
 
 const make = (props: Record<string, PropertyValue> = {}) => createPass(kStubDevice, "SurfaceWetness", new Properties(props));
@@ -142,12 +142,44 @@ describe("SurfaceWetness contract (A405)", () => {
         })).not.toThrow();
     });
 
-    it("tracks primary V-buffer provenance per RenderData dictionary", () => {
-        const rd = { dictionary: new Map() } as unknown as RenderData;
-        const vbA = {} as Texture, vbB = {} as Texture, wetMap = {} as Texture;
-        const sources = surfaceWetnessVBufferSources(rd);
-        sources.set(wetMap, vbA);
-        expect(surfaceWetnessVBufferSources(rd).get(wetMap)).toBe(vbA);
-        expect(surfaceWetnessVBufferSources(rd).get(wetMap)).not.toBe(vbB);
+    it("rejects missing, stale, mismatched-producer, swapped, and wrong-V-buffer wetness provenance", () => {
+        const producerA = new SurfaceWetness(kStubDevice, new Properties());
+        const producerB = new SurfaceWetness(kStubDevice, new Properties());
+        const vbA = {} as Texture, vbB = {} as Texture;
+        const mapA = {} as Texture, normA = {} as Texture;
+        const mapB = {} as Texture, normB = {} as Texture;
+
+        // 1. Missing provenance (e.g. external or untracked textures) is rejected.
+        const emptyRd = { dictionary: new Map(), executionDictionary: new Map() } as unknown as RenderData;
+        expect(() => validateSurfaceWetnessProvenance("DeferredLighting", emptyRd, mapA, normA, vbA)).toThrow(/lack current-execution SurfaceWetness provenance/);
+        expect(() => validateSurfaceWetnessProvenance("PathTracer", emptyRd, mapA, normA, vbA)).toThrow(/lack current-execution SurfaceWetness provenance/);
+
+        // 2. Valid current-execution provenance passes.
+        const rd = { dictionary: new Map(), executionDictionary: new Map() } as unknown as RenderData;
+        const provA = { producer: producerA, vbuffer: vbA, wetnessMap: mapA, wetNormal: normA };
+        const provB = { producer: producerB, vbuffer: vbA, wetnessMap: mapB, wetNormal: normB };
+        const map = surfaceWetnessProvenanceMap(rd);
+        map.set(mapA, provA);
+        map.set(normA, provA);
+        map.set(mapB, provB);
+        map.set(normB, provB);
+        expect(() => validateSurfaceWetnessProvenance("DeferredLighting", rd, mapA, normA, vbA)).not.toThrow();
+        expect(() => validateSurfaceWetnessProvenance("PathTracer", rd, mapA, normA, vbA)).not.toThrow();
+
+        // 3. Mismatched producers (wetnessMap from A, wetNormal from B) are rejected.
+        expect(() => validateSurfaceWetnessProvenance("DeferredLighting", rd, mapA, normB, vbA)).toThrow(/same SurfaceWetness producer/);
+        expect(() => validateSurfaceWetnessProvenance("PathTracer", rd, mapA, normB, vbA)).toThrow(/same SurfaceWetness producer/);
+
+        // 4. Swapped wetnessMap / wetNormal from the same producer are rejected.
+        expect(() => validateSurfaceWetnessProvenance("DeferredLighting", rd, normA, mapA, vbA)).toThrow(/matching pair/);
+
+        // 5. Different V-buffer is rejected.
+        expect(() => validateSurfaceWetnessProvenance("DeferredLighting", rd, mapA, normA, vbB)).toThrow(/different V-buffer/);
+        expect(() => validateSurfaceWetnessProvenance("PathTracer", rd, mapA, normA, vbB)).toThrow(/different V-buffer/);
+
+        // 6. Stale provenance from a prior frame (fresh executionDictionary on next execute) is rejected.
+        const nextFrameRd = { dictionary: rd.dictionary, executionDictionary: new Map() } as unknown as RenderData;
+        expect(() => validateSurfaceWetnessProvenance("DeferredLighting", nextFrameRd, mapA, normA, vbA)).toThrow(/lack current-execution SurfaceWetness provenance/);
+        expect(() => validateSurfaceWetnessProvenance("PathTracer", nextFrameRd, mapA, normA, vbA)).toThrow(/lack current-execution SurfaceWetness provenance/);
     });
 });
