@@ -25,6 +25,7 @@ import "../src/index.js";
 const kStubDevice = {
     createSampler: () => ({}),
     createTexture2D: () => ({}),
+    createBuffer: () => ({}),
     limits: {
         maxBindingsPerBindGroup: 1000,
         maxBindGroups: 4,
