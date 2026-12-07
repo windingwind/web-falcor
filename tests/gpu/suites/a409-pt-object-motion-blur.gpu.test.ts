@@ -77,9 +77,19 @@ function meanLuma(buf: Float32Array): number {
     return s / Math.max(1, n);
 }
 
-async function execAndRead(device: Device, graph: RenderGraph, output: string, w: number, h: number): Promise<Float32Array> {
-    graph.execute(device.getRenderContext());
-    return readOutput(device, graph, output, w, h);
+async function execAndRead(device: Device, graph: RenderGraph, output: string, w: number, h: number, frames = 1): Promise<Float32Array> {
+    let acc: Float32Array | null = null;
+    for (let f = 0; f < frames; f++) {
+        graph.execute(device.getRenderContext());
+        const buf = await readOutput(device, graph, output, w, h);
+        if (!acc) acc = new Float32Array(buf);
+        else for (let i = 0; i < acc.length; i++) acc[i] = acc[i]! + buf[i]!;
+    }
+    if (acc && frames > 1) {
+        const inv = 1 / frames;
+        for (let i = 0; i < acc.length; i++) acc[i] = acc[i]! * inv;
+    }
+    return acc!;
 }
 
 gpuTest("A409.translatingQuadAnalyticCoverage", async ({ device }) => {
@@ -112,10 +122,10 @@ gpuTest("A409.translatingQuadAnalyticCoverage", async ({ device }) => {
         shutterTime: 0.5,
         shutterPosition: "Center",
         motionSteps: 3,
-        samplesPerPixel: 64,
+        samplesPerPixel: 16,
         maxSurfaceBounces: 0,
         useNEE: false,
-        useFixedSeed: true,
+        useFixedSeed: false,
     });
     blurGraph.addPass(clock, "Clock");
     blurGraph.addPass(pt, "PT");
@@ -123,7 +133,7 @@ gpuTest("A409.translatingQuadAnalyticCoverage", async ({ device }) => {
     blurGraph.markOutput("PT.color");
     blurGraph.setScene(scene);
 
-    const blurBuf = await execAndRead(device, blurGraph, "PT.color", size, size);
+    const blurBuf = await execAndRead(device, blurGraph, "PT.color", size, size, 4);
 
     // 2. Sharp reference (shutterTime = 0).
     pt.setProperties(new Properties({ shutterTime: 0 }));
@@ -180,10 +190,10 @@ gpuTest("A409.rotatingBarShowsArcNotChord", async ({ device }) => {
         shutterTime: 1.0,
         shutterPosition: "Center",
         motionSteps: 3,
-        samplesPerPixel: 64,
+        samplesPerPixel: 16,
         maxSurfaceBounces: 0,
         useNEE: false,
-        useFixedSeed: true,
+        useFixedSeed: false,
     });
     graph.addPass(clock, "Clock");
     graph.addPass(pt, "PT");
@@ -191,7 +201,7 @@ gpuTest("A409.rotatingBarShowsArcNotChord", async ({ device }) => {
     graph.markOutput("PT.color");
     graph.setScene(scene);
 
-    const buf = await execAndRead(device, graph, "PT.color", size, size);
+    const buf = await execAndRead(device, graph, "PT.color", size, size, 4);
 
     // Project world point (1.35 * cos45, 1.35 * sin45, 0) = (0.955, 0.955, 0) — strictly OUTSIDE the chord
     // between (1.5, 0) and (0, 1.5) (which passes through (0.75, 0.75))!
@@ -243,7 +253,7 @@ gpuTest("A409.coMovingCameraAndObjectStaySharp", async ({ device }) => {
         shutterTime: 1.0,
         shutterPosition: "End",
         motionSteps: 3,
-        samplesPerPixel: 32,
+        samplesPerPixel: 16,
         maxSurfaceBounces: 0,
         useNEE: false,
         useFixedSeed: true,
@@ -329,13 +339,13 @@ gpuTest("A409.movingEmitterNeeBsdfConsistency", async ({ device }) => {
             shutterTime: 0.8,
             shutterPosition: "Center",
             motionSteps: 3,
-            samplesPerPixel: 64,
+            samplesPerPixel: 16,
             maxSurfaceBounces: 1,
             useNEE,
             useBSDFSampling: true,
             useMIS: true,
             emissiveSampler: "Power",
-            useFixedSeed: true,
+            useFixedSeed: false,
         });
         g.addPass(clock, "Clock");
         g.addPass(pt, "PT");
@@ -345,8 +355,8 @@ gpuTest("A409.movingEmitterNeeBsdfConsistency", async ({ device }) => {
         return g;
     };
 
-    const neeBuf = await execAndRead(device, makeGraph(true), "PT.color", size, size);
-    const bsdfBuf = await execAndRead(device, makeGraph(false), "PT.color", size, size);
+    const neeBuf = await execAndRead(device, makeGraph(true), "PT.color", size, size, 4);
+    const bsdfBuf = await execAndRead(device, makeGraph(false), "PT.color", size, size, 4);
     const neeMean = meanLuma(neeBuf);
     const bsdfMean = meanLuma(bsdfBuf);
     if (!(neeMean > 0.05 && bsdfMean > 0.05)) {
