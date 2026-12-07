@@ -50,7 +50,7 @@ export default function ({ sceneBuilder, StandardMaterial, TriangleMesh, Transfo
 
     const key = PointLight("KeyLight");
     key.position = float3(2.2, 3.0, 2.5);
-    key.intensity = float3(12, 12, 12);
+    key.intensity = float3(40, 40, 40);
     sceneBuilder.addLight(key);
 
     const cam = Camera("MainCamera");

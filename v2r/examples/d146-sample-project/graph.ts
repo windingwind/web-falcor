@@ -38,7 +38,7 @@ export function buildGraph(ctx: GraphContext): RenderGraph {
     g.addPass(createPass(ctx.device, "LightEdit", {
         lightId: "scene:0",
         action: "Set",
-        intensity: 14,
+        intensity: 45,
         colorTemperatureK: 5500,
     }), "KeyLight");
 

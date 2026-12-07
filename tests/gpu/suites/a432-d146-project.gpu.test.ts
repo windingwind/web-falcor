@@ -151,11 +151,12 @@ gpuTest("A432.d146SampleProjectRunsEndToEndAcrossAllScopes", async ({ device }) 
     const baseImg = await runGraph(baseGraph, "Grade.dst");
     assertFiniteAndNonBlack(baseImg, "baseline");
 
-    // 2. Scope `params_only`: edit LightEdit + MaterialEdit + ColorBalance parameters only (verified topology-invariant)
+    // 2. Scope `params_only`: edit LightEdit + MaterialEdit + ToneMapper + ColorBalance parameters only (verified topology-invariant)
     const paramGraph = buildSampleGraph({ device, scene, width: size, height: size, frameIndex: 0, frameRate: 24 });
-    paramGraph.getPass("KeyLight")!.setProperties(new Properties({ intensity: 50, colorTemperatureK: 2800 }));
+    paramGraph.getPass("KeyLight")!.setProperties(new Properties({ intensity: 160, colorTemperatureK: 2800 }));
     paramGraph.getPass("HeroMat")!.setProperties(new Properties({ baseColor: [0.15, 0.9, 0.25] }));
-    paramGraph.getPass("Grade")!.setProperties(new Properties({ saturation: 1.8, temperature: 0.4 }));
+    paramGraph.getPass("TM")!.setProperties(new Properties({ exposureCompensation: 2.0 }));
+    paramGraph.getPass("Grade")!.setProperties(new Properties({ saturation: 1.8, temperature: 0.45 }));
     const topoCheck = verifyParamsOnlyTopology(baseTopo, extractGraphTopology(paramGraph));
     if (!topoCheck.ok) {
         throw new Error(`params_only topology check unexpectedly failed: ${topoCheck.errors.join("; ")}`);
