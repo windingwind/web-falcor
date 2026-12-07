@@ -138,7 +138,7 @@ function makeSolidOrHemisphereEnv(
     }
     const env = new EnvMap(device, { width, height, data } as never);
     env.intensity = intensity;
-    env.setRotation(rotationDeg[0], rotationDeg[1], rotationDeg[2]);
+    env.setRotation([rotationDeg[0], rotationDeg[1], rotationDeg[2]]);
     return env;
 }
 
@@ -179,7 +179,7 @@ function restoreLightingFromBaseline(scene: Scene): void {
     const envBase = base.environment;
     if (envBase.envMap) {
         envBase.envMap.intensity = envBase.intensity;
-        envBase.envMap.setRotation(envBase.rotationDeg[0], envBase.rotationDeg[1], envBase.rotationDeg[2]);
+        envBase.envMap.setRotation([envBase.rotationDeg[0], envBase.rotationDeg[1], envBase.rotationDeg[2]]);
     }
     scene.setEnvMap(envBase.envMap, { isOverride: true });
 }
@@ -371,7 +371,7 @@ export class LightEdit extends RenderPass {
                     dirW: dir,
                     openingAngle: outer,
                     penumbraAngle: Math.max(0, outer - inner),
-                    spotFalloff: SpotFalloff.Gltf,
+                    spotFalloff: SpotFalloff.Khronos,
                     radius: p.radius ?? kDefaultLightRadius,
                     range: p.range && p.range > 0 ? p.range : undefined,
                 };
@@ -454,7 +454,7 @@ export class LightEdit extends RenderPass {
                 throw new Error(`${kPassName}: env:world has no imported environment; provide 'color' to create one`);
             }
             env.intensity = targetIntensity;
-            env.setRotation(targetRot[0], targetRot[1], targetRot[2]);
+            env.setRotation([targetRot[0], targetRot[1], targetRot[2]]);
             scene.setEnvMap(env, { isOverride: true });
             return;
         }
