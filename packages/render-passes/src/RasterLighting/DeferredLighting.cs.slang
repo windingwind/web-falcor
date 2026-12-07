@@ -807,6 +807,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             const SkyLobeFrame baseFrame = skyLobeFrame(sd, specularN, props.roughness, anisotropyDirection, anisotropyStrength);
 #else
             const SkyLobeFrame baseFrame = skyBaseFrame(sd, specularN, props.roughness, lod);
+#endif
             radiance = skyOpenLobe(baseFrame, sd.V, props.roughness,
 #ifdef ENV_PREFILTERED_INPUT
                 gEnvPrefilteredMaxLod,
@@ -814,7 +815,6 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
                 gEnvSpecLodScale,
 #endif
                 R);
-#endif
 #if BRDF_MODEL != 0
             const float3 lobeMultiscatter = specEnergy.multiscatter;
 #else

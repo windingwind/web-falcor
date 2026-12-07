@@ -607,13 +607,14 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
             const float bendFactor4 = (bendFactor * bendFactor) * (bendFactor * bendFactor);
             if (anisoLen2 > 1e-8f) envSpecN = normalize(lerp(anisoNormal * rsqrt(anisoLen2), shadingN, bendFactor4));
         }
-        const float3 R = reflect(-sd.V, envSpecN);
+        float3 R = reflect(-sd.V, envSpecN);
         float3 Lspec = dot(shadingN, sd.V) > kMinCosTheta ? sampleSkyReflection(envSpecN, R, props.roughness, gEnvSpecLodScale) : float3(0.f);
 #if SAMPLED_SKY_GGX
         const float3 baseAlbedoRef = hasPrincipledLobes ? energy.specularAlbedo : props.specularReflectionAlbedo;
         const float3 baseMs = (hasPrincipledLobes ? energy.multiscatter : float3(1.f)) *
                               (all(baseAlbedoRef > 0.f) ? forwardSpecularAlbedo / max(baseAlbedoRef, float3(1e-6f)) : float3(1.f));
         const SkyLobeFrame baseFrame = skyLobeFrame(sd, shadingN, props.roughness, anisotropyDirection, anisotropyStrength);
+        if (dot(shadingN, sd.V) > kMinCosTheta) Lspec = skyOpenLobe(baseFrame, sd.V, props.roughness, gEnvSpecLodScale, R);
         const SkyLobeTrace baseTrace = traceSkyLobe(sd, baseFrame, R, props.roughness,
                                                     hasPrincipledLobes ? lobeMetallic : 1.f, props.specularReflectance,
                                                     hasPrincipledLobes ? lobeDielectricF0 : float3(0.f), specularF90,

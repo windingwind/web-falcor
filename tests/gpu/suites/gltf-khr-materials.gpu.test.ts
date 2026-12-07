@@ -614,25 +614,35 @@ gpuTest("GltfKhrMaterials.anisotropyMatchesCyclesAlphasAndBentEnv", async ({ dev
         scene.camera.setTarget(new float3(0, 0, 0));
         scene.camera.setAspectRatio(1);
         const graph = buildGraph(device, scene, [["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }]], [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.specular"], kSize, kSize);
-        graph.execute(device.renderContext);
-        const spec = await readOutput(device, graph, "Light.specular");
+        const light = graph.getPass("Light")!;
         const c = ((kSize >> 1) * kSize + (kSize >> 1)) * 4;
-        return [spec[c]!, spec[c + 1]!, spec[c + 2]!] as [number, number, number];
+        const sum: [number, number, number] = [0, 0, 0];
+        const kSeeds = 16; // 16 x N=256 = 4096 samples, sample-matched to Cycles 4096 spp (A398)
+        for (let seed = 0; seed < kSeeds; seed++) {
+            light.setProperties(new Properties({ skySpecularSeed: seed }));
+            graph.execute(device.renderContext);
+            const spec = await readOutput(device, graph, "Light.specular");
+            sum[0] += spec[c]!;
+            sum[1] += spec[c + 1]!;
+            sum[2] += spec[c + 2]!;
+        }
+        return [sum[0] / kSeeds, sum[1] / kSeeds, sum[2] / kSeeds] as [number, number, number];
     };
     const metal = { baseColorFactor: [1, 1, 1, 1], metallicFactor: 1, roughnessFactor: 0.25 };
     const envIso = await envShade({ pbrMetallicRoughness: metal });
     const envAlong = await envShade({ pbrMetallicRoughness: metal, extensions: { KHR_materials_anisotropy: { anisotropyStrength: 0.9 } } });
     const envAcross = await envShade({ pbrMetallicRoughness: metal, extensions: { KHR_materials_anisotropy: { anisotropyStrength: 0.9, anisotropyRotation: Math.PI / 2 } } });
-    // Blender 4.4.3 Cycles, 4096 spp CPU, visuspool03 (A397 receipt): iso / along / across at r=0.25, metallic=1, a=0.9.
+    // Blender 4.4.3 Cycles, 4096 spp CPU, visuspool03 (A397 receipt). Engine: 16-seed mean = 4096 samples (A398;
+    // ruling: reports/v2r/2026-12-07-A398-sampled-sky-ggx-aniso-open-lobe/A398-ANISO-BAND-RULING-UNI.md).
     const CYCLES_ACROSS_DR = 0.052583 - 0.032891;   // +0.019692: bitangent roughness widens the +Y (R) lobe
     const CYCLES_ACROSS_DB = 0.000096 - 0.002105;   // -0.002009: the viewing-plane +X (B) lobe stays unbent
     const CYCLES_ALONG_DB  = 0.017224 - 0.002105;   // +0.015119: tangent roughness bends toward +X (B)
-    const ANISO_BAND = 0.25;                         // Cycles vs MPT 4096-spp spread (7.4%) + (1 - w)=0.273 skyOpenLobe residual (A397 uni-review ruling)
+    const ACROSS_DR_BAND = 0.08;  // >= Cycles-MPT 4096-spp spread (7.4 %); dense +Y lobe, measured +1.84 %
+    const ALONG_DB_BAND  = 0.12;  // 3 sigma of (16-seed engine mean - Cycles 4096 spp); sigma/seed 11.2 % of dB (A398 receipt); measured +0.85 %
     const dR = envAcross[0] - envIso[0], dBacross = envAcross[2] - envIso[2], dBalong = envAlong[2] - envIso[2];
-    expectEq(Math.abs(dR - CYCLES_ACROSS_DR) <= ANISO_BAND * CYCLES_ACROSS_DR, true, `across dR ${dR} vs Cycles ${CYCLES_ACROSS_DR}`);
+    expectEq(Math.abs(dR - CYCLES_ACROSS_DR) <= ACROSS_DR_BAND * CYCLES_ACROSS_DR, true, `across dR ${dR} vs Cycles ${CYCLES_ACROSS_DR}`);
+    expectEq(Math.abs(dBalong - CYCLES_ALONG_DB) <= ALONG_DB_BAND * CYCLES_ALONG_DB, true, `along dB ${dBalong} vs Cycles ${CYCLES_ALONG_DB}`);
     expectEq(Math.abs(dBacross) < 5e-3, true, `across dB ${dBacross} (Cycles ${CYCLES_ACROSS_DB})`);
-    // Upper bound dBalong <= (1 + ANISO_BAND) * CYCLES_ALONG_DB pending A398 (SampledSkyGGX traceSkyLobe anisotropic r < 0.3 skyOpenLobe blend fix; A397 uni-review ruling).
-    expectEq(dBalong >= (1 - ANISO_BAND) * CYCLES_ALONG_DB, true, `along dB ${dBalong} vs Cycles ${CYCLES_ALONG_DB}`);
 });
 
 gpuTest("GltfKhrMaterials.blendFiftyPercentQuadEqualsMix", async ({ device }) => {

@@ -198,16 +198,8 @@ SkyLobeFrame skyBaseFrame<L : ITextureSampler>(ShadingData sd, float3 N, float r
 
 float3 skyOpenLobe(SkyLobeFrame frame, float3 viewW, float roughness, float maxLod, out float3 R)
 {
-    float3 lookupN = frame.N;
-    if (frame.strength > 0.f)
-    {
-        const float3 along = cross(cross(frame.B, viewW), frame.B);
-        const float factor = 1.f - frame.strength * (1.f - roughness);
-        if (dot(along, along) > 1e-8f)
-            lookupN = normalize(lerp(normalize(along), frame.N, factor * factor * factor * factor));
-    }
-    R = reflect(-viewW, lookupN);
-    return frame.strength > 0.f ? sampleSkyGlossy(R, roughness, maxLod) : sampleSkyReflection(lookupN, R, roughness, maxLod);
+    R = reflect(-viewW, frame.N);
+    return sampleSkyReflection(frame.N, R, roughness, maxLod);
 }
 
 #include "RenderPasses/RasterLighting/SkyLightSample.slangh"
@@ -306,7 +298,9 @@ SkyLobeTrace traceSkyLobe(ShadingData sd, SkyLobeFrame frame, float3 R, float ro
     trace.throughput = trace.broad = trace.distant = float3(0.f);
     const float w = smoothstep(0.01f, 0.09f, roughness*roughness);
     if (dot(frame.N, sd.V) <= 0.f) return trace;
-    if (w > 0.f)
+    float3 openTarget = pmrem;
+    const bool anisoOpen = frame.strength > 0.f && w < 1.f;
+    if (w > 0.f || anisoOpen)
     {
         const float2 shift = skySampleShift(pixel, gSkySpecularSeed, lobe, role, instance, primitive);
         const float3 V = float3(dot(sd.V, frame.T), dot(sd.V, frame.B), dot(sd.V, frame.N));
@@ -315,38 +309,58 @@ SkyLobeTrace traceSkyLobe(ShadingData sd, SkyLobeFrame frame, float3 R, float ro
             const float3 faceN = sd.getOrientedFaceNormal();
             const float3 origin = computeRayOrigin(sd.posW, faceN);
             const uint count = max(gSkySpecularSamples, 1u);
+            const float2 isoAlpha = float2(roughness * roughness);
             float3 visibleRadiance = float3(0.f);
+            float3 openAniso = float3(0.f), openIso = float3(0.f);
             for (uint i = 0u; i < count; ++i)
             {
+                const float2 u = skySamplePoint(i, count, shift);
+                if (anisoOpen)
+                {
+                    float3 isoWeight;
+                    const float3 isoL = skyGGXDirectionPrincipled(V, isoAlpha, u,
+                                                                  metallic, specular, dielectricF0, F90, isoWeight);
+                    if (isoL.z > 0.f)
+                    {
+                        const float3 isoDir = isoL.x * frame.T + isoL.y * frame.B + isoL.z * frame.N;
+                        if (dot(isoDir, faceN) > 0.f) openIso += sampleSkyDirection(isoDir) * isoWeight;
+                    }
+                }
                 float3 weight;
-                const float3 L = skyGGXDirectionPrincipled(V, frame.alpha, skySamplePoint(i, count, shift),
+                const float3 L = skyGGXDirectionPrincipled(V, frame.alpha, u,
                                                            metallic, specular, dielectricF0, F90, weight);
                 if (L.z <= 0.f) continue;
                 const float3 direction = L.x * frame.T + L.y * frame.B + L.z * frame.N;
                 if (dot(direction, faceN) <= 0.f) continue;
                 const float3 term = sampleSkyDirection(direction) * weight;
-                if (gSkyUnitVisibility != 0u)
+                if (anisoOpen) openAniso += term;
+                if (w > 0.f)
                 {
-                    visibleRadiance += term;
-                }
-                else
-                {
-                    bool found;
-                    TriangleHit hit;
-                    float3 throughput;
-                    const float3 T = skyPathTransmittance(origin, direction, found, hit, throughput);
-                    visibleRadiance += term * T;
+                    if (gSkyUnitVisibility != 0u)
+                    {
+                        visibleRadiance += term;
+                    }
+                    else
+                    {
+                        bool found;
+                        TriangleHit hit;
+                        float3 throughput;
+                        const float3 T = skyPathTransmittance(origin, direction, found, hit, throughput);
+                        visibleRadiance += term * T;
 #if SKY_INDIRECT_SPECULAR
-                    if (found && any(throughput > float3(0.f)))
-                        visibleRadiance += weight * throughput * indirectRadiance;
+                        if (found && any(throughput > float3(0.f)))
+                            visibleRadiance += weight * throughput * indirectRadiance;
 #endif
+                    }
                 }
             }
             const float invCount = 1.f / float(count);
             for (uint c = 0u; c < 3u; ++c)
             {
-                if (lobeAlbedo[c] > 0.f && visibleRadiance[c] > 0.f)
+                if (w > 0.f && lobeAlbedo[c] > 0.f && visibleRadiance[c] > 0.f)
                     trace.broad[c] = w * (visibleRadiance[c] * invCount * lobeMultiscatter[c]) / lobeAlbedo[c];
+                if (anisoOpen && lobeAlbedo[c] > 0.f)
+                    openTarget[c] = max(pmrem[c] + ((openAniso[c] - openIso[c]) * invCount * lobeMultiscatter[c]) / lobeAlbedo[c], 0.f);
             }
         }
     }
@@ -357,13 +371,13 @@ SkyLobeTrace traceSkyLobe(ShadingData sd, SkyLobeFrame frame, float3 R, float ro
         float3 throughput;
         if (gSkyUnitVisibility != 0u)
         {
-            trace.distant = (1.f-w) * pmrem;
+            trace.distant = (1.f-w) * openTarget;
         }
         else
         {
             const float3 origin = computeRayOrigin(sd.posW,sd.getOrientedFaceNormal());
             const float3 T = skyPathTransmittance(origin,R,found,hit,throughput);
-            trace.distant = (1.f-w) * T * pmrem;
+            trace.distant = (1.f-w) * T * openTarget;
             trace.found = found;
             trace.hit = hit;
             trace.throughput = (1.f-w) * throughput;
