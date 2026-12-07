@@ -719,11 +719,13 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         const float3 positionError = trianglePositionError(hit);
         const float3 N = shadingN;
         const float NoV = saturate(dot(N, sd.V));
+        float3 skyIndirectRadiance = float3(0.f);
 #ifdef SKY_INDIRECT_INPUT
         // Traced SkyVisibility already computes geometric sky occlusion; do not double-occlude with baked material AO (A199 B1).
         const float materialSpecAO = 1.f;
         const float4 skyIn = gSkyIndirect[pixel];
         const float3 indirectIrradiance = skyIn.rgb;
+        skyIndirectRadiance = indirectIrradiance * M_1_PI;
         diffuse += props.diffuseReflectionAlbedo * indirectIrradiance * M_1_PI;
 #if BRDF_MODEL != 0
         // The sheen lobe is broad (normalised LTC): its env light is its albedo times the same irradiance / pi.
@@ -804,7 +806,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             radiance = resolveSkyLobe(sd, baseFrame, R, props.roughness,
                                       lobeMetallic, props.specularReflectance, lobeDielectricF0, envSpecF90,
                                       envAlbedo, lobeMultiscatter,
-                                      radiance, pixel, 0u, sharpLocal, sharpDistant);
+                                      radiance, pixel, 0u, sharpLocal, sharpDistant, skyIndirectRadiance);
 #if BRDF_MODEL == 0
             float share;
             float3 coatLocal, coatDistant;
@@ -813,7 +815,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #else
             const float maxLod = gEnvSpecLodScale;
 #endif
-            const float3 coat = sampledCoatRadiance(sd, maxLod, pixel, 0u, 0u, 0u, share, coatLocal, coatDistant);
+            const float3 coat = sampledCoatRadiance(sd, maxLod, pixel, 0u, 0u, 0u, share, coatLocal, coatDistant, skyIndirectRadiance);
             const float3 baseAlbedo = max(envAlbedo - share, float3(0.f));
             sharpLocal = sharpLocal * baseAlbedo + coatLocal * share;
             sharpDistant = sharpDistant * baseAlbedo + coatDistant * share;
@@ -849,7 +851,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
                 coatRadiance = resolveSkyLobe(sd, skyLobeFrame(sd, coatN, coatRoughness, float2(1, 0), 0.f),
                                               coatR, coatRoughness, 0.f, float3(0.04f), float3(0.04f), 1.f,
                                               float3(coatFresnel), float3(1.f),
-                                              coatRadiance, pixel, 1u, coatLocal, coatDistant);
+                                              coatRadiance, pixel, 1u, coatLocal, coatDistant, skyIndirectRadiance);
                 coatEnv = coatRadiance * coatFresnel;
 #else
                 coatEnv = coatRadiance * coatFresnel;

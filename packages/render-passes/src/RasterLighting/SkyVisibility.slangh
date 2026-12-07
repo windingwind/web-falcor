@@ -197,6 +197,19 @@ SkyVisibilityResult sampleSkyVisibilityGrid(const ShadingData sd, const float3 s
     result.bentNormal = skyMomentNormal(result.bentNormal, shadingN);
     result.visibility = saturate(visible / float(rayCount));
     // One bounce: the hits' sky light is scaled by the receiver's sky visibility (their own is not traced).
-    result.irradianceBounce = (bounceDirect + bounceSky * result.visibility) * (M_PI / float(rayCount));
+    float3 bounce = (bounceDirect + bounceSky * result.visibility) * (M_PI / float(rayCount));
+#if defined(SKY_VISIBILITY_BOUNCES) && (SKY_VISIBILITY_BOUNCES > 1)
+    // Multi-bounce cavity radiosity (Stewart & Langer 1997 / Jimenez GTAO): r is the measured cosine-weighted
+    // 1-bounce cavity reflectance (1 - V) * rho_eff per channel, clamped below 0.92 for stability.
+    // Geometric series 1 + r + ... + r^(N-1) = (1 - r^N) / (1 - r) preserves open-sky (r = 0) exactness.
+    {
+        const float3 bounceSkyUnoccluded = bounceSky * (M_PI / float(rayCount));
+        const float3 r = clamp(bounceSkyUnoccluded / max(result.irradianceUnoccluded, float3(1e-6f)), float3(0.f), float3(0.92f));
+        const float3 rN = pow(r, float3(float(SKY_VISIBILITY_BOUNCES)));
+        const float3 multiBounce = (float3(1.f) - rN) / max(float3(1.f) - r, float3(1e-4f));
+        bounce *= multiBounce;
+    }
+#endif
+    result.irradianceBounce = bounce;
     return result;
 }

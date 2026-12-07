@@ -59,7 +59,7 @@ function makeScene(device: Device, sky: number[] | null, occluder: boolean, grou
 }
 
 async function renderLighting(device: Device, scene: Scene, lightingProps: Record<string, unknown>, outputs: string[], connectSky = true,
-                              adjustShadingNormals?: boolean) {
+                              adjustShadingNormals?: boolean, skyProps: Record<string, unknown> = {}) {
     const graph = new RenderGraph(device, "SkyVisibilityTest");
     graph.onResize(size, size);
     graph.addPass(createPass(device, "GBufferRaster", {
@@ -68,7 +68,7 @@ async function renderLighting(device: Device, scene: Scene, lightingProps: Recor
     }), "GBuffer");
     graph.addPass(createPass(device, "CascadedShadowMap", { cascadeCount: 2, mapSize: 1024 }), "CSM");
     const bent = lightingProps["directionalOcclusion"] === "BentNormal";
-    if (connectSky) graph.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX", analyticLights: Boolean(lightingProps["analyticLights"] ?? false), requirePrefiltered: Boolean(lightingProps["requirePrefiltered"]), ...(bent && { directionalOcclusion: "BentNormal" }) }), "SkyVis");
+    if (connectSky) graph.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX", analyticLights: Boolean(lightingProps["analyticLights"] ?? false), requirePrefiltered: Boolean(lightingProps["requirePrefiltered"]), ...(bent && { directionalOcclusion: "BentNormal" }), ...skyProps }), "SkyVis");
     graph.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", analyticLights: false, shadowMode: "None", ...lightingProps }), "Lighting");
     if (connectSky) {
         graph.addEdge("GBuffer.vbuffer", "SkyVis.vbuffer");
@@ -694,4 +694,68 @@ gpuTest("SkyVisibility.unwiredBroadOpenSkyPreservesLobeResponse", async ({ devic
     );
     expectEq(maeMed < maeCoarse,true,`higher sample count reduces pixelwise variance (${maeMed} < ${maeCoarse})`);
     expectEq(meanRelDiff < 0.02,true,`ground-mean lobe radiance converges across seeds/counts (relDiff=${meanRelDiff})`);
+});
+
+gpuTest("SkyVisibility.multiBounceIncreasesCavityIrradianceAndPreservesOpenSky", async ({ device }) => {
+    // Open sky (no occluder): r = 0 so bounces=3 must match bounces=1 bitwise (preserves white-furnace exactness).
+    const openScene = makeScene(device, sky, false);
+    const openB1 = await renderLighting(device, openScene, {}, ["diffuse"], true, undefined, { bounces: 1 });
+    const openB3 = await renderLighting(device, openScene, {}, ["diffuse"], true, undefined, { bounces: 3 });
+    expectEq(bitwiseDiff(openB1["diffuse"]!, openB3["diffuse"]!), 0, "open sky: bounces=3 == bounces=1 bitwise");
+
+    // Under occluder (cavity): bounces=3 strictly increases occluded diffuse over bounces=1 via geometric series.
+    const cavityScene = makeScene(device, sky, true);
+    const cavB1 = await renderLighting(device, cavityScene, {}, ["diffuse"], true, undefined, { bounces: 1 });
+    const cavB3 = await renderLighting(device, cavityScene, {}, ["diffuse"], true, undefined, { bounces: 3 });
+    const px = groundPixels(cavB1);
+    let shaded = 0, higher = 0, sumB1 = 0, sumB3 = 0, sumOpen = 0;
+    for (const i of px) {
+        const p = [cavB1["posW"]![i * 4]!, 0, cavB1["posW"]![i * 4 + 2]!];
+        if (groundVisibility(p) >= 0.75) continue;
+        shaded++;
+        const d1 = cavB1["diffuse"]![i * 4 + 1]!;
+        const d3 = cavB3["diffuse"]![i * 4 + 1]!;
+        const dOpen = openB1["diffuse"]![i * 4 + 1]!;
+        if (d3 > d1 + 1e-4) higher++;
+        sumB1 += d1;
+        sumB3 += d3;
+        sumOpen += dOpen;
+    }
+    console.error(`# a382-multibounce: shaded=${shaded} higher=${higher} b1=${(sumB1 / shaded).toFixed(4)} b3=${(sumB3 / shaded).toFixed(4)} open=${(sumOpen / shaded).toFixed(4)}`);
+    expectEq(shaded > 200 && higher === shaded, true, `every occluded ground pixel gains multi-bounce irradiance (${higher}/${shaded})`);
+    expectEq(sumB3 > sumB1 * 1.005 && sumB3 < sumOpen, true, `multi-bounce lifts occluded diffuse (${(sumB3 / sumB1).toFixed(4)}x) while staying below unoccluded sky`);
+});
+
+gpuTest("SkyVisibility.indirectSpecularFillsOccludedBroadLobe", async ({ device }) => {
+    const rough = 0.9;
+    // Open sky: no blocked VNDF rays, so indirectSpecular=true matches indirectSpecular=false bitwise.
+    const openScene = makeScene(device, sky, false, rough);
+    const openOff = await renderLighting(device, openScene, { envSpecularOcclusion: "On", indirectSpecular: false }, ["specular"]);
+    const openOn = await renderLighting(device, openScene, { envSpecularOcclusion: "On", indirectSpecular: true }, ["specular"]);
+    expectEq(bitwiseDiff(openOff["specular"]!, openOn["specular"]!), 0, "open sky: indirectSpecular=true == false bitwise");
+
+    // Under occluder: occluded broad VNDF rays are filled with SkyVisibility indirect radiance, staying <= unoccluded sky.
+    const occScene = makeScene(device, sky, true, rough);
+    const unocc = await renderLighting(device, occScene, { envSpecularOcclusion: "Off" }, ["specular"]);
+    const specOff = await renderLighting(device, occScene, { envSpecularOcclusion: "On", indirectSpecular: false }, ["specular"]);
+    const specOn = await renderLighting(device, occScene, { envSpecularOcclusion: "On", indirectSpecular: true }, ["specular"]);
+    const px = groundPixels(specOn);
+    let shaded = 0, lifted = 0, exceeded = 0, sumOff = 0, sumOn = 0, sumUnocc = 0;
+    for (const i of px) {
+        const p = [specOn["posW"]![i * 4]!, 0, specOn["posW"]![i * 4 + 2]!];
+        if (groundVisibility(p) >= 0.75) continue;
+        shaded++;
+        const vOff = specOff["specular"]![i * 4 + 1]!;
+        const vOn = specOn["specular"]![i * 4 + 1]!;
+        const vUnocc = unocc["specular"]![i * 4 + 1]!;
+        if (vOn > vOff + 1e-4) lifted++;
+        if (vOn > vUnocc + 1e-4) exceeded++;
+        sumOff += vOff;
+        sumOn += vOn;
+        sumUnocc += vUnocc;
+    }
+    console.error(`# a382-indspec: shaded=${shaded} lifted=${lifted} exceeded=${exceeded} off=${(sumOff / shaded).toFixed(4)} on=${(sumOn / shaded).toFixed(4)} unocc=${(sumUnocc / shaded).toFixed(4)}`);
+    expectEq(shaded > 200 && lifted === shaded, true, `occluded broad VNDF specular is filled with indirect radiance (${lifted}/${shaded})`);
+    expectEq(exceeded, 0, "indirectSpecular never exceeds unoccluded env specular");
+    expectEq(sumOn > sumOff * 1.1, true, `occluded broad specular mean lifted (${(sumOn / sumOff).toFixed(3)}x)`);
 });

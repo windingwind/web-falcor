@@ -38,6 +38,7 @@ export class SkyVisibility extends RenderPass {
     private requirePrefiltered = false;
     private cubeSampler?: ReturnType<typeof environmentSampler>;
     private gridSize = kDefaultGridSize;
+    private bounces = 1;
     private brdf: BrdfModel = "LambertGGX";
     private analyticLights = true;
     private emissive = true;
@@ -55,6 +56,7 @@ export class SkyVisibility extends RenderPass {
     override setProperties(props: Properties): void {
         const reader = new PropertyReader("SkyVisibility", props);
         const gridSize = reader.integer("gridSize", this.gridSize, 1, 32);
+        const bounces = reader.integer("bounces", this.bounces, 1, 8);
         const brdf = reader.structured<BrdfModel>("brdf", this.brdf, (value) => {
             if (typeof value !== "string" || !(kBrdfModels as readonly string[]).includes(value)) {
                 throw new Error(`unknown brdf '${String(value)}' (${kBrdfModels.join(", ")})`);
@@ -72,6 +74,7 @@ export class SkyVisibility extends RenderPass {
         this.directionalOcclusion = directionalOcclusion;
         this.requirePrefiltered = requirePrefiltered;
         this.gridSize = gridSize;
+        this.bounces = bounces;
         this.brdf = brdf;
         this.analyticLights = analyticLights;
         this.emissive = emissive;
@@ -83,6 +86,7 @@ export class SkyVisibility extends RenderPass {
             directionalOcclusion: DirectionalOcclusion[this.directionalOcclusion],
             requirePrefiltered: this.requirePrefiltered,
             gridSize: this.gridSize,
+            ...(this.bounces !== 1 ? { bounces: this.bounces } : {}),
             brdf: this.brdf,
             analyticLights: this.analyticLights,
             emissive: this.emissive,
@@ -152,6 +156,7 @@ export class SkyVisibility extends RenderPass {
             SKY_VISIBILITY_GRID: this.gridSize,
             is_valid_gViewW: renderData.getTexture("viewW") ? 1 : 0,
         });
+        if (this.bounces > 1) defines.add("SKY_VISIBILITY_BOUNCES", this.bounces);
         if (envPair) defines.add("ENV_PREFILTERED_INPUT", 1);
         if (clip) defines.add("INSTANCE_CLIP", 1);
 

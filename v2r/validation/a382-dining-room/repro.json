@@ -1,0 +1,8 @@
+{
+  "testSet": [
+    "SkyVisibility.occluderMatchesOneBounce",
+    "DeferredLighting.broadEnvironmentTracesLobeVisibility",
+    "SkyVisibility.multiBounceIncreasesCavityIrradianceAndPreservesOpenSky",
+    "SkyVisibility.indirectSpecularFillsOccludedBroadLobe"
+  ]
+}

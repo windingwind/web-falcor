@@ -122,6 +122,8 @@ export class DeferredLighting extends RenderPass {
     private emissive = true;
     private envBackground = true;
     private envSpecularOcclusion: SkyControl = "On";
+    /** Fill occluded broad VNDF specular rays with SkyVisibility indirect radiance instead of black (requires skyIndirect and envSpecularOcclusion !== "Off"). */
+    private indirectSpecular = false;
     /** Constant shadow depth bias in world units. */
     private depthBias = 0.002;
     /** Normal offset in shadow texels. */
@@ -196,6 +198,7 @@ export class DeferredLighting extends RenderPass {
         const requirePrefiltered = reader.boolean("requirePrefiltered", this.requirePrefiltered);
         const skySampling = readSkySampling(reader, this.skySampling);
         const envSpecularOcclusion = readSkyControl("DeferredLighting", reader, props, this.envSpecularOcclusion);
+        const indirectSpecular = reader.boolean("indirectSpecular", this.indirectSpecular);
         reader.rejectUnknown();
         this.skySampling = skySampling;
         if (requirePrefiltered !== this.requirePrefiltered) this.requestRecompile();
@@ -211,6 +214,8 @@ export class DeferredLighting extends RenderPass {
         this.envBackground = envBackground;
         if (envSpecularOcclusion !== this.envSpecularOcclusion) this.requestRecompile();
         this.envSpecularOcclusion = envSpecularOcclusion;
+        if (indirectSpecular !== this.indirectSpecular) this.requestRecompile();
+        this.indirectSpecular = indirectSpecular;
         this.depthBias = depthBias;
         this.normalBias = normalBias;
         this.pcfRadius = pcfRadius;
@@ -233,6 +238,7 @@ export class DeferredLighting extends RenderPass {
             emissive: this.emissive,
             envBackground: this.envBackground,
             ...(this.envSpecularOcclusion === "Off" && { envSpecularOcclusion: "Off" }),
+            ...(this.indirectSpecular ? { indirectSpecular: true } : {}),
             depthBias: this.depthBias,
             normalBias: this.normalBias,
             pcfRadius: this.pcfRadius,
@@ -367,6 +373,17 @@ export class DeferredLighting extends RenderPass {
             );
         }
         validateSkyReceiver("DeferredLighting", compileData, this.scene);
+        if (this.indirectSpecular) {
+            if (!connected?.getField("skyIndirect")) {
+                throw new RuntimeError("DeferredLighting: 'indirectSpecular' requires a connected 'skyIndirect' edge (from SkyVisibility).");
+            }
+            if (this.skyLighting === "Off") {
+                throw new RuntimeError("DeferredLighting: 'indirectSpecular' requires sky lighting to be enabled.");
+            }
+            if (this.envSpecularOcclusion === "Off") {
+                throw new RuntimeError("DeferredLighting: 'indirectSpecular' cannot be combined with envSpecularOcclusion 'Off'.");
+            }
+        }
         // Explicit shadow mode (P9 / A345): ShadowMap requires both shadowMap and cascadeData edges; never silently fall back.
         if (this.shadowMode === "ShadowMap") {
             if (!compileData.connectedResources?.getField("shadowMap")) {
@@ -543,7 +560,12 @@ export class DeferredLighting extends RenderPass {
         if (rtLights) defines.add("RT_LIGHT_VISIBILITY", 1);
         const useAoBentNormal = !useSkyIndirect && useEnv && ao !== undefined && bentNormalTex !== undefined;
         if (useAoBentNormal) defines.add("AO_BENT_NORMAL_INPUT", 1);
-        if (sampled) defines.add("SAMPLED_SKY_GGX", 1);
+        if (sampled) {
+            defines.add("SAMPLED_SKY_GGX", 1);
+            if (useSkyIndirect && this.indirectSpecular && this.envSpecularOcclusion !== "Off") {
+                defines.add("SKY_INDIRECT_SPECULAR", 1);
+            }
+        }
         const clipBuffer = renderData.getBuffer(kClipBuffer);
         const clipCount = clipBuffer ? Math.floor(clipBuffer.size / kClipStride) : 0;
         const clip = clipBuffer !== undefined && clipCount > 0 && (shadowMode === 2 || rtLights || sampled);

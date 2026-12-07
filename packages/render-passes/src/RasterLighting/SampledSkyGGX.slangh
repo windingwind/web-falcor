@@ -294,7 +294,8 @@ struct SkyLobeTrace
 SkyLobeTrace traceSkyLobe(ShadingData sd, SkyLobeFrame frame, float3 R, float roughness,
                           float metallic, float3 specular, float3 dielectricF0, float F90,
                           float3 lobeAlbedo, float3 lobeMultiscatter,
-                          float3 pmrem, uint2 pixel, uint lobe, uint role, uint instance, uint primitive)
+                          float3 pmrem, uint2 pixel, uint lobe, uint role, uint instance, uint primitive,
+                          float3 indirectRadiance = float3(0.f))
 {
     SkyLobeTrace trace;
     trace.hit.instanceID.index = 0u;
@@ -335,6 +336,10 @@ SkyLobeTrace traceSkyLobe(ShadingData sd, SkyLobeFrame frame, float3 R, float ro
                     float3 throughput;
                     const float3 T = skyPathTransmittance(origin, direction, found, hit, throughput);
                     visibleRadiance += term * T;
+#if SKY_INDIRECT_SPECULAR
+                    if (found && any(throughput > float3(0.f)))
+                        visibleRadiance += weight * throughput * indirectRadiance;
+#endif
                 }
             }
             const float invCount = 1.f / float(count);
@@ -370,11 +375,12 @@ SkyLobeTrace traceSkyLobe(ShadingData sd, SkyLobeFrame frame, float3 R, float ro
 float3 resolveSkyLobe(ShadingData sd, SkyLobeFrame frame, float3 R, float roughness,
                       float metallic, float3 specular, float3 dielectricF0, float F90,
                       float3 lobeAlbedo, float3 lobeMultiscatter,
-                      float3 pmrem, uint2 pixel, uint lobe, out float3 local, out float3 distant)
+                      float3 pmrem, uint2 pixel, uint lobe, out float3 local, out float3 distant,
+                      float3 indirectRadiance = float3(0.f))
 {
     const SkyLobeTrace trace = traceSkyLobe(sd, frame, R, roughness, metallic, specular, dielectricF0, F90,
                                             lobeAlbedo, lobeMultiscatter,
-                                            pmrem, pixel, lobe, 0u, 0u, 0u);
+                                            pmrem, pixel, lobe, 0u, 0u, 0u, indirectRadiance);
     distant = trace.distant;
     local = trace.found ? trace.throughput * reflectedHitRadiance(trace.hit, R, pixel) : float3(0.f);
     return trace.broad + local + distant;
@@ -408,7 +414,8 @@ bool prepareSkyCoat(ShadingData sd, out float share, out float coatWeight, out f
 }
 
 float3 sampledCoatRadiance(ShadingData sd, float maxLod, uint2 pixel, uint role, uint instance, uint primitive,
-                           out float share, out float3 local, out float3 distant)
+                           out float share, out float3 local, out float3 distant,
+                           float3 indirectRadiance = float3(0.f))
 {
     float coatWeight, roughness;
     float3 N;
@@ -420,7 +427,7 @@ float3 sampledCoatRadiance(ShadingData sd, float maxLod, uint2 pixel, uint role,
     const SkyLobeFrame coat = skyLobeFrame(sd,N,roughness,float2(1.f,0.f),0.f);
     const SkyLobeTrace trace = traceSkyLobe(sd,coat,R,roughness,0.f,float3(0.04f),float3(0.04f),1.f,
                                             float3(coatF),float3(1.f),
-                                            open,pixel,1u,role,instance,primitive);
+                                            open,pixel,1u,role,instance,primitive,indirectRadiance);
     distant = trace.distant;
     if (trace.found) local = trace.throughput * reflectedHitRadiance(trace.hit, R, pixel);
     return share * (trace.broad + local + distant);
