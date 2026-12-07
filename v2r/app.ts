@@ -14,7 +14,7 @@
  * run() takes the typed graph IR (graph.json, see ir/) and returns images, per-pass GPU ms, timings and errors.
  */
 import {
-    Buffer, Device, Profiler, initProgramSystem, GltfImporter, EnvMap, RenderGraph, createPass, float3, fovYToFocalLength,
+    Buffer, Device, Profiler, initProgramSystem, GltfImporter, EnvMap, RenderGraph, createPass, float3,
     RenderPass, RenderPassReflection, ResourceBindFlags, ResourceFormat, registerRenderPass, Properties,
     loadPluginLibrary, getRegisteredRenderPasses, PluginManager, FieldVisibility, FieldType,
     initScripting, runSceneScript, runPbrtScene, runMitsubaScene,
@@ -25,7 +25,7 @@ import {
     applyAnimationPolicy, countAnimatedLights, getLightAnimationMode, parseFrameIndex, parseLightAnimationMode, poseScene, restoreLighting,
     sampleFrame, sampleStillPhysics, snapshotLighting,
 } from "./frame-controls.js";
-import { applyItemCamera, applyShakenItemCamera, createCameraShake, type ItemCamera, type ItemCameraShake } from "./item-camera.js";
+import { applyItemCamera, applyPerspectiveFovY, applyShakenItemCamera, createCameraShake, type ItemCamera, type ItemCameraShake } from "./item-camera.js";
 import { renderShutterSubSamples, type ItemShutterRequest } from "./shutter-frames.js";
 import { clearItemDeformation, installItemDeformation, type ItemDeformation } from "./deformation-hook.js";
 
@@ -427,7 +427,8 @@ const V2R = {
         cam.setPosition(new float3(c.origin[0]!, c.origin[1]!, c.origin[2]!));
         cam.setTarget(new float3(c.target[0]!, c.target[1]!, c.target[2]!));
         const up = c.up ?? [0, 1, 0]; cam.setUpVector(new float3(up[0]!, up[1]!, up[2]!));
-        cam.setAspectRatio(aspect); cam.setFocalLength(fovYToFocalLength((c.fov * Math.PI) / 180, cam.getFrameHeight()));
+        cam.setAspectRatio(aspect);
+        applyPerspectiveFovY(cam, (c.fov * Math.PI) / 180);
         return true;
     },
     adapterReport() {

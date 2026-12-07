@@ -75,6 +75,12 @@ function validateOptics(item: ItemCamera, aspect: number): void {
     }
 }
 
+/** An explicit vertical field of view (radians) selects perspective projection. */
+export function applyPerspectiveFovY(camera: Camera, fovY: number): void {
+    camera.setPerspective();
+    camera.setFocalLength(fovYToFocalLength(fovY, camera.getFrameHeight()));
+}
+
 /**
  * Apply one explicit camera. Omitted optics use the loaded camera's original settings.
  * Convert horizontal field of view to the vertical angle used by Falcor.
@@ -105,7 +111,7 @@ export function applyItemCamera(camera: Camera, itemCamera: ItemCamera, aspect: 
     camera.setAspectRatio(aspect);
     const fovX = (itemCamera.fov * Math.PI) / kDegreesPerHalfTurn;
     const fovY = 2 * Math.atan(Math.tan(fovX / 2) / aspect);
-    camera.setFocalLength(fovYToFocalLength(fovY, camera.getFrameHeight()));
+    applyPerspectiveFovY(camera, fovY);
     camera.setDepthRange(...(itemCamera.depthRange ?? original.depth));
     camera.setProjectionShift(...(itemCamera.projectionShift ?? original.shift));
     camera.setFocalDistance(itemCamera.focalDistance ?? original.focalDistance);

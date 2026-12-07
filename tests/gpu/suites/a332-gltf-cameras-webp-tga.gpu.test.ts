@@ -9,6 +9,7 @@
  *     the nearer quad visibly taller than the farther quad.
  */
 import { GltfImporter, RenderGraph, createPass } from "@web-falcor/falcor";
+import { applyItemCamera, applyPerspectiveFovY } from "../../../v2r/item-camera.js";
 import { gpuTest, expectEq, expectClose } from "../harness/registry.js";
 import { buildGraph } from "./fx-helpers.js";
 import { principledEnergy } from "./principled-energy-ref.js";
@@ -252,4 +253,36 @@ gpuTest("A332GltfCamerasWebpTga.gltfWebpTgaAndOrthoCamerasRenderOnGpu", async ({
     const perspLeftH = countCoveredRows(perspRaster, 22, 1);
     const perspRightH = countCoveredRows(perspRaster, 40, 0);
     expectEq(perspLeftH > perspRightH + 2, true, `perspective nearer quad (${perspLeftH}) taller than farther quad (${perspRightH})`);
+});
+
+gpuTest("A392Camera.explicitFovOverridesImportedOrthographicProjection", async ({ device }) => {
+    const scene = await GltfImporter.importFromBytes(device, makeA332TestGltf());
+    const camera = scene.camera;
+    expectEq(camera.isOrthographic(), true, "using the imported camera directly preserves orthographic mode");
+    expectClose(camera.getData().projMat.get(3, 3), 1, 1e-6, "imported projection keeps constant clip w");
+
+    const graph = buildGraph(device, scene, [], [], ["G.diffuseOpacity"], kSize, kSize);
+    graph.execute(device.renderContext);
+    const ortho = await readOutput(device, graph, "G.diffuseOpacity");
+    const orthoNear = countCoveredRows(ortho, 18, 1);
+    const orthoFar = countCoveredRows(ortho, 46, 0);
+    expectEq(orthoNear >= 24 && Math.abs(orthoNear - orthoFar) <= 1, true,
+        "imported ortho preserves equal raster heights at different depths");
+
+    applyPerspectiveFovY(camera, Math.PI / 3);
+    expectEq(camera.isOrthographic(), false, "explicit vertical FOV selects perspective");
+    expectClose(camera.getData().projMat.get(3, 3), 0, 1e-6, "explicit FOV uses perspective clip w");
+    expectClose(camera.getFovY(), Math.PI / 3, 1e-6, "explicit vertical FOV is retained");
+    graph.execute(device.renderContext);
+    const perspective = await readOutput(device, graph, "G.diffuseOpacity");
+    const perspectiveNear = countCoveredRows(perspective, 22, 1);
+    const perspectiveFar = countCoveredRows(perspective, 40, 0);
+    expectEq(perspectiveFar > 0 && perspectiveNear > perspectiveFar + 2, true,
+        "explicit perspective makes the nearer quad taller");
+    console.info(`A392 raster heights: ortho ${orthoNear}/${orthoFar}, perspective ${perspectiveNear}/${perspectiveFar}`);
+
+    camera.setOrthographic(2, 2);
+    applyItemCamera(camera, { origin: [0, 0, 5], target: [0, 0, 0], fov: 90 }, 2);
+    expectEq(camera.isOrthographic(), false, "explicit horizontal item FOV selects perspective");
+    expectClose(camera.getFovY(), 2 * Math.atan(0.5), 1e-6, "horizontal FOV converts using the item aspect");
 });
