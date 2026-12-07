@@ -8,7 +8,7 @@
  *    surface is seen by the camera but is invisible to shadow rays and bounces. It must not shadow a receiver.
  */
 import {
-    LightType, Properties, RenderGraph, Scene, TextureManager, createPass, float2, float3, float4,
+    EnvMap, LightType, Properties, RenderGraph, Scene, TextureManager, createPass, float2, float3, float4,
     type Device,
 } from "@web-falcor/falcor";
 import { buildGltfMaterials } from "../../../packages/falcor/src/Scene/Importer/GltfMaterialTextures.js";
@@ -30,7 +30,7 @@ const kBase = [0.9, 0.7, 0.4];
  * image of a metallic 2x2 plane, base colour (0.9, 0.7, 0.4), roughness r, one 50 cd point light at (0, 1.2, -0.6),
  * camera (0, 2, 2.2) looking at the origin, vertical field of view 40 degrees, black world.
  */
-const kCyclesSum: Record<string, number> = { "0.03": 168764.66, "0.05": 564578.94, "0.1": 697762.9 };
+const kCyclesSum: Record<string, number> = { "0.01": 2540.9978, "0.03": 168764.66, "0.05": 564578.94, "0.1": 697762.9 };
 
 function plane(materialID: number) {
     return {
@@ -122,6 +122,8 @@ async function checkGlossy(device: Device, r: number) {
 }
 
 // Literal names: devrender's --test-set matches gpuTest names in the source text.
+// Roughness 0.01 is the delta-threshold edge (alpha 1e-4): float32 GGX peaks near 1/(pi*1e-8); finite output is checked by readOutput.
+gpuTest("A387.glossyMetalPointLight.roughness0.01", async ({ device }) => checkGlossy(device, 0.01));
 gpuTest("A387.glossyMetalPointLight.roughness0.03", async ({ device }) => checkGlossy(device, 0.03));
 gpuTest("A387.glossyMetalPointLight.roughness0.05", async ({ device }) => checkGlossy(device, 0.05));
 gpuTest("A387.glossyMetalPointLight.roughness0.1", async ({ device }) => checkGlossy(device, 0.1));
@@ -211,6 +213,119 @@ gpuTest("A387.unlitIsVisibleToTheCamera", async ({ device }) => {
     const rgb = [out[kCenter]!, out[kCenter + 1]!, out[kCenter + 2]!];
     console.log(`# A387_UNLIT_CAMERA rgb=${rgb.join(",")}`);
     expectEq(Math.abs(rgb[0]! - 0.5) < 0.01 && Math.abs(rgb[1]! - 0.25) < 0.01 && Math.abs(rgb[2]! - 0.125) < 0.01, true, "the camera sees the unlit base colour");
+});
+
+// A camera ray keeps Cycles' "Is Camera Ray" through a BLEND surface: unlit behind a 50% black BLEND panel shows half its colour.
+gpuTest("A387.unlitBehindBlendStaysVisibleToTheCamera", async ({ device }) => {
+    const manager = new TextureManager();
+    const materials = await buildGltfMaterials([
+        { extensions: { KHR_materials_unlit: {} }, doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [0.5, 0.5, 0.5, 1] } },
+        { alphaMode: "BLEND", doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 0.5], metallicFactor: 0 } },
+    ], [], manager);
+    const scene = new Scene(device, [panel(0, 0, 2, 0), panel(1, 0, 2, 1)], materials, [], manager);
+    scene.camera.setPosition(new float3(0, 0, 3.5));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    const graph = new RenderGraph(device, "A387-unlit-behind-blend");
+    graph.onResize(kSize, kSize);
+    graph.addPass(createPass(device, "VBufferRT", { samplePattern: "Center" }), "V");
+    graph.addPass(createPass(device, "PathTracer", { maxSurfaceBounces: 2, samplesPerPixel: 16, useRussianRoulette: false }), "Trace");
+    graph.addEdge("V.vbuffer", "Trace.vbuffer");
+    graph.markOutput("Trace.color");
+    graph.setScene(scene);
+    let sum = 0;
+    for (let frame = 0; frame < 32; frame++) {
+        graph.execute(device.renderContext);
+        sum += (await readOutput(device, graph, "Trace.color"))[kCenter]!;
+    }
+    const mean = sum / 32;
+    console.log(`# A387_UNLIT_BEHIND_BLEND mean=${mean}`);
+    expectEq(Math.abs(mean - 0.25) < 0.03, true, "the unlit panel behind a 50% black BLEND panel shows half its colour");
+});
+
+// ---- raster paths: DeferredLighting RT visibility, CSM (blendOnly trace) and the sky-visibility walk ----
+
+async function deferredCenter(device: Device, blocker: Blocker, mode: "RayTraced" | "ShadowMap") {
+    const manager = new TextureManager();
+    const materials = await buildGltfMaterials([
+        { pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 1], metallicFactor: 0, roughnessFactor: 1 } },
+        { extensions: { KHR_materials_unlit: {} }, doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [0.5, 0.5, 0.5, 1] } },
+        { doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [0.5, 0.5, 0.5, 1], metallicFactor: 0, roughnessFactor: 1 } },
+    ], [], manager);
+    const meshes = [panel(0, 0, 2, 0)];
+    if (blocker !== "none") meshes.push(panel(1, 1, 0.35, blocker === "unlit" ? 1 : 2));
+    const lights = mode === "ShadowMap"
+        ? [{ type: LightType.Directional, dirW: norm(new float3(-1, 0, -1)), intensity: new float3(3, 3, 3) }]
+        : [{ type: LightType.Point, posW: new float3(3, 0, 3), intensity: new float3(20, 20, 20) }];
+    const scene = new Scene(device, meshes, materials, lights, manager);
+    scene.camera.setPosition(new float3(0, 0, 3.5));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    const graph = new RenderGraph(device, `A387-DL-${mode}`);
+    graph.onResize(kSize, kSize);
+    graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
+    graph.addPass(createPass(device, "DeferredLighting", { brdf: "Material", shadowMode: mode, envLighting: false }), "DL");
+    graph.addEdge("G.vbuffer", "DL.vbuffer");
+    if (mode === "ShadowMap") {
+        graph.addPass(createPass(device, "CascadedShadowMap", { cascadeCount: 1, mapSize: 512 }), "CSM");
+        graph.addEdge("CSM.shadowMap", "DL.shadowMap");
+        graph.addEdge("CSM.cascadeData", "DL.cascadeData");
+    }
+    graph.markOutput("DL.color");
+    graph.setScene(scene);
+    graph.execute(device.renderContext);
+    return (await readOutput(device, graph, "DL.color"))[kCenter]!;
+}
+
+async function checkDeferredUnlit(device: Device, mode: "RayTraced" | "ShadowMap") {
+    const clear = await deferredCenter(device, "none", mode);
+    const unlit = await deferredCenter(device, "unlit", mode);
+    const opaque = await deferredCenter(device, "opaque", mode);
+    console.log(`# A387_DEFERRED_UNLIT ${mode} clear=${clear} unlit=${unlit} opaque=${opaque}`);
+    expectEq(clear > 0.01, true, "the unobstructed receiver is lit");
+    expectEq(Math.abs(unlit / clear - 1) < 0.01, true, "an unlit panel on the shadow ray leaves the receiver lit");
+    expectEq(opaque / clear < 0.01, true, "a lit opaque panel on the same ray shadows the receiver (control)");
+}
+
+gpuTest("A387.DeferredLighting.unlitDoesNotShadowRayTraced", async ({ device }) => checkDeferredUnlit(device, "RayTraced"));
+gpuTest("A387.DeferredLighting.unlitDoesNotShadowCascaded", async ({ device }) => checkDeferredUnlit(device, "ShadowMap"));
+
+async function skyVisibilityCenter(device: Device, blocker: Blocker) {
+    const manager = new TextureManager();
+    const materials = await buildGltfMaterials([
+        { pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 1], metallicFactor: 0, roughnessFactor: 1 } },
+        { extensions: { KHR_materials_unlit: {} }, doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [0.5, 0.5, 0.5, 1] } },
+        { doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [0.5, 0.5, 0.5, 1], metallicFactor: 0, roughnessFactor: 1 } },
+    ], [], manager);
+    // A wide panel over the receiver, behind the camera ray's path: a large offset panel at z = 0.5 blocks most of the sky
+    // hemisphere of the receiver centre but not the camera ray along -z at x = 0 only if it avoids x = 0.
+    const meshes = [panel(0, 0, 2, 0)];
+    if (blocker !== "none") meshes.push(panel(0.4, 1.2, 1.0, blocker === "unlit" ? 1 : 2));
+    const scene = new Scene(device, meshes, materials, [], manager);
+    scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]) } as never));
+    scene.camera.setPosition(new float3(0, 0, 3.5));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    const graph = new RenderGraph(device, "A387-SkyVis");
+    graph.onResize(kSize, kSize);
+    graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
+    graph.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX" }), "SkyVis");
+    graph.addEdge("G.vbuffer", "SkyVis.vbuffer");
+    graph.addEdge("G.viewW", "SkyVis.viewW");
+    graph.markOutput("SkyVis.skyIndirect");
+    graph.setScene(scene);
+    graph.execute(device.renderContext);
+    return (await readOutput(device, graph, "SkyVis.skyIndirect"))[kCenter + 3]!;
+}
+
+gpuTest("A387.SkyVisibility.unlitDoesNotOccludeTheSky", async ({ device }) => {
+    const clear = await skyVisibilityCenter(device, "none");
+    const unlit = await skyVisibilityCenter(device, "unlit");
+    const opaque = await skyVisibilityCenter(device, "opaque");
+    console.log(`# A387_SKYVIS_UNLIT clear=${clear} unlit=${unlit} opaque=${opaque}`);
+    expectEq(clear > 0.5, true, "the unobstructed receiver sees the sky");
+    expectEq(Math.abs(unlit - clear) < 0.02, true, "an unlit panel over the receiver leaves the sky visibility unchanged");
+    expectEq(opaque < clear - 0.05, true, "a lit opaque panel in the same place occludes part of the sky (control)");
 });
 
 // ---- vector helpers ----

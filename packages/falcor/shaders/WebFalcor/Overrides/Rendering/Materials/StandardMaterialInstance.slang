@@ -64,8 +64,11 @@ import Scene.Material.VolumeProperties;
 
 /// WebFalcor (A387): GGX alpha (roughness^2) below which the base lobes are delta (perfect mirror). Upstream Falcor's
 /// kMinGGXAlpha (0.0064, roughness 0.08) makes every roughness below 0.08 a mirror that analytic point lights cannot
-/// light (delta light x delta lobe = 0 in NEE), so glossy metal lit by punctual lights went black. Cycles keeps the
-/// GGX lobe down to alpha^2 ~ 1e-8, so the delta threshold follows it (alpha 1e-4 = roughness 0.01).
+/// light (delta light x delta lobe = 0 in NEE), so smooth metal under punctual lights went black. Cycles 4.4.3 drops
+/// SD_BSDF_HAS_EVAL only when alpha_x * alpha_y <= BSDF_ROUGHNESS_SQ_THRESH = 2e-10 (intern/cycles/kernel/svm/types.h:521;
+/// roughness ~0.0038, measured: Cycles CPU lights at roughness 0.006 and not at 0.003). The engine stops at alpha 1e-4
+/// (roughness 0.01), above Cycles', to keep the float32 GGX peak D <= 1/(pi * 1e-8) finite and stable in the upstream
+/// formulas. The clear coat intentionally keeps kMinGGXAlpha: it is never a delta lobe.
 static const float kDeltaGGXAlpha = 1e-4f;
 
 /// WebFalcor (A211): the energy terms of the standard BSDF at the view direction, from the BSDF energy tables.

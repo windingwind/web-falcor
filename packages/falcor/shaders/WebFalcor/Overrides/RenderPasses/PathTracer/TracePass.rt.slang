@@ -376,6 +376,9 @@ struct Scheduler
         SceneRayQuery<kUseAlphaTest> sceneRayQuery;
         HitInfo hit;
         float hitT;
+        // The camera ray keeps Cycles' "Is Camera Ray" through transparent (null-event) continuations, so a
+        // KHR_materials_unlit surface behind an alpha-blended one stays visible to it (A387).
+        const bool cameraSegment = !advanceVertex || path.getVertexIndex() <= 1;
 #if TRACE_GRID_VOLUMES && defined(SCENE_HAS_ALPHA_BLEND)
         // Each medium segment ends before spending a null event at its surface.
         float segmentStart = advanceVertex ? ray.tMin : 0.f;
@@ -385,7 +388,7 @@ struct Scheduler
             hit = sceneRayQuery.traceRay(ray, hitT);
             if (traceGridVolumeSegment(path, segmentStart, hit.isValid() ? hitT : ray.tMax,
                                        lightSamplePos, hasPreviousScatter)) return;
-            if (!hit.isValid() || !sampleAlphaBlendPassThrough(hit, path.sg)) break;
+            if (!hit.isValid() || !sampleAlphaBlendPassThrough(hit, path.sg, cameraSegment)) break;
             if (path.getBounces(kTransparentBounceType) >= limit)
             {
                 path.terminate();
@@ -397,7 +400,7 @@ struct Scheduler
         }
 #else
         uint transparentBounces = path.getBounces(kTransparentBounceType);
-        const bool reachedHit = sceneRayQuery.traceAlphaScatter(ray, MAX_TRANSPARENT_BOUNCES, transparentBounces, path.sg, hit, hitT);
+        const bool reachedHit = sceneRayQuery.traceAlphaScatter(ray, MAX_TRANSPARENT_BOUNCES, transparentBounces, path.sg, hit, hitT, cameraSegment);
         const float segmentMaxT = hit.isValid() ? hitT : ray.tMax;
 #if TRACE_GRID_VOLUMES
         const float segmentMinT = advanceVertex ? ray.tMin : 0.f;

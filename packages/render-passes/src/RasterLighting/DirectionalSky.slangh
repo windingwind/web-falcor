@@ -48,8 +48,8 @@ bool skyOpaqueInterface(TriangleHit hit, float hitT, float3 direction, inout flo
     if (header.isAlphaBlend() || header.isUnlit())
     {
         const VertexData vertex = gScene.getVertexData(hit);
-        // KHR_materials_unlit is camera-only (A387): non-camera rays pass through it.
-        const float alpha = header.isUnlit() ? 1.f : gScene.materials.getBaseColorAlpha(vertex, materialID, ExplicitLodTextureSampler(0.f));
+        // KHR_materials_unlit is camera-only (A387): non-camera rays pass through it (opacity 0: no attenuation).
+        const float alpha = header.isUnlit() ? 0.f : gScene.materials.getBaseColorAlpha(vertex, materialID, ExplicitLodTextureSampler(0.f));
         throughput *= (1.f - alpha);
 
         const float3 stepN = dot(vertex.faceNormalW, direction) >= 0.f ? vertex.faceNormalW : -vertex.faceNormalW;

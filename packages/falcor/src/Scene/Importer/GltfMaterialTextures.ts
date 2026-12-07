@@ -605,8 +605,9 @@ type GltfTextureLoader = (
  * (radiance equal to the linear base colour, as in Blender's import) over a BSDF with no active lobes, so lights
  * and the sky add nothing (zero reflectance alone would keep Schlick's grazing reflection). Zero base colour with
  * metallic 1 also zeroes the reflectance that raster passes read from the material properties. The material is
- * not flagged emissive, which keeps the surface out of the light collection: it is seen directly and in
- * BSDF-sampled reflections but does not light the scene, as in both reference viewers. A double-sided unlit
+ * not flagged emissive, which keeps the surface out of the light collection: only the camera sees it (A387, as
+ * Blender 4.4's importer: Emission for camera rays, Transparent for all others, so shadow and bounce rays pass
+ * through it); it does not light the scene. A double-sided unlit
  * surface emits from both faces (StandardMaterial emits from back faces only for lobe-less double-sided materials).
  */
 async function buildUnlitMaterial(

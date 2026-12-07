@@ -699,13 +699,13 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
     /** Trace a scatter ray while counting null events separately from BSDF vertices.
         Returns false when advancing through the last hit would exceed the transparent budget. */
     bool traceAlphaScatter(Ray ray, const uint maxTransparentBounces, inout uint transparentBounces,
-                           inout SampleGenerator sg, out HitInfo hit, out float hitT)
+                           inout SampleGenerator sg, out HitInfo hit, out float hitT, const bool primary = false)
     {
 #ifdef SCENE_HAS_ALPHA_BLEND
         while (true)
         {
             hit = traceRay(ray, hitT);
-            if (!hit.isValid() || !sampleAlphaBlendPassThrough(hit, sg)) return true;
+            if (!hit.isValid() || !sampleAlphaBlendPassThrough(hit, sg, primary)) return true;
             if (transparentBounces >= maxTransparentBounces) return false;
             ++transparentBounces;
             ray.tMin = afterAlphaBlendHit(hitT);

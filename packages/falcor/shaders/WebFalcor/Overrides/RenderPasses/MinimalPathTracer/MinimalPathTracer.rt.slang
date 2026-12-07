@@ -437,7 +437,7 @@ float3 tracePath(const uint2 pixel, const uint2 frameDim)
         const Ray ray = Ray(primaryRayOrigin, primaryRayDir, afterAlphaBlendHit(dot(afterHit - primaryRayOrigin, primaryRayDir)), kRayTMax);
         SceneRayQuery<1> query;
         float hitT;
-        if (!query.traceAlphaScatter(ray, MAX_TRANSPARENT_BOUNCES, transparentBounces, sg, hit, hitT)) return float3(0.f);
+        if (!query.traceAlphaScatter(ray, MAX_TRANSPARENT_BOUNCES, transparentBounces, sg, hit, hitT, true)) return float3(0.f);
     }
 #endif
     if (hit.isValid())
