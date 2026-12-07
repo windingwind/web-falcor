@@ -727,8 +727,13 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             const LightData light = gScene.getLight(i);
 #if HAS_FINITE_EMITTERS
             const bool isArea = light.type >= uint(LightType::Rect);
-            const bool softSun = SHADOW_MODE == 2 && light.type == uint(LightType::Distant)
-                && light.cosSubtendedAngle < 1.f && light.shadowDisabled == 0u;
+#if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY
+            // A401: a sun with an angular size is cone sampled with ray-traced visibility, also in ShadowMap mode (the cascaded
+            // shadow map only covers suns without a size: CascadedShadowMap.findLight).
+            const bool softSun = light.type == uint(LightType::Distant) && light.cosSubtendedAngle < 1.f && light.shadowDisabled == 0u;
+#else
+            const bool softSun = false;
+#endif
             const uint sampleCount = (isArea || softSun) ? AREA_LIGHT_GRID * AREA_LIGHT_GRID : 1;
 #else
             const uint sampleCount = 1;

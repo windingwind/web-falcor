@@ -71,7 +71,6 @@ import {
 import {
     ComputePass,
     FieldFlags,
-    LightType,
     Properties,
     RenderPass,
     RenderPassReflection,
@@ -806,7 +805,7 @@ class GlassReceiverShading extends GlassSettings {
             SKY_HIT_GRID:this.skyGridSize,
             SKY_VISIBILITY:this.mSkyVisibility ? 1 : 0, USE_ANALYTIC_LIGHTS:scene.useAnalyticLights ? 1 : 0,
             BRDF_MODEL:this.mBrdf === "LambertGGX" ? 1 : 0, USE_EMISSIVE:1,
-            HAS_FINITE_EMITTERS:scene.activeLights.some(light=>light.type>=LightType.Distant) ? 1 : 0,
+            HAS_FINITE_EMITTERS:scene.hasFiniteEmitters ? 1 : 0,
         }) : new DefineList().add("GLASS_EMPTY",1);
         if (!this.mPass || this.mPassKey !== defines.key()) {
             this.mPass = ComputePass.create(this.device,{path:"RenderPasses/Glass/GlassReceiverShading.cs.slang",defines});
@@ -879,7 +878,7 @@ class GlassSharpHitLighting extends RenderPass {
         if (!active) return; // Trace has no active sharp lobe records in this profile.
         const defines = scene.getSceneDefines().addAll(this.generator.getDefines()).addAll({
             USE_ENV_LIGHT:1, USE_ANALYTIC_LIGHTS:scene.useAnalyticLights ? 1 : 0, USE_EMISSIVE:1,
-            HAS_FINITE_EMITTERS:scene.activeLights.some(light=>light.type>=LightType.Distant) ? 1 : 0,
+            HAS_FINITE_EMITTERS:scene.hasFiniteEmitters ? 1 : 0,
             BRDF_MODEL:0, SKY_UNIT_VISIBILITY:0,
             ...(clip && {INSTANCE_CLIP:1}), ...(env && {ENV_PREFILTERED_INPUT:1}),
         });

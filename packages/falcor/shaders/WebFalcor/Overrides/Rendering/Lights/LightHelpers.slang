@@ -75,6 +75,61 @@ float analyticSphereEffectiveArea(const LightData light, const float3 localNorma
     return (float)M_4PI * detA * length(nW);
 }
 
+/** Spot cone and glTF punctual range falloff of a point (spot) light seen at angle `cosTheta` from its axis and `distance` from
+    its position. Shared by delta point lights and by point lights with a radius, which are packed as Sphere area lights (A401). */
+float analyticSpotFalloff(const LightData light, const float cosTheta, const float distance)
+{
+    float falloff = 1.f;
+    if (light.spotFalloff == uint(SpotFalloff::Khronos))
+    {
+        const float innerAngle = max(0.f, light.openingAngle - light.penumbraAngle);
+        const float coneSpan = cos(innerAngle) - light.cosOpeningAngle;
+        // A degenerate ramp is a hard cone, as in the A202 reference.
+        if (coneSpan < 1e-6f)
+            falloff = cosTheta > light.cosOpeningAngle ? 1.f : 0.f;
+        else
+        {
+            const float ramp = saturate((cosTheta - light.cosOpeningAngle) / coneSpan);
+            falloff = ramp * ramp;
+        }
+    }
+    else if (cosTheta < light.cosOpeningAngle)
+    {
+        falloff = 0.f;
+    }
+    else if (light.penumbraAngle > 0.f)
+    {
+        float deltaAngle = light.openingAngle - acos(cosTheta);
+        falloff = smoothstep(0.f, light.penumbraAngle, deltaAngle);
+    }
+
+    // glTF punctual range fades the inverse-square term to zero at the cutoff.
+    if (light.range > 0.f)
+    {
+        const float ratio = distance / light.range;
+        const float ratioSquared = ratio * ratio;
+        falloff *= saturate(1.f - ratioSquared * ratioSquared);
+    }
+    return falloff;
+}
+
+/** True for a Sphere light that stands for a point/spot light with a radius (A401): the host packs those with tangent = (0, 0, 0),
+    while every other analytic Sphere light (USD SphereLight, pyscene SphereLight) has tangent = (1, 0, 0). */
+bool isSizedPointLight(const LightData light)
+{
+    return light.type == uint(LightType::Sphere) && light.tangent.x == 0.f;
+}
+
+/** Spot cone and range falloff of a sized point/spot light seen from `receiverPosW` (A401). Evaluated at the sphere centre, as Cycles'
+    spot_attenuation. Every other light returns 1 exactly. */
+float sphereSpotFalloff(const LightData light, const float3 receiverPosW)
+{
+    if (!isSizedPointLight(light)) return 1.f;
+    const float3 toCenter = light.posW - receiverPosW;
+    const float dist = max(length(toCenter), 1e-6f);
+    return analyticSpotFalloff(light, -dot(toCenter / dist, light.dirW), dist);
+}
+
 /** Internal helper function to finalize the shared computations for area light samples.
     The input sample must already have posW and normalW computed.
     \return True if the sample is valid, false otherwise.
@@ -95,6 +150,7 @@ bool finalizeAreaLightSampleWithArea(const float3 shadingPosW, const LightData l
     float cosTheta = dot(ls.normalW, -ls.dir);
     if (cosTheta <= 0.f) return false;
     ls.Li = light.intensity * (effectiveArea * cosTheta / distSqr);
+    ls.Li *= sphereSpotFalloff(light, shadingPosW);
 
     // Compute the PDF with respect to solid angle. Note this may be +inf.
     ls.pdf = distSqr / (cosTheta * effectiveArea);
@@ -345,39 +401,8 @@ bool samplePointLight(const float3 shadingPosW, const LightData light, out Analy
     ls.distance = sqrt(distSqr);
     ls.dir = toLight / ls.distance;
 
-    // Calculate the falloff for spot-lights.
-    float cosTheta = -dot(ls.dir, light.dirW);
-    float falloff = 1.f;
-    if (light.spotFalloff == uint(SpotFalloff::Khronos))
-    {
-        const float innerAngle = max(0.f, light.openingAngle - light.penumbraAngle);
-        const float coneSpan = cos(innerAngle) - light.cosOpeningAngle;
-        // A degenerate ramp is a hard cone, as in the A202 reference.
-        if (coneSpan < 1e-6f)
-            falloff = cosTheta > light.cosOpeningAngle ? 1.f : 0.f;
-        else
-        {
-            const float ramp = saturate((cosTheta - light.cosOpeningAngle) / coneSpan);
-            falloff = ramp * ramp;
-        }
-    }
-    else if (cosTheta < light.cosOpeningAngle)
-    {
-        falloff = 0.f;
-    }
-    else if (light.penumbraAngle > 0.f)
-    {
-        float deltaAngle = light.openingAngle - acos(cosTheta);
-        falloff = smoothstep(0.f, light.penumbraAngle, deltaAngle);
-    }
-
-    // glTF punctual range fades the inverse-square term to zero at the cutoff.
-    if (light.range > 0.f)
-    {
-        const float ratio = ls.distance / light.range;
-        const float ratioSquared = ratio * ratio;
-        falloff *= saturate(1.f - ratioSquared * ratioSquared);
-    }
+    // Spot cone and glTF range falloff (shared with spot lights that have a radius, A401).
+    const float falloff = analyticSpotFalloff(light, -dot(ls.dir, light.dirW), ls.distance);
 
     // Compute incident radiance at shading point.
     ls.Li = light.intensity * falloff / distSqr;
@@ -437,6 +462,17 @@ bool evalLightApproximate(const float3 shadingPosW, const LightData light, out A
         return samplePointLight(shadingPosW, light, ls);
     case LightType::Directional:
         return sampleDirectionalLight(shadingPosW, light, ls);
+    case LightType::Sphere:
+        if (isSizedPointLight(light))
+        {
+            // A point/spot light with a radius, approximated by its centre: the far-field intensity of a sphere of radiance L
+            // and area A is L * A / 4. Raster passes that do not sample the sphere (hard shadows) see the light as before.
+            LightData centre = light;
+            centre.type = uint(LightType::Point);
+            centre.intensity = light.intensity * (0.25f * light.surfaceArea);
+            return samplePointLight(shadingPosW, centre, ls);
+        }
+        return false;
     }
 
     // All other light types are not supported.

@@ -11,7 +11,6 @@ import { getVBufferNormalPolicy } from "../GBuffer/GBufferNormalPolicy.js";
 import {
     ComputePass,
     FieldFlags,
-    LightType,
     Properties,
     RenderData,
     RenderPass,
@@ -183,7 +182,7 @@ export class SkyVisibility extends RenderPass {
             LEGACY_SKY_DIRECTIONS: this.directionalOcclusion === DirectionalOcclusion.Legacy ? 1 : 0,
             BRDF_MODEL: this.brdf === "Material" ? 0 : 1,
             ADJUST_VBUFFER_SHADING_NORMALS: getVBufferNormalPolicy(renderData, vbuffer) ? 1 : 0,
-            HAS_FINITE_EMITTERS: scene.activeLights.some((light) => light.type >= LightType.Distant) ? 1 : 0,
+            HAS_FINITE_EMITTERS: scene.hasFiniteEmitters ? 1 : 0,
             USE_ANALYTIC_LIGHTS: this.analyticLights && scene.useAnalyticLights ? 1 : 0,
             USE_ENV_LIGHT: 1,
             USE_EMISSIVE: this.emissive ? 1 : 0,

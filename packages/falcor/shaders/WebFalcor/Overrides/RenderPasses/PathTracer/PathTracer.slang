@@ -1073,7 +1073,7 @@ struct PathTracer
             float dirPdf;
             if (!intersectAnalyticAreaLight(receiverPos, rayOrigin, rayDir, tMin, tMax, light, hitDist, dirPdf)) continue;
 
-            float3 emission = light.intensity;
+            float3 emission = light.intensity * sphereSpotFalloff(light, receiverPos);
             if (!path.interiorList.isEmpty())
             {
                 const uint materialID = path.interiorList.getTopMaterialID();

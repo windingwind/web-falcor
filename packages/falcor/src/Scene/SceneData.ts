@@ -252,8 +252,18 @@ export interface AnalyticLight {
     castShadow?: boolean;
     /** Emitted radiance/intensity. */
     intensity: float3;
-    /** Distant light: half-angle subtended by the light (radians). */
+    /**
+     * Half-angle subtended by a sun (radians). Distant lights always use it (default: the sun, 0.265 deg). A Directional
+     * light is a delta light while it is 0 or unset and becomes a cone-sampled sun (packed as Distant) when it is positive.
+     * Blender's sun "angle" is the full angular diameter: angle = angularDiameter / 2 (A401).
+     */
     angle?: number;
+    /**
+     * Point/spot light: radius of the emitting sphere in scene units (A401). 0 or unset keeps the delta light. With radius
+     * r > 0 the light is packed as a Sphere area light of radiance intensity / (pi r^2), so the far-field intensity stays
+     * `intensity`, as Cycles' sphere lights (Blender point/spot `shadow_soft_size`).
+     */
+    radius?: number;
     /** Point/spot light: cutoff half-angle (radians); PI = omnidirectional point. */
     openingAngle?: number;
     /** Point/spot light: penumbra half-angle (radians) for soft cutoff. */
@@ -293,6 +303,7 @@ export class SceneLight implements AnalyticLight {
     private _dirW?: float3;
     private _intensity: float3;
     private _angle?: number;
+    private _radius?: number;
     private _openingAngle?: number;
     private _penumbraAngle?: number;
     private _radius?: number;
@@ -309,7 +320,8 @@ export class SceneLight implements AnalyticLight {
         this._posW = desc.posW;
         this._dirW = desc.dirW;
         this._intensity = desc.intensity;
-        this._angle = desc.angle;
+        this._angle = checkLightSize("angle", desc.angle);
+        this._radius = checkLightSize("radius", desc.radius);
         this._openingAngle = desc.openingAngle;
         this._penumbraAngle = desc.penumbraAngle;
         this._radius = desc.radius;
@@ -325,7 +337,12 @@ export class SceneLight implements AnalyticLight {
     get intensity(): float3 { return this._intensity; }
     set intensity(v: float3) { this._intensity = vec3(v); this.changed(); }
     get angle(): number | undefined { return this._angle; }
-    set angle(v: number | undefined) { this._angle = v; this.changed(); }
+    set angle(v: number | undefined) { this._angle = checkLightSize("angle", v); this.changed(); }
+    /** Full angular diameter of a sun in radians (Blender's sun angle); the half-angle `angle` is half of it. */
+    get angularDiameter(): number | undefined { return this._angle === undefined ? undefined : 2 * this._angle; }
+    set angularDiameter(v: number | undefined) { this.angle = v === undefined ? undefined : checkLightSize("angularDiameter", v)! / 2; }
+    get radius(): number | undefined { return this._radius; }
+    set radius(v: number | undefined) { this._radius = checkLightSize("radius", v); this.changed(); }
     get openingAngle(): number | undefined { return this._openingAngle; }
     set openingAngle(v: number | undefined) { this._openingAngle = v; this.changed(); }
     get penumbraAngle(): number | undefined { return this._penumbraAngle; }
@@ -354,6 +371,62 @@ export class SceneLight implements AnalyticLight {
 
 const vec3 = (v: { x: number; y: number; z: number }) => new float3(Number(v.x), Number(v.y), Number(v.z));
 
+/** A light size must be a finite number >= 0 (rejects NaN/negative/Infinity instead of packing garbage). */
+export function checkLightSize(name: string, v: number | undefined): number | undefined {
+    if (v === undefined) return undefined;
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new RangeError(`Light ${name} must be a finite number >= 0, got ${String(v)}`);
+    return v;
+}
+
+/**
+ * The type the light is packed as (A401): a Point/spot light with a radius is a Sphere area light, a Directional light with an
+ * angle is a Distant (cone-sampled) sun; everything else keeps its type. A zero size keeps the delta light bit-exact.
+ */
+export function effectiveLightType(light: Pick<AnalyticLight, "type" | "radius" | "angle">): LightType {
+    if (light.type === LightType.Point && (light.radius ?? 0) > 0) return LightType.Sphere;
+    if (light.type === LightType.Directional && (light.angle ?? 0) > 0) return LightType.Distant;
+    return light.type;
+}
+
+/** A sun with an angular size: a Distant light with a positive (or default) angle, or a Directional light with a positive angle. */
+export function isSoftSun(light: Pick<AnalyticLight, "type" | "radius" | "angle">): boolean {
+    return effectiveLightType(light) === LightType.Distant && (light.angle === undefined || light.angle > 0);
+}
+
+/** Local-to-world matrix of the sphere a sized point/spot light is packed as: uniform scale `radius`, translation `posW`. */
+function sizedPointMatrix(posW: float3, radius: number): float4x4 {
+    const m = float4x4.identity();
+    m.set(0, 0, radius);
+    m.set(1, 1, radius);
+    m.set(2, 2, radius);
+    m.set(0, 3, posW.x);
+    m.set(1, 3, posW.y);
+    m.set(2, 3, posW.z);
+    return m;
+}
+
+/**
+ * The light as the shaders see it (A401): a sized point/spot light as the Sphere area light it is packed as, a sized Directional
+ * light as a Distant sun; every other light is returned unchanged. Host-side consumers that reason about emitters (the path light
+ * sampler's power and bounds, RTXDI's categories) read this view so they agree with the packed buffer.
+ */
+export function packedLightView(light: AnalyticLight): AnalyticLight {
+    const type = effectiveLightType(light);
+    if (type === light.type) return light;
+    if (type === LightType.Distant) {
+        return { type, name: light.name, dirW: light.dirW, intensity: light.intensity, castShadow: light.castShadow, angle: light.angle, active: light.active, nodeID: light.nodeID };
+    }
+    const radius = light.radius ?? 0;
+    const posW = light.posW ?? new float3(0, 0, 0);
+    const k = 1 / (Math.PI * radius * radius);
+    return {
+        type, name: light.name, posW, dirW: light.dirW,
+        intensity: new float3(light.intensity.x * k, light.intensity.y * k, light.intensity.z * k),
+        openingAngle: light.openingAngle, penumbraAngle: light.penumbraAngle, range: light.range, castShadow: light.castShadow,
+        spotFalloff: light.spotFalloff, transMat: sizedPointMatrix(posW, radius), active: light.active, nodeID: light.nodeID,
+    };
+}
+
 export const kLightDataSize = 224; // 6x16B rows + 2x 64B float4x4 (rows at 96/160)
 
 /** Packs LightData (LightData.slang layout; 16-byte rows, matrices identity). */
@@ -369,27 +442,35 @@ export function packLights(lights: AnalyticLight[]): ArrayBuffer {
             const len = Math.hypot(dirW.x, dirW.y, dirW.z) || 1;
             dirW = new float3(dirW.x / len, dirW.y / len, dirW.z / len);
         }
-        const isArea = light.type === LightType.Rect || light.type === LightType.Disc || light.type === LightType.Sphere;
+        const type = effectiveLightType(light);
+        const isArea = type === LightType.Rect || type === LightType.Disc || type === LightType.Sphere;
+        // A401: a point/spot light with a radius is a sphere of that radius at posW.
+        const radius = checkLightSize("radius", light.radius) ?? 0;
+        checkLightSize("angle", light.angle);
+        const sizedPoint = light.type === LightType.Point && type === LightType.Sphere;
         // Area lights derive posW from the transform's translation (shader samples
         // the shape via transMat; posW is only used for culling/UI).
-        const areaMat = light.transMat ?? float4x4.identity();
+        let areaMat = light.transMat ?? float4x4.identity();
+        if (sizedPoint) areaMat = sizedPointMatrix(posW, radius);
         const areaPos = isArea ? transformPoint(areaMat, new float3(0, 0, 0)) : posW;
         dv.setFloat32(base + 0, areaPos.x, true);
         dv.setFloat32(base + 4, areaPos.y, true);
         dv.setFloat32(base + 8, areaPos.z, true);
-        dv.setUint32(base + 12, light.type, true);
+        dv.setUint32(base + 12, type, true);
         dv.setFloat32(base + 16, dirW.x, true);
         dv.setFloat32(base + 20, dirW.y, true);
         dv.setFloat32(base + 24, dirW.z, true);
         // openingAngle: PI (full sphere) unless a spot cutoff is given.
         const openingAngle = light.type === LightType.Point && light.openingAngle !== undefined ? light.openingAngle : Math.PI;
         dv.setFloat32(base + 28, openingAngle, true);
-        dv.setFloat32(base + 32, light.intensity.x, true);
-        dv.setFloat32(base + 36, light.intensity.y, true);
-        dv.setFloat32(base + 40, light.intensity.z, true);
+        // A sized point light keeps its far-field intensity: sphere radiance = intensity / (pi r^2) (Cycles invarea).
+        const radiance = sizedPoint ? 1 / (Math.PI * radius * radius) : 1;
+        dv.setFloat32(base + 32, light.intensity.x * radiance, true);
+        dv.setFloat32(base + 36, light.intensity.y * radiance, true);
+        dv.setFloat32(base + 40, light.intensity.z * radiance, true);
         dv.setFloat32(base + 44, Math.cos(openingAngle), true); // cosOpeningAngle
         // cosSubtendedAngle: distant lights use cos(half-angle); default = sun.
-        const cosSubtended = light.type === LightType.Distant && light.angle !== undefined ? Math.cos(light.angle) : 0.9999893;
+        const cosSubtended = type === LightType.Distant && light.angle !== undefined ? Math.cos(light.angle) : 0.9999893;
         dv.setFloat32(base + 48, cosSubtended, true);
         dv.setFloat32(base + 52, light.penumbraAngle ?? 0, true); // penumbraAngle
 
@@ -409,10 +490,12 @@ export function packLights(lights: AnalyticLight[]): ArrayBuffer {
             const ry = length3(transformVector(areaMat, new float3(0, 1, 0)));
             const rz = length3(transformVector(areaMat, new float3(0, 0, 1)));
             let surfaceArea = 4 * rx * ry;
-            if (light.type === LightType.Disc) surfaceArea = Math.PI * rx * ry;
-            else if (light.type === LightType.Sphere)
+            if (type === LightType.Disc) surfaceArea = Math.PI * rx * ry;
+            else if (sizedPoint) surfaceArea = 4 * Math.PI * radius * radius;
+            else if (type === LightType.Sphere)
                 surfaceArea = 4 * Math.PI * Math.pow(Math.pow(rx * ry, 1.6) + Math.pow(ry * rz, 1.6) + Math.pow(rx * rz, 1.6) / 3, 1 / 1.6);
-            dv.setFloat32(base + 64, 1, true); // tangent = (1,0,0)
+            // tangent = (1,0,0); (0,0,0) marks a sphere that stands for a sized point/spot light (isSizedPointLight).
+            dv.setFloat32(base + 64, sizedPoint ? 0 : 1, true);
             dv.setFloat32(base + 68, 0, true);
             dv.setFloat32(base + 72, 0, true);
             dv.setFloat32(base + 76, surfaceArea, true);
@@ -425,7 +508,7 @@ export function packLights(lights: AnalyticLight[]): ArrayBuffer {
         // matrix; distant lights orient the sampling disk (DistantLight::update):
         // rotation aligning up=(0,0,1) with -dirW.
         let transMat = isArea ? areaMat : float4x4.identity();
-        if (light.type === LightType.Distant) {
+        if (type === LightType.Distant) {
             const nd = [-dirW.x, -dirW.y, -dirW.z];
             const len = Math.hypot(nd[0]!, nd[1]!, nd[2]!) || 1;
             const d = [nd[0]! / len, nd[1]! / len, nd[2]! / len];
