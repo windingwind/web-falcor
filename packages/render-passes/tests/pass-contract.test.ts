@@ -50,7 +50,7 @@ const kStubDevice = {
             setDefines: () => {},
             getDefines: () => new Map(),
             getActiveVersion: () => ({
-                reflection: { parameters: [], entryPoints: [] },
+                reflection: { json: { parameters: [], entryPoints: [] } },
                 getKernel: (name: string) => ({ name, module: {}, bindings: [] }),
             }),
         }),
