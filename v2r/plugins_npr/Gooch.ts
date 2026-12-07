@@ -81,4 +81,4 @@ export class Gooch extends RenderPass {
         run(0, {}, { t0: T.src!, t1: T.shading! }, dst, W, H);
     }
 }
-registerRenderPass("Gooch", (d, p) => new Gooch(d, p), { desc: "RPI Gooch cool-to-warm shading" });
+registerRenderPass("RPIGooch", (d, p) => new Gooch(d, p), { desc: "RPI Gooch cool-to-warm shading" });

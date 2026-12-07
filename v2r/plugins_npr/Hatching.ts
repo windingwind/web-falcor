@@ -82,4 +82,4 @@ export class Hatching extends RenderPass {
         run(0, { ca: f32(Math.cos(a)), sa: f32(Math.sin(a)) }, { t0: T.src! }, dst, W, H);
     }
 }
-registerRenderPass("Hatching", (d, p) => new Hatching(d, p), { desc: "RPI luminance-driven (cross-)hatching" });
+registerRenderPass("RPIHatching", (d, p) => new Hatching(d, p), { desc: "RPI luminance-driven (cross-)hatching" });

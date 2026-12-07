@@ -596,6 +596,37 @@ const kContractCases: readonly PassContractCase[] = [
             strength: 0.65,
         },
     },
+    {
+        type: "Gooch",
+        nonDefault: {
+            cool: 0.8,
+            warm: 0.3,
+            strength: 0.9,
+        },
+    },
+    {
+        type: "Halftone",
+        nonDefault: {
+            cell: 12,
+            angle: 0.75,
+            strength: 0.7,
+        },
+    },
+    {
+        type: "Hatching",
+        nonDefault: {
+            angle: 1.2,
+            period: 12,
+            strength: 0.65,
+            cross: 0.8,
+        },
+    },
+    {
+        type: "Kuwahara",
+        nonDefault: {
+            radius: 5,
+        },
+    },
 ];
 
 function propertiesToObject(props: Properties): Record<string, PropertyValue> {

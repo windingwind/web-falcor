@@ -57,8 +57,8 @@ const registered = new Set(getRegisteredRenderPasses());
  */
 const kResearchPluginReason = "layer 'research plugin': implemented by the v2r research plugin, not registered in web-falcor render-passes";
 const kUnregisteredCardNames = [
-    "Blend", "Bloom", "Blur", "ChromaticAberration", "ColorBalance", "Curves", "Dither", "Dof", "Exposure", "Fog", "Gooch", "Grain", "Halftone",
-    "Hatching", "Kuwahara", "Painterly", "Palette", "Pixelate", "RPIAovs", "RPIAutoExposure", "RPIBoilingLines",
+    "Blend", "Bloom", "Blur", "ChromaticAberration", "ColorBalance", "Curves", "Dither", "Dof", "Exposure", "Fog", "Grain",
+    "Painterly", "Palette", "Pixelate", "RPIAovs", "RPIAutoExposure", "RPIBoilingLines",
     "RPIGrainT", "RPIMotionBlur", "RPITaa", "RPITrails", "Sharpen", "Sketch", "TonemapAces", "TonemapFilmic", "TonemapReinhard", "Toon",
     "Vignette", "Watercolor", "TemporalDisocc",
 ];
@@ -219,7 +219,7 @@ describe("v1 pass cards: enumeration", () => {
     it("every card is either a registered pass or explicitly allow-listed as unregistered", () => {
         const unregistered = cards.map((card) => card.name as string).filter((name) => !registered.has(name));
         expect(unregistered.sort()).toEqual([...kUnregisteredCards.keys()].sort());
-        expect(kUnregisteredCards.size).toBe(34);
+        expect(kUnregisteredCards.size).toBe(30);
         for (const card of cards) if (kUnregisteredCards.has(card.name)) expect(card.layer, card.name).toBe("research plugin");
     });
 
@@ -343,7 +343,7 @@ describe("v1 pass catalogs: enumeration and acceptance", () => {
     it("every catalog type is either a registered pass or explicitly allow-listed as unregistered", () => {
         const unregistered = catalog.map((entry) => entry.type as string).filter((name) => !registered.has(name));
         expect(unregistered.sort()).toEqual([...kUnregisteredCatalog.keys()].sort());
-        expect(kUnregisteredCatalog.size).toBe(35);
+        expect(kUnregisteredCatalog.size).toBe(31);
         for (const entry of catalog) if (kUnregisteredCatalog.has(entry.type)) expect(entry.layer, entry.type).toBe("research plugin");
     });
 

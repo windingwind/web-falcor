@@ -91,4 +91,4 @@ export class Halftone extends RenderPass {
         run(3, { dim: [W, H], ...gR(s), ...cb }, { t0: tmp, t1: T.src! }, dst, W, H);  // v-blur + dots
     }
 }
-registerRenderPass("Halftone", (d, p) => new Halftone(d, p), { desc: "RPI rotated-grid halftone dots" });
+registerRenderPass("RPIHalftone", (d, p) => new Halftone(d, p), { desc: "RPI rotated-grid halftone dots" });

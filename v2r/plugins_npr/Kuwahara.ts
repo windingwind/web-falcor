@@ -81,4 +81,4 @@ export class Kuwahara extends RenderPass {
         run(0, { r: ipx(P.radius!, scale) }, { t0: T.src! }, dst, W, H);
     }
 }
-registerRenderPass("Kuwahara", (d, p) => new Kuwahara(d, p), { desc: "RPI soft (softmax-weighted) 4-quadrant Kuwahara" });
+registerRenderPass("RPIKuwahara", (d, p) => new Kuwahara(d, p), { desc: "RPI soft (softmax-weighted) 4-quadrant Kuwahara" });

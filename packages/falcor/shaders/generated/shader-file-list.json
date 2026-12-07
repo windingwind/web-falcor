@@ -1161,6 +1161,10 @@
       "url": "/packages/render-passes/src/Stylize/FaceSdfShadow.cs.slang"
     },
     {
+      "path": "RenderPasses/Stylize/Gooch.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/Gooch.cs.slang"
+    },
+    {
       "path": "RenderPasses/Stylize/GradientFog.cs.slang",
       "url": "/packages/render-passes/src/Stylize/GradientFog.cs.slang"
     },
@@ -1173,8 +1177,20 @@
       "url": "/packages/render-passes/src/Stylize/HairHighlights.cs.slang"
     },
     {
+      "path": "RenderPasses/Stylize/Halftone.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/Halftone.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Stylize/Hatching.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/Hatching.cs.slang"
+    },
+    {
       "path": "RenderPasses/Stylize/HoldFrames.cs.slang",
       "url": "/packages/render-passes/src/Stylize/HoldFrames.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Stylize/Kuwahara.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/Kuwahara.cs.slang"
     },
     {
       "path": "RenderPasses/Stylize/LightShafts.cs.slang",
