@@ -268,18 +268,12 @@ gpuTest("A418.worldBendNodeEdgeOrderingAndRestore", async ({ device }) => {
 gpuTest("A418.cameraEditTemporalHistoryAndMotionVectors", async ({ device }) => {
     const size = 32;
     const scene = makeTestScene(device); // base camera at [0, 0, 4]
-    let jitterTicks = 0;
-    scene.camera.setPatternGenerator(
-        {
-            next: () => {
-                jitterTicks++;
-                return new float2(0.0, 0.0);
-            },
-            reset: () => {},
-            getSampleCount: () => 1,
-        } as never,
-        new float2(1 / size, 1 / size),
-    );
+    let beginFrameCalls = 0;
+    const origBeginFrame = scene.camera.beginFrame.bind(scene.camera);
+    scene.camera.beginFrame = () => {
+        beginFrameCalls++;
+        origBeginFrame();
+    };
 
     const editGraph = new RenderGraph(device, "A418-cam-history");
     editGraph.onResize(size, size);
@@ -293,8 +287,8 @@ gpuTest("A418.cameraEditTemporalHistoryAndMotionVectors", async ({ device }) => 
     // 1. Fixed-edit two-frame zero-motion control (far from base [0, 0, 4]).
     const mvecF1 = await execAndRead(device, editGraph, "GBuffer.mvec", size);
     const mvecF2 = await execAndRead(device, editGraph, "GBuffer.mvec", size);
-    if (jitterTicks !== 2) {
-        throw new Error(`Expected jitter pattern to advance once per frame (2 total), got ${jitterTicks}`);
+    if (beginFrameCalls !== 2) {
+        throw new Error(`Expected Camera.beginFrame to run once per frame without double-advancing jitter (2 total), got ${beginFrameCalls}`);
     }
     const maxAbs = (buf: Float32Array) => {
         let m = 0;
@@ -314,8 +308,8 @@ gpuTest("A418.cameraEditTemporalHistoryAndMotionVectors", async ({ device }) => 
     // Must match a plain camera moving directly from [0.8, 0.2, 3.0] to [1.4, 0.2, 3.0] (not from base [0, 0, 4]!).
     camEdit.setProperties(new Properties({ origin: [1.4, 0.2, 3.0], target: [0, 0, 0] }));
     const mvecF3 = await execAndRead(device, editGraph, "GBuffer.mvec", size);
-    if (jitterTicks !== 3) {
-        throw new Error(`Expected jitter pattern to advance once on Frame 3 (3 total), got ${jitterTicks}`);
+    if (beginFrameCalls !== 3) {
+        throw new Error(`Expected Camera.beginFrame to run once on Frame 3 (3 total), got ${beginFrameCalls}`);
     }
     if (maxAbs(mvecF3) < 1e-3) {
         throw new Error(`Expected nonzero motion on changing CameraEdit frame 3, got maxAbs=${maxAbs(mvecF3)}`);
