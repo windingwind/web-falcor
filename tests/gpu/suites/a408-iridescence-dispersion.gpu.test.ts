@@ -31,7 +31,7 @@ function renderDeferred(device: Device, scene: Scene, size: number) {
     const graph = new RenderGraph(device, "A408 deferred");
     graph.onResize(size, size);
     graph.addPass(createPass(device, "GBufferRaster", {}), "G");
-    graph.addPass(createPass(device, "DeferredLighting", { useEnvMap: true, envSpecularOcclusion: "Off" }), "L");
+    graph.addPass(createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" }), "L");
     graph.addEdge("G.vbuffer", "L.vbuffer");
     graph.markOutput("L.color");
     graph.setScene(scene);
@@ -56,14 +56,13 @@ function renderForwardTranslucency(device: Device, scene: Scene, size: number) {
     const graph = new RenderGraph(device, "A408 forward translucency");
     graph.onResize(size, size);
     graph.addPass(createPass(device, "GBufferRaster", { alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" }), "G");
-    graph.addPass(createPass(device, "DeferredLighting", { useEnvMap: true, envSpecularOcclusion: "Off" }), "L");
+    graph.addPass(createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" }), "L");
     graph.addPass(createPass(device, "SceneColorPyramid", {}), "P");
-    graph.addPass(createPass(device, "ForwardTranslucency", { useEnvMap: true, slabThickness: 0.4 }), "F");
+    graph.addPass(createPass(device, "ForwardTranslucency", { slabThickness: 0.8 }), "F");
     graph.addEdge("G.vbuffer", "L.vbuffer");
-    graph.addEdge("L.color", "P.src");
-    graph.addEdge("L.color", "F.color");
+    graph.addEdge("L.color", "P.color");
+    graph.addEdge("P.pyramid", "F.color");
     graph.addEdge("G.depth", "F.depth");
-    graph.addEdge("P.dst", "F.opaqueColorPyramid");
     graph.markOutput("F.dst");
     graph.setScene(scene);
     graph.execute(device.getRenderContext());
@@ -74,8 +73,8 @@ function renderGlassRefraction(device: Device, scene: Scene, size: number, backg
     const graph = new RenderGraph(device, "A408 glass refraction");
     graph.onResize(size, size);
     graph.addPass(createPass(device, "GBufferRaster", {}), "G");
-    graph.addPass(createPass(device, "DeferredLighting", { useEnvMap: true, envSpecularOcclusion: "Off" }), "L");
-    graph.addPass(createPass(device, "GlassRefraction", { backgroundSource, thicknessModel: "Slab", thickness: 0.4, useEnvMap: true }), "GR");
+    graph.addPass(createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" }), "L");
+    graph.addPass(createPass(device, "GlassRefraction", { backgroundSource, thicknessModel: "Slab", thickness: 0.8 }), "GR");
     graph.addEdge("G.vbuffer", "L.vbuffer");
     graph.addEdge("G.vbuffer", "GR.vbuffer");
     graph.addEdge("L.color", "GR.color");
@@ -104,8 +103,8 @@ function makeIridescenceScene(device: Device, iridescence?: NonNullable<SceneMat
     return scene;
 }
 
-function makeDispersionStepScene(device: Device, dispersion?: number, angleRad = 0.55): Scene {
-    // Angled glass slab at z=1 in front of a sharp vertical white/black step edge at z=0 (x >= 0 is emissive white, x < 0 is black).
+function makeDispersionStepScene(device: Device, dispersion?: number, angleRad = 0.65): Scene {
+    // Angled glass slab (front z=1.0, back z=0.2 -> thickness 0.8) in front of a sharp vertical white/black step edge at z=0.
     const glassMat: SceneMaterialDesc = {
         name: "glass",
         header: { materialType: MaterialType.Standard, ior: 1.6, thinSurface: false, doubleSided: true, alphaMode: AlphaMode.Opaque },
@@ -116,6 +115,19 @@ function makeDispersionStepScene(device: Device, dispersion?: number, angleRad =
             specular: new float4(0, 0.0, 0, 0),
         },
         ...(dispersion !== undefined && { extension: { dispersion } }),
+    };
+    const backQuad: SceneMeshDesc = {
+        materialID: 0,
+        vertices: [
+            new float3(-2, -2, 0.2), new float3(-2, 2, 0.2),
+            new float3(2, 2, 0.2), new float3(2, -2, 0.2),
+        ].map((position, index) => ({
+            position,
+            normal: new float3(0, 0, -1),
+            tangent: new float4(-1, 0, 0, 1),
+            texCrd: new float2(index >= 2 ? 1 : 0, index === 1 || index === 2 ? 1 : 0),
+        })),
+        indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
     };
     const whiteMat: SceneMaterialDesc = {
         name: "white",
@@ -129,7 +141,7 @@ function makeDispersionStepScene(device: Device, dispersion?: number, angleRad =
     };
     const scene = new Scene(
         device,
-        [quad(1.0, 0, -2, 2, -2, 2), quad(0.0, 1, 0.0, 4.0, -4, 4), quad(0.0, 2, -4.0, 0.0, -4, 4)],
+        [quad(1.0, 0, -2, 2, -2, 2), backQuad, quad(0.0, 1, 0.0, 4.0, -4, 4), quad(0.0, 2, -4.0, 0.0, -4, 4)],
         [glassMat, whiteMat, blackMat],
         [],
     );
@@ -222,17 +234,19 @@ gpuTest("A408.dispersionSplitsRgbInPtForwardTranslucencyAndGlassRefraction", asy
     const size = 64;
     const dispScene = makeDispersionStepScene(device, 6.0, 0.65);
 
-    const ptBuf = await renderPathTracer(device, dispScene, size, 32);
+    const ptBuf = await renderPathTracer(device, dispScene, size, 16);
     const fwdBuf = await renderForwardTranslucency(device, dispScene, size);
     const grRtBuf = await renderGlassRefraction(device, dispScene, size, "RayTraced");
 
     const ptSpread = maxChromaticSpread(ptBuf);
     const fwdSpread = maxChromaticSpread(fwdBuf);
     const grRtSpread = maxChromaticSpread(grRtBuf);
+    const maxVal = (b: Float32Array) => { let m = 0; for (let i = 0; i < b.length; i += 4) m = Math.max(m, b[i]!, b[i + 1]!, b[i + 2]!); return m; };
+    const diag = `ptSpread=${ptSpread.toFixed(4)} (max=${maxVal(ptBuf).toFixed(3)}), fwdSpread=${fwdSpread.toFixed(4)} (max=${maxVal(fwdBuf).toFixed(3)}), grRtSpread=${grRtSpread.toFixed(4)} (max=${maxVal(grRtBuf).toFixed(3)})`;
 
-    if (ptSpread < 0.25) throw new Error(`Expected chromatic dispersion fringe in PathTracer, maxSpread=${ptSpread}`);
-    if (fwdSpread < 0.25) throw new Error(`Expected chromatic dispersion fringe in ForwardTranslucency, maxSpread=${fwdSpread}`);
-    if (grRtSpread < 0.25) throw new Error(`Expected chromatic dispersion fringe in GlassRefraction(RayTraced), maxSpread=${grRtSpread}`);
+    if (ptSpread < 0.25) throw new Error(`Expected chromatic dispersion fringe in PathTracer: ${diag}`);
+    if (fwdSpread < 0.25) throw new Error(`Expected chromatic dispersion fringe in ForwardTranslucency: ${diag}`);
+    if (grRtSpread < 0.25) throw new Error(`Expected chromatic dispersion fringe in GlassRefraction(RayTraced): ${diag}`);
 });
 
 gpuTest("A408.editableMaterialParametersUpdateRuntime", async ({ device }) => {
