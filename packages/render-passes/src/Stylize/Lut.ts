@@ -181,15 +181,34 @@ export class Lut extends RenderPass {
 
     private ensureCubeBuffers(): Buffer {
         if (this.mParsedCube) {
-            if (!this.mCubeBuffer || this.mCubeBufferDirty) {
+            const data = this.mParsedCube.data;
+            if (!this.mCubeBuffer || this.mCubeBuffer.size !== data.byteLength) {
                 this.mCubeBuffer?.destroy();
-                this.mCubeBuffer = Buffer.createStructured(this.device, 16, this.mParsedCube.data.length / 4, ResourceBindFlags.ShaderResource, MemoryType.DeviceLocal, this.mParsedCube.data);
-                this.mCubeBuffer.name = `${kPassName}::cubeLut`;
+                this.mCubeBuffer = new Buffer(this.device, {
+                    size: data.byteLength,
+                    structSize: 16,
+                    bindFlags: ResourceBindFlags.ShaderResource,
+                    memoryType: MemoryType.DeviceLocal,
+                    name: `${kPassName}::cubeLut`,
+                });
+                this.mCubeBufferDirty = true;
+            }
+            if (this.mCubeBufferDirty) {
+                this.mCubeBuffer.setBlob(data);
                 this.mCubeBufferDirty = false;
             }
             return this.mCubeBuffer;
         }
-        this.mDummyBuffer ??= Buffer.createStructured(this.device, 16, 1, ResourceBindFlags.ShaderResource, MemoryType.DeviceLocal, new Float32Array([0, 0, 0, 1]));
+        if (!this.mDummyBuffer) {
+            this.mDummyBuffer = new Buffer(this.device, {
+                size: 16,
+                structSize: 16,
+                bindFlags: ResourceBindFlags.ShaderResource,
+                memoryType: MemoryType.DeviceLocal,
+                name: `${kPassName}::dummyCubeLut`,
+            });
+            this.mDummyBuffer.setBlob(new Float32Array([0, 0, 0, 1]));
+        }
         return this.mDummyBuffer;
     }
 
