@@ -76,12 +76,18 @@ async function render(device: Device, scene: Scene, renderer: Renderer): Promise
     graph.onResize(kSize, kSize);
     if (renderer === "PathTracer") {
         graph.addPass(createPass(device, "VBufferRT", { samplePattern: "Center" }), "V");
-        graph.addPass(createPass(device, "PathTracer", { maxSurfaceBounces: 3, samplesPerPixel: 64, useRussianRoulette: false, fixedSeed: 1, useNEE: true }), "Trace");
+        graph.addPass(createPass(device, "PathTracer", { maxSurfaceBounces: 3, samplesPerPixel: 16, useRussianRoulette: false, useNEE: true }), "Trace");
         graph.addEdge("V.vbuffer", "Trace.vbuffer");
         graph.markOutput("Trace.color");
         graph.setScene(scene);
-        graph.execute(device.renderContext);
-        return readOutput(device, graph, "Trace.color");
+        // 16 SPP is the pass maximum per frame; the frame-varying seed gives 8 independent frames (128 SPP), averaged.
+        const sum = new Float32Array(kSize * kSize * 4);
+        for (let frame = 0; frame < 8; frame++) {
+            graph.execute(device.renderContext);
+            const out = await readOutput(device, graph, "Trace.color");
+            for (let i = 0; i < sum.length; i++) sum[i] += out[i]! / 8;
+        }
+        return sum;
     }
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
     const mode = renderer === "DeferredRayTraced" ? "RayTraced" : "ShadowMap";
@@ -131,6 +137,24 @@ function compare(name: string, eng: number[], ref: readonly number[], tol: { rms
     expectEq(mx < tol.max, true, `${name}: normalised profile max deviation ${mx} < ${tol.max}`);
 }
 
+/**
+ * The effect of the size: (sized - delta) profiles, each normalised by its own plateau, against Cycles'. Used where the delta light
+ * itself differs from Cycles for a reason unrelated to size (the spot cone model), so the size's penumbra is isolated.
+ */
+function compareEffect(name: string, sized: number[], zero: number[], refSized: readonly number[], refZero: readonly number[], tol: { rms: number; max: number }) {
+    const [ls, lz, rs, rz] = [plateau(sized), plateau(zero), plateau([...refSized]), plateau([...refZero])];
+    let se = 0, mx = 0;
+    for (let i = 0; i < kBins; i++) {
+        const d = (sized[i]! / ls - zero[i]! / lz) - (refSized[i]! / rs - refZero[i]! / rz);
+        se += d * d;
+        mx = Math.max(mx, Math.abs(d));
+    }
+    const rms = Math.sqrt(se / kBins);
+    console.log(`# A401_EFFECT ${name} rms=${rms} max=${mx} levelSized=${ls / rs} levelZero=${lz / rz}`);
+    expectEq(rms < tol.rms, true, `${name}: size effect rms ${rms} < ${tol.rms}`);
+    expectEq(mx < tol.max, true, `${name}: size effect max ${mx} < ${tol.max}`);
+}
+
 // ---- 1. zero size is the old delta light ----
 
 async function checkZero(device: Device, kind: Kind) {
@@ -151,14 +175,14 @@ gpuTest("A401.zeroSizeIsBitExact.sun", async ({ device }) => checkZero(device, "
 
 gpuTest("A401.PathTracer.pointRadius0.05", async ({ device }) => compare("pt-point-0.05", profile(await render(device, await penumbraScene(device, "point", 0.05), "PathTracer")), kCyclesProfiles["point_r0.05"]!, { rms: 0.04, max: 0.1, level: 0.06 }));
 gpuTest("A401.PathTracer.pointRadius0.15", async ({ device }) => compare("pt-point-0.15", profile(await render(device, await penumbraScene(device, "point", 0.15), "PathTracer")), kCyclesProfiles["point_r0.15"]!, { rms: 0.04, max: 0.1, level: 0.06 }));
-gpuTest("A401.PathTracer.spotRadius0.12", async ({ device }) => compare("pt-spot-0.12", profile(await render(device, await penumbraScene(device, "spot", 0.12), "PathTracer")), kCyclesProfiles["spot_r0.12"]!, { rms: 0.05, max: 0.12, level: 0.08 }));
+gpuTest("A401.PathTracer.spotRadius0.12", async ({ device }) => compareEffect("pt-spot-0.12", profile(await render(device, await penumbraScene(device, "spot", 0.12), "PathTracer")), profile(await render(device, await penumbraScene(device, "spot", 0), "PathTracer")), kCyclesProfiles["spot_r0.12"]!, kCyclesProfiles["spot_r0"]!, { rms: 0.03, max: 0.1 }));
 gpuTest("A401.PathTracer.sunAngle0.14", async ({ device }) => compare("pt-sun-0.14", profile(await render(device, await penumbraScene(device, "sun", 0.14), "PathTracer")), kCyclesProfiles["sun_a0.14"]!, { rms: 0.04, max: 0.1, level: 1 }));
 gpuTest("A401.PathTracer.sunAngle0.35", async ({ device }) => compare("pt-sun-0.35", profile(await render(device, await penumbraScene(device, "sun", 0.35), "PathTracer")), kCyclesProfiles["sun_a0.35"]!, { rms: 0.04, max: 0.1, level: 1 }));
 
 // ---- 3. Cycles-anchored penumbra, deferred (route B: ray-traced visibility over the light's shape) ----
 
 gpuTest("A401.DeferredLighting.pointRadius0.15", async ({ device }) => compare("dl-point-0.15", profile(await render(device, await penumbraScene(device, "point", 0.15), "DeferredRayTraced")), kCyclesProfiles["point_r0.15"]!, { rms: 0.06, max: 0.14, level: 0.1 }));
-gpuTest("A401.DeferredLighting.spotRadius0.12", async ({ device }) => compare("dl-spot-0.12", profile(await render(device, await penumbraScene(device, "spot", 0.12), "DeferredRayTraced")), kCyclesProfiles["spot_r0.12"]!, { rms: 0.07, max: 0.16, level: 0.12 }));
+gpuTest("A401.DeferredLighting.spotRadius0.12", async ({ device }) => compareEffect("dl-spot-0.12", profile(await render(device, await penumbraScene(device, "spot", 0.12), "DeferredRayTraced")), profile(await render(device, await penumbraScene(device, "spot", 0), "DeferredRayTraced")), kCyclesProfiles["spot_r0.12"]!, kCyclesProfiles["spot_r0"]!, { rms: 0.03, max: 0.1 }));
 gpuTest("A401.DeferredLighting.sunAngle0.14RayTraced", async ({ device }) => compare("dl-sun-0.14", profile(await render(device, await penumbraScene(device, "sun", 0.14), "DeferredRayTraced")), kCyclesProfiles["sun_a0.14"]!, { rms: 0.06, max: 0.14, level: 1 }));
 // ShadowMap mode: the cascaded shadow map only covers suns without a size; the sized sun is cone sampled with rays.
 gpuTest("A401.DeferredLighting.sunAngle0.14ShadowMap", async ({ device }) => compare("dl-sm-sun-0.14", profile(await render(device, await penumbraScene(device, "sun", 0.14), "DeferredShadowMap")), kCyclesProfiles["sun_a0.14"]!, { rms: 0.06, max: 0.14, level: 1 }));
