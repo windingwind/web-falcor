@@ -3350,7 +3350,10 @@ export class Scene {
         const anim = this.animData;
         const wrapTime = (t: number): number => {
             if (!anim || anim.duration <= 0) return t;
-            if (!this.loopAnimations) return Math.min(Math.max(t, anim.start), anim.start + anim.duration);
+            const end = anim.start + anim.duration;
+            if (!this.loopAnimations || (t >= anim.start && t <= end)) {
+                return Math.min(Math.max(t, anim.start), end);
+            }
             const rel = ((t - anim.start) % anim.duration + anim.duration) % anim.duration;
             return anim.start + rel;
         };

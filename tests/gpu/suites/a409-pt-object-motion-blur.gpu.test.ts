@@ -56,6 +56,7 @@ function makeAnimatedScene(
     envVal = 0.0,
 ): Scene {
     const scene = new Scene(device, meshes, materials, lights, new TextureManager(), [], nodes, channels);
+    scene.setLoopAnimations(false);
     scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([envVal, envVal, envVal, 1]) } as never));
     scene.camera.setPosition(new float3(0, 0, 4));
     scene.camera.setTarget(new float3(0, 0, 0));
@@ -142,8 +143,12 @@ gpuTest("A409.translatingQuadAnalyticCoverage", async ({ device }) => {
     // Center pixel: quad (width 0.6) sweeps [-0.5, +0.5] (span 1.0), so center is covered ~0.6/1.0 = 0.6 of shutter!
     const centerBlur = pixelLuma(blurBuf, size, size >> 1, midY);
     const centerSharp = pixelLuma(sharpBuf, size, size >> 1, midY);
-    // Analytic coverage at center: quad covers x=0 while center in [-0.3, +0.3] out of [-0.5, +0.5] => 0.60!
-    if (!(centerSharp > 0.95)) throw new Error(`Expected sharp center ~1.0, got ${centerSharp}`);
+    let maxBlur = 0, maxSharp = 0;
+    for (let x = 0; x < size; x++) {
+        maxBlur = Math.max(maxBlur, pixelLuma(blurBuf, size, x, midY));
+        maxSharp = Math.max(maxSharp, pixelLuma(sharpBuf, size, x, midY));
+    }
+    if (!(centerSharp > 0.95)) throw new Error(`Expected sharp center ~1.0, got ${centerSharp} (maxSharp=${maxSharp}, centerBlur=${centerBlur}, maxBlur=${maxBlur})`);
     if (!(Math.abs(centerBlur - 0.6) < 0.12)) {
         throw new Error(`Expected motion-blurred center coverage ~0.60, got ${centerBlur}`);
     }
