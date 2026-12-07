@@ -56,7 +56,6 @@ function makeAnimatedScene(
     envVal = 0.0,
 ): Scene {
     const scene = new Scene(device, meshes, materials, lights, new TextureManager(), [], nodes, channels);
-    scene.setLoopAnimations(false);
     scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([envVal, envVal, envVal, 1]) } as never));
     scene.camera.setPosition(new float3(0, 0, 4));
     scene.camera.setTarget(new float3(0, 0, 0));
