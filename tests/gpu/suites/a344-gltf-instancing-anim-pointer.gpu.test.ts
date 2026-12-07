@@ -7,9 +7,14 @@
 import { GltfImporter } from "@web-falcor/falcor";
 import { gpuTest, expectClose, expectEq } from "../harness/registry.js";
 import { buildGraph } from "./fx-helpers.js";
+import { principledEnergy } from "./principled-energy-ref.js";
 import { readOutput } from "./gltf-finite-read.js";
 
 const kSize = 64;
+const kRoughness = 0.8;
+// GBuffer.diffuseOpacity reports diffuse reflection albedo under the dielectric specular layer.
+// The fixture samples are close to normal incidence, with glTF's default dielectric F0 of 0.04.
+const kPrimaryDiffuseAlbedo = principledEnergy(0, [1, 1, 1], [0.04, 0.04, 0.04], kRoughness, 1).diffuseWeight;
 
 function packBuffers(arrays: (Float32Array | Uint16Array)[]): { uri: string; byteLength: number; views: { buffer: number; byteOffset: number; byteLength: number }[] } {
     const total = arrays.reduce((s, a) => s + a.byteLength, 0);
@@ -54,7 +59,7 @@ function makeA344TestGltf(): Uint8Array {
         ],
         cameras: [{ name: "AnimCam", type: "perspective", perspective: { yfov: Math.PI / 2, aspectRatio: 1, znear: 0.1, zfar: 50 } }],
         meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2, material: 0 }] }],
-        materials: [{ pbrMetallicRoughness: { baseColorFactor: [1, 0, 0, 1], metallicFactor: 0, roughnessFactor: 0.8 } }],
+        materials: [{ pbrMetallicRoughness: { baseColorFactor: [1, 0, 0, 1], metallicFactor: 0, roughnessFactor: kRoughness } }],
         animations: [
             {
                 samplers: [
@@ -99,14 +104,15 @@ gpuTest("A344GltfInstancingAnimPointer.gpuInstancingAndMaterialCameraPointerAnim
 
     const leftIdx = (32 * kSize + 25) * 4; // x = -0.8 at z=0, eye z=4, tan(pi/4)=1 -> ndc.x = -0.2 -> px ~25.6
     const rightIdx = (32 * kSize + 38) * 4; // ndc.x = +0.2 -> px ~38.4
-    expectClose(frame0[leftIdx]!, 1.0, 0.02, "t=0 left instance R=1");
+    expectClose(frame0[leftIdx]!, kPrimaryDiffuseAlbedo, 0.002, "t=0 left instance red diffuse albedo");
     expectClose(frame0[leftIdx + 1]!, 0.0, 0.02, "t=0 left instance G=0");
-    expectClose(frame0[rightIdx]!, 1.0, 0.02, "t=0 right instance R=1");
+    expectClose(frame0[rightIdx]!, kPrimaryDiffuseAlbedo, 0.002, "t=0 right instance red diffuse albedo");
     expectClose(frame0[rightIdx + 1]!, 0.0, 0.02, "t=0 right instance G=0");
     const redArea0 = countBrightPixels(frame0, 0);
 
     // At t = 0.999 (before loop wrap at duration=1.0): KHR_animation_pointer animates material to green and camera yfov to pi/4.
-    scene.animate(0.999);
+    const zoomTime = 0.999;
+    scene.animate(zoomTime);
     graph.execute(device.renderContext);
     const frame1 = await readOutput(device, graph, "G.diffuseOpacity");
 
@@ -114,9 +120,9 @@ gpuTest("A344GltfInstancingAnimPointer.gpuInstancingAndMaterialCameraPointerAnim
     const leftZoomIdx = (32 * kSize + 17) * 4;
     const rightZoomIdx = (32 * kSize + 47) * 4;
     expectClose(frame1[leftZoomIdx]!, 0.0, 0.02, "t=1 left instance R=0");
-    expectClose(frame1[leftZoomIdx + 1]!, 1.0, 0.02, "t=1 left instance G=1");
+    expectClose(frame1[leftZoomIdx + 1]!, zoomTime * kPrimaryDiffuseAlbedo, 0.002, "t=1 left instance green diffuse albedo");
     expectClose(frame1[rightZoomIdx]!, 0.0, 0.02, "t=1 right instance R=0");
-    expectClose(frame1[rightZoomIdx + 1]!, 1.0, 0.02, "t=1 right instance G=1");
+    expectClose(frame1[rightZoomIdx + 1]!, zoomTime * kPrimaryDiffuseAlbedo, 0.002, "t=1 right instance green diffuse albedo");
     const greenArea1 = countBrightPixels(frame1, 1);
     expectEq(greenArea1 > redArea0 * 3, true, `t=1 zoomed-in green area (${greenArea1}) > 3x t=0 wide red area (${redArea0})`);
 });

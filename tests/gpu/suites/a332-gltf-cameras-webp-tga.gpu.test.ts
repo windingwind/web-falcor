@@ -11,9 +11,14 @@
 import { GltfImporter, RenderGraph, createPass } from "@web-falcor/falcor";
 import { gpuTest, expectEq, expectClose } from "../harness/registry.js";
 import { buildGraph } from "./fx-helpers.js";
+import { principledEnergy } from "./principled-energy-ref.js";
 import { readOutput } from "./gltf-finite-read.js";
 
 const kSize = 64;
+const kRoughness = 0.8;
+// GBuffer.diffuseOpacity reports diffuse reflection albedo under the dielectric specular layer.
+// The fixture samples are close to normal incidence, with glTF's default dielectric F0 of 0.04.
+const kPrimaryDiffuseAlbedo = principledEnergy(0, [1, 1, 1], [0.04, 0.04, 0.04], kRoughness, 1).diffuseWeight;
 
 function toBase64(bytes: Uint8Array): string {
     let s = "";
@@ -135,8 +140,8 @@ function makeA332TestGltf(): Uint8Array {
             { source: 1 },
         ],
         materials: [
-            { name: "MatWebP", pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0, roughnessFactor: 0.8 } },
-            { name: "MatTGA", pbrMetallicRoughness: { baseColorTexture: { index: 1 }, metallicFactor: 0, roughnessFactor: 0.8 } },
+            { name: "MatWebP", pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0, roughnessFactor: kRoughness } },
+            { name: "MatTGA", pbrMetallicRoughness: { baseColorTexture: { index: 1 }, metallicFactor: 0, roughnessFactor: kRoughness } },
         ],
         meshes: [
             { primitives: [{ attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_0: 2 }, indices: 3, material: 0 }] },
@@ -195,10 +200,10 @@ gpuTest("A332GltfCamerasWebpTga.gltfWebpTgaAndOrthoCamerasRenderOnGpu", async ({
     const rightCenter = (32 * kSize + rightCol) * 4;
 
     expectClose(orthoRaster[leftCenter]!, 0.0, 0.02, "EXT_texture_webp green R=0 (raster)");
-    expectClose(orthoRaster[leftCenter + 1]!, 1.0, 0.02, "EXT_texture_webp green G=1 (raster)");
+    expectClose(orthoRaster[leftCenter + 1]!, kPrimaryDiffuseAlbedo, 0.002, "EXT_texture_webp green diffuse albedo (raster)");
     expectClose(orthoRaster[leftCenter + 2]!, 0.0, 0.02, "EXT_texture_webp green B=0 (raster)");
 
-    expectClose(orthoRaster[rightCenter]!, 1.0, 0.02, "TGA red R=1 (raster)");
+    expectClose(orthoRaster[rightCenter]!, kPrimaryDiffuseAlbedo, 0.002, "TGA red diffuse albedo (raster)");
     expectClose(orthoRaster[rightCenter + 1]!, 0.0, 0.02, "TGA red G=0 (raster)");
     expectClose(orthoRaster[rightCenter + 2]!, 0.0, 0.02, "TGA red B=0 (raster)");
 
@@ -216,8 +221,8 @@ gpuTest("A332GltfCamerasWebpTga.gltfWebpTgaAndOrthoCamerasRenderOnGpu", async ({
     rtGraph.execute(device.renderContext);
     const orthoRt = await readOutput(device, rtGraph, "GBufferRT.diffuseOpacity");
 
-    expectClose(orthoRt[leftCenter + 1]!, 1.0, 0.02, "EXT_texture_webp green G=1 (GBufferRT)");
-    expectClose(orthoRt[rightCenter]!, 1.0, 0.02, "TGA red R=1 (GBufferRT)");
+    expectClose(orthoRt[leftCenter + 1]!, kPrimaryDiffuseAlbedo, 0.002, "EXT_texture_webp green diffuse albedo (GBufferRT)");
+    expectClose(orthoRt[rightCenter]!, kPrimaryDiffuseAlbedo, 0.002, "TGA red diffuse albedo (GBufferRT)");
     const rtLeftH = countCoveredRows(orthoRt, leftCol, 1);
     const rtRightH = countCoveredRows(orthoRt, rightCol, 0);
     expectEq(Math.abs(rtLeftH - rtRightH) <= 1, true, `RT ortho quads equal height (${rtLeftH} vs ${rtRightH})`);

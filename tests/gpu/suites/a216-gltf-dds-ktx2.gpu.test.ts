@@ -16,9 +16,14 @@ import {
 } from "@web-falcor/falcor";
 import { gpuTest, expectEq, expectClose } from "../harness/registry.js";
 import { buildGraph } from "./fx-helpers.js";
+import { principledEnergy } from "./principled-energy-ref.js";
 import { readOutput } from "./gltf-finite-read.js";
 
 const kSize = 64;
+const kRoughness = 0.8;
+// GBuffer.diffuseOpacity reports diffuse reflection albedo under the dielectric specular layer.
+// The fixture samples are close to normal incidence, with glTF's default dielectric F0 of 0.04.
+const kPrimaryDiffuseAlbedo = principledEnergy(0, [1, 1, 1], [0.04, 0.04, 0.04], kRoughness, 1).diffuseWeight;
 
 function toBase64(bytes: Uint8Array): string {
     let s = "";
@@ -83,7 +88,7 @@ function makeQuadGltf(textureEntry: Record<string, unknown>, imageBytes: Uint8Ar
         scenes: [{ nodes: [0] }],
         nodes: [{ mesh: 0 }],
         meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_0: 2 }, indices: 3, material: 0 }] }],
-        materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0, roughnessFactor: 0.8 } }],
+        materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0, roughnessFactor: kRoughness } }],
         textures: [textureEntry],
         images: [{ uri: `data:${mimeType};base64,${toBase64(imageBytes)}`, mimeType }],
         buffers: [{ uri: `data:application/octet-stream;base64,${toBase64(bin)}`, byteLength: bin.byteLength }],
@@ -125,7 +130,7 @@ gpuTest("A216GltfDdsKtx2.gltfWithDdsBc1BaseColorRendersOnGpu", async ({ device }
     graph.execute(device.renderContext);
     const diff = await readOutput(device, graph, "G.diffuseOpacity");
     const c = (32 * kSize + 32) * 4;
-    expectClose(diff[c]!, 1.0, 0.02, "BC1 DDS red R=1");
+    expectClose(diff[c]!, kPrimaryDiffuseAlbedo, 0.002, "BC1 DDS red diffuse albedo");
     expectClose(diff[c + 1]!, 0.0, 0.02, "BC1 DDS red G=0");
     expectClose(diff[c + 2]!, 0.0, 0.02, "BC1 DDS red B=0");
 });
@@ -154,6 +159,6 @@ gpuTest("A216GltfDdsKtx2.gltfWithKtx2Bc1ContainerRendersOnGpu", async ({ device 
     const diff = await readOutput(device, graph, "G.diffuseOpacity");
     const c = (32 * kSize + 32) * 4;
     expectClose(diff[c]!, 0.0, 0.02, "KTX2 BC1 green R=0");
-    expectClose(diff[c + 1]!, 1.0, 0.02, "KTX2 BC1 green G=1");
+    expectClose(diff[c + 1]!, kPrimaryDiffuseAlbedo, 0.002, "KTX2 BC1 green diffuse albedo");
     expectClose(diff[c + 2]!, 0.0, 0.02, "KTX2 BC1 green B=0");
 });

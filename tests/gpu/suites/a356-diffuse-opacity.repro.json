@@ -1,0 +1,8 @@
+{
+  "testSet": [
+    "A216GltfDdsKtx2.gltfWithDdsBc1BaseColorRendersOnGpu",
+    "A216GltfDdsKtx2.gltfWithKtx2Bc1ContainerRendersOnGpu",
+    "A332GltfCamerasWebpTga.gltfWebpTgaAndOrthoCamerasRenderOnGpu",
+    "A344GltfInstancingAnimPointer.gpuInstancingAndMaterialCameraPointerAnimateOnGpu"
+  ]
+}
