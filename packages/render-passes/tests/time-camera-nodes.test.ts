@@ -90,6 +90,65 @@ describe("A418 time, camera, and deformation render-graph nodes", () => {
         ).toThrow(/no FrameClock provenance/i);
     });
 
+    it("anchors MultiClockShutter current/previous times and shutter bounds to a wired FrameClock (zero-angle & sourceTimeKeys precedence)", () => {
+        const fc = new FrameClock(
+            mockDevice,
+            new Properties({
+                frameIndex: 0,
+                frameRate: 24,
+                presentationTime: 10,
+                previousPresentationTime: 9.5,
+                sourceTime: 4,
+                previousSourceTime: 3.5,
+                resetMotion: false,
+            }),
+        );
+        const shZero = new MultiClockShutterNode(
+            mockDevice,
+            new Properties({
+                shutterAngleDegrees: 0,
+                subSampleCount: 4,
+                subSampleIndex: 0,
+            }),
+        );
+        const texFc = makeDummyTex("fc.zero");
+        const texSh = makeDummyTex("sh.zero");
+        const execDict = new Map<string, unknown>();
+        const passDict = new Map<string, unknown>();
+        fc.execute(mockCtx, new RenderData(new Map([["clock", texFc]]), [64, 64], passDict, execDict));
+        shZero.execute(mockCtx, new RenderData(new Map([["inClock", texFc], ["clock", texSh]]), [64, 64], passDict, execDict));
+        const stZero = readFrameClockState(new RenderData(new Map([["clock", texSh]]), [64, 64], passDict, execDict), "clock", "Test")!;
+        expect(stZero.presentationTime).toBeCloseTo(10, 9);
+        expect(stZero.previousPresentationTime).toBeCloseTo(9.5, 9);
+        expect(stZero.sourceTime).toBeCloseTo(4, 9);
+        expect(stZero.previousSourceTime).toBeCloseTo(3.5, 9);
+        expect(stZero.shutterOpenTime).toBeCloseTo(10, 9);
+        expect(stZero.shutterCloseTime).toBeCloseTo(10, 9);
+
+        // Non-zero shutter angle anchors open/close bounds around presentationTime=10 (not frameIndex/frameRate=0).
+        const shOpen = new MultiClockShutterNode(
+            mockDevice,
+            new Properties({
+                shutterAngleDegrees: 180,
+                position: "Center",
+                subSampleCount: 2,
+                subSampleIndex: 0,
+                sourceTimeKeys: [
+                    { presentation: 9, source: 18 },
+                    { presentation: 11, source: 22 },
+                ],
+            }),
+        );
+        const texOpen = makeDummyTex("sh.open");
+        shOpen.execute(mockCtx, new RenderData(new Map([["inClock", texFc], ["clock", texOpen]]), [64, 64], passDict, execDict));
+        const stOpen = readFrameClockState(new RenderData(new Map([["clock", texOpen]]), [64, 64], passDict, execDict), "clock", "Test")!;
+        const halfOpen = 0.25 / 24;
+        expect(stOpen.shutterOpenTime).toBeCloseTo(10 - halfOpen, 9);
+        expect(stOpen.shutterCloseTime).toBeCloseTo(10 + halfOpen, 9);
+        // Non-empty sourceTimeKeys takes precedence over upstream sourceTime (source = 2 * presentation).
+        expect(stOpen.sourceTime).toBeCloseTo(2 * stOpen.presentationTime, 9);
+    });
+
     it("validates CameraEdit, CameraShake, DollyZoom, and WorldBend constraints atomically", () => {
         const ce = new CameraEdit(mockDevice, new Properties({ focalDistance: 4.0 }));
         expect(() => ce.setProperties(new Properties({ fov: 45, fovY: 30 }))).toThrow(/at most one/i);

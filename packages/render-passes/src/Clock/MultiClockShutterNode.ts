@@ -184,24 +184,89 @@ export class MultiClockShutterNode extends RenderPass {
         const frameIndex = upstream ? upstream.frameIndex : this.mParams.frameIndex;
         const frame = this.sampleFrame(frameIndex, frameRate);
         const sub = frame.subSamples[this.mParams.subSampleIndex]!;
-        const resetMotion = (upstream?.resetMotion ?? false) || frame.shot.isCut;
         const hasSourceCurve = this.mParams.sourceTimeKeys.length > 0;
-        // When no explicit sourceTimeKeys are given and upstream already remapped sourceTime (e.g. HitStopClock),
-        // preserve the upstream source-time offset relative to presentation time.
-        const sourceOffset = !hasSourceCurve && upstream ? upstream.sourceTime - upstream.presentationTime : 0;
-        const sourceTime = sub.clocks.scene.time + sourceOffset;
-        const previousSourceTime = resetMotion ? sourceTime : sub.clocks.scene.previousTime + sourceOffset;
+        const sourceCurve = hasSourceCurve
+            ? new ScalarCurve(this.mParams.sourceTimeKeys.map((k) => ({ time: k.presentation, value: k.source })))
+            : null;
+
+        if (!upstream) {
+            const resetMotion = frame.shot.isCut;
+            const state: FrameClockState = {
+                presentationTime: sub.clocks.camera.time,
+                sourceTime: sub.clocks.scene.time,
+                previousSourceTime: resetMotion ? sub.clocks.scene.time : sub.clocks.scene.previousTime,
+                previousPresentationTime: resetMotion ? sub.clocks.camera.time : sub.clocks.camera.previousTime,
+                frameIndex,
+                frameRate,
+                resetMotion,
+                shutterAngleDegrees: this.mParams.shutterAngleDegrees,
+                shutterOpenTime: frame.shutterOpenTime,
+                shutterCloseTime: frame.shutterCloseTime,
+                shutterSubSampleIndex: sub.index,
+                shutterSubSampleCount: frame.subSamples.length,
+                shutterWeight: sub.weight,
+                producerPass: this.name || kPassName,
+            };
+            writeFrameClockState(renderData, outTex, state);
+            return;
+        }
+
+        // Wired upstream clock: anchor shutter bounds and sub-samples to upstream.presentationTime
+        // (and upstream.previousPresentationTime) instead of raw frameIndex / frameRate.
+        const resetMotion = upstream.resetMotion;
+        const basePres = frame.shot.presentationTime;
+        const presShift = upstream.presentationTime - basePres;
+        const shutterOpenTime = frame.shutterOpenTime + presShift;
+        const shutterCloseTime = frame.shutterCloseTime + presShift;
+        const presentationTime = sub.clocks.camera.time + presShift;
+
+        let previousPresentationTime: number;
+        if (resetMotion) {
+            previousPresentationTime = presentationTime;
+        } else if (sub.index > 0) {
+            previousPresentationTime = frame.subSamples[sub.index - 1]!.clocks.camera.time + presShift;
+        } else if (this.mParams.shutterAngleDegrees === 0) {
+            previousPresentationTime = upstream.previousPresentationTime;
+        } else {
+            const lastSubOffset = frame.subSamples[frame.subSamples.length - 1]!.clocks.camera.time - basePres;
+            previousPresentationTime = upstream.previousPresentationTime + lastSubOffset;
+        }
+
+        // Source-time precedence:
+        // 1. Non-empty `sourceTimeKeys` explicitly maps anchored presentationTime -> sourceTime.
+        // 2. Empty `sourceTimeKeys` anchors directly to `upstream.sourceTime` / `upstream.previousSourceTime`,
+        //    scaling sub-sample offsets by the upstream clock's local source/presentation rate (0 during HitStop holds).
+        let sourceTime: number;
+        let previousSourceTime: number;
+        if (sourceCurve) {
+            sourceTime = sourceCurve.sample(presentationTime);
+            previousSourceTime = resetMotion ? sourceTime : sourceCurve.sample(previousPresentationTime);
+        } else if (this.mParams.shutterAngleDegrees === 0) {
+            sourceTime = upstream.sourceTime;
+            previousSourceTime = resetMotion ? sourceTime : upstream.previousSourceTime;
+        } else {
+            const dPresFrame = upstream.presentationTime - upstream.previousPresentationTime;
+            const dSrcFrame = upstream.sourceTime - upstream.previousSourceTime;
+            const rate = Math.abs(dPresFrame) > 1e-12 ? dSrcFrame / dPresFrame : 1;
+            sourceTime = upstream.sourceTime + (presentationTime - upstream.presentationTime) * rate;
+            previousSourceTime = resetMotion
+                ? sourceTime
+                : sub.index > 0
+                    ? upstream.sourceTime + (previousPresentationTime - upstream.presentationTime) * rate
+                    : upstream.previousSourceTime + (previousPresentationTime - upstream.previousPresentationTime) * rate;
+        }
+
         const state: FrameClockState = {
-            presentationTime: sub.clocks.camera.time,
+            presentationTime,
             sourceTime,
             previousSourceTime,
-            previousPresentationTime: resetMotion ? sub.clocks.camera.time : sub.clocks.camera.previousTime,
+            previousPresentationTime,
             frameIndex,
             frameRate,
             resetMotion,
             shutterAngleDegrees: this.mParams.shutterAngleDegrees,
-            shutterOpenTime: frame.shutterOpenTime,
-            shutterCloseTime: frame.shutterCloseTime,
+            shutterOpenTime,
+            shutterCloseTime,
             shutterSubSampleIndex: sub.index,
             shutterSubSampleCount: frame.subSamples.length,
             shutterWeight: sub.weight,

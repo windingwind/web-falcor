@@ -78,6 +78,16 @@ Wraps `MultiClockShutter`. Emits per-sub-sample `presentationTime`, `sourceTime`
 | `sourceTimeKeys` | `{ presentation, source }[]` | `[]` | Optional piecewise-linear source clock |
 
 - **Inputs:** `inClock` (optional). **Output:** `clock`.
+- **Wired-clock anchoring & `sourceTimeKeys` precedence:**
+  - When `inClock` is wired, `shutterOpenTime`, `shutterCloseTime`, `presentationTime`, and `previousPresentationTime`
+    are anchored to `inClock.presentationTime` and `inClock.previousPresentationTime` (not raw `frameIndex / frameRate`),
+    and `resetMotion` follows `inClock.resetMotion`.
+  - **Precedence:** if `sourceTimeKeys` is non-empty, it explicitly maps the anchored `presentationTime` (and
+    `previousPresentationTime`) to `sourceTime` and takes precedence over `inClock.sourceTime`. If `sourceTimeKeys`
+    is empty (default), `sourceTime` and `previousSourceTime` are anchored directly to `inClock.sourceTime` /
+    `inClock.previousSourceTime` (scaling open-shutter offsets by the upstream clock's local source/presentation rate,
+    which is `0` during a `HitStopClock` hold). With `shutterAngleDegrees = 0`, the published presentation/source
+    current and previous times match `inClock` identically.
 
 ### 4. `CameraEdit` (`Camera/CameraEdit.ts`)
 Non-destructive camera pose and optics override.
