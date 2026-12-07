@@ -192,6 +192,7 @@ export class SkyVisibility extends RenderPass {
             WRITE_SKY_BOUNCE: skyBounce ? 1 : 0,
             SKY_VISIBILITY_GRID: this.gridSize,
             RNG_MODE_WORLD_SPACE: this.rngMode === "WorldSpace" ? 1 : 0,
+            SKY_SECONDARY_TRACED: 1,
             is_valid_gViewW: renderData.getTexture("viewW") ? 1 : 0,
         });
         if (this.bounces > 1) defines.add("SKY_VISIBILITY_BOUNCES", this.bounces);

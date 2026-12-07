@@ -297,7 +297,8 @@ GBufferPSOut shadeGBuffer(const VertexData v, const uint materialID, const float
     let lod = ExplicitGradientTextureSampler(texCdx, texCdy);
 
 #if USE_ALPHA_TEST
-    if (gScene.materials.alphaTest(v, materialID, lod))
+    // Sample alpha cutout at mip 0 to match VBufferRaster, ShadowMap, RaytracingInline, and Cycles (A388).
+    if (gScene.materials.alphaTest(v, materialID, 0.f))
         discard;
 #endif
     const float3 viewDir = normalize(gScene.camera.getPosition() - v.posW);

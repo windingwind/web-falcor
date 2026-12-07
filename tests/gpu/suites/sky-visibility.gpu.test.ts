@@ -16,7 +16,7 @@
  *     mirror-ray visibility bitwise; broad lobes follow Lagarde's term of the cosine visibility alone, the same on
  *     mirror-blocked and mirror-open pixels (blend, not product), and never raise the unoccluded env specular.
  */
-import { EnvMap, LightType, RenderGraph, Scene, createPass, float2, float3, float4, generateTangents, type Device, type StaticVertex } from "@web-falcor/falcor";
+import { AlphaMode, EnvMap, LightType, RenderGraph, Scene, TextureHandleMode, TextureManager, createPass, float2, float3, float4, generateTangents, packTextureHandle, type Device, type StaticVertex } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { principledEnergy } from "./principled-energy-ref.js";
@@ -897,4 +897,223 @@ gpuTest("SkyVisibility.indirectSpecularFillsOccludedBroadLobe", async ({ device 
     expectEq(shaded > 200 && lifted === shaded, true, `occluded broad VNDF specular is filled with bounced radiance (${lifted}/${shaded})`);
     expectEq(exceeded, 0, "indirectSpecular never exceeds unoccluded env specular");
     expectEq(sumOn > sumOff * 1.05, true, `occluded broad specular mean lifted (${(sumOn / sumOff).toFixed(3)}x)`);
+});
+
+gpuTest("SkyVisibility.a388MaskCutoutSamplesMipZeroAndTracedSecondarySkyFillsOverhang", async ({ device }) => {
+    // 1. AlphaMode.Mask minifying cutout: 64x64 texture with 36/64 = 0.5625 opaque green [0,1,0,1] and
+    //    28/64 transparent black [0,0,0,0]. At 32x32 screen pixels with UV spanning [0, 16] (32 texels/px,
+    //    hardware LOD 5), mip-averaged alpha would be 0.5625 > 0.5 everywhere (100% solid) and green would
+    //    bleed down by 0.5625x. Sampling at mip 0 keeps exact 50% column cutouts and un-bled green = 1.0.
+    const maskSize = 32;
+    const makeCutoutScene = async (textured: boolean) => {
+        const tm = new TextureManager();
+        let texBaseColor: number | undefined;
+        if (textured) {
+            const canvas = new OffscreenCanvas(64, 64);
+            const c2d = canvas.getContext("2d")!;
+            c2d.clearRect(0, 0, 64, 64);
+            c2d.fillStyle = "rgba(0, 255, 0, 1)";
+            c2d.fillRect(0, 0, 36, 64);
+            const bitmap = await createImageBitmap(canvas, { premultiplyAlpha: "none" });
+            texBaseColor = packTextureHandle(TextureHandleMode.Texture, tm.addTexture({ bitmap, srgb: false }));
+        }
+        const n = new float3(0, 0, 1), t = new float4(1, 0, 0, 1);
+        const verts: StaticVertex[] = [
+            { position: new float3(-1, -1, 0), normal: n, tangent: t, texCrd: new float2(0, 16) },
+            { position: new float3(1, -1, 0), normal: n, tangent: t, texCrd: new float2(16, 16) },
+            { position: new float3(-1, 1, 0), normal: n, tangent: t, texCrd: new float2(0, 0) },
+            { position: new float3(1, 1, 0), normal: n, tangent: t, texCrd: new float2(16, 0) },
+        ];
+        const sc = new Scene(
+            device,
+            [{ vertices: verts, indices: new Uint32Array([0, 1, 2, 2, 1, 3]), materialID: 0 }],
+            [{
+                basic: {
+                    baseColor: new float4(0, 1, 0, 1),
+                    specular: new float4(0, 1, 0, 0),
+                    ...(texBaseColor !== undefined ? { texBaseColor } : {}),
+                },
+                header: { alphaMode: textured ? AlphaMode.Mask : AlphaMode.Opaque, alphaThreshold: 0.5, ior: 1.0 },
+            }],
+            [],
+            tm,
+        );
+        sc.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]) } as never));
+        const d = 1 / Math.tan((30 * Math.PI) / 180);
+        sc.camera.setPosition(new float3(0, 0, d));
+        sc.camera.setTarget(new float3(0, 0, 0));
+        sc.camera.setUpVector(new float3(0, 1, 0));
+        sc.camera.setAspectRatio(1);
+        sc.camera.setFrameHeight(24);
+        sc.camera.setFocalLength(24 / (2 * Math.tan((30 * Math.PI) / 180)));
+        const g = new RenderGraph(device, "A388MaskMip0");
+        g.onResize(maskSize, maskSize);
+        g.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GB");
+        g.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", analyticLights: false, shadowMode: "None" }), "DL");
+        g.addEdge("GB.vbuffer", "DL.vbuffer");
+        g.addEdge("GB.viewW", "DL.viewW");
+        g.markOutput("GB.mask");
+        g.markOutput("DL.diffuse");
+        g.setScene(sc);
+        await g.init();
+        const ctx = device.renderContext;
+        g.execute(ctx);
+        const mask = new Float32Array((await ctx.readTextureSubresource(g.getOutput("GB.mask")!)).buffer);
+        const diff = new Float32Array((await ctx.readTextureSubresource(g.getOutput("DL.diffuse")!)).buffer);
+        return { mask, diff };
+    };
+    const solidCtrl = await makeCutoutScene(false);
+    const cutout = await makeCutoutScene(true);
+    let hits = 0, maxGreenRelErr = 0;
+    for (let i = 0; i < maskSize * maskSize; i++) {
+        if (cutout.mask[i] === 1) {
+            hits++;
+            const refG = solidCtrl.diff[i * 4 + 1]!;
+            const cutG = cutout.diff[i * 4 + 1]!;
+            maxGreenRelErr = Math.max(maxGreenRelErr, Math.abs(cutG - refG) / Math.max(refG, 1e-6));
+        }
+    }
+    expectEq(hits, (maskSize * maskSize) / 2, `minified AlphaMode.Mask preserves mip-0 cutout coverage (${hits}/${maskSize * maskSize})`);
+    expectEq(maxGreenRelErr < 1e-4, true, `surviving mip-0 cutout pixels have zero transparent-black border bleed (maxRelErr=${maxGreenRelErr})`);
+
+    // 2. Overhang facing a sky-lit exterior wall: traced secondary sky lifts shaded ground over a black-wall control.
+    const orientedQuad = (p0: float3, p1: float3, p2: float3, p3: float3, n: float3, materialID: number) => {
+        const t0 = new float4(0, 0, 0, 0);
+        const vertices: StaticVertex[] = [
+            { position: p0, normal: n, tangent: t0, texCrd: new float2(0, 0) },
+            { position: p1, normal: n, tangent: t0, texCrd: new float2(1, 0) },
+            { position: p2, normal: n, tangent: t0, texCrd: new float2(0, 1) },
+            { position: p3, normal: n, tangent: t0, texCrd: new float2(1, 1) },
+        ];
+        const indices = new Uint32Array([0, 1, 2, 2, 1, 3]);
+        generateTangents(vertices, indices);
+        return { vertices, indices, materialID };
+    };
+    const makeOverhangScene = (wallAlbedo: number) => {
+        const sc = new Scene(
+            device,
+            [
+                { ...quad(0, 0, 0, 2), materialID: 0 },
+                // Low black-underside overhang covering z in [-0.2, 0.9], x in [-0.9, 0.9] at y = 0.24
+                { ...quad(0, 0.24, 0.35, 0.65), materialID: 1 },
+                // Vertical exterior wall at z = -0.55 facing +z (outside the overhang)
+                orientedQuad(
+                    new float3(-1.4, 0, -0.55),
+                    new float3(1.4, 0, -0.55),
+                    new float3(-1.4, 1.4, -0.55),
+                    new float3(1.4, 1.4, -0.55),
+                    new float3(0, 0, 1),
+                    2,
+                ),
+            ],
+            [
+                { basic: { baseColor: new float4(0.8, 0.8, 0.8, 1), specular: new float4(0, 0.8, 0, 0) } },
+                { basic: { baseColor: new float4(0, 0, 0, 1), specular: new float4(0, 1, 0, 0) }, header: { ior: 1.0, doubleSided: true } },
+                { basic: { baseColor: new float4(wallAlbedo, wallAlbedo, wallAlbedo, 1), specular: new float4(0, 1, 0, 0) }, header: { ior: 1.0, doubleSided: true } },
+            ],
+            [],
+        );
+        sc.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]) } as never));
+        sc.camera.setPosition(new float3(0, 0.16, 0.85));
+        sc.camera.setTarget(new float3(0, 0, 0.05));
+        sc.camera.setAspectRatio(1.0);
+        return sc;
+    };
+    const tracedOut = await renderLighting(device, makeOverhangScene(0.9), {}, ["diffuse"], true, undefined, { bounces: 2 });
+    const blackWallOut = await renderLighting(device, makeOverhangScene(0.0), {}, ["diffuse"], true, undefined, { bounces: 2 });
+    let underPx = 0, sumTraced = 0, sumBlackWall = 0;
+    for (const i of groundPixels(tracedOut)) {
+        const x = tracedOut["posW"]![i * 4]!, z = tracedOut["posW"]![i * 4 + 2]!;
+        if (Math.abs(x) < 0.45 && z > -0.15 && z < 0.45) {
+            underPx++;
+            sumTraced += tracedOut["diffuse"]![i * 4 + 1]!;
+            sumBlackWall += blackWallOut["diffuse"]![i * 4 + 1]!;
+        }
+    }
+    expectEq(underPx > 200, true, `camera sees deep-overhang ground pixels (${underPx})`);
+    expectEq(sumTraced > sumBlackWall * 1.25 && sumTraced / underPx < 0.8, true, `traced secondary sky lifts overhang fill (${(sumTraced / sumBlackWall).toFixed(3)}x) below open sky`);
+
+    // 3. Sealed V=0 indoor room (10 cm thick double-walled enclosure) with exterior [10,10,10] sky: leaks 0.0 sky at
+    //    bounces=3, and 0-bounce ceiling emission is identical at bounces=1 and bounces=3 (never cavity-amplified).
+    const makeSealedBox = (emissiveCeiling: boolean) => {
+        const boxFaces = (s: number, ceilMat: number) => [
+            orientedQuad(new float3(-s, -s, s), new float3(s, -s, s), new float3(-s, -s, -s), new float3(s, -s, -s), new float3(0, 1, 0), 0),
+            orientedQuad(new float3(-s, s, -s), new float3(s, s, -s), new float3(-s, s, s), new float3(s, s, s), new float3(0, -1, 0), ceilMat),
+            orientedQuad(new float3(-s, -s, -s), new float3(s, -s, -s), new float3(-s, s, -s), new float3(s, s, -s), new float3(0, 0, 1), 0),
+            orientedQuad(new float3(s, -s, s), new float3(-s, -s, s), new float3(s, s, s), new float3(-s, s, s), new float3(0, 0, -1), 0),
+            orientedQuad(new float3(-s, -s, s), new float3(-s, -s, -s), new float3(-s, s, s), new float3(-s, s, -s), new float3(1, 0, 0), 0),
+            orientedQuad(new float3(s, -s, -s), new float3(s, -s, s), new float3(s, s, -s), new float3(s, s, s), new float3(-1, 0, 0), 0),
+        ];
+        const faces = [...boxFaces(1.0, 1), ...boxFaces(1.1, 0)];
+        const sc = new Scene(
+            device,
+            faces,
+            [
+                { basic: { baseColor: new float4(0.8, 0.8, 0.8, 1), specular: new float4(0, 0.8, 0, 0) }, header: { doubleSided: true } },
+                {
+                    basic: {
+                        baseColor: new float4(0.8, 0.8, 0.8, 1),
+                        specular: new float4(0, 0.8, 0, 0),
+                        ...(emissiveCeiling ? { emissive: new float3(1.5, 1.5, 1.5) } : {}),
+                    },
+                    header: { doubleSided: true, ...(emissiveCeiling ? { emissive: true, twoSidedEmission: true } : {}) },
+                },
+            ],
+            [],
+        );
+        sc.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([10, 10, 10, 1]) } as never));
+        sc.camera.setPosition(new float3(0, 0.2, 0.75));
+        sc.camera.setTarget(new float3(0, -1.0, -0.1));
+        sc.camera.setAspectRatio(1.0);
+        return sc;
+    };
+    const darkBoxOut = await renderLighting(device, makeSealedBox(false), {}, ["diffuse"], true, undefined, { bounces: 3 });
+    let maxLeak = 0, boxHits = 0;
+    for (let i = 0; i < size * size; i++) {
+        if (darkBoxOut["mask"]![i] === 1) {
+            boxHits++;
+            maxLeak = Math.max(maxLeak, darkBoxOut["diffuse"]![i * 4]!, darkBoxOut["diffuse"]![i * 4 + 1]!, darkBoxOut["diffuse"]![i * 4 + 2]!);
+        }
+    }
+    expectEq(boxHits > 1000 && maxLeak === 0, true, `sealed V=0 room leaks zero exterior sky at bounces=3 (hits=${boxHits}, maxLeak=${maxLeak})`);
+
+    const litBox = makeSealedBox(true);
+    const litB1 = await renderLighting(device, litBox, {}, ["diffuse"], true, undefined, { bounces: 1 });
+    const litB3 = await renderLighting(device, litBox, {}, ["diffuse"], true, undefined, { bounces: 3 });
+    let litMean = 0;
+    for (let i = 0; i < size * size; i++) litMean += litB1["diffuse"]![i * 4 + 1]!;
+    litMean /= size * size;
+    console.error(`# a388-regression: maskHits=${hits}/${maskSize * maskSize} maxGreenErr=${maxGreenRelErr.toExponential(2)} overhangGain=${(sumTraced / sumBlackWall).toFixed(3)}x sealedMaxLeak=${maxLeak} litBoxMean=${litMean.toFixed(4)}`);
+    expectEq(litMean > 0.1, true, `traced secondary rays gather ceiling emission (mean=${litMean})`);
+    expectEq(bitwiseDiff(litB1["diffuse"]!, litB3["diffuse"]!), 0, "0-bounce secondary self-emission is not cavity-amplified by multiBounce");
+
+    // 4. Secondary hit with roughness=0.01 and smooth clearcoat (factor=1, roughness=0 -> coatAlpha=1e-4) stays 100% finite
+    //    despite upstream IsotropicGGX::evalNdfGGX float32 cancellation at h.z == 1.
+    const carPaintScene = new Scene(
+        device,
+        [
+            { ...quad(0, 0, 0, 2), materialID: 0 },
+            { ...quad(0.2, occ.y, 0.1, 0.5), materialID: 1 },
+        ],
+        [
+            { basic: { baseColor: new float4(0.8, 0.8, 0.8, 1), specular: new float4(0, 0.5, 0, 0) } },
+            {
+                basic: { baseColor: new float4(0.2, 0.4, 0.8, 1), specular: new float4(0, 0.01, 0, 0) },
+                header: { doubleSided: true },
+                extension: { clearcoat: { factor: 1.0, roughness: 0.0 } },
+            },
+        ],
+        [{ type: LightType.Directional, dirW: new float3(0.3, -1, 0.2), intensity: new float3(3, 3, 3) }],
+    );
+    carPaintScene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([77, 82, 91, 1]) } as never));
+    carPaintScene.camera.setPosition(new float3(...eye));
+    carPaintScene.camera.setTarget(new float3(0, 0, 0));
+    carPaintScene.camera.setAspectRatio(1.0);
+    const carOut = await renderLighting(device, carPaintScene, { analyticLights: true, indirectSpecular: true }, ["color", "diffuse", "specular"], true, undefined, { bounces: 3 });
+    let nonFiniteCount = 0;
+    for (const ch of ["color", "diffuse", "specular"] as const) {
+        const arr = carOut[ch]!;
+        for (let i = 0; i < arr.length; i++) if (!Number.isFinite(arr[i]!)) nonFiniteCount++;
+    }
+    expectEq(nonFiniteCount, 0, `roughness=0.01 + clearcoatRoughness=0 secondary blocker produces zero non-finite readback values (got ${nonFiniteCount})`);
 });

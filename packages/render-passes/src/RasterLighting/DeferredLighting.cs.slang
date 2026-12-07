@@ -452,6 +452,8 @@ float2 areaSamplePosition(uint2 pixel, uint lightIndex, uint sampleIndex)
     it blurs more than anisotropic hardware filtering would, comparable to three.js's default anisotropy of 1. */
 float computePrimaryRayConeLod(const uint2 pixel, const HitInfo hit, const ShadingData sd, const float3 rayDir)
 {
+    // Alpha-masked cutouts survive a mip-0 alphaTest; keep mip 0 so unpremultiplied transparent border texels never bleed (A388).
+    if (sd.mtl.getAlphaMode() == AlphaMode::Mask) return -64.f;
 #if SCENE_HAS_GEOMETRY_TYPE(GEOMETRY_TYPE_TRIANGLE_MESH)
     if (hit.getType() == HitType::Triangle)
     {

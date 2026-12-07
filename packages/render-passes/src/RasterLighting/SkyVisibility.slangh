@@ -43,6 +43,9 @@ import Utils.Sampling.SampleGenerator;
 #ifndef SKY_VISIBILITY_GRID
 #define SKY_VISIBILITY_GRID 8
 #endif
+#ifndef SKY_SECONDARY_TRACED
+#define SKY_SECONDARY_TRACED 0
+#endif
 static const uint kSkyGrid = SKY_VISIBILITY_GRID;
 static const uint kSkyRayCount = kSkyGrid * kSkyGrid;
 
@@ -69,6 +72,208 @@ float skySecondaryVisibility(const ShadingData sd, const AnalyticLightSample ls,
 
 /** Lights evaluated per secondary hit: all of them up to this count, else one picked per ray (scaled by the count). */
 static const uint kSkySecondaryAllLights = 4u;
+
+#if SKY_SECONDARY_TRACED
+/** Bounded secondary continuation ray (up to 3 interfaces) for unbiased 1-sample BSDF sky/emissive estimation. */
+float3 traceSecondaryContinuation(float3 origin, const float3 dir, out bool hitOpaque, out TriangleHit opaqueHit)
+{
+    hitOpaque = false;
+    opaqueHit.instanceID.index = 0u;
+    opaqueHit.primitiveIndex = 0u;
+    opaqueHit.barycentrics = float2(0.f);
+    float3 throughput = float3(1.f);
+    SkyHitFilter filter;
+    for (uint layer = 0u; layer < 3u; ++layer)
+    {
+        uint instance, primitive;
+        float2 barycentrics;
+        float hitT;
+        if (!traverseBvhFiltered(Ray(origin, dir, 0.f, FLT_MAX), false, filter, instance, primitive, barycentrics, hitT, defaultFrameMotionTime()))
+            return throughput;
+        TriangleHit hit;
+        hit.instanceID.index = instance;
+        hit.primitiveIndex = primitive;
+        hit.barycentrics = barycentrics;
+        if (skyOpaqueInterface(hit, hitT, dir, origin, throughput))
+        {
+            hitOpaque = true;
+            opaqueHit = hit;
+            return float3(0.f);
+        }
+        if (all(throughput <= float3(1e-5f))) return float3(0.f);
+    }
+    return float3(0.f);
+}
+
+/** Emission at a vertex-2 continuation hit without constructing a second polymorphic material instance. */
+float3 evalHitEmissionOnly(const TriangleHit hit, const float3 incoming)
+{
+#if USE_EMISSIVE
+    const uint matID = gScene.getMaterialID(hit.instanceID);
+    const MaterialHeader hdr = gScene.materials.getMaterialHeader(matID);
+    if (!hdr.isEmissive() || !gScene.materials.isBasicMaterial(matID)) return float3(0.f);
+    const VertexData v = gScene.getVertexData(hit);
+    const bool front = dot(-incoming, v.faceNormalW) >= 0.f;
+    if (!(front || hdr.isTwoSidedEmission() || (hdr.isDoubleSided() && hdr.getActiveLobes() == 0u))) return float3(0.f);
+    const BasicMaterialData md = gScene.materials.getBasicMaterialData(matID);
+    SamplerState s = gScene.materials.getDefaultTextureSampler(matID);
+    let lod = ExplicitLodTextureSampler(0.f);
+    const float3 emTex = md.usesEmissiveFactor()
+        ? gScene.materials.sampleTextureSlot(md, 3u, md.texEmissive, s, v.texC, v.getTexC1(), float4(1.f), lod).rgb * md.emissive
+        : gScene.materials.sampleTextureSlot(md, 3u, md.texEmissive, s, v.texC, v.getTexC1(), float4(md.emissive, 1.f), lod).rgb;
+    const float3 emOut = emTex * md.emissiveFactor;
+    return isAllFinite(emOut) ? max(emOut, float3(0.f)) : float3(0.f);
+#else
+    return float3(0.f);
+#endif
+}
+
+/** Diffuse SH sky reflection at a cavity-trapped vertex-2 continuation hit (scaled by receiver visibility + cavity radiosity). */
+float3 evalHit2DiffuseSky(const TriangleHit hit, const float3 incoming, out float3 rhoOut)
+{
+    rhoOut = float3(0.f);
+    const uint matID = gScene.getMaterialID(hit.instanceID);
+    const MaterialHeader hdr = gScene.materials.getMaterialHeader(matID);
+    if (hdr.getMaterialType() != MaterialType::Standard || !gScene.materials.isBasicMaterial(matID) || hdr.getActiveLobes() == 0u)
+        return float3(0.f);
+    const VertexData v = gScene.getVertexData(hit);
+    let lod = ExplicitLodTextureSampler(0.f);
+    float3 diffAlbedo = float3(0.f);
+    if (!gScene.materials.getPrincipledDiffuseAlbedo(matID, v.texC, v.getTexC1(), lod, diffAlbedo) || !isAllFinite(diffAlbedo))
+        return float3(0.f);
+    float3 N2 = isNormalizable(v.normalW) ? normalize(v.normalW)
+        : (isNormalizable(v.faceNormalW) ? normalize(v.faceNormalW) : kDegenerateFaceNormal);
+    if (dot(N2, -incoming) < 0.f) N2 = -N2;
+    float dw2 = 1.f;
+#if BRDF_MODEL != 0
+    float metallic2 = 0.f;
+    float3 base2 = float3(0.f), f0d2 = float3(0.04f);
+    if (gScene.materials.getPrincipledLobes(matID, v.texC, v.getTexC1(), lod, metallic2, base2, f0d2))
+    {
+        const BasicMaterialData md2 = gScene.materials.getBasicMaterialData(matID);
+        SamplerState s2 = gScene.materials.getDefaultTextureSampler(matID);
+        float4 spec2 = gScene.materials.sampleTextureSlot(md2, 1u, md2.texSpecular, s2, v.texC, v.getTexC1(),
+            md2.usesMetalRoughFactors() ? float4(1.f) : float4(md2.specular), lod);
+        if (md2.usesMetalRoughFactors()) spec2.gb *= md2.specular.gb;
+        const float rough2 = md2.getShadingModel() == ShadingModel::MetalRough ? spec2.g : (1.f - spec2.a);
+        dw2 = gScene.materials.bsdfEnergy(metallic2, base2, f0d2, rough2, saturate(dot(N2, -incoming))).diffuseWeight;
+    }
+#endif
+    rhoOut = isFiniteSceneFloat(dw2) ? saturate(diffAlbedo * dw2) : saturate(diffAlbedo);
+    const float3 L2 = rhoOut * shIrradiance(N2) * M_1_PI;
+    return isAllFinite(L2) ? max(L2, float3(0.f)) : float3(0.f);
+}
+
+/**
+ * A388: radiance leaving a secondary hit towards the receiver (-rayDir). Separates:
+ *  - emissiveOut: 0-bounce self-emission at hit1 (and hit2 when continuation hits an emitter);
+ *  - skyEscapeOut: 1-bounce continuation rays from hit1 that escape directly to the sky (terminal: never cavity-amplified);
+ *  - directCavityOut: 1-bounce analytic direct light reflected at hit1;
+ *  - trappedSkyOut: cavity-trapped hit1 -> hit2 diffuse sky reflection (scaled by receiver visibility and multi-bounce radiosity);
+ *  - trappedRhoOut: cavity-trapped retention weight (<= (1 - V_q) * rho_1) for white-furnace-safe geometric series.
+ */
+void shadeSecondaryHitTraced(const TriangleHit hit, const float3 rayDir, const uint seed, const float2 u,
+                             out float3 emissiveOut, out float3 skyEscapeOut, out float3 directCavityOut,
+                             out float3 trappedSkyOut, out float3 trappedRhoOut)
+{
+    emissiveOut = float3(0.f);
+    skyEscapeOut = float3(0.f);
+    directCavityOut = float3(0.f);
+    trappedSkyOut = float3(0.f);
+    trappedRhoOut = float3(0.f);
+    const VertexData v = gScene.getVertexData(hit);
+    const uint materialID = gScene.getMaterialID(hit.instanceID);
+    ShadingData sh = gScene.materials.prepareShadingData(v, materialID, -rayDir);
+    if (!sh.frontFacing && sh.mtl.getActiveLobes() != 0u)
+    {
+        // Shade back-facing opaque hits from the incident side via StandardMaterial's orthonormal flipStandardShadingNormal,
+        // matching Cycles back-face shading without breaking front-facing grazing shading frames.
+        sh.mtl.setDoubleSided(true);
+    }
+    let lod = ExplicitLodTextureSampler(0.f);
+    let mi = gScene.materials.getMaterialInstance(sh, lod);
+    BSDFProperties p = mi.getProperties(sh);
+#if BRDF_MODEL != 0
+    {
+        float3 plainAlbedo;
+        if (gScene.materials.getPrincipledDiffuseAlbedo(materialID, sh.uv, sh.uv1, lod, plainAlbedo)) p.diffuseReflectionAlbedo = plainAlbedo;
+    }
+#endif
+#if USE_EMISSIVE
+    if (isAllFinite(p.emission)) emissiveOut += max(p.emission, float3(0.f));
+#endif
+    if (sh.mtl.getActiveLobes() == 0) return;
+    const float3 faceN = sh.getOrientedFaceNormal();
+    const float3 positionError = trianglePositionError(HitInfo(hit));
+    SampleGenerator sg = SampleGenerator(uint2(seed & 0xffffu, seed >> 16), 0);
+#if USE_ANALYTIC_LIGHTS
+    const uint lightCount = gScene.getLightCount();
+    const bool allLights = lightCount <= kSkySecondaryAllLights;
+    const uint first = allLights ? 0u : seed % lightCount;
+    const uint count = allLights ? lightCount : 1u;
+    const float scale = allLights ? 1.f : float(lightCount);
+    const uint lobeTypes = mi.getLobeTypes(sh);
+    const bool hasTrans = (lobeTypes & uint(LobeType::Transmission)) != 0u;
+    const bool hasRefl = (lobeTypes & uint(LobeType::Reflection)) != 0u;
+    for (uint k = 0u; k < count; ++k)
+    {
+        const LightData light = gScene.getLight(first + k);
+        AnalyticLightSample ls;
+        if (!skySecondaryLightSample(sh.posW, light, u, ls)) continue;
+        const float nl = dot(faceN, ls.dir);
+        if ((nl <= kMinCosTheta && !hasTrans) || (nl >= -kMinCosTheta && !hasRefl)) continue;
+        const float vis = light.shadowDisabled == 0u ? skySecondaryVisibility(sh, ls, positionError) : 1.f;
+        if (vis <= 0.f) continue;
+        const float3 fDirect = mi.eval(sh, ls.dir, sg) * ls.Li * (scale * vis);
+        if (isAllFinite(fDirect)) directCavityOut += max(fDirect, float3(0.f));
+    }
+#endif
+    BSDFSample bs;
+    if (mi.sample(sh, sg, bs, true) && (bs.pdf > 0.f || bs.isLobe(LobeType::Delta)) && isNormalizable(bs.wo))
+    {
+        float3 bsWeight = bs.weight;
+        if (!isAllFinite(bsWeight))
+        {
+            // Guard upstream IsotropicGGX::evalNdfGGX float32 cancellation (+INF/+INF = NaN at h.z == 1 for
+            // coatAlpha / roughness in [0.01, 0.01314]): fall back to bounded directional specular weight.
+            const float3 specAlb = isAllFinite(p.specularReflectionAlbedo) ? max(p.specularReflectionAlbedo, float3(0.f)) : float3(0.f);
+            const float3 otherAlb = isAllFinite(p.diffuseReflectionAlbedo + p.diffuseTransmissionAlbedo + p.specularTransmissionAlbedo)
+                ? max(p.diffuseReflectionAlbedo + p.diffuseTransmissionAlbedo + p.specularTransmissionAlbedo, float3(0.f))
+                : float3(0.f);
+            const float specLum = dot(specAlb, float3(0.2126f, 0.7152f, 0.0722f));
+            const float totLum = specLum + dot(otherAlb, float3(0.2126f, 0.7152f, 0.0722f));
+            bsWeight = (specLum > 0.f && totLum > 0.f)
+                ? min(specAlb * (totLum / max(specLum, 0.05f * totLum)), float3(1.f))
+                : float3(0.f);
+        }
+        else
+        {
+            bsWeight = max(bsWeight, float3(0.f));
+        }
+        const float3 wo = normalize(bs.wo);
+        const float3 side = bs.isLobe(LobeType::Transmission) ? -faceN : faceN;
+        if (any(bsWeight > float3(0.f)) && dot(side, wo) > 0.f)
+        {
+            bool hit2Found;
+            TriangleHit hit2;
+            const float3 origin2 = offsetTriangleRayOrigin(sh, side, positionError);
+            const float3 trans2 = traceSecondaryContinuation(origin2, wo, hit2Found, hit2);
+            if (any(trans2 > float3(0.f)))
+            {
+                const float3 sky2 = sampleSkyDirection(wo);
+                if (isAllFinite(sky2)) skyEscapeOut += bsWeight * trans2 * max(sky2, float3(0.f));
+            }
+            else if (hit2Found)
+            {
+                emissiveOut += bsWeight * evalHitEmissionOnly(hit2, wo);
+                float3 rho2;
+                trappedSkyOut += bsWeight * evalHit2DiffuseSky(hit2, wo, rho2);
+                trappedRhoOut += min(bsWeight, float3(1.f));
+            }
+        }
+    }
+}
+#endif
 
 /**
  * render-fix P2: radiance leaving a secondary hit towards the receiver (direction -rayDir), shaded as the primary
@@ -142,7 +347,15 @@ SkyVisibilityResult sampleSkyVisibilityGrid(const ShadingData sd, const float3 s
 {
     const uint rayCount = grid * grid;
     SkyVisibilityResult result = { float3(0.f), float3(0.f), float3(0.f), 0.f, float3(0.f) };
+#if SKY_SECONDARY_TRACED
+    float3 bounceEmissive = float3(0.f);
+    float3 bounceSkyEscape = float3(0.f);
+    float3 bounceDirectCavity = float3(0.f);
+    float3 bounceTrappedSky = float3(0.f);
+    float3 cavityTrappedRhoSum = float3(0.f);
+#else
     float3 bounceDirect = float3(0.f), bounceSky = float3(0.f);
+#endif
     const float3 faceN = sd.getOrientedFaceNormal();
     float visible = 0.f;
     // One jittered sample in every stratum of the (u, v) square, jitter hashed from pixel (or world seed) and stratum:
@@ -178,10 +391,21 @@ SkyVisibilityResult sampleSkyVisibilityGrid(const ShadingData sd, const float3 s
 #if !SKY_VISIBILITY_NO_BOUNCE
         if (hitFound && any(throughputToHit > float3(0.f)))
         {
+#if SKY_SECONDARY_TRACED
+            float3 he, hEsc, hDir, hTrapSky, hTrapRho;
+            shadeSecondaryHitTraced(hit, direction, skyHash(seed ^ (2u * stratum + 0x9e3779b9u)), float2(u, v),
+                                    he, hEsc, hDir, hTrapSky, hTrapRho);
+            bounceEmissive += throughputToHit * he;
+            bounceSkyEscape += throughputToHit * hEsc;
+            bounceDirectCavity += throughputToHit * hDir;
+            bounceTrappedSky += throughputToHit * hTrapSky;
+            cavityTrappedRhoSum += throughputToHit * hTrapRho;
+#else
             float3 hd, hs;
             shadeSecondaryHit(hit, direction, skyHash(seed ^ (2u * stratum + 0x9e3779b9u)), float2(u, v), hd, hs);
             bounceDirect += throughputToHit * hd;
             bounceSky += throughputToHit * hs;
+#endif
         }
 #endif
         const float transmitted = skyTransmissionWeight(transmittance);
@@ -192,6 +416,18 @@ SkyVisibilityResult sampleSkyVisibilityGrid(const ShadingData sd, const float3 s
     result.irradianceUnoccluded *= M_PI / float(rayCount);
     result.bentNormal = skyMomentNormal(result.bentNormal, shadingN);
     result.visibility = saturate(visible / float(rayCount));
+#if SKY_SECONDARY_TRACED
+    float3 multiBounce = float3(1.f);
+#if defined(SKY_VISIBILITY_BOUNCES) && (SKY_VISIBILITY_BOUNCES > 1)
+    {
+        const float3 r = clamp(cavityTrappedRhoSum / float(rayCount), float3(0.f), float3(0.92f));
+        const float3 rN = pow(r, float3(float(SKY_VISIBILITY_BOUNCES)));
+        multiBounce = (float3(1.f) - rN) / max(float3(1.f) - r, float3(1e-4f));
+    }
+#endif
+    const float3 cavityTerm = bounceDirectCavity + bounceTrappedSky * result.visibility;
+    float3 bounce = (bounceEmissive + bounceSkyEscape + cavityTerm * multiBounce) * (M_PI / float(rayCount));
+#else
     // One bounce: the hits' sky light is scaled by the receiver's sky visibility (their own is not traced).
     float3 bounce = (bounceDirect + bounceSky * result.visibility) * (M_PI / float(rayCount));
 #if defined(SKY_VISIBILITY_BOUNCES) && (SKY_VISIBILITY_BOUNCES > 1)
@@ -206,6 +442,9 @@ SkyVisibilityResult sampleSkyVisibilityGrid(const ShadingData sd, const float3 s
         bounce *= multiBounce;
     }
 #endif
-    result.irradianceBounce = bounce;
+#endif
+    result.irradianceVisible = isAllFinite(result.irradianceVisible) ? max(result.irradianceVisible, float3(0.f)) : float3(0.f);
+    result.irradianceUnoccluded = isAllFinite(result.irradianceUnoccluded) ? max(result.irradianceUnoccluded, float3(0.f)) : float3(0.f);
+    result.irradianceBounce = isAllFinite(bounce) ? max(bounce, float3(0.f)) : float3(0.f);
     return result;
 }

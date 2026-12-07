@@ -523,7 +523,7 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
     let lod = ExplicitGradientTextureSampler(texCdx, texCdy);
 #ifdef FORWARD_TRANSMISSION
     if (!sd.mtl.isAlphaBlend() && !sd.mtl.isDoubleSided() && !sd.frontFacing) discard;
-    if (!sd.mtl.isAlphaBlend() && gScene.materials.alphaTest(v, pIn.materialID, lod)) discard;
+    if (!sd.mtl.isAlphaBlend() && gScene.materials.alphaTest(v, pIn.materialID, 0.f)) discard;
     const float alpha = sd.mtl.isAlphaBlend() ? saturate(gScene.materials.getBaseColorAlpha(v, pIn.materialID, lod)) : 1.f;
 #else
     const float alpha = gScene.materials.getBaseColorAlpha(v, pIn.materialID, lod);

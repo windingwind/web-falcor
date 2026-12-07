@@ -122,6 +122,7 @@ RWTexture2D<float4> gReflectionOut;
 
 float computePrimaryRayConeLod(const uint2 pixel, const HitInfo hit, const ShadingData sd, const float3 rayDir)
 {
+    if (sd.mtl.getAlphaMode() == AlphaMode::Mask) return -64.f;
 #if SCENE_HAS_GEOMETRY_TYPE(GEOMETRY_TYPE_TRIANGLE_MESH)
     if (hit.getType() == HitType::Triangle)
     {
