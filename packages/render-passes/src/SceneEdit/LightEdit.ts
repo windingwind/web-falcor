@@ -5,11 +5,11 @@
  * light-size definitions from `LightSize.ts`, and chains deterministically via `inState -> state`.
  */
 import {
-    EnvMap, Field, FieldType, LightType, Properties, RenderData, RenderPass, RenderPassReflection, ResourceFormat,
+    EnvMap, FieldFlags, LightType, Properties, RenderData, RenderPass, RenderPassReflection, ResourceFormat,
     SpotFalloff, cross, float3, float4x4, normalize3, registerRenderPass,
-    kDefaultPunctualLightRadius, kDefaultSunAngularDiameterDeg, kMaxSunAngularDiameterDeg,
-    sunAngularDiameterDegToHalfAngleRad, validatePunctualLightRadius, validateSunAngularDiameterDeg,
-    type AnalyticLight, type CompileData, type Device, type RenderContext, type Scene,
+    kDefaultLightRadius, kDefaultSunAngularDiameterDeg, kMaxAngularDiameterDeg,
+    angularDiameterDegToHalfAngleRad, checkLightRadius, checkAngularDiameterDeg,
+    type AnalyticLight, type CompileData, type Device, type PropertyValue, type RenderContext, type Scene,
 } from "@web-falcor/falcor";
 import { PropertyReader, type Vector2, type Vector3 } from "../Utils/PropertyReader.js";
 
@@ -192,8 +192,24 @@ function readOptBool(reader: PropertyReader, props: Properties, key: string, cur
     return props.has(key) ? reader.boolean(key, cur ?? false) : cur;
 }
 
+function readString(reader: PropertyReader, key: string, current: string): string {
+    return reader.structured(key, current, (v) => {
+        if (typeof v !== "string") throw new Error(`expected a string, got ${JSON.stringify(v)}`);
+        return v;
+    });
+}
+
+function readStringEnum<T extends string>(reader: PropertyReader, key: string, current: T, allowed: readonly T[]): T {
+    return reader.structured(key, current, (v) => {
+        if (typeof v !== "string" || !(allowed as readonly string[]).includes(v)) {
+            throw new Error(`expected one of ${allowed.join(", ")}, got ${JSON.stringify(v)}`);
+        }
+        return v as T;
+    });
+}
+
 function readOptStr(reader: PropertyReader, props: Properties, key: string, cur: string | undefined): string | undefined {
-    return props.has(key) ? reader.string(key, cur ?? "") : cur;
+    return props.has(key) ? readString(reader, key, cur ?? "") : cur;
 }
 
 function readOptVec3(reader: PropertyReader, props: Properties, key: string, cur: [number, number, number] | undefined, min: number, max: number): [number, number, number] | undefined {
@@ -216,10 +232,10 @@ export class LightEdit extends RenderPass {
         const reader = new PropertyReader(kPassName, properties);
         const cur = this.mParams;
         const enabled = reader.boolean("enabled", cur.enabled);
-        const lightId = reader.string("lightId", cur.lightId);
-        const action = reader.enum("action", cur.action, kActions);
+        const lightId = readString(reader, "lightId", cur.lightId);
+        const action = readStringEnum(reader, "action", cur.action, kActions);
         const lightType = properties.has("lightType")
-            ? reader.enum("lightType", cur.lightType ?? "Point", kLightTypes)
+            ? readStringEnum(reader, "lightType", cur.lightType ?? "Point", kLightTypes)
             : cur.lightType;
         const name = readOptStr(reader, properties, "name", cur.name);
         const active = readOptBool(reader, properties, "active", cur.active);
@@ -242,7 +258,7 @@ export class LightEdit extends RenderPass {
         const range = readOptNum(reader, properties, "range", cur.range, 0, kMaxCoord);
         const innerConeDeg = readOptNum(reader, properties, "innerConeDeg", cur.innerConeDeg, 0, 90);
         const outerConeDeg = readOptNum(reader, properties, "outerConeDeg", cur.outerConeDeg, 0, 90);
-        const angularDiameterDeg = readOptNum(reader, properties, "angularDiameterDeg", cur.angularDiameterDeg, 0, kMaxSunAngularDiameterDeg);
+        const angularDiameterDeg = readOptNum(reader, properties, "angularDiameterDeg", cur.angularDiameterDeg, 0, kMaxAngularDiameterDeg - 1e-6);
         const rotationDeg = readOptVec3(reader, properties, "rotationDeg", cur.rotationDeg, -3600, 3600);
         const groundColor = readOptVec3(reader, properties, "groundColor", cur.groundColor, 0, 1);
         reader.rejectUnknown();
@@ -263,8 +279,8 @@ export class LightEdit extends RenderPass {
         if (innerConeDeg !== undefined && outerConeDeg !== undefined && innerConeDeg > outerConeDeg) {
             throw new Error(`${kPassName}: innerConeDeg (${innerConeDeg}) must be <= outerConeDeg (${outerConeDeg})`);
         }
-        if (radius !== undefined) validatePunctualLightRadius(radius);
-        if (angularDiameterDeg !== undefined) validateSunAngularDiameterDeg(angularDiameterDeg);
+        if (radius !== undefined) checkLightRadius(radius);
+        if (angularDiameterDeg !== undefined) checkAngularDiameterDeg(angularDiameterDeg);
         if (groundColor !== undefined && color === undefined && lightId === "env:world") {
             throw new Error(`${kPassName}: 'groundColor' requires 'color' on env:world`);
         }
@@ -292,16 +308,15 @@ export class LightEdit extends RenderPass {
             const val = p[key];
             if (val !== undefined) out[key] = Array.isArray(val) ? [...val] : val;
         }
-        return new Properties(out);
+        return new Properties(out as Record<string, PropertyValue>);
     }
 
     override reflect(_compileData: CompileData): RenderPassReflection {
         const r = new RenderPassReflection();
         r.addInput("inState", "Optional upstream LightEdit state for deterministic multi-light chaining")
             .format(ResourceFormat.RGBA32Float)
-            .flags(Field.Flags.Optional);
+            .flags(FieldFlags.Optional);
         r.addOutput("state", "LightEdit ordering token (activeLights, enabled, 0, 1)")
-            .resourceType(FieldType.Texture2D)
             .texture2D(1, 1)
             .format(ResourceFormat.RGBA32Float);
         return r;
@@ -338,7 +353,7 @@ export class LightEdit extends RenderPass {
                     posW: new float3(p.position[0], p.position[1], p.position[2]),
                     openingAngle: Math.PI,
                     penumbraAngle: 0,
-                    radius: p.radius ?? kDefaultPunctualLightRadius,
+                    radius: p.radius ?? kDefaultLightRadius,
                     range: p.range && p.range > 0 ? p.range : undefined,
                 };
             }
@@ -357,7 +372,7 @@ export class LightEdit extends RenderPass {
                     openingAngle: outer,
                     penumbraAngle: Math.max(0, outer - inner),
                     spotFalloff: SpotFalloff.Gltf,
-                    radius: p.radius ?? kDefaultPunctualLightRadius,
+                    radius: p.radius ?? kDefaultLightRadius,
                     range: p.range && p.range > 0 ? p.range : undefined,
                 };
             }
@@ -376,7 +391,7 @@ export class LightEdit extends RenderPass {
                     ...common,
                     type: LightType.Distant,
                     dirW: normalize3(new float3(p.direction[0], p.direction[1], p.direction[2])),
-                    angle: sunAngularDiameterDegToHalfAngleRad(angDeg),
+                    angle: angularDiameterDegToHalfAngleRad(angDeg),
                 };
             }
             case "Rectangle": {
@@ -517,7 +532,7 @@ export class LightEdit extends RenderPass {
         if (p.range !== undefined) target.range = p.range > 0 ? p.range : undefined;
         if (p.radius !== undefined) target.radius = p.radius;
         if (p.angularDiameterDeg !== undefined) {
-            target.angle = sunAngularDiameterDegToHalfAngleRad(p.angularDiameterDeg);
+            target.angle = angularDiameterDegToHalfAngleRad(p.angularDiameterDeg);
             if (target.type === LightType.Directional && p.angularDiameterDeg > 0) target.type = LightType.Distant;
         }
         if (p.outerConeDeg !== undefined || p.innerConeDeg !== undefined) {

@@ -3,12 +3,12 @@ import {
     Properties,
     createPass,
     kCompatSunAngularDiameterDeg,
-    kDefaultPunctualLightRadius,
+    kDefaultLightRadius,
     kDefaultSunAngularDiameterDeg,
-    sunAngularDiameterDegToHalfAngleRad,
-    sunHalfAngleRadToAngularDiameterDeg,
-    validatePunctualLightRadius,
-    validateSunAngularDiameterDeg,
+    angularDiameterDegToHalfAngleRad,
+    halfAngleRadToAngularDiameterDeg,
+    checkLightRadius,
+    checkAngularDiameterDeg,
     type Device,
 } from "@web-falcor/falcor";
 import {
@@ -23,18 +23,18 @@ const mockDevice = {} as Device;
 
 describe("LightSize shared definitions (A223 / A401)", () => {
     it("exports default 0 and COMPAT oracle 0.526 deg", () => {
-        expect(kDefaultPunctualLightRadius).toBe(0);
+        expect(kDefaultLightRadius).toBe(0);
         expect(kDefaultSunAngularDiameterDeg).toBe(0);
         expect(kCompatSunAngularDiameterDeg).toBeCloseTo(0.526, 6);
     });
 
     it("round-trips sun angular diameter degrees and half-angle radians", () => {
-        const halfRad = sunAngularDiameterDegToHalfAngleRad(kCompatSunAngularDiameterDeg);
-        expect(sunHalfAngleRadToAngularDiameterDeg(halfRad)).toBeCloseTo(kCompatSunAngularDiameterDeg, 6);
-        expect(sunAngularDiameterDegToHalfAngleRad(0)).toBe(0);
-        expect(() => validatePunctualLightRadius(-0.01)).toThrow(RangeError);
-        expect(() => validateSunAngularDiameterDeg(-1)).toThrow(RangeError);
-        expect(() => validateSunAngularDiameterDeg(91)).toThrow(RangeError);
+        const halfRad = angularDiameterDegToHalfAngleRad(kCompatSunAngularDiameterDeg);
+        expect(halfAngleRadToAngularDiameterDeg(halfRad)).toBeCloseTo(kCompatSunAngularDiameterDeg, 6);
+        expect(angularDiameterDegToHalfAngleRad(0)).toBe(0);
+        expect(() => checkLightRadius(-0.01)).toThrow(RangeError);
+        expect(() => checkAngularDiameterDeg(-1)).toThrow(RangeError);
+        expect(() => checkAngularDiameterDeg(180)).toThrow(RangeError);
     });
 });
 

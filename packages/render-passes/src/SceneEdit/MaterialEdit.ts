@@ -5,9 +5,9 @@
  * deterministically via `inState -> state` into downstream lighting/shading passes.
  */
 import {
-    Field, FieldType, Properties, RenderData, RenderPass, RenderPassReflection, ResourceFormat,
+    FieldFlags, Properties, RenderData, RenderPass, RenderPassReflection, ResourceFormat,
     float3, float4, registerRenderPass, type BasicMaterialDesc, type CompileData, type Device,
-    type ImportedMaterialBaseline, type RenderContext, type Scene,
+    type ImportedMaterialBaseline, type PropertyValue, type RenderContext, type Scene,
 } from "@web-falcor/falcor";
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 
@@ -92,11 +92,26 @@ function readOptionalColor(
     current: [number, number, number] | [number, number, number, number] | undefined,
 ): [number, number, number] | [number, number, number, number] | undefined {
     if (!props.has(key)) return current;
-    const raw = props.get(key);
-    if (Array.isArray(raw) && raw.length === 4) {
-        return [...reader.vector4(key, (current?.length === 4 ? current : [1, 1, 1, 1]) as [number, number, number, number], 0, 1)] as [number, number, number, number];
-    }
-    return [...reader.vector3(key, (current ? [current[0], current[1], current[2]] : [1, 1, 1]) as Vector3, 0, 1)] as [number, number, number];
+    const list = reader.numberList(key, current ?? [1, 1, 1], 0, 1, 3, 4);
+    return (list.length === 4 ? [list[0]!, list[1]!, list[2]!, list[3]!] : [list[0]!, list[1]!, list[2]!]) as
+        | [number, number, number]
+        | [number, number, number, number];
+}
+
+function readString(reader: PropertyReader, key: string, current: string): string {
+    return reader.structured(key, current, (v) => {
+        if (typeof v !== "string") throw new Error(`expected a string, got ${JSON.stringify(v)}`);
+        return v;
+    });
+}
+
+function readStringEnum<T extends string>(reader: PropertyReader, key: string, current: T, allowed: readonly T[]): T {
+    return reader.structured(key, current, (v) => {
+        if (typeof v !== "string" || !(allowed as readonly string[]).includes(v)) {
+            throw new Error(`expected one of ${allowed.join(", ")}, got ${JSON.stringify(v)}`);
+        }
+        return v as T;
+    });
 }
 
 function cloneBaselineBasic(src: Readonly<BasicMaterialDesc>): BasicMaterialDesc {
@@ -136,10 +151,10 @@ export class MaterialEdit extends RenderPass {
         const cur = this.mParams;
         const next: MaterialEditParams = {
             enabled: reader.boolean("enabled", cur.enabled),
-            targetMode: reader.enum("targetMode", cur.targetMode, kTargetModes),
-            materialIndex: reader.roundedInteger("materialIndex", cur.materialIndex, 0, 1_000_000),
-            materialName: reader.string("materialName", cur.materialName),
-            objectName: reader.string("objectName", cur.objectName),
+            targetMode: readStringEnum(reader, "targetMode", cur.targetMode, kTargetModes),
+            materialIndex: reader.integer("materialIndex", cur.materialIndex, 0, 1_000_000),
+            materialName: readString(reader, "materialName", cur.materialName),
+            objectName: readString(reader, "objectName", cur.objectName),
             preserveTextures: reader.boolean("preserveTextures", cur.preserveTextures),
             baseColor: readOptionalColor(reader, properties, "baseColor", cur.baseColor),
             metallic: readOptionalNumber(reader, properties, "metallic", cur.metallic, 0, 1),
@@ -180,16 +195,15 @@ export class MaterialEdit extends RenderPass {
             const val = this.mParams[key];
             if (val !== undefined) out[key] = Array.isArray(val) ? [...val] : val;
         }
-        return new Properties(out);
+        return new Properties(out as Record<string, PropertyValue>);
     }
 
     override reflect(_compileData: CompileData): RenderPassReflection {
         const r = new RenderPassReflection();
         r.addInput("inState", "Optional upstream MaterialEdit state for deterministic edit chaining")
             .format(ResourceFormat.RGBA32Float)
-            .flags(Field.Flags.Optional);
+            .flags(FieldFlags.Optional);
         r.addOutput("state", "MaterialEdit ordering token (editedCount, enabled, 0, 1)")
-            .resourceType(FieldType.Texture2D)
             .texture2D(1, 1)
             .format(ResourceFormat.RGBA32Float);
         return r;
