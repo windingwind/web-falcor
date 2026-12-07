@@ -911,6 +911,12 @@ export class RenderGraph {
         const profiler = ctx.device.profilerHook;
         profiler?.startEvent("RenderGraphExe::execute()");
         const executionDictionary = new Map<string, unknown>();
+        // A223: restore any prior MaterialEdit / LightEdit overrides before executing the outermost graph so
+        // removing/disconnecting edit nodes or running an unedited graph on the same Scene is cleanly isolated.
+        if (gExecuteDepth === 0 && this.scene) {
+            this.scene.restoreImportedMaterials();
+            this.scene.restoreImportedLighting();
+        }
         gExecuteDepth++;
         try {
             const run = ({ pass, resources }: CompiledPass, tile?: RenderTile) => {

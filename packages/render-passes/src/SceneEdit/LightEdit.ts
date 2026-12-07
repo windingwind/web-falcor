@@ -164,26 +164,6 @@ function cloneLight(l: Readonly<AnalyticLight>): AnalyticLight {
     };
 }
 
-function restoreLightingFromBaseline(scene: Scene): void {
-    const base = scene.importedBaseline;
-    scene.replaceAnalyticLights(base.lights.map((entry) => ({ id: entry.id, light: cloneLight(entry.light) })));
-    // Restore imported emissive factors on emissive materials.
-    for (const m of base.materials) {
-        if (!m.header.emissive) continue;
-        const mat = scene.getMaterial(m.index);
-        mat.basic.emissiveFactor = m.basic.emissiveFactor ?? 1;
-        if (mat.header) mat.header.emissive = true;
-        scene.updateMaterial(m.index);
-    }
-    // Restore imported environment map.
-    const envBase = base.environment;
-    if (envBase.envMap) {
-        envBase.envMap.intensity = envBase.intensity;
-        envBase.envMap.setRotation([envBase.rotationDeg[0], envBase.rotationDeg[1], envBase.rotationDeg[2]]);
-    }
-    scene.setEnvMap(envBase.envMap, { isOverride: true });
-}
-
 function readOptNum(reader: PropertyReader, props: Properties, key: string, cur: number | undefined, min: number, max: number): number | undefined {
     return props.has(key) ? reader.number(key, cur ?? min, min, max) : cur;
 }
@@ -549,8 +529,11 @@ export class LightEdit extends RenderPass {
         if (!this.scene) throw new Error(`${kPassName} requires a scene.`);
         const scene = this.scene;
         const chained = data.getTexture("inState") !== undefined;
-        if (!chained) restoreLightingFromBaseline(scene);
-        if (this.mParams.enabled) this.applyEdit(scene);
+        if (!chained) scene.restoreImportedLighting();
+        if (this.mParams.enabled) {
+            this.applyEdit(scene);
+            scene.markLightingEditApplied();
+        }
         const out = data.getTexture("state");
         if (out) context.clearTexture(out, [scene.activeLights.length, this.mParams.enabled ? 1 : 0, 0, 1]);
     }

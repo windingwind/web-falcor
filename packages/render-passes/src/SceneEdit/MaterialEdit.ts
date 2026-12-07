@@ -6,8 +6,8 @@
  */
 import {
     FieldFlags, Properties, RenderData, RenderPass, RenderPassReflection, ResourceFormat,
-    float3, float4, registerRenderPass, type BasicMaterialDesc, type CompileData, type Device,
-    type ImportedMaterialBaseline, type PropertyValue, type RenderContext, type Scene,
+    float3, float4, registerRenderPass, type CompileData, type Device,
+    type PropertyValue, type RenderContext, type Scene,
 } from "@web-falcor/falcor";
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 
@@ -112,30 +112,6 @@ function readStringEnum<T extends string>(reader: PropertyReader, key: string, c
         }
         return v as T;
     });
-}
-
-function cloneBaselineBasic(src: Readonly<BasicMaterialDesc>): BasicMaterialDesc {
-    return {
-        ...src,
-        ...(src.baseColor && { baseColor: new float4(src.baseColor.x, src.baseColor.y, src.baseColor.z, src.baseColor.w) }),
-        ...(src.specular && { specular: new float4(src.specular.x, src.specular.y, src.specular.z, src.specular.w) }),
-        ...(src.emissive && { emissive: new float3(src.emissive.x, src.emissive.y, src.emissive.z) }),
-        ...(src.transmission && { transmission: new float3(src.transmission.x, src.transmission.y, src.transmission.z) }),
-        ...(src.volumeAbsorption && { volumeAbsorption: new float3(src.volumeAbsorption.x, src.volumeAbsorption.y, src.volumeAbsorption.z) }),
-        ...(src.volumeScattering && { volumeScattering: new float3(src.volumeScattering.x, src.volumeScattering.y, src.volumeScattering.z) }),
-    };
-}
-
-function restoreAllMaterialsFromBaseline(scene: Scene): void {
-    const baseline = scene.importedBaseline.materials;
-    for (let i = 0; i < baseline.length && i < scene.getMaterialCount(); i++) {
-        const snap: ImportedMaterialBaseline = baseline[i]!;
-        const mat = scene.getMaterial(i);
-        mat.header = { ...snap.header };
-        mat.basic = cloneBaselineBasic(snap.basic);
-        mat.extension = snap.extension ? { ...snap.extension } : undefined;
-        scene.updateMaterial(i);
-    }
 }
 
 export class MaterialEdit extends RenderPass {
@@ -243,8 +219,8 @@ export class MaterialEdit extends RenderPass {
         if (!this.scene) throw new Error(`${kPassName} requires a scene.`);
         const scene = this.scene;
         const chained = data.getTexture("inState") !== undefined;
-        // Head of chain restores imported baseline first so removing/disabling nodes never leaves stale edits.
-        if (!chained) restoreAllMaterialsFromBaseline(scene);
+        // Head of chain restores imported baseline (if not already restored at graph execute start).
+        if (!chained) scene.restoreImportedMaterials();
 
         let editedCount = 0;
         const p = this.mParams;
@@ -333,6 +309,7 @@ export class MaterialEdit extends RenderPass {
                 scene.updateMaterial(index);
                 editedCount++;
             }
+            if (editedCount > 0) scene.markMaterialEditApplied();
         }
 
         const out = data.getTexture("state");

@@ -252,3 +252,68 @@ gpuTest("A223.lightEditChainAndConverterEquivalence", async ({ device }) => {
         throw new Error(`Expected converted MaterialEdit+LightEdit chain to match legacy ir.materials+ir.lighting (PathTracer), maxDiff=${ptDiff}`);
     }
 });
+
+gpuTest("A223.sameSceneRemovalAndUneditedGraphIsolation", async ({ device }) => {
+    const size = 32;
+    const scene = await makeTwoQuadTexturedScene(device);
+
+    const makeUneditedGraph = (name: string) => {
+        const g = new RenderGraph(device, name);
+        g.onResize(size, size);
+        g.addPass(createPass(device, "GBufferRaster", {}), "G");
+        g.addPass(createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" }), "L");
+        g.addEdge("G.vbuffer", "L.vbuffer");
+        g.markOutput("L.color");
+        g.setScene(scene);
+        return g;
+    };
+
+    // 1. Capture pre-edit baseline on an unedited graph.
+    const uneditedGraph = makeUneditedGraph("A223 unedited");
+    uneditedGraph.execute(device.getRenderContext());
+    const baselineBuf = await readOutput(device, uneditedGraph, "L.color", size, size);
+
+    // 2. Run an edited graph with BOTH MaterialEdit (clay look) and LightEdit (disable key + red sky) on the SAME Scene.
+    const editedGraph = new RenderGraph(device, "A223 edited");
+    editedGraph.onResize(size, size);
+    editedGraph.addPass(
+        createPass(device, "MaterialEdit", { targetMode: "All", preserveTextures: false, baseColor: [0.1, 0.1, 0.1], roughness: 0.9, metallic: 0 }),
+        "ME",
+    );
+    editedGraph.addPass(createPass(device, "LightEdit", { lightId: "scene:0", action: "Enable", active: false }), "LE0");
+    editedGraph.addPass(createPass(device, "LightEdit", { lightId: "env:world", action: "Set", color: [1, 0, 0], intensity: 2 }), "LE1");
+    editedGraph.addEdge("LE0.state", "LE1.inState");
+    editedGraph.addPass(createPass(device, "GBufferRaster", {}), "G");
+    editedGraph.addPass(createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" }), "L");
+    editedGraph.addEdge("ME.state", "G.materialState");
+    editedGraph.addEdge("ME.state", "L.materialState");
+    editedGraph.addEdge("LE1.state", "L.lightingState");
+    editedGraph.addEdge("G.vbuffer", "L.vbuffer");
+    editedGraph.markOutput("L.color");
+    editedGraph.setScene(scene);
+    editedGraph.execute(device.getRenderContext());
+    const editedBuf = await readOutput(device, editedGraph, "L.color", size, size);
+    if (maxDiff(baselineBuf, editedBuf) < 0.1) {
+        throw new Error("Expected MaterialEdit+LightEdit graph to visibly alter the scene.");
+    }
+
+    // 3. Edited/unedited graph isolation: re-executing the separate unedited graph on the SAME Scene restores pre-edit state identically.
+    uneditedGraph.execute(device.getRenderContext());
+    const isolatedBuf = await readOutput(device, uneditedGraph, "L.color", size, size);
+    const isoErr = maxDiff(baselineBuf, isolatedBuf);
+    if (isoErr > 1e-5) {
+        throw new Error(`Expected unedited graph on same Scene to be isolated from prior MaterialEdit+LightEdit, maxDiff=${isoErr}`);
+    }
+
+    // 4. Same-graph node removal: re-run editedGraph, then remove ME, LE0, LE1 and re-execute -> restores pre-edit state identically.
+    editedGraph.execute(device.getRenderContext());
+    editedGraph.removePass("ME");
+    editedGraph.removePass("LE0");
+    editedGraph.removePass("LE1");
+    editedGraph.execute(device.getRenderContext());
+    const removedBuf = await readOutput(device, editedGraph, "L.color", size, size);
+    const remErr = maxDiff(baselineBuf, removedBuf);
+    if (remErr > 1e-5) {
+        throw new Error(`Expected removing MaterialEdit+LightEdit from graph to restore pre-edit state identically, maxDiff=${remErr}`);
+    }
+});

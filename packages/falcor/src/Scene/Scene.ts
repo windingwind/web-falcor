@@ -2233,6 +2233,9 @@ export class Scene {
     });
     /** Stable light IDs (`scene:N` or `user:<name>`) aligned 1:1 with `this.analyticLights` (A223). */
     private analyticLightIds: string[] = [];
+    /** Tracks whether a MaterialEdit / LightEdit node mutated this scene since the last baseline restore (A223). */
+    private materialEditDirty = false;
+    private lightingEditDirty = false;
 
     /** Documented read-only snapshot of the scene's imported materials, lights, and environment (A223). */
     get importedBaseline(): SceneImportedBaseline {
@@ -2241,6 +2244,50 @@ export class Scene {
             lights: this._importedLights,
             environment: this._importedEnvironment,
         });
+    }
+
+    /** Marks that a MaterialEdit graph node applied overrides to this scene; cleared on restoreImportedMaterials(). */
+    markMaterialEditApplied(): void { this.materialEditDirty = true; }
+    /** Marks that a LightEdit graph node applied overrides to this scene; cleared on restoreImportedLighting(). */
+    markLightingEditApplied(): void { this.lightingEditDirty = true; }
+    /** True when MaterialEdit overrides are currently active on this scene. */
+    get hasMaterialEditOverrides(): boolean { return this.materialEditDirty; }
+    /** True when LightEdit overrides are currently active on this scene. */
+    get hasLightingEditOverrides(): boolean { return this.lightingEditDirty; }
+
+    /** Restores all materials to `importedBaseline.materials` when MaterialEdit overrides were applied (A223). */
+    restoreImportedMaterials(): void {
+        if (!this.materialEditDirty) return;
+        this.materialEditDirty = false;
+        for (let i = 0; i < this._importedMaterials.length && i < this.materialDescs.length; i++) {
+            const snap = this._importedMaterials[i]!;
+            const mat = this.materialDescs[i]!;
+            mat.header = { ...snap.header };
+            mat.basic = cloneBasicDesc(snap.basic);
+            mat.extension = snap.extension ? { ...snap.extension } : undefined;
+            this.updateMaterial(i);
+        }
+    }
+
+    /** Restores analytic lights, emissive factors, and environment map to `importedBaseline` when LightEdit overrides were applied (A223). */
+    restoreImportedLighting(): void {
+        if (!this.lightingEditDirty) return;
+        this.lightingEditDirty = false;
+        this.replaceAnalyticLights(this._importedLights.map((entry) => ({ id: entry.id, light: cloneAnalyticLight(entry.light) })));
+        for (const m of this._importedMaterials) {
+            if (!m.header.emissive) continue;
+            const mat = this.materialDescs[m.index];
+            if (!mat) continue;
+            mat.basic.emissiveFactor = m.basic.emissiveFactor ?? 1;
+            if (mat.header) mat.header.emissive = true;
+            this.updateMaterial(m.index);
+        }
+        const envBase = this._importedEnvironment;
+        if (envBase.envMap) {
+            envBase.envMap.intensity = envBase.intensity;
+            envBase.envMap.setRotation([envBase.rotationDeg[0], envBase.rotationDeg[1], envBase.rotationDeg[2]]);
+        }
+        this.setEnvMap(envBase.envMap, { isOverride: true });
     }
 
     /** Stable light IDs aligned with `scene.lights` (`scene:N` for imported lights, `user:<name>` for added lights). */
