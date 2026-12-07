@@ -143,6 +143,7 @@ export * from "./Scene/Importer/KTX2Loader.js";
 export * from "./Scene/Material/TextureManager.js";
 export * from "./Scene/Lights/EnvMap.js";
 export * from "./Scene/LightSize.js";
+export * from "./Scene/SoftwareRT/MotionBlur.js";
 export * from "./Scene/TangentSpace.js";
 export * from "./Rendering/Utils/PixelStats.js";
 export * from "./Rendering/Materials/BSDFIntegrator.js";

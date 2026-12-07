@@ -19,7 +19,8 @@ import { Camera, fovYToFocalLength } from "./Camera/Camera.js";
 import { FirstPersonCameraController, OrbiterCameraController, SixDoFCameraController, UpDirection, toControllerKeyEvent, toControllerMouseEvent, type CameraController } from "./Camera/CameraController.js";
 import { KeyboardEventType, ModifierFlags, type GamepadEvent, type GamepadState, type KeyboardEvent, type MouseEvent } from "../Utils/UI/InputTypes.js";
 import { float4x4, transpose, inverse } from "../Utils/Math/Matrix.js";
-import { buildBvh, buildBvhParallel, buildAabbBvh, bvhTriangleCount, PackedBvhTriangleWriter, type PackedBvhTriangles, refitBvh, refitBvhIndexed, refreshStitchedBvh, stitchBvhs, bvhStackDepth, kBvhTraversalStackSize, type BvhBuildResult, type BvhTriangle } from "./SoftwareRT/Bvh.js";
+import { buildBvh, buildBvhParallel, buildAabbBvh, buildMotionBvh, bvhTriangleCount, PackedBvhTriangleWriter, type PackedBvhTriangles, refitBvh, refitBvhIndexed, refreshStitchedBvh, stitchBvhs, bvhStackDepth, kBvhTraversalStackSize, type BvhBuildResult, type BvhTriangle } from "./SoftwareRT/Bvh.js";
+import { computeSweptRigidBounds, decomposeRowMajorMatrixTRS, sampleShutterStepTimes, validateMotionSteps, type DecomposedTRS } from "./SoftwareRT/MotionBlur.js";
 import { GpuBvhRefit } from "./SoftwareRT/GpuBvhRefit.js";
 import { WorkerPool } from "../Utils/Threading/WorkerPool.js";
 import { packLights, kLightDataSize, LightType, PackedVertex, SceneLight, type AnalyticLight } from "./SceneData.js";
@@ -1272,6 +1273,14 @@ export class Scene {
     private sceneCurves: SceneCurveDesc[] = [];
     private displacedBvhOffset = 0;
     private displacedPrimOffset = 0;
+    /** A409: active object motion blur BVH state (packed inside merged `bvhNodes` buffer). */
+    private motionBlurActive = false;
+    private motionSteps = 0;
+    private motionInstanceOffset = 0;
+    private motionEmissiveOffset = 0;
+    private motionFrameTimeNormalized = 0.5;
+    private motionBufferBytes = 0;
+    private lastMotionKey = "";
     private hasDisplaced = false;
     private mEnvMap: EnvMap | null = null;
     private hasEmissiveMaterials = false;
@@ -3289,6 +3298,361 @@ export class Scene {
         return true;
     }
 
+    /** True when the scene currently has an active motion-blurred BVH (A409). */
+    isMotionBlurActive(): boolean {
+        return this.motionBlurActive;
+    }
+
+    /** Memory in bytes occupied by the A409 motion payload inside the merged BVH buffer. */
+    getMotionBlurMemoryBytes(): number {
+        return this.motionBufferBytes;
+    }
+
+    /** Disables motion-blur BVH state (restoring static defines on next bind). */
+    clearMotionBlur(): void {
+        if (!this.motionBlurActive) return;
+        this.motionBlurActive = false;
+        this.motionSteps = 0;
+        this.motionInstanceOffset = 0;
+        this.motionEmissiveOffset = 0;
+        this.motionBufferBytes = 0;
+        this.lastMotionKey = "";
+    }
+
+    /**
+     * Builds/updates the A409 object motion-blur BVH and packed motion payload across `[openTime, closeTime]`
+     * for odd `motionSteps >= 3`:
+     *  - Rigid node-animated instances: decomposed TRS per step + 128-step swept AABBs (A2, A3).
+     *  - Deforming meshes (skin/morph/vertexCache/WorldBend/vertexPoses): per-step world positions & smooth normals
+     *    packed tightly as float3 + union AABBs (A2, A4).
+     *  - Emissive triangles: `(instanceID, primitiveIndex)` map for ray-time NEE consistency (A6).
+     * Returns true when at least one mesh moves across the shutter (`SCENE_HAS_MOTION_BLUR = 1`); returns false
+     * when nothing moves (`SCENE_HAS_MOTION_BLUR = 0`, zero extra work, off-path byte-identical to main).
+     */
+    prepareMotionBlur(openTime: number, closeTime: number, motionSteps: number, frameTimeNormalized = 0.5): boolean {
+        validateMotionSteps(motionSteps);
+        if (!Number.isFinite(openTime) || !Number.isFinite(closeTime) || Math.abs(closeTime - openTime) < 1e-9) {
+            this.clearMotionBlur();
+            return false;
+        }
+        const meshes = this.sourceMeshes ?? this.lcMeshes;
+        const hasAnim = Boolean(this.animData && meshes.length > 0);
+        const hasDeform = Boolean(this.deformationStage || this.vertexPoses.size > 0);
+        if (!hasAnim && !hasDeform) {
+            this.clearMotionBlur();
+            return false;
+        }
+        const key = `${openTime.toFixed(6)}|${closeTime.toFixed(6)}|${motionSteps}|${frameTimeNormalized.toFixed(4)}|${this.animationEpoch}`;
+        if (this.motionBlurActive && this.lastMotionKey === key) return true;
+
+        const stepTimes = sampleShutterStepTimes(openTime, closeTime, motionSteps);
+        const frameKeyIdx = Math.min(motionSteps - 1, Math.max(0, Math.round(frameTimeNormalized * (motionSteps - 1))));
+        const anim = this.animData;
+        const wrapTime = (t: number): number => {
+            if (!anim || anim.duration <= 0) return t;
+            if (!this.loopAnimations) return Math.min(Math.max(t, anim.start), anim.start + anim.duration);
+            const rel = ((t - anim.start) % anim.duration + anim.duration) % anim.duration;
+            return anim.start + rel;
+        };
+        const globalsByStep: float4x4[][] = stepTimes.map((t) => (anim ? evaluateGlobals(anim, wrapTime(t)) : []));
+
+        const identity = float4x4.identity();
+        const instanceCount = meshes.length;
+        const motionKind = new Uint32Array(instanceCount); // 0 = static, 1 = rigid TRS, 2 = deform verts
+        const rigidTrsSteps: (DecomposedTRS[] | null)[] = new Array(instanceCount).fill(null);
+        const deformStepVerts: (StaticVertex[][] | null)[] = new Array(instanceCount).fill(null);
+        const frameMats: float4x4[] = [];
+        let anyMoving = false;
+        let totalTris = 0;
+
+        for (let meshID = 0; meshID < instanceCount; meshID++) {
+            const mesh = meshes[meshID]!;
+            totalTris += (mesh.indices.length / 3) | 0;
+            const isDeforming = Boolean(
+                mesh.skin || mesh.morph || mesh.vertexCache || mesh.polytubeCache || this.vertexPoses.has(meshID) || this.deformationStage,
+            );
+            if (!isDeforming) {
+                const stepMats = stepTimes.map((_, s) => {
+                    const g = globalsByStep[s]!;
+                    return mesh.nodeID !== undefined && g[mesh.nodeID] ? g[mesh.nodeID]! : (mesh.transform ?? identity);
+                });
+                const fMat = stepMats[frameKeyIdx]!;
+                frameMats.push(fMat);
+                const d0 = stepMats[0]!.data;
+                let moved = false;
+                for (let s = 1; s < motionSteps && !moved; s++) {
+                    const ds = stepMats[s]!.data;
+                    for (let k = 0; k < 16; k++) {
+                        if (Math.abs(ds[k]! - d0[k]!) > 1e-7) {
+                            moved = true;
+                            break;
+                        }
+                    }
+                }
+                if (moved) {
+                    motionKind[meshID] = 1;
+                    rigidTrsSteps[meshID] = stepMats.map((m) => decomposeRowMajorMatrixTRS(m.data));
+                    anyMoving = true;
+                }
+            } else {
+                frameMats.push(identity);
+                const pose = this.vertexPoses.get(meshID);
+                const perStep: StaticVertex[][] = stepTimes.map((t, s) => {
+                    const u = s / (motionSteps - 1);
+                    if (pose) {
+                        return pose.current.map((curV, vi) => {
+                            const prevP = pose.previous[vi]!.position;
+                            return {
+                                ...curV,
+                                position: new float3(
+                                    prevP.x + (curV.position.x - prevP.x) * u,
+                                    prevP.y + (curV.position.y - prevP.y) * u,
+                                    prevP.z + (curV.position.z - prevP.z) * u,
+                                ),
+                            };
+                        });
+                    }
+                    const g = globalsByStep[s]!;
+                    const wt = wrapTime(t);
+                    const base = mesh.vertexCache
+                        ? sampleVertexCache(mesh.vertexCache, wt, false, mesh.vertices, this.loopAnimations)
+                        : mesh.morph && anim
+                          ? applyMorph(mesh.vertices, mesh.morph, sampleMorphWeights(mesh.morph, anim.weightTracks, wt))
+                          : mesh.vertices;
+                    const skinned = mesh.skin ? skinVertices(base, mesh.skin, computeSkinMatrices(mesh.skin, g)) : null;
+                    const nodeMat = mesh.nodeID !== undefined && g[mesh.nodeID] ? g[mesh.nodeID]! : (mesh.transform ?? identity);
+                    const worldVerts = skinned ?? worldVerticesOf(base, nodeMat);
+                    if (this.deformationStage) {
+                        const prevDef = this.deformationStage.previous.deformVertices(worldVerts);
+                        const curDef = this.deformationStage.current.deformVertices(worldVerts);
+                        return curDef.map((cv, vi) => {
+                            const pv = prevDef[vi]!;
+                            const nx = pv.normal.x + (cv.normal.x - pv.normal.x) * u;
+                            const ny = pv.normal.y + (cv.normal.y - pv.normal.y) * u;
+                            const nz = pv.normal.z + (cv.normal.z - pv.normal.z) * u;
+                            const nLen = Math.hypot(nx, ny, nz) || 1;
+                            return {
+                                ...cv,
+                                position: new float3(
+                                    pv.position.x + (cv.position.x - pv.position.x) * u,
+                                    pv.position.y + (cv.position.y - pv.position.y) * u,
+                                    pv.position.z + (cv.position.z - pv.position.z) * u,
+                                ),
+                                normal: new float3(nx / nLen, ny / nLen, nz / nLen),
+                            };
+                        });
+                    }
+                    return worldVerts;
+                });
+                let moved = false;
+                const v0s = perStep[0]!;
+                for (let s = 1; s < motionSteps && !moved; s++) {
+                    const vs = perStep[s]!;
+                    for (let vi = 0; vi < v0s.length; vi++) {
+                        const a = v0s[vi]!.position;
+                        const b = vs[vi]!.position;
+                        if (Math.abs(a.x - b.x) > 1e-7 || Math.abs(a.y - b.y) > 1e-7 || Math.abs(a.z - b.z) > 1e-7) {
+                            moved = true;
+                            break;
+                        }
+                    }
+                }
+                if (moved) {
+                    motionKind[meshID] = 2;
+                    deformStepVerts[meshID] = perStep;
+                    anyMoving = true;
+                }
+            }
+        }
+
+        if (!anyMoving) {
+            this.clearMotionBlur();
+            return false;
+        }
+
+        const bvhTris: BvhTriangle[] = [];
+        const triMin = new Float32Array(totalTris * 3);
+        const triMax = new Float32Array(totalTris * 3);
+        let triCursor = 0;
+
+        for (let meshID = 0; meshID < instanceCount; meshID++) {
+            const mesh = meshes[meshID]!;
+            const idx = mesh.indices;
+            const kind = motionKind[meshID]!;
+            const fMat = frameMats[meshID]!;
+            const flip = windingFlipFlag(fMat);
+            const trsSteps = rigidTrsSteps[meshID];
+            const defSteps = deformStepVerts[meshID];
+            const frameVerts = defSteps ? defSteps[frameKeyIdx]! : mesh.vertices;
+
+            for (let t = 0; t < idx.length; t += 3) {
+                const i0 = idx[t]!, i1 = idx[t + 1]!, i2 = idx[t + 2]!;
+                const fv0 = defSteps ? frameVerts[i0]!.position : transformPoint(fMat, mesh.vertices[i0]!.position);
+                const fv1 = defSteps ? frameVerts[i1]!.position : transformPoint(fMat, mesh.vertices[i1]!.position);
+                const fv2 = defSteps ? frameVerts[i2]!.position : transformPoint(fMat, mesh.vertices[i2]!.position);
+                bvhTris.push({
+                    v0: fv0,
+                    v1: fv1,
+                    v2: fv2,
+                    instanceIndex: meshID,
+                    primitiveIndex: t / 3,
+                    flags: flip,
+                });
+
+                const o = triCursor * 3;
+                if (kind === 1 && trsSteps) {
+                    const lv0 = mesh.vertices[i0]!.position;
+                    const lv1 = mesh.vertices[i1]!.position;
+                    const lv2 = mesh.vertices[i2]!.position;
+                    const b = computeSweptRigidBounds(
+                        [[lv0.x, lv0.y, lv0.z], [lv1.x, lv1.y, lv1.z], [lv2.x, lv2.y, lv2.z]],
+                        trsSteps,
+                    );
+                    triMin[o] = b.min[0]; triMin[o + 1] = b.min[1]; triMin[o + 2] = b.min[2];
+                    triMax[o] = b.max[0]; triMax[o + 1] = b.max[1]; triMax[o + 2] = b.max[2];
+                } else if (kind === 2 && defSteps) {
+                    let minX = Infinity, minY = Infinity, minZ = Infinity;
+                    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+                    for (let s = 0; s < motionSteps; s++) {
+                        const sv = defSteps[s]!;
+                        for (const vi of [i0, i1, i2]) {
+                            const p = sv[vi]!.position;
+                            if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+                            if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+                            if (p.z < minZ) minZ = p.z; if (p.z > maxZ) maxZ = p.z;
+                        }
+                    }
+                    triMin[o] = minX; triMin[o + 1] = minY; triMin[o + 2] = minZ;
+                    triMax[o] = maxX; triMax[o + 1] = maxY; triMax[o + 2] = maxZ;
+                } else {
+                    triMin[o] = Math.min(fv0.x, fv1.x, fv2.x);
+                    triMin[o + 1] = Math.min(fv0.y, fv1.y, fv2.y);
+                    triMin[o + 2] = Math.min(fv0.z, fv1.z, fv2.z);
+                    triMax[o] = Math.max(fv0.x, fv1.x, fv2.x);
+                    triMax[o + 1] = Math.max(fv0.y, fv1.y, fv2.y);
+                    triMax[o + 2] = Math.max(fv0.z, fv1.z, fv2.z);
+                }
+                triCursor++;
+            }
+        }
+
+        const bvh = buildMotionBvh(bvhTris, triMin, triMax);
+
+        const headerFloat4s = instanceCount;
+        let payloadFloat4s = 0;
+        const instDataOffset = new Uint32Array(instanceCount);
+        const instTriOrVertCount = new Uint32Array(instanceCount);
+        for (let meshID = 0; meshID < instanceCount; meshID++) {
+            const kind = motionKind[meshID]!;
+            if (kind === 1) {
+                instDataOffset[meshID] = payloadFloat4s;
+                payloadFloat4s += motionSteps * 3;
+            } else if (kind === 2) {
+                instDataOffset[meshID] = payloadFloat4s;
+                const vCount = meshes[meshID]!.vertices.length;
+                instTriOrVertCount[meshID] = vCount;
+                payloadFloat4s += Math.ceil((vCount * motionSteps * 6) / 4);
+            }
+        }
+
+        const emissivePairs: number[] = [];
+        for (let meshID = 0; meshID < instanceCount; meshID++) {
+            const mesh = meshes[meshID]!;
+            if (this.materialDescs[mesh.materialID]?.header?.emissive !== true) continue;
+            const nTri = (mesh.indices.length / 3) | 0;
+            for (let prim = 0; prim < nTri; prim++) {
+                emissivePairs.push(meshID, prim);
+            }
+        }
+        const emissiveMapFloat4s = Math.ceil(emissivePairs.length / 4);
+
+        const curveExtra = this.curveBvhBytes ?? new Float32Array(0);
+        const baseFloats = bvh.nodes.length + bvh.tris.length + curveExtra.length;
+        const motionInstanceOffsetFloat4 = baseFloats / 4;
+        const payloadStartFloat4 = motionInstanceOffsetFloat4 + headerFloat4s;
+        const emissiveStartFloat4 = payloadStartFloat4 + payloadFloat4s;
+        const totalMotionFloat4s = headerFloat4s + payloadFloat4s + emissiveMapFloat4s;
+        const totalFloats = baseFloats + totalMotionFloat4s * 4;
+
+        const bvhMerged = new Float32Array(totalFloats);
+        const bvhMergedU32 = new Uint32Array(bvhMerged.buffer);
+        bvhMerged.set(bvh.nodes, 0);
+        bvhMerged.set(bvh.tris, bvh.nodes.length);
+        if (curveExtra.length > 0) {
+            bvhMerged.set(curveExtra, bvh.nodes.length + bvh.tris.length);
+            const nodeWords = this.curvePrimOffset - this.curveBvhOffset;
+            this.curveBvhOffset = (bvh.nodes.length + bvh.tris.length) / 4;
+            this.curvePrimOffset = this.curveBvhOffset + nodeWords;
+        }
+
+        for (let meshID = 0; meshID < instanceCount; meshID++) {
+            const kind = motionKind[meshID]!;
+            const hBase = (motionInstanceOffsetFloat4 + meshID) * 4;
+            bvhMergedU32[hBase + 0] = kind;
+            bvhMergedU32[hBase + 1] = kind !== 0 ? payloadStartFloat4 + instDataOffset[meshID]! : 0;
+            bvhMergedU32[hBase + 2] = instTriOrVertCount[meshID]!;
+            bvhMergedU32[hBase + 3] = windingFlipFlag(frameMats[meshID]!);
+
+            if (kind === 1 && rigidTrsSteps[meshID]) {
+                let f = (payloadStartFloat4 + instDataOffset[meshID]!) * 4;
+                for (const trs of rigidTrsSteps[meshID]!) {
+                    bvhMerged[f++] = trs.translation[0];
+                    bvhMerged[f++] = trs.translation[1];
+                    bvhMerged[f++] = trs.translation[2];
+                    bvhMerged[f++] = 0;
+                    bvhMerged[f++] = trs.rotation[0];
+                    bvhMerged[f++] = trs.rotation[1];
+                    bvhMerged[f++] = trs.rotation[2];
+                    bvhMerged[f++] = trs.rotation[3];
+                    bvhMerged[f++] = trs.scale[0];
+                    bvhMerged[f++] = trs.scale[1];
+                    bvhMerged[f++] = trs.scale[2];
+                    bvhMerged[f++] = 0;
+                }
+            } else if (kind === 2 && deformStepVerts[meshID]) {
+                let f = (payloadStartFloat4 + instDataOffset[meshID]!) * 4;
+                for (let s = 0; s < motionSteps; s++) {
+                    for (const v of deformStepVerts[meshID]![s]!) {
+                        bvhMerged[f++] = v.position.x;
+                        bvhMerged[f++] = v.position.y;
+                        bvhMerged[f++] = v.position.z;
+                        bvhMerged[f++] = v.normal.x;
+                        bvhMerged[f++] = v.normal.y;
+                        bvhMerged[f++] = v.normal.z;
+                    }
+                }
+            }
+        }
+
+        for (let i = 0; i < emissivePairs.length; i++) {
+            bvhMergedU32[emissiveStartFloat4 * 4 + i] = emissivePairs[i]!;
+        }
+
+        const neededBytes = bvhMerged.byteLength;
+        if (neededBytes > this.bvhCapacityBytes || !this.buffers["bvhNodes"]) {
+            this.buffers["bvhNodes"]?.destroy();
+            this.bvhCapacityBytes = Math.max(neededBytes, 64);
+            this.buffers["bvhNodes"] = new Buffer(this.device, {
+                size: this.bvhCapacityBytes,
+                structSize: 16,
+                bindFlags: ResourceBindFlags.ShaderResource,
+                memoryType: MemoryType.DeviceLocal,
+                name: "Scene::bvhNodes",
+            });
+        }
+        this.buffers["bvhNodes"]!.setBlob(bvhMerged);
+        this.bvhTrisOffset = bvh.nodes.length / 4;
+        this.uploadedBvh = bvh;
+        this.motionBlurActive = true;
+        this.motionSteps = motionSteps;
+        this.motionInstanceOffset = motionInstanceOffsetFloat4;
+        this.motionEmissiveOffset = emissiveStartFloat4;
+        this.motionFrameTimeNormalized = frameTimeNormalized;
+        this.motionBufferBytes = totalMotionFloat4s * 16;
+        this.lastMotionKey = key;
+        return true;
+    }
+
     /**
      * Deformation stage for one posed mesh: when the current or the previous deformation moves any of its vertices, writes
      * the deformed world-space vertices and previous positions and returns the current ones; otherwise returns null
@@ -3969,6 +4333,7 @@ export class Scene {
             ...(this.materialDescs.some((m) => m.header?.twoSidedEmission) && { SCENE_HAS_TWO_SIDED_EMISSION: 1 }),
             ...((this.hasAlphaBlend() || this.hasUnlit()) && { SCENE_HAS_ALPHA_BLEND: 1 }),
             ...(this.hasCustomInstanceMasks && { WEBFALCOR_HAS_INSTANCE_MASKS: 1 }),
+            ...(this.motionBlurActive && { SCENE_HAS_MOTION_BLUR: 1 }),
             ...(this.materialDescs.some((m) => m.extension?.anisotropy !== undefined) && { SCENE_HAS_ANISOTROPY: 1 }),
             ...(this.materialDescs.some((m) => (m.extension?.iridescence?.factor ?? 0) > 0) && { SCENE_HAS_IRIDESCENCE: 1 }),
             ...(this.materialDescs.some((m) => (m.extension?.dispersion ?? 0) > 0) && { SCENE_HAS_DISPERSION: 1 }),
@@ -4262,6 +4627,14 @@ export class Scene {
             scene["webfalcorDisplacedPrimOffset"] = this.displacedPrimOffset;
         } catch {
             /* curve-less kernel variant */
+        }
+        try {
+            scene["webfalcorMotionSteps"] = this.motionSteps;
+            scene["webfalcorMotionInstanceOffset"] = this.motionInstanceOffset;
+            scene["webfalcorMotionEmissiveOffset"] = this.motionEmissiveOffset;
+            scene["webfalcorMotionFrameTime"] = this.motionFrameTimeNormalized;
+        } catch {
+            /* motion-blur-less kernel variant */
         }
         if (sdfAabbs) {
             if (!this.sdfBvhBuffers) this.sdfBvhBuffers = this.buildSdfBvhBuffer(sbsGrid ? this.getPackedSBS() : null, sdfAabbs);

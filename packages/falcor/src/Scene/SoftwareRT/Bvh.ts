@@ -563,6 +563,23 @@ export function buildBvh(triangles: BvhTriangles): BvhBuildResult {
     return finishBvh(triangles, buildBvhSubtree(Array.isArray(triangles) ? bvhInput(triangles) : triangles.input));
 }
 
+/**
+ * Builds a software BVH using caller-supplied conservative motion AABBs (`triMin`, `triMax`, 3 floats per
+ * triangle) while storing the frame-time world vertices from `triangles` in `bvh.tris` (A409 / A3).
+ */
+export function buildMotionBvh(triangles: BvhTriangle[], triMin: Float32Array, triMax: Float32Array): BvhBuildResult {
+    const count = triangles.length;
+    if (count === 0) return emptyBvh();
+    const cent = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+        const o = i * 3;
+        cent[o] = 0.5 * (triMin[o]! + triMax[o]!);
+        cent[o + 1] = 0.5 * (triMin[o + 1]! + triMax[o + 1]!);
+        cent[o + 2] = 0.5 * (triMin[o + 2]! + triMax[o + 2]!);
+    }
+    return finishBvh(triangles, buildBvhSubtree({ count, bmin: triMin, bmax: triMax, cent }));
+}
+
 /** The top levels of a median-split build: inner nodes with their bounds, and leaf ranges of the permuted index. */
 export type TopSplitNode = { kind: "inner"; min: number[]; max: number[]; left: TopSplitNode; right: TopSplitNode } | { kind: "leaf"; lo: number; hi: number };
 

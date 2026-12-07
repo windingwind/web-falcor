@@ -419,15 +419,21 @@ struct PathTracer
 
 #if PT_CAMERA_SHUTTER
     /** Draw one shutter time for the complete path, before its first visibility query. */
-    Ray sampleShutterRay(inout PathState path, uint pixelSpp)
+    Ray sampleShutterRay(inout PathState path, uint pixelSpp, out float rayTime)
     {
         const uint2 pixel = path.getPixel();
         float time = 1.f;
-        if (cameraShutter.isMoving != 0u)
+#if defined(SCENE_HAS_MOTION_BLUR) && SCENE_HAS_MOTION_BLUR
+        const bool sampleTime = true;
+#else
+        const bool sampleTime = cameraShutter.isMoving != 0u;
+#endif
+        if (sampleTime)
         {
             const float uTime = (float(path.getSampleIdx()) + sampleNext1D(path.sg)) / float(pixelSpp);
             time = lerp(cameraShutter.interval.x, cameraShutter.interval.y, uTime);
         }
+        rayTime = time;
 
         Ray ray = gScene.camera.computeRayPinhole(pixel, params.frameDim);
         if (!gScene.camera.isOrthographic() && gScene.camera.data.apertureRadius > 0.f)
@@ -732,7 +738,7 @@ struct PathTracer
         \param[out] ls Struct describing valid samples.
         \return True if the sample is valid and has nonzero contribution, false otherwise.
     */
-    bool generateEmissiveSample(const PathVertex vertex, const bool upperHemisphere, inout SampleGenerator sg, out LightSample ls)
+    bool generateEmissiveSample(const PathVertex vertex, const bool upperHemisphere, inout SampleGenerator sg, out LightSample ls, const float rayTime = 0.5f)
     {
         LightSample _emptyLs; ls = _emptyLs; // Default initialization to avoid divergence at returns.
         if (!kUseEmissiveLights) return false;
@@ -740,11 +746,18 @@ struct PathTracer
         TriangleLightSample tls;
         if (!emissiveSampler.sampleLight(vertex.pos, vertex.getOrientedFaceNormal(), upperHemisphere, sg, tls)) return false;
 
+#if defined(SCENE_HAS_MOTION_BLUR) && SCENE_HAS_MOTION_BLUR
+        if (!retargetEmissiveSampleAtTime(vertex.pos, rayTime, tls)) return false;
+        ls.Li = tls.pdf > 0.f ? tls.Le / tls.pdf : float3(0);
+        ls.pdf = tls.pdf;
+        const float3 lightPos = getOffsetEmissiveSamplePositionAtTime(tls, vertex.pos, rayTime, ls.emissiveEndpoint);
+#else
         // Setup returned sample.
         ls.Li = tls.pdf > 0.f ? tls.Le / tls.pdf : float3(0);
         ls.pdf = tls.pdf;
         // Offset shading and light position to avoid self-intersection.
         const float3 lightPos = getOffsetEmissiveSamplePosition(tls, vertex.pos, ls.emissiveEndpoint);
+#endif
         ls.origin = vertex.getRayOrigin(lightPos - vertex.pos);
         float3 toLight = lightPos - ls.origin;
         ls.distance = length(toLight);
@@ -872,7 +885,7 @@ struct PathTracer
         \param[out] ls Struct describing valid samples.
         \return True if the sample is valid and has nonzero contribution, false otherwise.
     */
-    bool generateLightSample(const PathVertex vertex, const bool sampleUpperHemisphere, const bool sampleLowerHemisphere, inout SampleGenerator sg, out LightSample ls)
+    bool generateLightSample(const PathVertex vertex, const bool sampleUpperHemisphere, const bool sampleLowerHemisphere, inout SampleGenerator sg, out LightSample ls, const float rayTime = 0.5f)
     {
         LightSample _emptyLs; ls = _emptyLs;
 
@@ -886,7 +899,7 @@ struct PathTracer
         {
             // Emissive light samplers have an option to exclusively sample the upper hemisphere.
             bool upperHemisphere = sampleUpperHemisphere && !sampleLowerHemisphere;
-            valid = generateEmissiveSample(vertex, upperHemisphere, sg, ls);
+            valid = generateEmissiveSample(vertex, upperHemisphere, sg, ls, rayTime);
         }
         if (kUseAnalyticLights && lightType == (uint)LightType::Analytic)
         {
@@ -1092,7 +1105,7 @@ struct PathTracer
         \param[in,out] vq Visibility query.
         \param[in,out] lightSamplePos Preserved un-offset receiver position (sd.posW) for reverse area-light MIS.
     */
-    void handleHit<VisibilityQuery : IVisibilityQuery>(inout PathState path, inout VisibilityQuery vq, inout float3 lightSamplePos)
+    void handleHit<VisibilityQuery : IVisibilityQuery>(inout PathState path, inout VisibilityQuery vq, inout float3 lightSamplePos, const float rayTime = 0.5f)
     {
         // Upon hit:
         // - Load vertex/material data
@@ -1107,7 +1120,23 @@ struct PathTracer
         const bool isCurveHit = kUseCurves && (hitType == HitType::Curve);
 
         // Load shading data. This is a long latency operation.
+#if defined(SCENE_HAS_MOTION_BLUR) && SCENE_HAS_MOTION_BLUR
+        ShadingData sd;
+        if (isTriangleHit)
+        {
+            const TriangleHit triHit = path.hit.getTriangleHit();
+            StaticVertexData verts[3];
+            const VertexData v = gScene.getMotionVertexData(triHit, rayTime, verts);
+            const uint materialID = gScene.getMaterialID(triHit.instanceID);
+            sd = gScene.materials.prepareShadingData(v, materialID, -path.dir);
+        }
+        else
+        {
+            sd = loadShadingData(path.hit, path.origin, path.dir);
+        }
+#else
         ShadingData sd = loadShadingData(path.hit, path.origin, path.dir);
+#endif
 
         const bool isHairMaterial = kUseHairMaterial && (sd.mtl.getMaterialType() == MaterialType::Hair);
         // TODO: Decouple geometry from the material.
@@ -1215,6 +1244,13 @@ struct PathTracer
                 // Emissive light samplers have an option to exclusively sample the upper hemisphere.
                 bool upperHemisphere = path.isLightSampledUpper() && !path.isLightSampledLower();
                 float lightPdf = getEmissiveSelectionProbability() * emissiveSampler.evalPdf(path.origin, path.normal, upperHemisphere, hit);
+#if defined(SCENE_HAS_MOTION_BLUR) && SCENE_HAS_MOTION_BLUR
+                {
+                    const EmissiveTriangle triStatic = gScene.lightCollection.getTriangle(hit.triangleIndex);
+                    const EmissiveTriangle triMotion = gScene.getEmissiveTriangleAtTime(hit.triangleIndex, rayTime);
+                    if (triMotion.area > FLT_MIN) lightPdf *= (triStatic.area / triMotion.area);
+                }
+#endif
 
                 // Compute MIS weight by combining this with BSDF sampling.
                 // Note we can assume path.pdf > 0.f since we shouldn't have got here otherwise.
@@ -1287,7 +1323,7 @@ struct PathTracer
                 if (!kUseLightsInDielectricVolumes && path.isInsideDielectricVolume()) sampleUpperHemisphere = false;
 
                 // Sample a light.
-                validSample = generateLightSample(vertex, sampleUpperHemisphere, sampleLowerHemisphere, path.sg, ls);
+                validSample = generateLightSample(vertex, sampleUpperHemisphere, sampleLowerHemisphere, path.sg, ls, rayTime);
                 path.setLightSampled(sampleUpperHemisphere, sampleLowerHemisphere);
             }
 

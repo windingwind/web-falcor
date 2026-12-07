@@ -118,12 +118,23 @@ struct AlphaTestHitFilter : ITriangleHitFilter
     }
 };
 
-/** Software BVH traversal; returns closest triangle hit (or none). */
+/** Frame-time constant for non-motion BVH callers (A7). */
+float defaultFrameMotionTime()
+{
+#if defined(SCENE_HAS_MOTION_BLUR) && SCENE_HAS_MOTION_BLUR
+    return gScene.webfalcorMotionFrameTime;
+#else
+    return 0.5f;
+#endif
+}
+
+/** Software BVH traversal; returns closest triangle hit (or none). Every caller passes an explicit rayTime (A7). */
 bool traverseBvh(const Ray ray, const bool anyHit, const bool useAlphaTest,
-                 out uint hitInstance, out uint hitPrimitive, out float2 hitBarycentrics, out float hitT, const uint rayFlags = RAY_FLAG_NONE)
+                 out uint hitInstance, out uint hitPrimitive, out float2 hitBarycentrics, out float hitT,
+                 const float rayTime, const uint rayFlags = RAY_FLAG_NONE)
 {
     AlphaTestHitFilter filter = { useAlphaTest };
-    return traverseBvhFiltered(ray, anyHit, filter, hitInstance, hitPrimitive, hitBarycentrics, hitT, rayFlags);
+    return traverseBvhFiltered(ray, anyHit, filter, hitInstance, hitPrimitive, hitBarycentrics, hitT, rayTime, rayFlags);
 }
 
 // Ray queries without an emissive triangle payload must keep all candidate identities eligible.
@@ -138,9 +149,10 @@ bool rayInstanceMatches(const uint instance, const uint inclusionMask)
 #endif
 }
 
-/** Software BVH traversal with a caller-supplied candidate filter. */
+/** Software BVH traversal with a caller-supplied candidate filter and explicit rayTime (no default; A7). */
 bool traverseBvhFiltered<F : ITriangleHitFilter>(const Ray ray, const bool anyHit, F filter,
                  out uint hitInstance, out uint hitPrimitive, out float2 hitBarycentrics, out float hitT,
+                 const float rayTime,
                  const uint rayFlags = RAY_FLAG_NONE, const uint2 endpoint = kNoEmissiveVisibilityEndpoint,
                  const uint instanceInclusionMask = 0xffu)
 {
@@ -186,16 +198,28 @@ bool traverseBvhFiltered<F : ITriangleHitFilter>(const Ray ray, const bool anyHi
                     if (!rayInstanceMatches(instance, instanceInclusionMask)) continue;
                     // The sampled triangle's plane is the terminal surface, so it cannot block its own sample.
                     if (all(uint2(instance, primitive) == endpoint)) continue;
+                    float3 tv0 = t0.xyz;
+                    float3 tv1 = t1.xyz;
+                    float3 tv2 = t2.xyz;
+#if defined(SCENE_HAS_MOTION_BLUR) && SCENE_HAS_MOTION_BLUR
+                    {
+                        float3 mv0, mv1, mv2;
+                        if (gScene.getMotionTrianglePositions(instance, primitive, rayTime, mv0, mv1, mv2))
+                        {
+                            tv0 = mv0; tv1 = mv1; tv2 = mv2;
+                        }
+                    }
+#endif
                     float t;
                     float2 uv;
-                    if (intersectTriangle(ray.origin, triangleRay, ray.tMin, hitT, t0.xyz, t1.xyz, t2.xyz, t, uv))
+                    if (intersectTriangle(ray.origin, triangleRay, ray.tMin, hitT, tv0, tv1, tv2, t, uv))
                     {
                         // DXR facing: counter-clockwise from the ray in BLAS space is front; t2.w bit 0 marks
                         // instanced triangles whose transform flips the winding into world space.
                         if (cullFlags != 0 && !gScene.materials.getMaterialHeader(gScene.geometryInstances[instance].materialID).isDoubleSided())
                         {
-                            const float3 e1 = t1.xyz - t0.xyz;
-                            const float3 e2 = t2.xyz - t0.xyz;
+                            const float3 e1 = tv1 - tv0;
+                            const float3 e2 = tv2 - tv0;
                             const bool frontFacing = (dot(e1, cross(ray.dir, e2)) > 0.f) != ((asuint(t2.w) & 1u) != 0);
                             if (frontFacing ? (cullFlags & RAY_FLAG_CULL_FRONT_FACING_TRIANGLES) != 0 : (cullFlags & RAY_FLAG_CULL_BACK_FACING_TRIANGLES) != 0) continue;
                         }
@@ -588,16 +612,28 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
         return traceRayFiltered(ray, filter, hitT, rayFlags, kNoEmissiveVisibilityEndpoint, instanceInclusionMask);
     }
 
+    HitInfo traceRayAtTime(const Ray ray, const float rayTime, out float hitT, uint rayFlags = RAY_FLAG_NONE, uint instanceInclusionMask = 0xff)
+    {
+        AlphaTestHitFilter filter = { UseAlphaTest != 0 };
+        return traceRayFilteredAtTime(ray, filter, rayTime, hitT, rayFlags, kNoEmissiveVisibilityEndpoint, instanceInclusionMask);
+    }
+
     /** Apply a custom material filter to triangle candidates, preserving other geometry queries. */
     HitInfo traceRayFiltered<F : ITriangleHitFilter>(const Ray ray, F filter, out float hitT, uint rayFlags = RAY_FLAG_NONE,
                                                     const uint2 endpoint = kNoEmissiveVisibilityEndpoint, const uint instanceInclusionMask = 0xffu)
+    {
+        return traceRayFilteredAtTime(ray, filter, defaultFrameMotionTime(), hitT, rayFlags, endpoint, instanceInclusionMask);
+    }
+
+    HitInfo traceRayFilteredAtTime<F : ITriangleHitFilter>(const Ray ray, F filter, const float rayTime, out float hitT, uint rayFlags = RAY_FLAG_NONE,
+                                                          const uint2 endpoint = kNoEmissiveVisibilityEndpoint, const uint instanceInclusionMask = 0xffu)
     {
         uint instance, primitive;
         float2 barycentrics;
         float t;
         HitInfo hit = {};
         hitT = 0.f;
-        if (traverseBvhFiltered(ray, false, filter, instance, primitive, barycentrics, t, rayFlags, endpoint, instanceInclusionMask))
+        if (traverseBvhFiltered(ray, false, filter, instance, primitive, barycentrics, t, rayTime, rayFlags, endpoint, instanceInclusionMask))
         {
             TriangleHit triangleHit;
             triangleHit.instanceID.index = instance;
@@ -670,14 +706,25 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
         return traceVisibilityRayTo(ray, kNoEmissiveVisibilityEndpoint, rayFlags, instanceInclusionMask);
     }
 
+    bool traceVisibilityRayAtTime(const Ray ray, const float rayTime, uint rayFlags = RAY_FLAG_NONE, uint instanceInclusionMask = 0xff)
+    {
+        return traceVisibilityRayToAtTime(ray, kNoEmissiveVisibilityEndpoint, rayTime, rayFlags, instanceInclusionMask);
+    }
+
     bool traceVisibilityRayTo(const Ray ray, const uint2 endpoint, uint rayFlags = RAY_FLAG_NONE,
                               const uint instanceInclusionMask = 0xffu)
+    {
+        return traceVisibilityRayToAtTime(ray, endpoint, defaultFrameMotionTime(), rayFlags, instanceInclusionMask);
+    }
+
+    bool traceVisibilityRayToAtTime(const Ray ray, const uint2 endpoint, const float rayTime, uint rayFlags = RAY_FLAG_NONE,
+                                    const uint instanceInclusionMask = 0xffu)
     {
         uint instance, primitive;
         float2 barycentrics;
         float t;
         AlphaTestHitFilter filter = { UseAlphaTest != 0 };
-        if (traverseBvhFiltered(ray, true, filter, instance, primitive, barycentrics, t, rayFlags, endpoint, instanceInclusionMask)) return false;
+        if (traverseBvhFiltered(ray, true, filter, instance, primitive, barycentrics, t, rayTime, rayFlags, endpoint, instanceInclusionMask)) return false;
 #if SCENE_SDF_GRID_COUNT > 0
         if (intersectSdfGridsAny(ray, instanceInclusionMask)) return false;
 #endif
@@ -701,17 +748,23 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
     bool traceAlphaScatter(Ray ray, const uint maxTransparentBounces, inout uint transparentBounces,
                            inout SampleGenerator sg, out HitInfo hit, out float hitT, const bool primary = false)
     {
+        return traceAlphaScatterAtTime(ray, defaultFrameMotionTime(), maxTransparentBounces, transparentBounces, sg, hit, hitT, primary);
+    }
+
+    bool traceAlphaScatterAtTime(Ray ray, const float rayTime, const uint maxTransparentBounces, inout uint transparentBounces,
+                                 inout SampleGenerator sg, out HitInfo hit, out float hitT, const bool primary = false)
+    {
 #ifdef SCENE_HAS_ALPHA_BLEND
         while (true)
         {
-            hit = traceRay(ray, hitT);
+            hit = traceRayAtTime(ray, rayTime, hitT);
             if (!hit.isValid() || !sampleAlphaBlendPassThrough(hit, sg, primary)) return true;
             if (transparentBounces >= maxTransparentBounces) return false;
             ++transparentBounces;
             ray.tMin = afterAlphaBlendHit(hitT);
         }
 #else
-        hit = traceRay(ray, hitT);
+        hit = traceRayAtTime(ray, rayTime, hitT);
         return true;
 #endif
     }
@@ -719,13 +772,18 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
     /** Direct-light transmittance for alpha-blended surfaces. Opaque-only scenes keep the any-hit query. */
     float traceAlphaTransmittance(Ray ray, const uint maxTransparentBounces, const uint2 endpoint)
     {
+        return traceAlphaTransmittanceAtTime(ray, defaultFrameMotionTime(), maxTransparentBounces, endpoint);
+    }
+
+    float traceAlphaTransmittanceAtTime(Ray ray, const float rayTime, const uint maxTransparentBounces, const uint2 endpoint)
+    {
 #ifdef SCENE_HAS_ALPHA_BLEND
         float transmittance = 1.f;
         AlphaTestHitFilter filter = { UseAlphaTest != 0 };
         for (uint layer = 0u; ray.tMin <= ray.tMax; ++layer)
         {
             float hitT;
-            const HitInfo hit = traceRayFiltered(ray, filter, hitT, RAY_FLAG_NONE, endpoint);
+            const HitInfo hit = traceRayFilteredAtTime(ray, filter, rayTime, hitT, RAY_FLAG_NONE, endpoint);
             if (!hit.isValid()) break;
             if (layer >= maxTransparentBounces) return 0.f;
             transmittance *= 1.f - alphaBlendOpacity(hit);
@@ -734,7 +792,7 @@ struct SceneRayQuery<let UseAlphaTest : int> : ISceneRayQuery
         }
         return transmittance;
 #else
-        return traceVisibilityRayTo(ray, endpoint) ? 1.f : 0.f;
+        return traceVisibilityRayToAtTime(ray, endpoint, rayTime) ? 1.f : 0.f;
 #endif
     }
 #endif

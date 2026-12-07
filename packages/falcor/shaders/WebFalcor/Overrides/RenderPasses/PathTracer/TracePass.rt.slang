@@ -146,6 +146,9 @@ struct PathPayload
 struct VisibilityQuery : IVisibilityQuery
 {
     uint transparentBudget;
+#if defined(SCENE_HAS_MOTION_BLUR) && SCENE_HAS_MOTION_BLUR
+    float rayTime;
+#endif
 #if TRACE_GRID_VOLUMES
     TinyUniformSampleGenerator volumeSampler;
 #endif
@@ -154,7 +157,11 @@ struct VisibilityQuery : IVisibilityQuery
     float evalVisibilityTransmittance(const Ray ray, const uint2 endpoint)
     {
         SceneRayQuery<kUseAlphaTest> sceneRayQuery;
+#if defined(SCENE_HAS_MOTION_BLUR) && SCENE_HAS_MOTION_BLUR
+        const float surfaceT = sceneRayQuery.traceAlphaTransmittanceAtTime(ray, rayTime, transparentBudget, endpoint);
+#else
         const float surfaceT = sceneRayQuery.traceAlphaTransmittance(ray, transparentBudget, endpoint);
+#endif
 #if TRACE_GRID_VOLUMES
         if (surfaceT == 0.f) return 0.f;
         PathHeightFogData fog = {};
@@ -168,10 +175,13 @@ struct VisibilityQuery : IVisibilityQuery
     }
 };
 
-VisibilityQuery createVisibilityQuery(inout PathState path)
+VisibilityQuery createVisibilityQuery(inout PathState path, const float rayTime = 0.5f)
 {
     VisibilityQuery vq;
     vq.transparentBudget = MAX_TRANSPARENT_BOUNCES - path.getBounces(kTransparentBounceType);
+#if defined(SCENE_HAS_MOTION_BLUR) && SCENE_HAS_MOTION_BLUR
+    vq.rayTime = rayTime;
+#endif
 #if TRACE_GRID_VOLUMES
     vq.volumeSampler = TinyUniformSampleGenerator(jenkinsHash(path.sg.next()));
 #endif
@@ -200,7 +210,7 @@ struct Scheduler
         \param[in] hit Hit info.
         \param[in] hitT Hit distance.
     */
-    void handleHit(inout PathPayload payload, const HitInfo hit, const float hitT, inout float3 lightSamplePos)
+    void handleHit(inout PathPayload payload, const HitInfo hit, const float hitT, inout float3 lightSamplePos, const float rayTime = 0.5f)
     {
         PathState path = PathPayload::unpack(payload);
         path.setHit(hit);
@@ -216,8 +226,8 @@ struct Scheduler
 #elif defined(DELTA_TRANSMISSION_PASS)
         gPathTracer.handleDeltaTransmissionHit(path);
 #else
-        VisibilityQuery vq = createVisibilityQuery(path);
-        gPathTracer.handleHit(path, vq, lightSamplePos);
+        VisibilityQuery vq = createVisibilityQuery(path, rayTime);
+        gPathTracer.handleHit(path, vq, lightSamplePos, rayTime);
 #endif
 
         payload = PathPayload::pack(path);
@@ -359,7 +369,7 @@ struct Scheduler
         \param[in,out] lightSamplePos Preserved un-offset receiver position (sd.posW) for reverse area-light MIS.
     */
     void nextHit(inout PathState path, inout float3 lightSamplePos,
-                 float tMin = 0.f, bool advanceVertex = true, float tMax = kRayTMax)
+                 float tMin = 0.f, bool advanceVertex = true, float tMax = kRayTMax, float rayTime = 0.5f)
     {
         if (advanceVertex) path.incrementVertexIndex();
 
@@ -385,7 +395,11 @@ struct Scheduler
         const uint limit = MAX_TRANSPARENT_BOUNCES;
         while (true)
         {
+#if defined(SCENE_HAS_MOTION_BLUR) && SCENE_HAS_MOTION_BLUR
+            hit = sceneRayQuery.traceRayAtTime(ray, rayTime, hitT);
+#else
             hit = sceneRayQuery.traceRay(ray, hitT);
+#endif
             if (traceGridVolumeSegment(path, segmentStart, hit.isValid() ? hitT : ray.tMax,
                                        lightSamplePos, hasPreviousScatter)) return;
             if (!hit.isValid() || !sampleAlphaBlendPassThrough(hit, path.sg, cameraSegment)) break;
@@ -400,7 +414,11 @@ struct Scheduler
         }
 #else
         uint transparentBounces = path.getBounces(kTransparentBounceType);
+#if defined(SCENE_HAS_MOTION_BLUR) && SCENE_HAS_MOTION_BLUR
+        const bool reachedHit = sceneRayQuery.traceAlphaScatterAtTime(ray, rayTime, MAX_TRANSPARENT_BOUNCES, transparentBounces, path.sg, hit, hitT, cameraSegment);
+#else
         const bool reachedHit = sceneRayQuery.traceAlphaScatter(ray, MAX_TRANSPARENT_BOUNCES, transparentBounces, path.sg, hit, hitT, cameraSegment);
+#endif
         const float segmentMaxT = hit.isValid() ? hitT : ray.tMax;
 #if TRACE_GRID_VOLUMES
         const float segmentMinT = advanceVertex ? ray.tMin : 0.f;
@@ -416,7 +434,7 @@ struct Scheduler
         path.setBounces(kTransparentBounceType, transparentBounces);
 #endif
         PathPayload payload = PathPayload::pack(path);
-        if (hit.isValid()) handleHit(payload, hit, hitT, lightSamplePos);
+        if (hit.isValid()) handleHit(payload, hit, hitT, lightSamplePos, rayTime);
         else handleMiss(payload);
 
         path = PathPayload::unpack(payload);
@@ -433,12 +451,13 @@ struct Scheduler
         gPathTracer.generatePath(pathID, path);
         gPathTracer.setupPathLogging(path);
 
+        float rayTime = defaultFrameMotionTime();
 #if PT_CAMERA_SHUTTER
-        const Ray primaryRay = gPathTracer.sampleShutterRay(path, pixelSpp);
+        const Ray primaryRay = gPathTracer.sampleShutterRay(path, pixelSpp, rayTime);
         path.origin = primaryRay.origin;
         path.dir = primaryRay.dir;
         // The primary segment uses the sampled camera's near/far clipping.
-        nextHit(path, lightSamplePos, primaryRay.tMin, true, primaryRay.tMax);
+        nextHit(path, lightSamplePos, primaryRay.tMin, true, primaryRay.tMax, rayTime);
 #else
 #if TRACE_GRID_VOLUMES && defined(SCENE_HAS_ALPHA_BLEND)
         if (PathTracedGridVolume::meetsVolume(path.origin, path.dir, 0.f, kRayTMax))
@@ -505,7 +524,7 @@ struct Scheduler
         // Trace path.
         while (path.isActive())
         {
-            nextHit(path, lightSamplePos);
+            nextHit(path, lightSamplePos, 0.f, true, kRayTMax, rayTime);
         }
 
 #if !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)

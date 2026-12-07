@@ -189,7 +189,7 @@ struct TestProgram
         uint instance, primitive;
         float2 barycentrics;
         float hitT;
-        const bool hitTriangle = traverseBvhFiltered(ray, false, filter, instance, primitive, barycentrics, hitT);
+        const bool hitTriangle = traverseBvhFiltered(ray, false, filter, instance, primitive, barycentrics, hitT, defaultFrameMotionTime());
         rayData.t = hitTriangle ? hitT : ray.tMax;
         rayData.color = missIndex == 0 ? miss0() : miss1();
 

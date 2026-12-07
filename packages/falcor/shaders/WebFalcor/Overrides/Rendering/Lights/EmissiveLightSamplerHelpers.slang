@@ -63,6 +63,47 @@ float3 getOffsetEmissiveSamplePosition(const TriangleLightSample ls, const float
     return offsetBoundedRayOrigin(ls.posW, ls.normalW, receiver - ls.posW, error);
 }
 
+#if defined(SCENE_HAS_MOTION_BLUR) && SCENE_HAS_MOTION_BLUR
+/** Retargets a frame-time TriangleLightSample onto the same triangle's geometry at `rayTime` (A6). */
+bool retargetEmissiveSampleAtTime(const float3 posW, const float rayTime, inout TriangleLightSample ls)
+{
+    const EmissiveTriangle triStatic = gScene.lightCollection.getTriangle(ls.triangleIndex);
+    const EmissiveTriangle triMotion = gScene.getEmissiveTriangleAtTime(ls.triangleIndex, rayTime);
+    const bool twoSided = gScene.materials.getMaterialHeader(triMotion.materialID).isTwoSidedEmission();
+    const float staticRawCos = dot(triStatic.normal, -ls.dir);
+    const float staticCos = twoSided ? abs(staticRawCos) : staticRawCos;
+    const float staticDistSqr = max(FLT_MIN, ls.distance * ls.distance);
+    const float pTri = ls.pdf * (max(FLT_MIN, staticCos * triStatic.area) / staticDistSqr);
+
+    const float3 barycentrics = sample_triangle(ls.uv);
+    ls.posW = triMotion.getPosition(barycentrics);
+    const float3 toLight = ls.posW - posW;
+    const float distSqr = max(FLT_MIN, dot(toLight, toLight));
+    ls.distance = sqrt(distSqr);
+    ls.dir = toLight / ls.distance;
+
+    const float rawCos = dot(triMotion.normal, -ls.dir);
+    ls.normalW = (twoSided && rawCos < 0.f) ? -triMotion.normal : triMotion.normal;
+    const float cosTheta = twoSided ? abs(rawCos) : rawCos;
+    if (cosTheta <= 0.f || triMotion.area <= FLT_MIN) return false;
+    ls.pdf = pTri * (distSqr / max(FLT_MIN, cosTheta * triMotion.area));
+    return true;
+}
+
+float3 getOffsetEmissiveSamplePositionAtTime(const TriangleLightSample ls, const float3 receiver, const float rayTime, out uint2 endpoint)
+{
+    const EmissiveTriangle triangle = gScene.getEmissiveTriangleAtTime(ls.triangleIndex, rayTime);
+    const MeshLightData mesh = gScene.lightCollection.meshData[triangle.lightIdx];
+    endpoint = uint2(mesh.instanceID, ls.triangleIndex - mesh.triangleOffset);
+    const float3 weights = sample_triangle(ls.uv);
+    const float3 p0 = triangle.getPosition(float3(1.f, 0.f, 0.f));
+    const float3 p1 = triangle.getPosition(float3(0.f, 1.f, 0.f));
+    const float3 p2 = triangle.getPosition(float3(0.f, 0.f, 1.f));
+    const float3 error = positionGamma(7.f) * (abs(p0 * weights.x) + abs(p1 * weights.y) + abs(p2 * weights.z));
+    return offsetBoundedRayOrigin(ls.posW, ls.normalW, receiver - ls.posW, error);
+}
+#endif
+
 /** Samples an emissive triangle uniformly by area and evaluates the probability density function.
     \param[in] posW Shading point in world space.
     \param[in] triangleIndex Triangle index of sampled triangle.

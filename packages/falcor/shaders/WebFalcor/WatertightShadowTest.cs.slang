@@ -25,7 +25,7 @@ bool findTriangle(const Ray ray, out TriangleHit hit, out float distance)
 {
     uint instance, primitive;
     float2 weights;
-    const bool found = traverseBvh(ray, false, false, instance, primitive, weights, distance);
+    const bool found = traverseBvh(ray, false, false, instance, primitive, weights, distance, defaultFrameMotionTime());
     hit.instanceID.index = instance;
     hit.primitiveIndex = primitive;
     hit.barycentrics = weights;
@@ -145,11 +145,11 @@ void main(uint3 thread : SV_DispatchThreadID)
     uint instance, primitive;
     float2 weights;
     float t;
-    const bool found = traverseBvh(ray, false, false, instance, primitive, weights, t);
+    const bool found = traverseBvh(ray, false, false, instance, primitive, weights, t, defaultFrameMotionTime());
     uint shadowInstance, shadowPrimitive;
     float2 shadowWeights;
     float shadowT;
-    const bool blocked = traverseBvh(ray, true, false, shadowInstance, shadowPrimitive, shadowWeights, shadowT);
+    const bool blocked = traverseBvh(ray, true, false, shadowInstance, shadowPrimitive, shadowWeights, shadowT, defaultFrameMotionTime());
     gResults[thread.x] = float4(found ? t : -1.f, found ? float(primitive) : -1.f, blocked ? 1.f : 0.f, 0.f);
 #endif
 }
