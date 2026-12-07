@@ -4,16 +4,16 @@
  * reduced on the GPU — the same two steps native performs.
  *
  * The profiles are written with analytic candela distributions by
- * `node scripts/gen-assets.mjs` (manufacturer photometry is free to download but
+ * `node scripts/gen-assets.mjs ies --dest tests/gpu/assets` (manufacturer photometry is free to download but
  * carries no reusable licence), so the whole bake has a closed form: this test
  * recomputes the kernel's output on the CPU and compares texel by texel.
  */
 
 import { LightProfile, ParallelReduction, ParallelReductionType, Scene, initScripting, parseIesProfile, runSceneScript, float2, float3, float4 } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
-import { gpuTest, expectEq, expectClose, SkipError } from "../harness/registry.js";
+import { gpuTest, expectEq, expectClose } from "../harness/registry.js";
 
-const kIesDir = "/Falcor/media/ies/";
+const kIesDir = "/tests/gpu/assets/ies/";
 const kResolution = 256;
 
 /** Mirrors BakeIesProfile.cs.slang's findAngleIndex (a continuous index into the angle table). */
@@ -70,9 +70,6 @@ for (const [file, description] of [
     ["ies-asymmetric.ies", "azimuth-dependent profile"],
 ] as const) {
     gpuTest(`LightProfile.bakes_${file.replace(/[^a-z]/g, "_")}`, async ({ device }) => {
-        if (!(await fetch(kIesDir + file, { method: "HEAD" })).ok) {
-            throw new SkipError(`Falcor/media/ies/${file} missing (node scripts/gen-assets.mjs)`);
-        }
         const profile = await LightProfile.createFromIesProfile(device, kIesDir + file);
         const data = profile.rawData;
         console.error(`# IES ${file} (${description}): ${data.length} values, ${Math.trunc(data[3]!)} vertical x ${Math.trunc(data[4]!)} horizontal angles, normalization ${data[0]!.toExponential(3)}`);
@@ -104,9 +101,6 @@ for (const [file, description] of [
 }
 
 gpuTest("LightProfile.boundToTheMaterialSystem", async ({ device }) => {
-    if (!(await fetch(`${kIesDir}ies-cosine.ies`, { method: "HEAD" })).ok) {
-        throw new SkipError("Falcor/media/ies/ies-cosine.ies missing (node scripts/gen-assets.mjs)");
-    }
     // A scene without a profile keeps the feature compiled out, as native does.
     const vertices = [
         { position: new float3(0, 0, 0), normal: new float3(0, 0, 1), tangent: new float4(1, 0, 0, 1), texCrd: new float2(0, 0) },
@@ -124,7 +118,7 @@ gpuTest("LightProfile.boundToTheMaterialSystem", async ({ device }) => {
     // Loading through a .pyscene mirrors native's sceneBuilder.loadLightProfile.
     await initScripting("/node_modules/pyodide");
     const sceneSource = [
-        "sceneBuilder.loadLightProfile('ies/ies-cosine.ies')",
+        `sceneBuilder.loadLightProfile('${kIesDir}ies-cosine.ies')`,
         "mat = StandardMaterial('emitter')",
         "mat.emissiveColor = float3(1.0, 1.0, 1.0)",
         "mat.lightProfileEnabled = True",

@@ -1,0 +1,5 @@
+{
+  "test": "light-profile.gpu.test.ts::LightProfile.boundToTheMaterialSystem",
+  "render": {},
+  "graph": {}
+}
