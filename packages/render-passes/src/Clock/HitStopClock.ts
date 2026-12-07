@@ -93,7 +93,13 @@ export class HitStopClock extends RenderPass {
         reader.rejectUnknown();
 
         // Validate atomically by building HitStopTimeline before mutating this.mParams.
-        const timeline = new HitStopTimeline({ frameRate, frameCount, events, seed, cutFrames });
+        const timeline = new HitStopTimeline({
+            frameRate,
+            frameCount,
+            events,
+            seed,
+            ...(cutFrames.length > 0 ? { cutFrames } : {}),
+        });
         this.mParams = { enabled, frameRate, frameCount, frameIndex, seed, events, cutFrames };
         this.mTimeline = timeline;
         this.mTimelineRate = frameRate;
@@ -118,7 +124,7 @@ export class HitStopClock extends RenderPass {
             frameCount: this.mParams.frameCount,
             events: this.mParams.events,
             seed: this.mParams.seed,
-            cutFrames: this.mParams.cutFrames,
+            ...(this.mParams.cutFrames.length > 0 ? { cutFrames: this.mParams.cutFrames } : {}),
         });
     }
 
