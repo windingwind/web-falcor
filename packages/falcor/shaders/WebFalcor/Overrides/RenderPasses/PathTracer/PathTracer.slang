@@ -1248,7 +1248,7 @@ struct PathTracer
                 {
                     const EmissiveTriangle triStatic = gScene.lightCollection.getTriangle(hit.triangleIndex);
                     const EmissiveTriangle triMotion = gScene.getEmissiveTriangleAtTime(hit.triangleIndex, rayTime);
-                    if (triMotion.area > FLT_MIN) lightPdf *= (triStatic.area / triMotion.area);
+                    if (triMotion.area > 1e-12f) lightPdf *= (triStatic.area / triMotion.area);
                 }
 #endif
 
