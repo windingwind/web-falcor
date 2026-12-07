@@ -1054,6 +1054,14 @@
       "url": "/packages/render-passes/src/RasterLighting/ShadowMap.3d.slang"
     },
     {
+      "path": "RenderPasses/RasterLighting/ShadowVisibility.cs.slang",
+      "url": "/packages/render-passes/src/RasterLighting/ShadowVisibility.cs.slang"
+    },
+    {
+      "path": "RenderPasses/RasterLighting/ShadowVisibility.slangh",
+      "url": "/packages/render-passes/src/RasterLighting/ShadowVisibility.slangh"
+    },
+    {
       "path": "RenderPasses/RasterLighting/SkyEnvironment.slangh",
       "url": "/packages/render-passes/src/RasterLighting/SkyEnvironment.slangh"
     },

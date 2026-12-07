@@ -1,0 +1,259 @@
+/**
+ * Unified Cycles-aligned shadow & visibility library (A410 / G09).
+ *
+ * Replaces the 4 duplicated raster/compute visibility copies across:
+ *   1. DeferredLighting.cs.slang
+ *   2. Visibility.slangh (VisibilityQuery, FroxelFog, LitDustMotes, PlaceableVolume, Rain, Snow, Lightning, Wetness)
+ *   3. ForwardAlphaBlend.3d.slang
+ *   4. DirectionalSky.slangh / SkyVisibility.slangh / SampledSkyGGX.slangh
+ *
+ * Matches Cycles shadow-ray semantics (and PathTracer's SceneRayQuery::traceAlphaTransmittance):
+ *   - Opaque hit -> 0 (single any-hit fast path when scene has neither BLEND nor unlit materials).
+ *   - AlphaMode.Mask -> mip-0 cutout test against alphaThreshold.
+ *   - KHR_materials_unlit (Blender Light Path "Is Camera Ray") -> shadow rays pass through (alpha = 0).
+ *   - AlphaMode.Blend -> transmittance *= (1 - alpha) up to maxTransparentBounces (default 8), stepping
+ *     past each hit with error-bounded origin along +/-faceN (offsetBoundedRayOrigin).
+ *   - Optional INSTANCE_CLIP filter when INSTANCE_CLIP is defined by the host shader.
+ *   - Bilinear PCF + cascade blending over CascadedShadowMap.cascadeData (320 B structured buffer).
+ *
+ * The including shader must import Scene (gScene) before including this header.
+ */
+#pragma once
+
+#include "Utils/Math/MathConstants.slangh"
+import Utils.Geometry.GeometryHelpers;
+import WebFalcor.Scene.BoundedRayOrigin;
+
+#ifndef SHADOW_VIS_NEED_RT
+#define SHADOW_VIS_NEED_RT 1
+#endif
+
+#ifndef SHADOW_VIS_MAX_TRANSPARENT_BOUNCES
+#define SHADOW_VIS_MAX_TRANSPARENT_BOUNCES 8u
+#endif
+
+#if SHADOW_VIS_NEED_RT
+import Scene.RaytracingInline;
+#endif
+
+// ---- Cascaded Shadow Map (CSM) sampling over CascadedShadowMap.cascadeData ----
+
+int svCsmLightIndex(StructuredBuffer<float4> cascadeData) { return asint(cascadeData[0].x); }
+uint svCsmCascadeCount(StructuredBuffer<float4> cascadeData) { return asuint(cascadeData[0].y); }
+uint svCsmCascadeSize(StructuredBuffer<float4> cascadeData) { return asuint(cascadeData[0].z); }
+float svCsmCascadeBlend(StructuredBuffer<float4> cascadeData) { return cascadeData[0].w; }
+float4 svCsmSplits(StructuredBuffer<float4> cascadeData) { return cascadeData[1]; }
+float4 svCsmTexelWorld(StructuredBuffer<float4> cascadeData) { return cascadeData[2]; }
+float4 svCsmDepthScale(StructuredBuffer<float4> cascadeData) { return cascadeData[3]; }
+float4x4 svCsmViewProj(StructuredBuffer<float4> cascadeData, uint c)
+{
+    const uint base = 4u + c * 4u;
+    return float4x4(cascadeData[base], cascadeData[base + 1u], cascadeData[base + 2u], cascadeData[base + 3u]);
+}
+
+float svShadowCompare(Texture2D<float> shadowMap, uint cascade, uint size, int2 t, float z)
+{
+    t = clamp(t, int2(0), int2(int(size) - 1));
+    const float d = shadowMap.Load(int3(int(cascade * size) + t.x, t.y, 0));
+    return z <= d ? 1.f : 0.f;
+}
+
+/// Bilinear PCF over (2r+1)^2 taps for cascade `c` (1 = lit, 0 = occluded).
+float svSampleShadowMapCascade(
+    Texture2D<float> shadowMap,
+    StructuredBuffer<float4> cascadeData,
+    uint c,
+    float3 posW,
+    float3 faceN,
+    float3 L,
+    float depthBias,
+    float normalBias,
+    int pcfRadius,
+    out bool inside)
+{
+    inside = false;
+    const float3 n = dot(faceN, L) >= 0.f ? faceN : -faceN;
+    const float3 p = posW + n * (normalBias * svCsmTexelWorld(cascadeData)[c]);
+    const float4 q = mul(svCsmViewProj(cascadeData, c), float4(p, 1.f));
+    if (!isAllFinite(q)) return 1.f;
+    const float2 uv = float2(q.x * 0.5f + 0.5f, 0.5f - q.y * 0.5f);
+    if (any(uv < 0.f) || any(uv > 1.f) || q.z > 1.f) return 1.f;
+    inside = true;
+    const float z = q.z - depthBias * svCsmDepthScale(cascadeData)[c];
+
+    const uint size = svCsmCascadeSize(cascadeData);
+    const float2 tc = uv * float(size) - 0.5f;
+    const int2 t0 = int2(floor(tc));
+    const float2 f = tc - float2(t0);
+    float sum = 0.f;
+    for (int dy = -pcfRadius; dy <= pcfRadius; dy++)
+    {
+        for (int dx = -pcfRadius; dx <= pcfRadius; dx++)
+        {
+            const int2 t = t0 + int2(dx, dy);
+            const float s00 = svShadowCompare(shadowMap, c, size, t, z);
+            const float s10 = svShadowCompare(shadowMap, c, size, t + int2(1, 0), z);
+            const float s01 = svShadowCompare(shadowMap, c, size, t + int2(0, 1), z);
+            const float s11 = svShadowCompare(shadowMap, c, size, t + int2(1, 1), z);
+            sum += lerp(lerp(s00, s10, f.x), lerp(s01, s11, f.x), f.y);
+        }
+    }
+    const float k = float(2 * pcfRadius + 1);
+    return sum / (k * k);
+}
+
+/// Evaluates cascaded shadow map visibility with optional cascade blending.
+float svSampleShadowMap(
+    Texture2D<float> shadowMap,
+    StructuredBuffer<float4> cascadeData,
+    float3 posW,
+    float3 faceN,
+    float3 L,
+    float3 camForward,
+    float depthBias,
+    float normalBias,
+    int pcfRadius)
+{
+    const uint count = svCsmCascadeCount(cascadeData);
+    if (count == 0u) return 1.f;
+    const float viewZ = dot(posW - gScene.camera.getPosition(), camForward);
+    const float4 splits = svCsmSplits(cascadeData);
+    uint c = 0;
+    while (c + 1 < count && viewZ > splits[c]) c++;
+    bool inside;
+    float v = svSampleShadowMapCascade(shadowMap, cascadeData, c, posW, faceN, L, depthBias, normalBias, pcfRadius, inside);
+    const float blend = svCsmCascadeBlend(cascadeData);
+    if (blend > 0.f && c + 1 < count && splits[c] > 0.f)
+    {
+        const float t = saturate((viewZ - splits[c] * (1.f - blend)) / (splits[c] * blend));
+        if (t > 0.f)
+        {
+            bool insideNext;
+            const float vNext = svSampleShadowMapCascade(shadowMap, cascadeData, c + 1, posW, faceN, L, depthBias, normalBias, pcfRadius, insideNext);
+            if (insideNext) v = lerp(v, vNext, t);
+        }
+    }
+    return v;
+}
+
+// ---- Ray-traced shadow visibility with Cycles transparent/unlit semantics ----
+
+#if SHADOW_VIS_NEED_RT
+
+/**
+ * Cycles-aligned shadow ray transmittance in [0, 1].
+ *  - When `blendOnly` is true (CSM already tested opaque occluders), hitting an opaque surface returns
+ *    the accumulated BLEND transmittance rather than 0.
+ *  - KHR_materials_unlit surfaces are camera-only (alpha = 0, stepped past without attenuation).
+ *  - AlphaMode.Blend surfaces attenuate by (1 - alpha) and advance via offsetBoundedRayOrigin along +/-faceN.
+ */
+float svTraceShadowTransmittance(
+    const float3 origin,
+    const float3 dir,
+    const float distance,
+    const uint maxTransparentBounces,
+    const bool blendOnly)
+{
+#if defined(SCENE_HAS_ALPHA_BLEND) || defined(SCENE_HAS_UNLIT)
+    float transmittance = 1.f;
+    float3 rayOrigin = origin;
+    float remaining = distance;
+    for (uint layer = 0u; layer < maxTransparentBounces; ++layer)
+    {
+        if (remaining <= 0.f) return transmittance;
+        uint instance, primitive;
+        float2 barycentrics;
+        float hitT;
+#ifdef INSTANCE_CLIP
+        ClipHitFilter filter;
+#else
+        AlphaTestHitFilter filter = { true };
+#endif
+        if (!traverseBvhFiltered(Ray(rayOrigin, dir, 0.f, remaining), false, filter,
+                                 instance, primitive, barycentrics, hitT, defaultFrameMotionTime()))
+            return transmittance;
+        TriangleHit hit;
+        hit.instanceID.index = instance;
+        hit.primitiveIndex = primitive;
+        hit.barycentrics = barycentrics;
+        const uint materialID = gScene.getMaterialID(hit.instanceID);
+        const MaterialHeader header = gScene.materials.getMaterialHeader(materialID);
+        const bool unlit = header.isUnlit();
+        if (!unlit && !header.isAlphaBlend()) return blendOnly ? transmittance : 0.f;
+        StaticVertexData vertices[3];
+        const VertexData vertex = gScene.getVertexData(hit, vertices);
+        const float alpha = unlit ? 0.f : gScene.materials.getBaseColorAlpha(vertex, materialID, ExplicitLodTextureSampler(0.f));
+        transmittance *= (1.f - alpha);
+        if (transmittance <= 1e-5f) return 0.f;
+        const float3 next = offsetBoundedRayOrigin(vertex.posW, vertex.faceNormalW, dir,
+            trianglePositionErrorFromVertices(hit, vertices[0].position, vertices[1].position, vertices[2].position));
+        remaining -= dot(next - rayOrigin, dir);
+        rayOrigin = next;
+        if (remaining <= 0.f) return transmittance;
+    }
+    return 0.f;
+#else
+    if (blendOnly) return 1.f;
+    const Ray ray = Ray(origin, dir, 0.f, distance);
+#ifdef INSTANCE_CLIP
+    ClipHitFilter filter;
+    uint instance, primitive;
+    float2 barycentrics;
+    float hitT;
+    return !traverseBvhFiltered(ray, true, filter, instance, primitive, barycentrics, hitT,
+                                defaultFrameMotionTime(), RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH) ? 1.f : 0.f;
+#else
+    SceneRayQuery<1> query;
+    return query.traceVisibilityRay(ray, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xff) ? 1.f : 0.f;
+#endif
+#endif
+}
+
+/** Convenience entry point for secondary hits / arbitrary world points (uses bounded origin when faceN != 0). */
+float svTracePointShadowVisibility(
+    const float3 posW,
+    const float3 faceN,
+    const float3 dir,
+    const float distance,
+    const float3 positionError = float3(0.f),
+    const uint maxTransparentBounces = SHADOW_VIS_MAX_TRANSPARENT_BOUNCES)
+{
+    Ray ray;
+    if (any(faceN != float3(0.f)))
+    {
+        if (any(positionError != float3(0.f)))
+            ray = boundedAnalyticShadowRay(posW, faceN, dir, distance, positionError);
+        else
+            ray = Ray(computeRayOrigin(posW, dot(faceN, dir) >= 0.f ? faceN : -faceN), dir, 0.f, distance);
+    }
+    else
+    {
+        ray = Ray(posW, dir, 0.f, distance);
+    }
+    return svTraceShadowTransmittance(ray.origin, ray.dir, ray.tMax, maxTransparentBounces, false);
+}
+
+#endif // SHADOW_VIS_NEED_RT
+
+// ---- Shared stratified area-light / soft-sun sampling (bit-identical between ShadowVisibility and DeferredLighting) ----
+
+#if HAS_FINITE_EMITTERS
+uint areaSampleHash(uint v)
+{
+    const uint state = v * 747796405u + 2891336453u;
+    const uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+/** Jitter each stratum independently. Seeds use pixel, light and stratum, without a frame clock. */
+float2 areaSamplePosition(uint2 pixel, uint lightIndex, uint sampleIndex)
+{
+    const uint seed = areaSampleHash(pixel.x ^ areaSampleHash(pixel.y ^ areaSampleHash(lightIndex)));
+    const uint u = areaSampleHash(seed ^ (2u * sampleIndex));
+    const uint v = areaSampleHash(seed ^ (2u * sampleIndex + 1u));
+    const float2 offset = float2(u >> 8u, v >> 8u) * (1.f / 16777216.f);
+    const uint2 cell = uint2(sampleIndex % AREA_LIGHT_GRID, sampleIndex / AREA_LIGHT_GRID);
+    return (float2(cell) + offset) / float(AREA_LIGHT_GRID);
+}
+#endif
+

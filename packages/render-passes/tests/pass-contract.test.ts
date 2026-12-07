@@ -361,6 +361,19 @@ const kContractCases: readonly PassContractCase[] = [
         },
     },
     {
+        type: "ShadowVisibility",
+        nonDefault: {
+            shadowMode: "RayTraced",
+            lightIndex: 2,
+            depthBias: 0.005,
+            normalBias: 2.5,
+            pcfRadius: 2,
+            maxTransparentBounces: 12,
+            shadowTerminatorGeometryOffset: 0.2,
+            areaLightGrid: 3,
+        },
+    },
+    {
         type: "SSAO",
         nonDefault: {
             radius: 2.5,

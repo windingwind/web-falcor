@@ -278,136 +278,26 @@ PullVSOut vsMain(PullVSIn vsIn)
     return vsOut;
 }
 
-#if SHADOW_MODE == 1
-int csmLightIndex() { return asint(gCascadeData[0].x); }
-uint csmCascadeCount() { return asuint(gCascadeData[0].y); }
-uint csmCascadeSize() { return asuint(gCascadeData[0].z); }
-float4 csmSplits() { return gCascadeData[1]; }
-float4 csmTexelWorld() { return gCascadeData[2]; }
-float4 csmDepthScale() { return gCascadeData[3]; }
-float csmBlend() { return gCascadeData[0].w; }
-float4x4 csmViewProj(uint c)
-{
-    const uint base = 4u + c * 4u;
-    return float4x4(gCascadeData[base], gCascadeData[base + 1u], gCascadeData[base + 2u], gCascadeData[base + 3u]);
-}
-
-float shadowCompare(uint cascade, int2 t, float z)
-{
-    const uint size = csmCascadeSize();
-    t = clamp(t, int2(0), int2(int(size) - 1));
-    const float d = gShadowMap.Load(int3(int(cascade * size) + t.x, t.y, 0));
-    return z <= d ? 1.f : 0.f;
-}
-
-/// Visibility of one cascade `c` (1 = lit). `inside` reports whether the point lies inside that cascade's map; outside it
-/// (or for a non-finite input) the point counts as lit, as before.
-float sampleShadowMapCascade(uint c, float3 posW, float3 faceN, float3 L, out bool inside)
-{
-    inside = false;
-    const float3 n = dot(faceN, L) >= 0.f ? faceN : -faceN;
-    const float3 p = posW + n * (gNormalBias * csmTexelWorld()[c]);
-    const float4 q = mul(csmViewProj(c), float4(p, 1.f));
-    if (!isAllFinite(q)) return 1.f;
-    const float2 uv = float2(q.x * 0.5f + 0.5f, 0.5f - q.y * 0.5f);
-    if (any(uv < 0.f) || any(uv > 1.f) || q.z > 1.f) return 1.f;
-    inside = true;
-    const float z = q.z - gDepthBias * csmDepthScale()[c];
-    const float2 tc = uv * float(csmCascadeSize()) - 0.5f;
-    const int2 t0 = int2(floor(tc));
-    const float2 f = tc - float2(t0);
-    float sum = 0.f;
-    for (int dy = -gPcfRadius; dy <= gPcfRadius; dy++)
-    {
-        for (int dx = -gPcfRadius; dx <= gPcfRadius; dx++)
-        {
-            const int2 t = t0 + int2(dx, dy);
-            const float s00 = shadowCompare(c, t, z);
-            const float s10 = shadowCompare(c, t + int2(1, 0), z);
-            const float s01 = shadowCompare(c, t + int2(0, 1), z);
-            const float s11 = shadowCompare(c, t + int2(1, 1), z);
-            sum += lerp(lerp(s00, s10, f.x), lerp(s01, s11, f.x), f.y);
-        }
-    }
-    const float k = float(2 * gPcfRadius + 1);
-    return sum / (k * k);
-}
-
-float sampleShadowMap(float3 posW, float3 faceN, float3 L)
-{
-    const uint count = csmCascadeCount();
-    if (count == 0u) return 1.f;
-    const float viewZ = dot(posW - gScene.camera.getPosition(), gCamForward);
-    const float4 splits = csmSplits();
-    uint c = 0;
-    while (c + 1 < count && viewZ > splits[c]) c++;
-    bool inside;
-    float v = sampleShadowMapCascade(c, posW, faceN, L, inside);
-    // Cascade blending (CascadedShadowMap.blendFraction): inside the last `blend` fraction of the cascade's far depth, mix
-    // with the next cascade so the seam has no step. Only where the next cascade covers the point.
-    const float blend = csmBlend();
-    if (blend > 0.f && c + 1 < count && splits[c] > 0.f)
-    {
-        const float t = saturate((viewZ - splits[c] * (1.f - blend)) / (splits[c] * blend));
-        if (t > 0.f)
-        {
-            bool insideNext;
-            const float vNext = sampleShadowMapCascade(c + 1, posW, faceN, L, insideNext);
-            if (insideNext) v = lerp(v, vNext, t);
-        }
-    }
-    return v;
-}
+#if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY || SKY_LIGHTING_MODE == 3 || SAMPLED_SKY_GGX
+#define SHADOW_VIS_NEED_RT 1
+#else
+#define SHADOW_VIS_NEED_RT 0
 #endif
-
-#if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY
-float traceBlendShadow(const float3 origin, const float3 dir, const float distance, const bool blendOnly)
-{
-    float transmittance = 1.f;
-    float3 rayOrigin = origin;
-    float remaining = distance;
-    AlphaTestHitFilter filter = { true };
-    for (uint layer = 0u; layer < 8u; ++layer)
-    {
-        if (remaining <= 0.f) return transmittance;
-        uint instance, primitive;
-        float2 barycentrics;
-        float hitT;
-        if (!traverseBvhFiltered(Ray(rayOrigin, dir, 0.f, remaining), false, filter,
-                                 instance, primitive, barycentrics, hitT, defaultFrameMotionTime())) return transmittance;
-        TriangleHit hit;
-        hit.instanceID.index = instance;
-        hit.primitiveIndex = primitive;
-        hit.barycentrics = barycentrics;
-        const uint materialID = gScene.getMaterialID(hit.instanceID);
-        const MaterialHeader header = gScene.materials.getMaterialHeader(materialID);
-        if (!header.isAlphaBlend()) return blendOnly ? transmittance : 0.f;
-        StaticVertexData vertices[3];
-        const VertexData vertex = gScene.getVertexData(hit, vertices);
-        const float alpha = gScene.materials.getBaseColorAlpha(vertex, materialID, ExplicitLodTextureSampler(0.f));
-        transmittance *= (1.f - alpha);
-        if (transmittance <= 1e-5f) return 0.f;
-        const float3 next = offsetBoundedRayOrigin(vertex.posW, vertex.faceNormalW, dir,
-            trianglePositionErrorFromVertices(hit, vertices[0].position, vertices[1].position, vertices[2].position));
-        remaining -= dot(next - rayOrigin, dir);
-        rayOrigin = next;
-        if (remaining <= 0.f) return transmittance;
-    }
-    return 0.f;
-}
-#endif
+#include "RenderPasses/RasterLighting/ShadowVisibility.slangh"
 
 float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint lightIndex, const float3 positionError, const HitInfo hit)
 {
 #if SHADOW_MODE == 1
-    if (int(lightIndex) == csmLightIndex())
+    if (int(lightIndex) == svCsmLightIndex(gCascadeData))
     {
-        float vis = sampleShadowMap(sd.posW, sd.faceN, ls.dir);
+        float vis = svSampleShadowMap(
+            gShadowMap, gCascadeData, sd.posW, sd.faceN, ls.dir,
+            gCamForward, gDepthBias, gNormalBias, gPcfRadius);
 #if RT_LIGHT_VISIBILITY
         if (vis > 0.f)
         {
             const Ray ray = boundedAnalyticShadowRay(sd.posW, sd.faceN, ls.dir, ls.distance, positionError);
-            vis *= traceBlendShadow(ray.origin, ray.dir, ray.tMax, true);
+            vis *= svTraceShadowTransmittance(ray.origin, ray.dir, ray.tMax, SHADOW_VIS_MAX_TRANSPARENT_BOUNCES, true);
         }
 #endif
         return vis;
@@ -416,7 +306,7 @@ float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint li
 #if SHADOW_MODE == 2 || RT_LIGHT_VISIBILITY
     const Ray shadow = boundedAnalyticShadowRay(sd.posW, sd.faceN, ls.dir, ls.distance, positionError);
     const Ray ray = applyShadowTerminatorGeometry(shadow, hit, sd, SHADOW_TERMINATOR_GEOMETRY_OFFSET, ls.distance == FLT_MAX);
-    return traceBlendShadow(ray.origin, ray.dir, ray.tMax, false);
+    return svTraceShadowTransmittance(ray.origin, ray.dir, ray.tMax, SHADOW_VIS_MAX_TRANSPARENT_BOUNCES, false);
 #else
     return 1.f;
 #endif

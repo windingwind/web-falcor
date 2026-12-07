@@ -57,6 +57,7 @@ export * from "./RasterLighting/SkyVisibility.js";
 export * from "./RasterLighting/LocalSpecular.js";
 export * from "./RasterLighting/VisibilityService.js";
 export * from "./RasterLighting/VisibilityQuery.js";
+export * from "./RasterLighting/ShadowVisibility.js";
 export * from "./RasterLighting/LightCookiePattern.js";
 export * from "./SSAO/SSAO.js";
 export * from "./ContactAO/ContactAO.js";

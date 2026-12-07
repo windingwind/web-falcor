@@ -25,6 +25,7 @@ export const kCsmShadowMapConsumers: ReadonlySet<string> = new Set([
     "LitDustMotes",
     "PlaceableVolume",
     "VisibilityQuery",
+    "ShadowVisibility",
     "ForwardAlphaBlend",
     "ForwardTranslucency",
 ]);

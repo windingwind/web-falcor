@@ -67,6 +67,7 @@ import {
     type UIWidgets,
 } from "@web-falcor/falcor";
 import { kCascadeDataBytes, kCascadeDataField } from "./CascadedShadowMap.js";
+import { readShadowVisibilityMeta } from "./ShadowVisibility.js";
 import {
     defaultEnvTextureFormat,
     isSupportedEnvTextureFormat,
@@ -308,6 +309,10 @@ export class DeferredLighting extends RenderPass {
             .rawBuffer(kCascadeDataBytes)
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
+        r.addInput("shadowVisibility", "ShadowVisibility.shadowVisibility (all-light float32 visibility buffer)")
+            .rawBuffer(0)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         r.addInput("cookie", "Light cookie (rgb multiplier projected from `cookieLight`)").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
         // Optional: unconnected graphs use the cooperative L2 SH + directional glossy sky path.
         r.addInput("skyIndirect", "SkyVisibility.skyIndirect (.rgb = irradianceVisible + bounce, .a = visibility)")
@@ -425,8 +430,9 @@ export class DeferredLighting extends RenderPass {
                 throw new RuntimeError("DeferredLighting: 'indirectSpecular' cannot be combined with envSpecularOcclusion 'Off'.");
             }
         }
-        // Explicit shadow mode (P9 / A345): ShadowMap requires both shadowMap and cascadeData edges; never silently fall back.
-        if (this.shadowMode === "ShadowMap") {
+        // Explicit shadow mode (P9 / A345): ShadowMap requires both shadowMap and cascadeData edges unless
+        // precomputed visibility is supplied by ShadowVisibility.shadowVisibility; never silently fall back.
+        if (this.shadowMode === "ShadowMap" && !connected?.getField("shadowVisibility")) {
             if (!compileData.connectedResources?.getField("shadowMap")) {
                 throw new Error(
                     "DeferredLighting: shadowMode 'ShadowMap' requires a connected 'shadowMap' edge (from CascadedShadowMap); connect CSM.shadowMap and CSM.cascadeData, or set shadowMode to 'RayTraced' or 'None'.",
@@ -496,16 +502,32 @@ export class DeferredLighting extends RenderPass {
             return;
         }
         const scene = this.scene;
+        const shadowVisBuf = renderData.getBuffer("shadowVisibility");
+        const shadowVisMeta = shadowVisBuf ? readShadowVisibilityMeta(renderData, shadowVisBuf) : undefined;
+        const useShadowVisBuf = shadowVisBuf !== undefined;
+        if (useShadowVisBuf && shadowVisMeta) {
+            if (shadowVisMeta.lightCount !== scene.activeLights.length) {
+                throw new RuntimeError(
+                    `DeferredLighting: shadowVisibility buffer covers ${shadowVisMeta.lightCount} lights, but scene has ${scene.activeLights.length}.`,
+                );
+            }
+            if (shadowVisMeta.width !== color.width || shadowVisMeta.height !== color.height) {
+                throw new RuntimeError(
+                    `DeferredLighting: shadowVisibility dimensions (${shadowVisMeta.width}x${shadowVisMeta.height}) must match output (${color.width}x${color.height}).`,
+                );
+            }
+        }
         const cascadeBuf = renderData.getBuffer(kCascadeDataField);
         const shadowMap = renderData.getTexture("shadowMap");
-        if (this.shadowMode === "ShadowMap" && (!shadowMap || !cascadeBuf || cascadeBuf.size < kCascadeDataBytes)) {
+        if (!useShadowVisBuf && this.shadowMode === "ShadowMap" && (!shadowMap || !cascadeBuf || cascadeBuf.size < kCascadeDataBytes)) {
             throw new RuntimeError(
                 `DeferredLighting: shadowMode 'ShadowMap' requires connected 'shadowMap' and '${kCascadeDataField}' (>= ${kCascadeDataBytes} B from CascadedShadowMap).`,
             );
         }
-        const useShadowMap = this.shadowMode === "ShadowMap";
+        const useShadowMap = !useShadowVisBuf && this.shadowMode === "ShadowMap";
         const useCsmBuffer = useShadowMap;
-        const shadowMode = this.shadowMode === "RayTraced" ? 2 : useShadowMap ? 1 : 0;
+        const effectiveMode = useShadowVisBuf && shadowVisMeta ? shadowVisMeta.shadowMode : this.shadowMode;
+        const shadowMode = effectiveMode === "RayTraced" ? 2 : effectiveMode === "ShadowMap" ? 1 : 0;
 
         const envPrefiltered = renderData.getTexture("envPrefiltered");
         const envIrradianceSH = renderData.getBuffer("envIrradianceSH");
@@ -602,8 +624,10 @@ export class DeferredLighting extends RenderPass {
             ADJUST_VBUFFER_SHADING_NORMALS: getVBufferNormalPolicy(renderData, vbuffer) ? 1 : 0,
             SHADOW_MODE: shadowMode,
             SHADOW_TERMINATOR_GEOMETRY_OFFSET: this.shadowTerminatorGeometryOffset,
-            HAS_FINITE_EMITTERS: scene.hasFiniteEmitters ? 1 : 0,
-            AREA_LIGHT_GRID: this.mAreaGrid,
+            HAS_FINITE_EMITTERS: (useShadowVisBuf && shadowVisMeta ? shadowVisMeta.hasFiniteEmitters : scene.hasFiniteEmitters) ? 1 : 0,
+            AREA_LIGHT_GRID: useShadowVisBuf && shadowVisMeta ? shadowVisMeta.areaLightGrid : this.mAreaGrid,
+            ...(useShadowVisBuf && { USE_SHADOW_VISIBILITY_BUFFER: 1 }),
+            ...(useShadowVisBuf && shadowVisMeta?.softSunEnabled && { SHADOW_VIS_SOFT_SUN: 1 }),
             USE_ANALYTIC_LIGHTS: this.analyticLights && scene.useAnalyticLights ? 1 : 0,
             USE_ENV_LIGHT: useEnv ? 1 : 0,
             USE_ENV_BACKGROUND: useEnvBg ? 1 : 0,
@@ -633,7 +657,7 @@ export class DeferredLighting extends RenderPass {
         if (useEnvBgPrefiltered) defines.add("ENV_BACKGROUND_PREFILTERED", 1);
         // render-fix P9: in ShadowMap mode (with CSM edge connected, enforced at compile()), lights not covered by the
         // cascaded shadow map get ray-traced visibility when a BVH is present.
-        const rtLights = this.shadowMode === "ShadowMap" && !!shadowMap && scene.worldBounds !== null && this.analyticLights && scene.useAnalyticLights;
+        const rtLights = !useShadowVisBuf && this.shadowMode === "ShadowMap" && !!shadowMap && scene.worldBounds !== null && this.analyticLights && scene.useAnalyticLights;
         if (rtLights) defines.add("RT_LIGHT_VISIBILITY", 1);
         const useAoBentNormal = !useSkyIndirect && useEnv && ao !== undefined && bentNormalTex !== undefined;
         if (useAoBentNormal) defines.add("AO_BENT_NORMAL_INPUT", 1);
@@ -673,7 +697,17 @@ export class DeferredLighting extends RenderPass {
         cb["gCamForward"] = fwd.map((x) => x / len);
         cb["gEnvSpecLodScale"] = !useEnvPrefiltered && env ? Math.max(0, env.texture.mipCount - 1) : 0;
         cb["gEnvPrefilteredMaxLod"] = useEnvPrefiltered ? Math.max(0, envPrefiltered!.mipCount - 1) : 0;
-        if (useShadowMap) {
+        if (useShadowVisBuf) {
+            root["gShadowVisibilityIn"] = shadowVisBuf!;
+            const lights = scene.activeLights;
+            cb["gShadowLightIndex"] =
+                shadowVisMeta && shadowVisMeta.csmLightIndex >= 0
+                    ? shadowVisMeta.csmLightIndex
+                    : shadowMode === 2
+                        ? lights.findIndex((l) => (l.type === LightType.Directional || l.type === LightType.Distant) && l.castShadow !== false)
+                        : -1;
+            cb["gCascadeCount"] = 0;
+        } else if (useShadowMap) {
             root["gCascadeData"] = cascadeBuf!;
             cb["gDepthBias"] = this.depthBias;
             cb["gNormalBias"] = this.normalBias;
