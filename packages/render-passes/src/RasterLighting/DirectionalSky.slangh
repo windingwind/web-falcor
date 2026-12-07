@@ -77,6 +77,39 @@ bool skyOpaqueInterface(TriangleHit hit, float hitT, float3 direction, inout flo
     return false;
 }
 
+/**
+ * Shadow ray of a shaded point (1 = unoccluded, 0 = blocked): any alpha-tested hit blocks, except that
+ * KHR_materials_unlit surfaces are camera-only (Blender Light Path "Is Camera Ray" mix, A387/A396) and are stepped past
+ * (nearest-first, bounded). Scenes without unlit or BLEND materials keep a single any-hit query.
+ */
+float skyShadowRayVisibility(Ray ray)
+{
+    SkyHitFilter filter;
+    uint instance, primitive;
+    float2 barycentrics;
+    float t;
+#ifdef SCENE_HAS_ALPHA_BLEND
+    for (uint layer = 0u; layer < kSkyMaxInterfaces; ++layer)
+    {
+        if (!traverseBvhFiltered(ray, false, filter, instance, primitive, barycentrics, t)) return 1.f;
+        TriangleHit hit;
+        hit.instanceID.index = instance;
+        hit.primitiveIndex = primitive;
+        hit.barycentrics = barycentrics;
+        if (!gScene.materials.getMaterialHeader(gScene.getMaterialID(hit.instanceID)).isUnlit()) return 0.f;
+        const VertexData vertex = gScene.getVertexData(hit);
+        const float3 stepN = dot(vertex.faceNormalW, ray.dir) >= 0.f ? vertex.faceNormalW : -vertex.faceNormalW;
+        const float remaining = ray.tMax - t;
+        ray.origin = computeRayOrigin(ray.origin + ray.dir * t, stepN);
+        ray.tMax = remaining;
+        if (!(remaining > 0.f)) return 1.f;
+    }
+    return 0.f; // fail closed after kSkyMaxInterfaces unlit layers
+#else
+    return traverseBvhFiltered(ray, true, filter, instance, primitive, barycentrics, t) ? 0.f : 1.f;
+#endif
+}
+
 enum SkyRayQuery
 {
     SkyPath,

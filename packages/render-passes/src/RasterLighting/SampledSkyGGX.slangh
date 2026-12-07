@@ -228,13 +228,7 @@ float3 shadePreparedReflection<M : IMaterialInstance>(ShadingData sd, M mi, uint
         if (light.shadowDisabled == 0u && traceScenePath(
             Ray(computeRayOrigin(sd.posW, side), ls.dir, 0.f, ls.distance), SkyRayQuery::SkyShadow).found) continue;
 #else
-        SkyHitFilter filter;
-        uint instance, primitive;
-        float2 barycentrics;
-        float t;
-        if (light.shadowDisabled == 0u && traverseBvhFiltered(
-            Ray(computeRayOrigin(sd.posW, side), ls.dir, 0.f, ls.distance), true, filter,
-            instance, primitive, barycentrics, t)) continue;
+        if (light.shadowDisabled == 0u && skyShadowRayVisibility(Ray(computeRayOrigin(sd.posW, side), ls.dir, 0.f, ls.distance)) <= 0.f) continue;
 #endif
         result += mi.eval(sd, ls.dir, sg) * ls.Li;
     }

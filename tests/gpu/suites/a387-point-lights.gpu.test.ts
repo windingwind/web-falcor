@@ -328,6 +328,52 @@ gpuTest("A387.SkyVisibility.unlitDoesNotOccludeTheSky", async ({ device }) => {
     expectEq(opaque < clear - 0.05, true, "a lit opaque panel in the same place occludes part of the sky (control)");
 });
 
+// ---- 3. A396: the shadow ray of a bounce hit also passes unlit surfaces ----
+
+/**
+ * SkyVisibility's one-bounce term shades the surface a hemisphere ray hits (here the underside of a lit ceiling) with the
+ * point light and a shadow ray (`skySecondaryVisibility`). That ray used to treat an unlit blocker between the ceiling and
+ * the light as opaque, so the bounced light vanished; in Cycles (Is Camera Ray mix) the unlit panel is invisible to it.
+ */
+async function bounceIrradiance(device: Device, blocker: Blocker) {
+    const manager = new TextureManager();
+    const materials = await buildGltfMaterials([
+        { pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 1], metallicFactor: 0, roughnessFactor: 1 } },
+        { extensions: { KHR_materials_unlit: {} }, doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [0.5, 0.5, 0.5, 1] } },
+        { doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [0.5, 0.5, 0.5, 1], metallicFactor: 0, roughnessFactor: 1 } },
+    ], [], manager);
+    // Receiver z = 0 (centre pixel), lit ceiling z = 1 over x in [0.2, 2.2] (the camera ray along x = 0 misses it), the light
+    // between them at (1.2, 0, 0.5), the blocker at z = 0.75 between the light and the ceiling.
+    const meshes = [panel(0, 0, 2, 0), panel(1, 1.2, 1.0, 2)];
+    if (blocker !== "none") meshes.push(panel(0.75, 1.2, 0.6, blocker === "unlit" ? 1 : 2));
+    const scene = new Scene(device, meshes, materials, [{ type: LightType.Point, posW: new float3(1.2, 0, 0.5), intensity: new float3(20, 20, 20) }], manager);
+    scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([0, 0, 0, 1]) } as never));
+    scene.camera.setPosition(new float3(0, 0, 3.5));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    const graph = new RenderGraph(device, "A396-SkyVisBounce");
+    graph.onResize(kSize, kSize);
+    graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
+    graph.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX" }), "SkyVis");
+    graph.addEdge("G.vbuffer", "SkyVis.vbuffer");
+    graph.addEdge("G.viewW", "SkyVis.viewW");
+    graph.markOutput("SkyVis.skyIndirect");
+    graph.setScene(scene);
+    graph.execute(device.renderContext);
+    const px = await readOutput(device, graph, "SkyVis.skyIndirect");
+    return (px[kCenter]! + px[kCenter + 1]! + px[kCenter + 2]!) / 3;
+}
+
+gpuTest("A396.SkyVisibility.bounceShadowRayPassesUnlit", async ({ device }) => {
+    const clear = await bounceIrradiance(device, "none");
+    const unlit = await bounceIrradiance(device, "unlit");
+    const opaque = await bounceIrradiance(device, "opaque");
+    console.log(`# A396_BOUNCE_UNLIT clear=${clear} unlit=${unlit} opaque=${opaque}`);
+    expectEq(clear > 0.05, true, "the lit ceiling bounces the point light onto the receiver");
+    expectEq(Math.abs(unlit - clear) < 0.05 * clear, true, "an unlit panel between the ceiling and the light leaves the bounced light unchanged");
+    expectEq(opaque < 0.8 * clear, true, "a lit opaque panel in the same place reduces it (control)");
+});
+
 // ---- vector helpers ----
 function add(a: float3, b: float3) { return new float3(a.x + b.x, a.y + b.y, a.z + b.z); }
 function sub(a: float3, b: float3) { return new float3(a.x - b.x, a.y - b.y, a.z - b.z); }

@@ -58,16 +58,11 @@ struct SkyVisibilityResult
 
 #include "RenderPasses/RasterLighting/DirectionalSky.slangh"
 
-/** Shadow test of a secondary shading point (fast 1-hit alpha-tested visibility; avoids nested 8-hit BLEND loops
+/** Shadow test of a secondary shading point (1-hit alpha-tested visibility; avoids nested 8-hit BLEND loops
     inside GlassRefraction's sky-ray bounce kernel, which exceeded the L40S watchdog on Scene 20 in NEMO 8979629). */
 float skySecondaryVisibility(const ShadingData sd, const AnalyticLightSample ls, const float3 positionError)
 {
-    SkyHitFilter filter;
-    uint instance, primitive;
-    float2 barycentrics;
-    float t;
-    const Ray ray = boundedAnalyticShadowRay(sd.posW, sd.faceN, ls.dir, ls.distance, positionError);
-    return !traverseBvhFiltered(ray, true, filter, instance, primitive, barycentrics, t) ? 1.f : 0.f;
+    return skyShadowRayVisibility(boundedAnalyticShadowRay(sd.posW, sd.faceN, ls.dir, ls.distance, positionError));
 }
 
 #include "RenderPasses/RasterLighting/SkyLightSample.slangh"
