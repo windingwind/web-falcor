@@ -9,6 +9,7 @@ import {
     type RenderData,
     RenderPass,
     RenderPassReflection,
+    readFrameClockState,
     registerRenderPass,
     type CompileData,
     type Device,
@@ -78,6 +79,7 @@ export class ImpactFrames extends RenderPass {
         addTexInput(reflection, "src", "Scene color");
         addTexInput(reflection, "mask", "Optional foreground matte in red [0,1]; takes precedence over posW", true);
         addTexInput(reflection, "posW", "Optional GBuffer position; nonzero alpha marks foreground", true);
+        addTexInput(reflection, "clock", "Optional FrameClock / HitStopClock / MultiClockShutter clock (uses frameIndex)", true);
         addColorOutput(reflection, "dst", "Event-accented scene color", ...compileData.defaultTexDims);
         return reflection;
     }
@@ -97,7 +99,9 @@ export class ImpactFrames extends RenderPass {
                 throw new Error("ImpactFrames foreground inputs must match the graph output dimensions");
             }
         }
-        const active = this.mFrameIndex >= this.mEventFrame && this.mFrameIndex - this.mEventFrame < this.mDurationFrames;
+        const clock = readFrameClockState(renderData, "clock", "ImpactFrames");
+        const frameIndex = clock ? clock.frameIndex : this.mFrameIndex;
+        const active = frameIndex >= this.mEventFrame && frameIndex - this.mEventFrame < this.mDurationFrames;
         if (
             active &&
             this.mIntensity > 0 &&

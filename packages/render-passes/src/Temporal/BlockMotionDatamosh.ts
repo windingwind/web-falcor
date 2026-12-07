@@ -21,12 +21,14 @@
 
 import {
     ComputePass,
+    FieldFlags,
     Properties,
     RenderPass,
     RenderPassReflection,
     ResourceBindFlags,
     ResourceFormat,
     getFormatBytesPerBlock,
+    readFrameClockState,
     registerRenderPass,
     seededHash,
     seededUniform,
@@ -232,6 +234,10 @@ export class BlockMotionDatamosh extends RenderPass {
         reflection.addInput("src", "Linear HDR colour of the new frame").bindFlags(ResourceBindFlags.ShaderResource);
         reflection.addInput("mvec", "Motion vectors (UV, previous minus current position)").bindFlags(ResourceBindFlags.ShaderResource);
         reflection
+            .addInput("clock", "Optional FrameClock / HitStopClock / MultiClockShutter clock (uses frameIndex)")
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
+        reflection
             .addOutput("dst", "Datamoshed colour with src alpha")
             .texture2D(width, height)
             .format(ResourceFormat.RGBA32Float)
@@ -249,7 +255,9 @@ export class BlockMotionDatamosh extends RenderPass {
         const height = destination.height;
         validateFrameSize(source, motionVectors, width, height);
 
-        const frame = this.beginHistoryFrame(width, height);
+        const clock = readFrameClockState(renderData, "clock", "BlockMotionDatamosh");
+        const frameIndex = clock ? clock.frameIndex : this.mFrameIndex;
+        const frame = this.beginHistoryFrame(width, height, frameIndex);
         const blocksX = Math.ceil(width / this.mBlockSize);
         const blocksY = Math.ceil(height / this.mBlockSize);
         try {
@@ -257,7 +265,7 @@ export class BlockMotionDatamosh extends RenderPass {
             const motionTargets = this.mMotionRing.beginFrame(context, blocksX, blocksY, frame);
             // No retained reference picture (after any reset, resize or dispose) means an I-frame.
             const reference = outputTargets.history[0]?.textures[kOutputChannel];
-            const isIntraFrame = reference === undefined || this.isKeyframe(this.mFrameIndex);
+            const isIntraFrame = reference === undefined || this.isKeyframe(frameIndex);
             const framesSinceIntraFrame = isIntraFrame ? 0 : this.mFramesSinceIntraFrame + 1;
             // A held field is re-applied for motionHoldFrames frames after each estimate. The first P-frame after an
             // I-frame always estimates, so a replay that starts from any keyframe reproduces the hold phase.
@@ -266,7 +274,7 @@ export class BlockMotionDatamosh extends RenderPass {
             const reuseHeldMotion = !isIntraFrame && isHoldFrame && heldMotion !== undefined;
             const blockMotion = motionTargets.textures[kMotionChannel]!;
 
-            this.estimateBlockMotion(context, motionVectors, reuseHeldMotion ? heldMotion : null, blockMotion, blocksX, blocksY);
+            this.estimateBlockMotion(context, motionVectors, reuseHeldMotion ? heldMotion : null, blockMotion, blocksX, blocksY, frameIndex);
             this.compensateMotion(
                 context,
                 source,
@@ -278,7 +286,7 @@ export class BlockMotionDatamosh extends RenderPass {
 
             this.mMotionRing.commit(undefined);
             this.mOutputRing.commit(undefined);
-            this.mLastFrameIndex = this.mFrameIndex;
+            this.mLastFrameIndex = frameIndex;
             this.mFramesSinceReset = frame.frameIndex;
             this.mFramesSinceIntraFrame = framesSinceIntraFrame;
         } catch (error) {
@@ -302,8 +310,8 @@ export class BlockMotionDatamosh extends RenderPass {
      * seek and resets. In Mosh cut mode a shot boundary keeps the history so the new shot moshes the old pixels; all
      * other reasons (fresh, explicit, seek, resolution) still reset. The returned frame drives both history rings.
      */
-    private beginHistoryFrame(width: number, height: number): HistoryFrame {
-        const isConsecutive = this.mLastFrameIndex !== null && this.mFrameIndex === this.mLastFrameIndex + 1;
+    private beginHistoryFrame(width: number, height: number, frameIndex: number): HistoryFrame {
+        const isConsecutive = this.mLastFrameIndex !== null && frameIndex === this.mLastFrameIndex + 1;
         if (!isConsecutive) this.mHistory.reset(kSeekResetReason);
         const tracked = this.mHistory.begin(this.scene, `${width}x${height}`);
         const carriesAcrossCut = this.mCutMode === DatamoshCutMode.Mosh && kShotBoundaryReasons.includes(tracked.reason);
@@ -319,6 +327,7 @@ export class BlockMotionDatamosh extends RenderPass {
         blockMotion: Texture,
         blocksX: number,
         blocksY: number,
+        frameIndex: number,
     ): void {
         this.mEstimatePass ??= ComputePass.create(this.device, { path: kEstimateShaderFile });
         const root = this.mEstimatePass.getRootVar();
@@ -328,7 +337,7 @@ export class BlockMotionDatamosh extends RenderPass {
         root["CB"]["gMotionStepsPerPixel"] = this.mMotionPrecision;
         root["CB"]["gReuseHeldMotion"] = heldMotion ? 1 : 0;
         root["CB"]["gRefreshProbability"] = this.mRefreshProbability;
-        root["CB"]["gRefreshFrameSeed"] = intraRefreshFrameSeed(this.mSeed, this.mFrameIndex);
+        root["CB"]["gRefreshFrameSeed"] = intraRefreshFrameSeed(this.mSeed, frameIndex);
         root["gMotionVectors"] = motionVectors;
         root["gHeldBlockMotion"] = heldMotion ?? this.placeholder();
         root["gBlockMotion"] = blockMotion;

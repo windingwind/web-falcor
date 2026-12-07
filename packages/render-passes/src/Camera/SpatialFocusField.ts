@@ -122,6 +122,7 @@ export class SpatialFocusField extends RenderPass {
         const reflection = new RenderPassReflection();
         const [width, height] = compileData.defaultTexDims;
         addTexInput(reflection, "posW", "World position (GBufferRaster posW; w = 0 without geometry)");
+        addTexInput(reflection, "cameraState", "CameraEdit / CameraShake / DollyZoom ordering dependency", true);
         reflection
             .addOutput("cocField", "CoC field for ApertureBokeh.cocField (r = signed CoC in pixels, g = view depth)")
             .texture2D(width, height)

@@ -184,6 +184,7 @@ export class ApertureBokeh extends RenderPass {
         addTexInput(reflection, "color", "Linear HDR color");
         addTexInput(reflection, "posW", "World position (GBufferRaster posW; w = 0 without geometry); unused with cocField", true);
         addTexInput(reflection, "cocField", "CoC field (RG32Float: signed CoC in pixels, view depth), e.g. SpatialFocusField", true);
+        addTexInput(reflection, "cameraState", "CameraEdit / CameraShake / DollyZoom ordering dependency", true);
         addColorOutput(reflection, "dst", "Color with shaped-aperture depth of field", ...compileData.defaultTexDims);
         return reflection;
     }

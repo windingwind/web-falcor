@@ -286,6 +286,12 @@ export class CascadedShadowMap extends RenderPass {
         r.addInput("lightingState", "LightEdit / SceneLighting ordering dependency")
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(FieldFlags.Optional);
+        r.addInput("cameraState", "CameraEdit / CameraShake / DollyZoom ordering dependency")
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
+        r.addInput("deformState", "WorldBend ordering dependency")
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         return r;
     }
 

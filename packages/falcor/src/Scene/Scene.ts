@@ -514,14 +514,71 @@ export interface ImportedEnvironmentBaseline {
     readonly rotationDeg: readonly [number, number, number];
 }
 
+/** Read-only snapshot of the imported camera pose and optics (owned by Scene, read by CameraEdit/CameraShake/DollyZoom; A418). */
+export interface ImportedCameraBaseline {
+    readonly position: readonly [number, number, number];
+    readonly target: readonly [number, number, number];
+    readonly up: readonly [number, number, number];
+    readonly focalLength: number;
+    readonly frameHeight: number;
+    readonly aspectRatio: number;
+    readonly nearPlane: number;
+    readonly farPlane: number;
+    readonly projectionShift: readonly [number, number];
+    readonly focalDistance: number;
+    readonly apertureRadius: number;
+    readonly orthographic: { readonly xmag: number; readonly ymag: number } | null;
+}
+
 /**
- * Documented read-only snapshot of the scene's imported materials, lights, and environment (A223).
+ * Documented read-only snapshot of the scene's imported materials, lights, environment, and camera (A223 / A418).
  * Owned by the Scene/loader; edit nodes only read it to restore baseline or layer non-destructive overrides.
  */
 export interface SceneImportedBaseline {
     readonly materials: readonly ImportedMaterialBaseline[];
     readonly lights: readonly ImportedLightBaseline[];
     readonly environment: ImportedEnvironmentBaseline;
+    readonly camera: ImportedCameraBaseline;
+}
+
+function snapshotCameraBaseline(cam: Camera): ImportedCameraBaseline {
+    const p = cam.getPosition();
+    const t = cam.getTarget();
+    const u = cam.getUpVector();
+    const shift = cam.getProjectionShift();
+    const ortho = cam.getOrthographic();
+    return Object.freeze({
+        position: Object.freeze([p.x, p.y, p.z] as const),
+        target: Object.freeze([t.x, t.y, t.z] as const),
+        up: Object.freeze([u.x, u.y, u.z] as const),
+        focalLength: cam.getFocalLength(),
+        frameHeight: cam.getFrameHeight(),
+        aspectRatio: cam.getAspectRatio(),
+        nearPlane: cam.getNearPlane(),
+        farPlane: cam.getFarPlane(),
+        projectionShift: Object.freeze([shift.x, shift.y] as const),
+        focalDistance: cam.getFocalDistance(),
+        apertureRadius: cam.getApertureRadius(),
+        orthographic: ortho ? Object.freeze({ xmag: ortho.xmag, ymag: ortho.ymag }) : null,
+    });
+}
+
+function applyCameraBaseline(cam: Camera, snap: ImportedCameraBaseline): void {
+    cam.setPosition(new float3(snap.position[0], snap.position[1], snap.position[2]));
+    cam.setTarget(new float3(snap.target[0], snap.target[1], snap.target[2]));
+    cam.setUpVector(new float3(snap.up[0], snap.up[1], snap.up[2]));
+    cam.setFrameHeight(snap.frameHeight);
+    cam.setAspectRatio(snap.aspectRatio);
+    if (snap.orthographic) {
+        cam.setOrthographic(snap.orthographic.xmag, snap.orthographic.ymag);
+    } else {
+        cam.setPerspective();
+        cam.setFocalLength(snap.focalLength);
+    }
+    cam.setDepthRange(snap.nearPlane, snap.farPlane);
+    cam.setProjectionShift(snap.projectionShift[0], snap.projectionShift[1]);
+    cam.setFocalDistance(snap.focalDistance);
+    cam.setApertureRadius(snap.apertureRadius);
 }
 
 function cloneBasicDesc(b: BasicMaterialDesc): BasicMaterialDesc {
@@ -764,6 +821,7 @@ export class Scene {
         // Native adds the default viewpoint (the selected camera's pose) at scene creation.
         this.viewpoints.length = 0;
         this.addViewpoint();
+        this._importedCamera = snapshotCameraBaseline(this.camera);
         if (this.cameraNodeID !== undefined && cameras[animated]) cameras[animated]!.hasAnimation = true;
         // Fold KHR_animation_pointer camera property tracks into the scene's animation range.
         const cameraPropertyRanges = cameras.flatMap((cam) => (cam.propertyAnimation ? [cameraPropertyTimeRange(cam.propertyAnimation)] : []));
@@ -1749,6 +1807,7 @@ export class Scene {
             ),
         );
         this.analyticLightIds = this.analyticLights.map((_, index) => `scene:${index}`);
+        this._importedCamera = snapshotCameraBaseline(this.camera);
         // Every measured material appends its arrays; offsets are handed to the shader.
         const regions: { at: number; data: ArrayBufferView }[] = [];
         let bufferSize = 0;
@@ -2231,6 +2290,11 @@ export class Scene {
         intensity: 1,
         rotationDeg: Object.freeze([0, 0, 0] as const),
     });
+    private _importedCamera: ImportedCameraBaseline;
+    /** Pre-chain camera state captured on first CameraEdit/CameraShake/DollyZoom mutation (A418). */
+    private ownedCameraBeforeChain: ImportedCameraBaseline | null = null;
+    /** Pre-chain deformation state captured on first WorldBend node mutation (A418). */
+    private ownedDeformationBeforeChain: { readonly stage: DeformationStage | null; readonly poseTime: number } | null = null;
     /** Stable light IDs (`scene:N` or `user:<name>`) aligned 1:1 with `this.analyticLights` (A223). */
     private analyticLightIds: string[] = [];
     /** Per-target ownership sets tracking only state mutated by MaterialEdit / LightEdit nodes (A223). */
@@ -2242,13 +2306,51 @@ export class Scene {
     private readonly ownedEmissiveEditIndices = new Set<number>();
     private ownedEnvEdit = false;
 
-    /** Documented read-only snapshot of the scene's imported materials, lights, and environment (A223). */
+    /** Documented read-only snapshot of the scene's imported materials, lights, environment, and camera (A223 / A418). */
     get importedBaseline(): SceneImportedBaseline {
         return Object.freeze({
             materials: this._importedMaterials,
             lights: this._importedLights,
             environment: this._importedEnvironment,
+            camera: this._importedCamera,
         });
+    }
+
+    /** Captures pre-chain camera state before the first camera-edit node mutates `scene.camera` (A418). */
+    markCameraEditApplied(): void {
+        if (this.ownedCameraBeforeChain === null) {
+            this.ownedCameraBeforeChain = snapshotCameraBaseline(this.camera);
+        }
+    }
+    /** True when a CameraEdit / CameraShake / DollyZoom node mutated `scene.camera` in the prior execution. */
+    get hasCameraEditOverrides(): boolean { return this.ownedCameraBeforeChain !== null; }
+    /** Restores ONLY camera state owned by prior camera-edit nodes (preserving unrelated live/API camera edits). */
+    restoreOwnedCameraEdit(): void {
+        if (this.ownedCameraBeforeChain === null) return;
+        const prev = this.ownedCameraBeforeChain;
+        this.ownedCameraBeforeChain = null;
+        applyCameraBaseline(this.camera, prev);
+    }
+
+    /** Captures pre-chain deformation state before the first WorldBend node mutates `scene.deformationStage` (A418). */
+    markDeformationEditApplied(poseTime = 0): void {
+        if (this.ownedDeformationBeforeChain === null) {
+            this.ownedDeformationBeforeChain = { stage: this.deformationStage, poseTime };
+        }
+    }
+    /** True when a WorldBend graph node installed a deformation stage in the prior execution. */
+    get hasDeformationEditOverrides(): boolean { return this.ownedDeformationBeforeChain !== null; }
+    /** Restores ONLY deformation state owned by prior WorldBend nodes (preserving unrelated API deformation stages). */
+    restoreOwnedDeformationEdit(): void {
+        if (this.ownedDeformationBeforeChain === null) return;
+        const prev = this.ownedDeformationBeforeChain;
+        this.ownedDeformationBeforeChain = null;
+        this.setDeformationStage(prev.stage);
+        // Re-pose twice so both current and previous vertex buffers immediately reflect the restored (undeformed) stage.
+        if (this.isAnimated()) {
+            this.animate(prev.poseTime);
+            this.animate(prev.poseTime);
+        }
     }
 
     /** Marks that a MaterialEdit graph node applied overrides to `materialIndex` (restored on next frame start). */

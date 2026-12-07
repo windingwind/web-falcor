@@ -12,7 +12,7 @@
  * property (datamosh, impact frames, speed lines) then advance their frame clock.
  */
 import { Properties, float3, type RenderGraph, type RenderPass, type Scene } from "@web-falcor/falcor";
-import { validatePhysicsStep, type PhysicsStepPass } from "@web-falcor/render-passes";
+import { FrameClock, validatePhysicsStep, type PhysicsStepPass } from "@web-falcor/render-passes";
 
 interface LightingSnapshot { intensities: number[][]; environment: number; }
 interface TimeSampledPass extends RenderPass, Partial<PhysicsStepPass> {
@@ -117,7 +117,30 @@ export function sampleFrame(
 ): void {
     if (!Number.isFinite(time)) throw new Error("Frame time must be finite.");
     if (physicsStep !== undefined) validatePhysicsStep(physicsStep);
-    for (const { pass } of graph.getPasses()) {
+    const passes = graph.getPasses();
+    const clockPasses = passes.filter(({ pass }) => pass instanceof FrameClock);
+    if (clockPasses.length > 0) {
+        // A418 (v2 explicit graph clock): feed FrameClock nodes directly and stop overwriting
+        // downstream pass `time` / `frameIndex` properties.
+        for (const { pass } of clockPasses) {
+            pass.setProperties(
+                new Properties({
+                    sourceTime: time,
+                    presentationTime: time,
+                    ...(frameIndex !== undefined ? { frameIndex } : {}),
+                    resetMotion,
+                }),
+            );
+        }
+        for (const { pass } of passes) {
+            const sampled = pass as TimeSampledPass;
+            sampled.setMotionReset?.(resetMotion);
+            if (physicsStep !== undefined && sampled.setPhysicsStep) sampled.setPhysicsStep(physicsStep);
+        }
+        return;
+    }
+    // Frozen v1 replay path: graphs without a FrameClock node keep the stack/2 + stack/3.1 property-write hooks.
+    for (const { pass } of passes) {
         const sampled = pass as TimeSampledPass;
         sampled.setMotionReset?.(resetMotion);
         if (physicsStep !== undefined && sampled.setPhysicsStep) sampled.setPhysicsStep(physicsStep);

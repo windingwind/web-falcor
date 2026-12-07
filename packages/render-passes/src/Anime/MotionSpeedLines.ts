@@ -8,6 +8,7 @@ import {
     type RenderData,
     RenderPass,
     RenderPassReflection,
+    readFrameClockState,
     registerRenderPass,
     type CompileData,
     type Device,
@@ -104,6 +105,7 @@ export class MotionSpeedLines extends RenderPass {
         const reflection = new RenderPassReflection();
         addTexInput(reflection, "src", "Scene color");
         addTexInput(reflection, "motion", "Optional UV motion vectors for directional steering", true);
+        addTexInput(reflection, "clock", "Optional FrameClock / HitStopClock / MultiClockShutter clock (uses frameIndex)", true);
         addColorOutput(reflection, "dst", "Color with event speed lines", ...compileData.defaultTexDims);
         return reflection;
     }
@@ -120,7 +122,9 @@ export class MotionSpeedLines extends RenderPass {
         if (motion && (motion.width !== destination.width || motion.height !== destination.height)) {
             throw new Error("MotionSpeedLines motion dimensions must match the graph output");
         }
-        const age = this.mFrameIndex - this.mEventFrame;
+        const clock = readFrameClockState(renderData, "clock", "MotionSpeedLines");
+        const frameIndex = clock ? clock.frameIndex : this.mFrameIndex;
+        const age = frameIndex - this.mEventFrame;
         const envelope = age >= 0 && age < this.mDurationFrames ? (1 - age / this.mDurationFrames) ** 2 : 0;
         this.mPass ??= ComputePass.create(this.device, { path: kShaderFile });
         const root = this.mPass.getRootVar();

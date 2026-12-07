@@ -20,6 +20,7 @@
 
 import {
     ComputePass,
+    FieldFlags,
     Properties,
     RenderData,
     RenderPass,
@@ -93,6 +94,9 @@ export class DepthOfField extends RenderPass {
         const [w, h] = compileData.defaultTexDims;
         r.addInput("color", "Linear colour").bindFlags(ResourceBindFlags.ShaderResource);
         r.addInput("posW", "World position (w = 0: background)").bindFlags(ResourceBindFlags.ShaderResource);
+        r.addInput("cameraState", "CameraEdit / CameraShake / DollyZoom ordering dependency")
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         r.addOutput("dst", "Colour with depth of field")
             .texture2D(w, h)
             .format(ResourceFormat.RGBA32Float)

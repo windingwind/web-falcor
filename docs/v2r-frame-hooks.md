@@ -1,6 +1,14 @@
-# V2R item driver: frame hooks (v2r-stack/3.1)
+# V2R item driver: frame hooks (v1-replay only; v2r-stack/3.1 & stack/4)
 
-Three optional fields of a `stepSeq` frame let item clips use the time-based features of stack/3 that the
+> **Status (A418 / D146): v1-replay only.**
+> These driver side-channel hooks (`frameIndex` property overwrites, `shake`, `shutter`, `deformation`, and
+> per-frame `setCamera` optics) are kept **solely for frozen v1 benchmark replay**. New v2 items MUST use the
+> first-class render-graph nodes (`FrameClock`, `HitStopClock`, `MultiClockShutter`, `CameraEdit`,
+> `CameraShake`, `DollyZoom`, `WorldBend`) wired through explicit graph edges — see `docs/time-camera-nodes.md`.
+> When a graph contains a `FrameClock` node, `v2r/frame-controls.ts` feeds `FrameClock` directly and does not
+> overwrite downstream node properties.
+
+Three optional fields of a `stepSeq` frame let v1 item clips use the time-based features of stack/3 that the
 driver could not reach before. All of them are opt-in: a frame without them renders exactly as on stack/3,
 so stack/3 items replay bit-identically.
 

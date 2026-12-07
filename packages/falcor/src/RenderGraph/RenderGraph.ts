@@ -905,17 +905,23 @@ export class RenderGraph {
             this.renderSettingsKey = key;
         }
         if (!this.compiled) this.compile(ctx);
+        // A418: restore any prior CameraEdit/CameraShake/DollyZoom overrides before camera.beginFrame()
+        // so jitter and previous-matrix history roll on the restored camera cleanly.
+        if (gExecuteDepth === 0 && this.scene) {
+            this.scene.restoreOwnedCameraEdit();
+        }
         // Native Mogwai calls Scene::update() (camera beginFrame: jitter pattern
         // advance) before executing the graph each frame; web folds it in here.
         this.scene?.camera.beginFrame();
         const profiler = ctx.device.profilerHook;
         profiler?.startEvent("RenderGraphExe::execute()");
         const executionDictionary = new Map<string, unknown>();
-        // A223: restore any prior MaterialEdit / LightEdit overrides before executing the outermost graph so
-        // removing/disconnecting edit nodes or running an unedited graph on the same Scene is cleanly isolated.
+        // A223 / A418: restore any prior MaterialEdit / LightEdit / WorldBend overrides before executing the outermost
+        // graph so removing/disconnecting edit nodes or running an unedited graph on the same Scene is cleanly isolated.
         if (gExecuteDepth === 0 && this.scene) {
             this.scene.restoreImportedMaterials();
             this.scene.restoreImportedLighting();
+            this.scene.restoreOwnedDeformationEdit();
         }
         gExecuteDepth++;
         try {

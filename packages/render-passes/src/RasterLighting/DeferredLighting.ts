@@ -334,6 +334,7 @@ export class DeferredLighting extends RenderPass {
             .flags(FieldFlags.Optional);
         r.addInput("lightingState", "SceneLighting / LightEdit ordering dependency").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
         r.addInput("materialState", "MaterialEdit ordering dependency").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
+        r.addInput("cameraState", "CameraEdit / CameraShake / DollyZoom ordering dependency").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
         r.addInput(kClipBuffer, "Per-instance clip entries (GBufferRaster clipBuffer): visibility rays ignore clipped geometry")
             .rawBuffer(0)
             .bindFlags(ResourceBindFlags.ShaderResource)

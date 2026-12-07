@@ -70,6 +70,7 @@ export * from "./RenderGraph/RenderPassReflection.js";
 export * from "./RenderGraph/RenderPass.js";
 export * from "./RenderGraph/UIWidgets.js";
 export * from "./RenderGraph/RenderGraph.js";
+export * from "./RenderGraph/FrameClockState.js";
 export * from "./RenderGraph/DerivedViews.js";
 export * from "./RenderGraph/MultiViewSubgraph.js";
 export * from "./Utils/Properties.js";
