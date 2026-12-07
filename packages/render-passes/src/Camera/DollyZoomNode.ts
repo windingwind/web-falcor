@@ -188,7 +188,6 @@ export class DollyZoomNode extends RenderPass {
     }
 }
 
-registerRenderPass(kPassName, {
-    create: (d, p) => new DollyZoomNode(d, p),
+registerRenderPass(kPassName, (d, p) => new DollyZoomNode(d, p), {
     desc: "Dolly zoom camera node keeping subject framing constant while scaling focal length with target distance.",
 });

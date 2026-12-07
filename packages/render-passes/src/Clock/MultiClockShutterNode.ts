@@ -211,7 +211,6 @@ export class MultiClockShutterNode extends RenderPass {
     }
 }
 
-registerRenderPass(kPassName, {
-    create: (d, p) => new MultiClockShutterNode(d, p),
+registerRenderPass(kPassName, (d, p) => new MultiClockShutterNode(d, p), {
     desc: "Multi-clock shutter sampling node publishing per-sub-sample presentation/source clock times and box weights.",
 });

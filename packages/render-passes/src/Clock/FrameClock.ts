@@ -132,7 +132,6 @@ export class FrameClock extends RenderPass {
     }
 }
 
-registerRenderPass(kPassName, {
-    create: (d, p) => new FrameClock(d, p),
+registerRenderPass(kPassName, (d, p) => new FrameClock(d, p), {
     desc: "Explicit graph clock input publishing presentationTime, sourceTime, and frameIndex to downstream nodes.",
 });

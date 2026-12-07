@@ -176,7 +176,6 @@ export class WorldBendNode extends RenderPass {
     }
 }
 
-registerRenderPass(kPassName, {
-    create: (d, p) => new WorldBendNode(d, p),
+registerRenderPass(kPassName, (d, p) => new WorldBendNode(d, p), {
     desc: "WorldBend Inception-style scene deformation node installing ConsistentDeformationStage and ordering via deformState.",
 });

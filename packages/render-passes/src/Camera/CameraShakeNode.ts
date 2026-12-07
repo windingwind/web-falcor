@@ -159,7 +159,6 @@ export class CameraShakeNode extends RenderPass {
     }
 }
 
-registerRenderPass(kPassName, {
-    create: (d, p) => new CameraShakeNode(d, p),
+registerRenderPass(kPassName, (d, p) => new CameraShakeNode(d, p), {
     desc: "Event-driven 6-DoF camera shake node layered on the presentation clock and chained via inCameraState -> cameraState.",
 });

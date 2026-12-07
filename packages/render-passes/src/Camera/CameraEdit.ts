@@ -207,7 +207,6 @@ export class CameraEdit extends RenderPass {
     }
 }
 
-registerRenderPass(kPassName, {
-    create: (d, p) => new CameraEdit(d, p),
+registerRenderPass(kPassName, (d, p) => new CameraEdit(d, p), {
     desc: "Non-destructive camera pose and optics override node chained via inCameraState -> cameraState.",
 });

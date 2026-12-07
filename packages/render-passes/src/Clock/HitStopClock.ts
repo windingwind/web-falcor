@@ -164,7 +164,6 @@ export class HitStopClock extends RenderPass {
     }
 }
 
-registerRenderPass(kPassName, {
-    create: (d, p) => new HitStopClock(d, p),
+registerRenderPass(kPassName, (d, p) => new HitStopClock(d, p), {
     desc: "Hit-stop / time-remap clock node built on HitStopTimeline (holds sourceTime while presentationTime advances).",
 });
