@@ -36,6 +36,7 @@ const kStubDevice = {
     createSampler: () => ({}),
     createTexture2D: () => ({}),
     createBuffer: () => ({}),
+    renderContext: { submitBeforeQueueWrite: () => {} },
     limits: {
         maxBindingsPerBindGroup: 1000,
         maxBindGroups: 4,
