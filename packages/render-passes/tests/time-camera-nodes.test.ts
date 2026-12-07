@@ -13,7 +13,7 @@ const mockDevice = {} as Device;
 const mockCtx = {} as RenderContext;
 
 function makeDummyTex(name: string): Texture {
-    return { name, width: 1, height: 1 } as unknown as Texture;
+    return Object.assign(Object.create(Texture.prototype), { name, width: 1, height: 1 }) as Texture;
 }
 
 describe("A418 time, camera, and deformation render-graph nodes", () => {
