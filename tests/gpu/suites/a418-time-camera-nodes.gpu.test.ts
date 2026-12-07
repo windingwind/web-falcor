@@ -78,14 +78,20 @@ function meanLuma(data: Float32Array): number {
     return s / Math.max(1, n);
 }
 
-gpuTest("A418.frameClockDrivesImpactFrames", async ({ device, renderContext }) => {
+async function execAndRead(device: Device, graph: RenderGraph, output: string, size = 32): Promise<Float32Array> {
+    graph.execute(device.getRenderContext());
+    return readOutput(device, graph, output, size, size);
+}
+
+gpuTest("A418.frameClockDrivesImpactFrames", async ({ device }) => {
+    const size = 32;
     const scene = makeTestScene(device);
     const graph = new RenderGraph(device, "A418-clock");
-    graph.setScene(scene);
+    graph.onResize(size, size);
 
     const clock = createPass(device, "FrameClock", { frameRate: 24, frameIndex: 0 });
-    const gbuf = createPass(device, "GBufferRaster");
-    const light = createPass(device, "DeferredLighting");
+    const gbuf = createPass(device, "GBufferRaster", {});
+    const light = createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" });
     // ImpactFrames has frameIndex=0 in its own properties, but is wired to FrameClock.clock!
     const impact = createPass(device, "ImpactFrames", {
         frameIndex: 0,
@@ -99,21 +105,17 @@ gpuTest("A418.frameClockDrivesImpactFrames", async ({ device, renderContext }) =
     graph.addPass(gbuf, "GBuffer");
     graph.addPass(light, "Light");
     graph.addPass(impact, "Impact");
-    graph.addEdge("GBuffer.posW", "Light.posW");
-    graph.addEdge("GBuffer.normW", "Light.normW");
-    graph.addEdge("GBuffer.diffuseOpacity", "Light.diffuseOpacity");
-    graph.addEdge("GBuffer.specRough", "Light.specRough");
-    graph.addEdge("GBuffer.emissive", "Light.emissive");
-    graph.addEdge("GBuffer.matlExtra", "Light.matlExtra");
+    graph.addEdge("GBuffer.vbuffer", "Light.vbuffer");
     graph.addEdge("Light.color", "Impact.src");
     graph.addEdge("Clock.clock", "Impact.clock");
     graph.markOutput("Impact.dst");
+    graph.setScene(scene);
 
-    const f0 = await readOutput(renderContext, graph, "Impact.dst", 32, 32);
+    const f0 = await execAndRead(device, graph, "Impact.dst", size);
 
     // Advance ONLY FrameClock.frameIndex to 2 (ImpactFrames.frameIndex stays 0!).
     clock.setProperties(new Properties({ frameIndex: 2 }));
-    const f2 = await readOutput(renderContext, graph, "Impact.dst", 32, 32);
+    const f2 = await execAndRead(device, graph, "Impact.dst", size);
 
     if (impact.getProperties().get("frameIndex") !== 0) {
         throw new Error("ImpactFrames.frameIndex property should not have been overwritten");
@@ -123,7 +125,8 @@ gpuTest("A418.frameClockDrivesImpactFrames", async ({ device, renderContext }) =
     }
 });
 
-gpuTest("A418.cameraEditShakeDollyZoomChainAndIsolation", async ({ device, renderContext }) => {
+gpuTest("A418.cameraEditShakeDollyZoomChainAndIsolation", async ({ device }) => {
+    const size = 32;
     const scene = makeTestScene(device);
 
     // Establish an unrelated live/API camera edit BEFORE running any camera-edit graph.
@@ -131,28 +134,21 @@ gpuTest("A418.cameraEditShakeDollyZoomChainAndIsolation", async ({ device, rende
 
     // Plain unedited graph baseline (with the live API camera edit).
     const plainGraph = new RenderGraph(device, "A418-plain-cam");
-    plainGraph.setScene(scene);
-    plainGraph.addPass(createPass(device, "GBufferRaster"), "GBuffer");
-    plainGraph.addPass(createPass(device, "DeferredLighting"), "Light");
-    plainGraph.addEdge("GBuffer.posW", "Light.posW");
-    plainGraph.addEdge("GBuffer.normW", "Light.normW");
-    plainGraph.addEdge("GBuffer.diffuseOpacity", "Light.diffuseOpacity");
-    plainGraph.addEdge("GBuffer.specRough", "Light.specRough");
-    plainGraph.addEdge("GBuffer.emissive", "Light.emissive");
-    plainGraph.addEdge("GBuffer.matlExtra", "Light.matlExtra");
+    plainGraph.onResize(size, size);
+    plainGraph.addPass(createPass(device, "GBufferRaster", {}), "GBuffer");
+    plainGraph.addPass(createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" }), "Light");
+    plainGraph.addEdge("GBuffer.vbuffer", "Light.vbuffer");
     plainGraph.markOutput("Light.color");
-    const baselineImg = await readOutput(renderContext, plainGraph, "Light.color", 32, 32);
+    plainGraph.setScene(scene);
+    const baselineImg = await execAndRead(device, plainGraph, "Light.color", size);
 
     // Edited graph: deliberately add GBuffer/Light BEFORE CameraEdit -> CameraShake to prove
     // ordering comes from cameraState edges, NOT pass insertion order!
     const editGraph = new RenderGraph(device, "A418-edit-cam");
-    editGraph.setScene(scene);
-    editGraph.addPass(createPass(device, "GBufferRaster"), "GBuffer");
-    editGraph.addPass(createPass(device, "DeferredLighting"), "Light");
-    editGraph.addPass(
-        createPass(device, "FrameClock", { frameRate: 24, frameIndex: 6 }),
-        "Clock",
-    );
+    editGraph.onResize(size, size);
+    editGraph.addPass(createPass(device, "GBufferRaster", {}), "GBuffer");
+    editGraph.addPass(createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" }), "Light");
+    editGraph.addPass(createPass(device, "FrameClock", { frameRate: 24, frameIndex: 6 }), "Clock");
     editGraph.addPass(
         createPass(device, "CameraEdit", { origin: [0.0, 0.0, 2.2], target: [0, 0, 0], fovY: 55 }),
         "CamEdit",
@@ -169,21 +165,17 @@ gpuTest("A418.cameraEditShakeDollyZoomChainAndIsolation", async ({ device, rende
     editGraph.addEdge("Clock.clock", "CamShake.clock");
     editGraph.addEdge("CamShake.cameraState", "GBuffer.cameraState");
     editGraph.addEdge("CamShake.cameraState", "Light.cameraState");
-    editGraph.addEdge("GBuffer.posW", "Light.posW");
-    editGraph.addEdge("GBuffer.normW", "Light.normW");
-    editGraph.addEdge("GBuffer.diffuseOpacity", "Light.diffuseOpacity");
-    editGraph.addEdge("GBuffer.specRough", "Light.specRough");
-    editGraph.addEdge("GBuffer.emissive", "Light.emissive");
-    editGraph.addEdge("GBuffer.matlExtra", "Light.matlExtra");
+    editGraph.addEdge("GBuffer.vbuffer", "Light.vbuffer");
     editGraph.markOutput("Light.color");
+    editGraph.setScene(scene);
 
-    const editedImg = await readOutput(renderContext, editGraph, "Light.color", 32, 32);
+    const editedImg = await execAndRead(device, editGraph, "Light.color", size);
     if (!(maxDiff(editedImg, baselineImg) > 0.05)) {
         throw new Error(`Expected CameraEdit+CameraShake chain to change render (maxDiff=${maxDiff(editedImg, baselineImg)})`);
     }
 
     // Running plainGraph on the same Scene must restore the exact pre-edit camera (including the API edit x=0.35!).
-    const afterPlainImg = await readOutput(renderContext, plainGraph, "Light.color", 32, 32);
+    const afterPlainImg = await execAndRead(device, plainGraph, "Light.color", size);
     if (maxDiff(afterPlainImg, baselineImg) !== 0) {
         throw new Error(`Expected unedited graph isolation to restore pre-edit camera exactly (maxDiff=${maxDiff(afterPlainImg, baselineImg)})`);
     }
@@ -192,30 +184,27 @@ gpuTest("A418.cameraEditShakeDollyZoomChainAndIsolation", async ({ device, rende
     }
 
     // Also test same-scene removePass on editGraph.
-    await readOutput(renderContext, editGraph, "Light.color", 32, 32);
+    await execAndRead(device, editGraph, "Light.color", size);
     editGraph.removePass("CamShake");
     editGraph.removePass("CamEdit");
-    const afterRemoveImg = await readOutput(renderContext, editGraph, "Light.color", 32, 32);
+    const afterRemoveImg = await execAndRead(device, editGraph, "Light.color", size);
     if (maxDiff(afterRemoveImg, baselineImg) !== 0) {
         throw new Error(`Expected removePass on camera nodes to restore pre-edit camera (maxDiff=${maxDiff(afterRemoveImg, baselineImg)})`);
     }
 });
 
-gpuTest("A418.worldBendNodeEdgeOrderingAndRestore", async ({ device, renderContext }) => {
+gpuTest("A418.worldBendNodeEdgeOrderingAndRestore", async ({ device }) => {
+    const size = 32;
     const scene = makeTestScene(device);
 
     const plainGraph = new RenderGraph(device, "A418-plain-bend");
-    plainGraph.setScene(scene);
-    plainGraph.addPass(createPass(device, "GBufferRaster"), "GBuffer");
-    plainGraph.addPass(createPass(device, "DeferredLighting"), "Light");
-    plainGraph.addEdge("GBuffer.posW", "Light.posW");
-    plainGraph.addEdge("GBuffer.normW", "Light.normW");
-    plainGraph.addEdge("GBuffer.diffuseOpacity", "Light.diffuseOpacity");
-    plainGraph.addEdge("GBuffer.specRough", "Light.specRough");
-    plainGraph.addEdge("GBuffer.emissive", "Light.emissive");
-    plainGraph.addEdge("GBuffer.matlExtra", "Light.matlExtra");
+    plainGraph.onResize(size, size);
+    plainGraph.addPass(createPass(device, "GBufferRaster", {}), "GBuffer");
+    plainGraph.addPass(createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" }), "Light");
+    plainGraph.addEdge("GBuffer.vbuffer", "Light.vbuffer");
     plainGraph.markOutput("Light.color");
-    const unbentImg = await readOutput(renderContext, plainGraph, "Light.color", 32, 32);
+    plainGraph.setScene(scene);
+    const unbentImg = await execAndRead(device, plainGraph, "Light.color", size);
 
     // Reference render using the v1 WorldBend preset directly.
     const refScene = makeTestScene(device);
@@ -231,23 +220,19 @@ gpuTest("A418.worldBendNodeEdgeOrderingAndRestore", async ({ device, renderConte
     preset.applyTo(refScene, 0, 0);
     refScene.animate(0);
     const refGraph = new RenderGraph(device, "A418-ref-bend");
-    refGraph.setScene(refScene);
-    refGraph.addPass(createPass(device, "GBufferRaster"), "GBuffer");
-    refGraph.addPass(createPass(device, "DeferredLighting"), "Light");
-    refGraph.addEdge("GBuffer.posW", "Light.posW");
-    refGraph.addEdge("GBuffer.normW", "Light.normW");
-    refGraph.addEdge("GBuffer.diffuseOpacity", "Light.diffuseOpacity");
-    refGraph.addEdge("GBuffer.specRough", "Light.specRough");
-    refGraph.addEdge("GBuffer.emissive", "Light.emissive");
-    refGraph.addEdge("GBuffer.matlExtra", "Light.matlExtra");
+    refGraph.onResize(size, size);
+    refGraph.addPass(createPass(device, "GBufferRaster", {}), "GBuffer");
+    refGraph.addPass(createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" }), "Light");
+    refGraph.addEdge("GBuffer.vbuffer", "Light.vbuffer");
     refGraph.markOutput("Light.color");
-    const refBentImg = await readOutput(renderContext, refGraph, "Light.color", 32, 32);
+    refGraph.setScene(refScene);
+    const refBentImg = await execAndRead(device, refGraph, "Light.color", size);
 
     // Node graph: add GBuffer BEFORE WorldBend to verify ordering via deformState edge!
     const bendGraph = new RenderGraph(device, "A418-node-bend");
-    bendGraph.setScene(scene);
-    bendGraph.addPass(createPass(device, "GBufferRaster"), "GBuffer");
-    bendGraph.addPass(createPass(device, "DeferredLighting"), "Light");
+    bendGraph.onResize(size, size);
+    bendGraph.addPass(createPass(device, "GBufferRaster", {}), "GBuffer");
+    bendGraph.addPass(createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" }), "Light");
     bendGraph.addPass(createPass(device, "FrameClock", { frameRate: 24, frameIndex: 0 }), "Clock");
     bendGraph.addPass(
         createPass(device, "WorldBend", {
@@ -261,15 +246,11 @@ gpuTest("A418.worldBendNodeEdgeOrderingAndRestore", async ({ device, renderConte
     );
     bendGraph.addEdge("Clock.clock", "Bend.clock");
     bendGraph.addEdge("Bend.deformState", "GBuffer.deformState");
-    bendGraph.addEdge("GBuffer.posW", "Light.posW");
-    bendGraph.addEdge("GBuffer.normW", "Light.normW");
-    bendGraph.addEdge("GBuffer.diffuseOpacity", "Light.diffuseOpacity");
-    bendGraph.addEdge("GBuffer.specRough", "Light.specRough");
-    bendGraph.addEdge("GBuffer.emissive", "Light.emissive");
-    bendGraph.addEdge("GBuffer.matlExtra", "Light.matlExtra");
+    bendGraph.addEdge("GBuffer.vbuffer", "Light.vbuffer");
     bendGraph.markOutput("Light.color");
+    bendGraph.setScene(scene);
 
-    const nodeBentImg = await readOutput(renderContext, bendGraph, "Light.color", 32, 32);
+    const nodeBentImg = await execAndRead(device, bendGraph, "Light.color", size);
     if (!(maxDiff(nodeBentImg, unbentImg) > 0.05)) {
         throw new Error(`Expected WorldBend node to visibly deform scene (maxDiff=${maxDiff(nodeBentImg, unbentImg)})`);
     }
@@ -278,7 +259,7 @@ gpuTest("A418.worldBendNodeEdgeOrderingAndRestore", async ({ device, renderConte
     }
 
     // Running plainGraph on the same Scene must restore the undeformed scene cleanly.
-    const restoredImg = await readOutput(renderContext, plainGraph, "Light.color", 32, 32);
+    const restoredImg = await execAndRead(device, plainGraph, "Light.color", size);
     if (!(maxDiff(restoredImg, unbentImg) <= 1e-5)) {
         throw new Error(`Expected unedited graph on same Scene to restore undeformed geometry (maxDiff=${maxDiff(restoredImg, unbentImg)})`);
     }
