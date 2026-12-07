@@ -13,7 +13,7 @@ import { chromium } from "playwright";
 import { gpuSuiteTimeoutMs } from "../tests/gpu/harness/suite-budget.mjs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { existsSync, realpathSync } from "node:fs";
+import { accessSync, constants, existsSync, realpathSync, statfsSync } from "node:fs";
 import { dirListing } from "../scripts/vite-plugin-dir-listing.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -50,11 +50,26 @@ if (useSwiftShader) {
 // CHROME_ARGS (space-separated, e.g. "--js-flags=--expose-gc") for debugging runs.
 if (process.env.CHROME_ARGS) args.push(...process.env.CHROME_ARGS.split(" ").filter(Boolean));
 
+const ignoreDefaultArgs = ["--enable-features"];
+if (process.platform === "linux") {
+    // Playwright otherwise puts Chromium's mapped WebGPU upload buffers in TMPDIR.
+    // Use native shared memory on pool hosts with room for multiple 256 MiB texture
+    // analysis batches, while keeping Playwright's default in small containers.
+    try {
+        const shm = "/dev/shm";
+        accessSync(shm, constants.W_OK | constants.X_OK);
+        const { bsize, bavail } = statfsSync(shm);
+        if (bsize * bavail >= 1024 ** 3) ignoreDefaultArgs.push("--disable-dev-shm-usage");
+    } catch {
+        // Chromium retains its default temporary-directory staging path.
+    }
+}
+
 const browser = await chromium.launch({
     channel: "chromium",
     // Hardware Vulkan requires the headed GPU init path (under Xvfb); SwiftShader works headless.
     headless: true,
-    ignoreDefaultArgs: ["--enable-features"],
+    ignoreDefaultArgs,
     args,
 });
 
