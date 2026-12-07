@@ -577,7 +577,7 @@ export function buildMotionBvh(triangles: BvhTriangle[], triMin: Float32Array, t
         cent[o + 1] = 0.5 * (triMin[o + 1]! + triMax[o + 1]!);
         cent[o + 2] = 0.5 * (triMin[o + 2]! + triMax[o + 2]!);
     }
-    return finishBvh(triangles, buildBvhSubtree({ count, bmin: triMin, bmax: triMax, cent }));
+    return finishBvh(triangles, buildBvhSubtree({ n: count, bmin: triMin, bmax: triMax, cent }));
 }
 
 /** The top levels of a median-split build: inner nodes with their bounds, and leaf ranges of the permuted index. */
