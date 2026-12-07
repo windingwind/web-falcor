@@ -3423,8 +3423,8 @@ export class Scene {
                     const nodeMat = mesh.nodeID !== undefined && g[mesh.nodeID] ? g[mesh.nodeID]! : (mesh.transform ?? identity);
                     const worldVerts = skinned ?? worldVerticesOf(base, nodeMat);
                     if (this.deformationStage) {
-                        const prevDef = this.deformationStage.previous.deformVertices(worldVerts);
-                        const curDef = this.deformationStage.current.deformVertices(worldVerts);
+                        const prevDef = worldVerts.map((v) => deformVertex(this.deformationStage!.previous, v));
+                        const curDef = worldVerts.map((v) => deformVertex(this.deformationStage!.current, v));
                         return curDef.map((cv, vi) => {
                             const pv = prevDef[vi]!;
                             const nx = pv.normal.x + (cv.normal.x - pv.normal.x) * u;
@@ -3471,8 +3471,8 @@ export class Scene {
         }
 
         const bvhTris: BvhTriangle[] = [];
-        const triMin = new Float32Array(totalTris * 3);
-        const triMax = new Float32Array(totalTris * 3);
+        const triMin = new Float64Array(totalTris * 3);
+        const triMax = new Float64Array(totalTris * 3);
         let triCursor = 0;
 
         for (let meshID = 0; meshID < instanceCount; meshID++) {

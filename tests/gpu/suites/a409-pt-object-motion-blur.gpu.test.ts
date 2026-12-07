@@ -1,7 +1,7 @@
 import {
-    AlphaMode, EnvMap, LightType, MaterialType, Properties, RenderGraph, Scene,
-    createPass, float2, float3, float4, float4x4,
-    type AnalyticLight, type Device, type SceneAnimationData, type SceneMaterialDesc, type SceneMeshDesc,
+    AlphaMode, EnvMap, MaterialType, Properties, RenderGraph, Scene, TextureManager,
+    createPass, float2, float3, float4, quatf,
+    type AnalyticLight, type AnimationChannel, type Device, type SceneMaterialDesc, type SceneMeshDesc, type SceneNode,
 } from "@web-falcor/falcor";
 import { gpuTest } from "../harness/registry.js";
 import { readOutput } from "./gltf-finite-read.js";
@@ -42,15 +42,20 @@ function makeFloorMesh(y: number, size: number, materialID: number): SceneMeshDe
     };
 }
 
+function makeNode(name: string): SceneNode {
+    return { parent: -1, name, t: new float3(0, 0, 0), r: quatf.identity(), s: new float3(1, 1, 1) };
+}
+
 function makeAnimatedScene(
     device: Device,
     meshes: SceneMeshDesc[],
     materials: SceneMaterialDesc[],
     lights: AnalyticLight[],
-    animData: SceneAnimationData,
+    nodes: SceneNode[],
+    channels: AnimationChannel[],
     envVal = 0.0,
 ): Scene {
-    const scene = new Scene(device, meshes, materials, lights, undefined, animData);
+    const scene = new Scene(device, meshes, materials, lights, new TextureManager(), [], nodes, channels);
     scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([envVal, envVal, envVal, 1]) } as never));
     scene.camera.setPosition(new float3(0, 0, 4));
     scene.camera.setTarget(new float3(0, 0, 0));
@@ -86,22 +91,16 @@ gpuTest("A409.translatingQuadAnalyticCoverage", async ({ device }) => {
     };
     // Quad width = 0.6 centered at x=0, translating from x = -1.0 at t=0 to x = +1.0 at t=1 (speed = 2.0 u/s).
     // At t = 0.5 with frameRate = 1, shutterTime = 0.5, position = "Center" -> open = 0.25 (x=-0.5), close = 0.75 (x=+0.5).
-    const animData: SceneAnimationData = {
-        nodes: [{ name: "QuadNode", parent: -1, transform: float4x4.identity() }],
-        channels: [
-            {
-                nodeID: 0,
-                target: "translation",
-                times: new Float32Array([0, 1]),
-                values: new Float32Array([-1, 0, 0, 1, 0, 0]),
-                interpolation: "LINEAR",
-            },
-        ],
-        start: 0,
-        duration: 1,
-        weightTracks: [],
-    };
-    const scene = makeAnimatedScene(device, [makeQuadMesh(-0.3, 0.3, -0.3, 0.3, 0, 0, 0)], [whiteMat], [], animData, 0);
+    const channels: AnimationChannel[] = [
+        {
+            nodeID: 0,
+            path: "translation",
+            times: new Float32Array([0, 1]),
+            values: new Float32Array([-1, 0, 0, 1, 0, 0]),
+            interp: "LINEAR",
+        },
+    ];
+    const scene = makeAnimatedScene(device, [makeQuadMesh(-0.3, 0.3, -0.3, 0.3, 0, 0, 0)], [whiteMat], [], [makeNode("QuadNode")], channels, 0);
     scene.animate(0.5);
 
     // 1. Motion-blurred render via FrameClock -> PathTracer(objectMotionBlur: true).
@@ -161,22 +160,16 @@ gpuTest("A409.rotatingBarShowsArcNotChord", async ({ device }) => {
     // With frameRate=1, sourceTime=0.5, shutterTime=1.0, position="Center" -> shutter covers [0, 1] (full 0..90 deg!).
     const s45 = Math.sin(Math.PI / 4);
     const c45 = Math.cos(Math.PI / 4);
-    const animData: SceneAnimationData = {
-        nodes: [{ name: "BarNode", parent: -1, transform: float4x4.identity() }],
-        channels: [
-            {
-                nodeID: 0,
-                target: "rotation",
-                times: new Float32Array([0, 1]),
-                values: new Float32Array([0, 0, 0, 1, 0, 0, s45, c45]),
-                interpolation: "LINEAR",
-            },
-        ],
-        start: 0,
-        duration: 1,
-        weightTracks: [],
-    };
-    const scene = makeAnimatedScene(device, [makeQuadMesh(0.2, 1.5, -0.08, 0.08, 0, 0, 0)], [whiteMat], [], animData, 0);
+    const channels: AnimationChannel[] = [
+        {
+            nodeID: 0,
+            path: "rotation",
+            times: new Float32Array([0, 1]),
+            values: new Float32Array([0, 0, 0, 1, 0, 0, s45, c45]),
+            interp: "LINEAR",
+        },
+    ];
+    const scene = makeAnimatedScene(device, [makeQuadMesh(0.2, 1.5, -0.08, 0.08, 0, 0, 0)], [whiteMat], [], [makeNode("BarNode")], channels, 0);
     scene.animate(0.5);
 
     const graph = new RenderGraph(device, "A409-rot-arc");
@@ -229,22 +222,16 @@ gpuTest("A409.coMovingCameraAndObjectStaySharp", async ({ device }) => {
         basic: { baseColor: new float4(0, 0, 0, 1), emissive: new float3(1, 1, 1), emissiveFactor: 1 },
     };
     // Object translates from x=0 at t=0 to x=1 at t=1.
-    const animData: SceneAnimationData = {
-        nodes: [{ name: "QuadNode", parent: -1, transform: float4x4.identity() }],
-        channels: [
-            {
-                nodeID: 0,
-                target: "translation",
-                times: new Float32Array([0, 1]),
-                values: new Float32Array([0, 0, 0, 1, 0, 0]),
-                interpolation: "LINEAR",
-            },
-        ],
-        start: 0,
-        duration: 1,
-        weightTracks: [],
-    };
-    const scene = makeAnimatedScene(device, [makeQuadMesh(-0.4, 0.4, -0.4, 0.4, 0, 0, 0)], [whiteMat], [], animData, 0);
+    const channels: AnimationChannel[] = [
+        {
+            nodeID: 0,
+            path: "translation",
+            times: new Float32Array([0, 1]),
+            values: new Float32Array([0, 0, 0, 1, 0, 0]),
+            interp: "LINEAR",
+        },
+    ];
+    const scene = makeAnimatedScene(device, [makeQuadMesh(-0.4, 0.4, -0.4, 0.4, 0, 0, 0)], [whiteMat], [], [makeNode("QuadNode")], channels, 0);
     scene.camera.setShutterInterval(0, 1);
 
     const graph = new RenderGraph(device, "A409-comoving");
@@ -303,21 +290,15 @@ gpuTest("A409.movingEmitterNeeBsdfConsistency", async ({ device }) => {
         header: { materialType: MaterialType.Standard, alphaMode: AlphaMode.Opaque },
         basic: { baseColor: new float4(0.8, 0.8, 0.8, 1), specular: new float4(0, 0.9, 0, 0) },
     };
-    const animData: SceneAnimationData = {
-        nodes: [{ name: "EmitterNode", parent: -1, transform: float4x4.identity() }],
-        channels: [
-            {
-                nodeID: 0,
-                target: "translation",
-                times: new Float32Array([0, 1]),
-                values: new Float32Array([-1.2, 0, 0, 1.2, 0, 0]),
-                interpolation: "LINEAR",
-            },
-        ],
-        start: 0,
-        duration: 1,
-        weightTracks: [],
-    };
+    const channels: AnimationChannel[] = [
+        {
+            nodeID: 0,
+            path: "translation",
+            times: new Float32Array([0, 1]),
+            values: new Float32Array([-1.2, 0, 0, 1.2, 0, 0]),
+            interp: "LINEAR",
+        },
+    ];
     // Overhead moving emissive panel at y=+1.2 illuminating a static diffuse floor at y=-0.6.
     const emitterMesh: SceneMeshDesc = {
         materialID: 0,
@@ -334,7 +315,7 @@ gpuTest("A409.movingEmitterNeeBsdfConsistency", async ({ device }) => {
         indices: new Uint32Array([0, 2, 1, 0, 3, 2]),
     };
     const floorMesh = makeFloorMesh(-0.6, 3.0, 1);
-    const scene = makeAnimatedScene(device, [emitterMesh, floorMesh], [emitterMat, floorMat], [], animData, 0);
+    const scene = makeAnimatedScene(device, [emitterMesh, floorMesh], [emitterMat, floorMat], [], [makeNode("EmitterNode")], channels, 0);
     scene.camera.setPosition(new float3(0, 0.8, 3.2));
     scene.camera.setTarget(new float3(0, -0.6, 0));
     scene.animate(0.5);
@@ -391,7 +372,8 @@ gpuTest("A409.refusesEvenMotionStepsAndConnectedVbuffer", async ({ device }) => 
         [makeQuadMesh(-1, 1, -1, 1, 0, 0)],
         [{ name: "M", header: { materialType: MaterialType.Standard, alphaMode: AlphaMode.Opaque }, basic: { baseColor: new float4(0.5, 0.5, 0.5, 1) } }],
         [],
-        { nodes: [], channels: [], start: 0, duration: 0, weightTracks: [] },
+        [],
+        [],
         0.1,
     );
     const g = new RenderGraph(device, "A409-refuse-vbuf");
