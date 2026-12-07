@@ -1,0 +1,6 @@
+{
+  "testSet": [
+    "DeferredLighting.shadowMapModeShadowsLightsTheMapDoesNotCover",
+    "DeferredLighting.shadowMapSpotlightHonorsOcclusionAndKhrSpecular"
+  ]
+}

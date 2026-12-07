@@ -22,6 +22,36 @@ from 0.5833 to 0.4377 stops against the frozen Cycles reference. The raster impl
 continues to honor the glTF material contract.
 [Blender 4.4.3 glTF importer](https://github.com/blender/blender/blob/v4.4.3/scripts/addons_core/io_scene_gltf2/blender/imp/pbrMetallicRoughness.py#L802-L809).
 
+## Spotlight visibility and KHR_materials_specular in ShadowMap mode (A378/A245)
+
+In `DeferredLighting` with `shadowMode: "ShadowMap"`, analytic lights not covered by the cascaded
+shadow map (point, spot, and area lights) trace ray visibility (`RT_LIGHT_VISIBILITY`, render-fix
+P9), and `GltfImporter` always maps `KHR_materials_specular` (render-fix step 6). Both landed in
+`516010c6`, which moved the frozen A245 spotlight COMPAT score from `0.0399` stops (`d4f7ef1a`,
+`516010c6~1`) to `0.3026` stops (`6c14f890`) and `0.3375` stops on `c0409013` (post-A211 phase 3;
+NEMO `9032949`, `9033132`). Single-mechanism ablations on `c0409013` moved the frozen score to
+`0.0658` stops without `RT_LIGHT_VISIBILITY` and `0.1961` stops without `KHR_materials_specular`,
+while `A1c` back-face normal flipping had zero effect (`0.3375` stops) and reverting
+`PrincipledEnergy` worsened it (`0.4008` stops).
+
+Matched linear-radiance comparison against Blender 4.4.3 Cycles on `c0409013` (NEMO `9033206`, all
+4 spotlights) shows that both mechanisms are physically required for Cycles parity:
+
+- Direct spotlight radiance (all 262,144 pixels): `c0409013` mean `7.1499` vs Cycles direct
+  `7.1495` (`+0.005%`, MAE `0.1379`), compared to MAE `1.0251` (`7.4x` worse; `115x` worse in the
+  14,665 shadowed pixels: `16.1156` vs `0.1396`) without `RT_LIGHT_VISIBILITY` and MAE `1.6386`
+  (`11.9x` worse; `18.1x` worse in the 117,305 open pixels: `19.3511` vs `15.8647`) without
+  `KHR_materials_specular`.
+- Full-scene beauty (world plus all 4 spotlights, 262,144 pixels): `c0409013` MAE `1.8667` vs
+  Cycles, compared to `2.7223` (`+46%` worse) without `RT_LIGHT_VISIBILITY` and `3.2793` (`+76%`
+  worse) without `KHR_materials_specular`.
+
+The pre-`516010c6` `0.0399`-stop score on the frozen SH-only graph resulted from unshadowed
+spotlight leakage (`15.6x` brighter tone-mapped `T.dst` in shadowed pixels) and omitted
+`KHR_materials_specular` (`+23%` brighter `T.dst` in open pixels) offsetting the frozen graph's
+lack of indirect light in the tone-mapped comparator. The engine retains both `RT_LIGHT_VISIBILITY`
+and `KHR_materials_specular` (`DeferredLighting.shadowMapSpotlightHonorsOcclusionAndKhrSpecular`).
+
 ## KHR_materials_unlit
 
 - three.js: `MeshBasicMaterial` with `color` and `opacity` from `baseColorFactor` and `map` from

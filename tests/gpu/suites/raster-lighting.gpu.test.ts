@@ -505,3 +505,69 @@ gpuTest("DeferredLighting.shadowMapModeShadowsLightsTheMapDoesNotCover", async (
     expectEq(ground > 1000 && dark > 200, true, `the occluder shadows the point light on the ground (${dark} of ${ground})`);
     expectEq(bitwiseDiff(sm["color"]!, rt["color"]!), 0, "ShadowMap mode == RayTraced mode for a light the map does not cover (bitwise)");
 });
+
+gpuTest("DeferredLighting.shadowMapSpotlightHonorsOcclusionAndKhrSpecular", async ({ device }) => {
+    // A378 / A245 pin: in ShadowMap mode without a directional light, spotlights are ray-traced (RT_LIGHT_VISIBILITY,
+    // P9) and KHR_materials_specular attenuates dielectric F0 on the spotlight lobe (516010c6). Reverting either
+    // breaks direct Cycles parity (NEMO 9033206).
+    const makeScene = (specularFactor: number | undefined) => {
+        const groundMat = specularFactor !== undefined
+            ? {
+                basic: { baseColor: new float4(0.5, 0.5, 0.5, 1), specular: new float4(0, 0.2, 0, 0), ioR: 1.5 },
+                extension: { specular: { factor: specularFactor, color: [1, 1, 1] as [number, number, number] } },
+            }
+            : { basic: { baseColor: new float4(0.5, 0.5, 0.5, 1), specular: new float4(0, 0.2, 0, 0), ioR: 1.5 } };
+        const scene = new Scene(
+            device,
+            [
+                { ...quad(0, 0, 0, 2), materialID: 0 },
+                { ...quad(0.15, 0.55, 0.1, 0.35), materialID: 1 },
+            ],
+            [
+                groundMat,
+                { basic: { baseColor: new float4(0.7, 0.3, 0.2, 1), specular: new float4(0, 0.4, 0, 0) } },
+            ],
+            [{
+                type: LightType.Point,
+                posW: new float3(0.2, 1.5, 0.15),
+                dirW: new float3(0, -1, 0),
+                intensity: new float3(10, 10, 10),
+                openingAngle: Math.PI / 3,
+                penumbraAngle: Math.PI / 12,
+            }] as never,
+        );
+        scene.camera.setPosition(new float3(0.2, 1.8, 2.2));
+        scene.camera.setTarget(new float3(0.0, 0.0, 0.0));
+        scene.camera.setAspectRatio(1.0);
+        return scene;
+    };
+
+    const sceneKhr = makeScene(0.25);
+    const sm = await renderLighting(device, sceneKhr, { brdf: "LambertGGX", shadowMode: "ShadowMap", envLighting: false }, ["color", "diffuse", "specular"], false, true);
+    const rt = await renderLighting(device, sceneKhr, { brdf: "LambertGGX", shadowMode: "RayTraced", envLighting: false }, ["color", "diffuse", "specular"]);
+    const unshadowed = await renderLighting(device, sceneKhr, { brdf: "LambertGGX", shadowMode: "None", envLighting: false }, ["color", "diffuse", "specular"]);
+    const smDefaultSpec = await renderLighting(device, makeScene(undefined), { brdf: "LambertGGX", shadowMode: "ShadowMap", envLighting: false }, ["color", "diffuse", "specular"], false, true);
+
+    let ground = 0, shadowed = 0, unshadowedLitOnShadowed = 0, openCount = 0;
+    let openSpecKhr = 0, openSpecDefault = 0;
+    for (let i = 0; i < size * size; i++) {
+        if (sm["mask"]![i] !== 1 || Math.abs(sm["posW"]![i * 4 + 1]!) > 1e-4) continue;
+        ground++;
+        const diffSm = sm["diffuse"]![i * 4 + 1]!;
+        const specSm = sm["specular"]![i * 4 + 1]!;
+        const diffNone = unshadowed["diffuse"]![i * 4 + 1]!;
+        if (diffSm === 0 && specSm === 0 && diffNone > 1e-3) {
+            shadowed++;
+            unshadowedLitOnShadowed++;
+        } else if (diffSm > 1e-3) {
+            openCount++;
+            openSpecKhr += specSm;
+            openSpecDefault += smDefaultSpec["specular"]![i * 4 + 1]!;
+        }
+    }
+    const specRatio = openSpecDefault > 0 ? openSpecKhr / openSpecDefault : 0;
+    console.error(`# a378-spot-pin: ground=${ground} shadowed=${shadowed} open=${openCount} specRatio=${specRatio.toFixed(4)} smVsRt=${bitwiseDiff(sm["color"]!, rt["color"]!)}`);
+    expectEq(bitwiseDiff(sm["color"]!, rt["color"]!), 0, "ShadowMap spotlight equals RayTraced bitwise");
+    expectEq(shadowed > 200 && unshadowedLitOnShadowed === shadowed, true, `occluder shadows spotlight (${shadowed} px blocked in ShadowMap, lit in None)`);
+    expectEq(openCount > 500 && specRatio > 0.15 && specRatio < 0.45, true, `KHR_materials_specular factor 0.25 attenuates spotlight specular (ratio ${specRatio.toFixed(4)})`);
+});
