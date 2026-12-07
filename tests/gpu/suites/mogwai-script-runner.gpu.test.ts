@@ -56,9 +56,42 @@ for (const script of kAllScripts) {
         if (!selected) throw new SkipError("run with --filter NativeImageTestScript");
         await initScripting("/node_modules/pyodide");
         const [dir, name] = script.split("/");
-        const { frameCapture } = await runMogwaiScript(device, `/Falcor/tests/image_tests/${dir}/test_${name}.py`);
+        const source = `/Falcor/tests/image_tests/${dir}/test_${name}.py`;
+        const { frameCapture } = script === "renderpasses/ToneMapping"
+            ? await runNativeToneMapping(device, source)
+            : await runMogwaiScript(device, source);
         expectEq(frameCapture.captured.length > 0, true, `${script}.py captured ${frameCapture.captured.length} files`);
     });
+}
+
+async function runNativeToneMapping(device: Parameters<typeof runMogwaiSource>[0], url: string) {
+    // Native ToneMapper owns its exposure meter. WebFalcor uses an explicit node.
+    // Keep the native operators and exposure variants, wiring the meter only while auto exposure is on.
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+    const source = await response.text();
+    const addGraph = "m.addGraph(g)";
+    const autoExposureVariant = "    render_frames(m, 'autoExposure.' + str(b))";
+    const manualExposureVariants = "# fNumber";
+    for (const anchor of [addGraph, autoExposureVariant, manualExposureVariants]) {
+        expectEq(source.split(anchor).length, 2, `native ToneMapping script anchor ${anchor}`);
+    }
+    const adapted = source
+        .replace(addGraph, [
+            "g.addPass(createPass('AutoExposureMeanPass'), 'Meter')",
+            "g.addEdge('ImageLoader.dst', 'Meter.color')",
+            addGraph,
+        ].join("\n"))
+        .replace(autoExposureVariant, [
+            "    if b:",
+            "        g.addEdge('Meter.exposure', 'ToneMapping.exposure')",
+            autoExposureVariant,
+        ].join("\n"))
+        .replace(manualExposureVariants, [
+            "g.removeEdge('Meter.exposure', 'ToneMapping.exposure')",
+            manualExposureVariants,
+        ].join("\n"));
+    return runMogwaiSource(device, adapted, url.slice(0, url.lastIndexOf("/")), "test_ToneMapping.py");
 }
 
 gpuTest("MogwaiScriptRunner.activeGraphAndScript", async ({ device }) => {

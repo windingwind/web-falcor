@@ -1,0 +1,5 @@
+{
+  "test": "mogwai-script-runner.gpu.test.ts::NativeImageTestScript.renderpasses/ToneMapping",
+  "render": {},
+  "graph": {}
+}
