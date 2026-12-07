@@ -91,6 +91,11 @@ describe("A401 light size: sized lights are packed as the shapes the shaders sam
         expect(isSoftSun({ type: LightType.Directional, angularDiameterDeg: 0 })).toBe(false);
         expect(isSoftSun({ type: LightType.Directional })).toBe(false);
         expect(isSoftSun({ type: LightType.Distant, angularDiameterDeg: 0 })).toBe(false);
+        // a Distant light without a size keeps its old hard-shadow behaviour: no marker, still covered by the cascaded shadow map
+        expect(isSoftSun({ type: LightType.Distant })).toBe(false);
+        expect(f32({ type: LightType.Distant, dirW: new float3(0, -1, 0), intensity: I })[16]).toBe(0);
+        expect(f32(l)[16]).toBe(1);
+        expect(new SceneLight(l).angle).toBeCloseTo(half, 12); // read-only half-angle view for the native parity oracle
     });
 
     it("the host view used by the path light sampler matches the packed shape", () => {

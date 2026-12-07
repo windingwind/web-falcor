@@ -49,6 +49,9 @@ sceneBuilder.lights.angularDiameterDeg = 0.526   # Blender's default sun angle (
   falloff model and `range` are kept and evaluated at the sphere centre (Cycles' `spot_attenuation`). `tangent.x == 0` marks the sphere
   as a sized point light (`isSizedPointLight`); an analytic `SphereLight` has tangent (1, 0, 0).
 * **Directional with `angularDiameterDeg` > 0** is a `Distant` sun with `cosSubtendedAngle = cos(angularDiameterDeg / 2)`.
+* A **Distant** light without `angularDiameterDeg` keeps its default 0.53 deg cone and its old behaviour (cascaded shadow map, one visibility ray in the
+  deferred pass). A sun with an explicit size > 0 (Directional or Distant) is marked `tangent.x = 1` and is the only kind the deferred pass cone-samples
+  (`isSoftSun`); the cascaded shadow map skips it.
 * A size of 0 or unset packs the old light, bit for bit.
 
 ## Which passes see the size
