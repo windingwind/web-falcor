@@ -355,6 +355,7 @@
     "SceneSmoke.cs.slang",
     "TangentQueryTest.cs.slang",
     "WebFalcor/A217BlendEndpointTest.cs.slang",
+    "WebFalcor/A399StdInstanceProbe.cs.slang",
     "WebFalcor/BSDFEvalProbe.cs.slang",
     "WebFalcor/Debug/AutodiffProbe.cs.slang",
     "WebFalcor/Debug/BsdfFurnace.cs.slang",

@@ -32,6 +32,9 @@
  # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  **************************************************************************/
 __exported import Rendering.Materials.IMaterial;
+// A399: getStandardMaterialInstance's signature names StandardMaterialInstance in every variant, so the instance type is
+// imported unconditionally; only the Standard material (setupMaterialInstance) stays behind WEBFALCOR_MTL_STANDARD.
+__exported import Rendering.Materials.StandardMaterialInstance;
 #if WEBFALCOR_MTL_STANDARD
 import Rendering.Materials.StandardMaterial;
 #endif
