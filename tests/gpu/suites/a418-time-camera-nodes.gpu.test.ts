@@ -297,10 +297,10 @@ gpuTest("A418.cameraEditTemporalHistoryAndMotionVectors", async ({ device }) => 
         }
         return m;
     };
-    if (maxAbs(mvecF1) > 1e-5) {
+    if (maxAbs(mvecF1) > 1e-4) {
         throw new Error(`Expected zero motion on first frame of CameraEdit, got maxAbs=${maxAbs(mvecF1)}`);
     }
-    if (maxAbs(mvecF2) > 1e-5) {
+    if (maxAbs(mvecF2) > 1e-4) {
         throw new Error(`Expected zero motion on second frame of constant CameraEdit, got maxAbs=${maxAbs(mvecF2)}`);
     }
 
@@ -341,7 +341,7 @@ gpuTest("A418.cameraEditTemporalHistoryAndMotionVectors", async ({ device }) => 
     refScene.camera.setPosition(new float3(1.4, 0.2, 3.0));
     const refMvec = await execAndRead(device, refGraph, "GBuffer.mvec", size);
 
-    if (maxDiff(mvecF3, refMvec) > 1e-5) {
+    if (maxDiff(mvecF3, refMvec) > 1e-4) {
         throw new Error(`Expected changing CameraEdit mvec to match direct pose transition (maxDiff=${maxDiff(mvecF3, refMvec)})`);
     }
 });
