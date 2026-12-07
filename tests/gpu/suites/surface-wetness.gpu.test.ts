@@ -34,7 +34,7 @@ function makeFloorScene(device: Device, withRoof = false): Scene {
         mats.push({ basic: { baseColor: new float4(0.2, 0.2, 0.2, 1), specular: new float4(0, 0.9, 0, 0) } });
     }
     const scene = new Scene(device, meshes, mats, [
-        { type: LightType.Directional, dirW: new float3(0.0, -0.7071, -0.7071), intensity: new float3(4, 4, 4) },
+        { type: LightType.Directional, dirW: new float3(0.0, -0.7071, 0.7071), intensity: new float3(4, 4, 4) },
     ]);
     scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([0.3, 0.35, 0.45, 1]) }));
     scene.camera.setPosition(new float3(0, 1.5, 2.2));
