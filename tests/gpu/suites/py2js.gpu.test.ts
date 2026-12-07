@@ -216,7 +216,10 @@ gpuTest("Py2Js.scenesMatch", async ({ device }) => {
     if (!all.length) throw new SkipError("no scenes listed (the dev server provides listings)");
     let compared = 0;
     const failures: string[] = [];
-    for (const path of all) {
+    for (const [index, path] of all.entries()) {
+        // A scene pair can compile multiple pipelines. The outer runner uses
+        // these real milestones to tell a long corpus replay from a hang.
+        console.error(`# py2js scenes: starting ${index + 1}/${all.length}`);
         const dir = path.slice(0, path.lastIndexOf("/"));
         let pyScene: Scene;
         try {
