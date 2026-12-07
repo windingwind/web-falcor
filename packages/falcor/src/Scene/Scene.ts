@@ -3633,7 +3633,7 @@ export class Scene {
 
         const neededBytes = bvhMerged.byteLength;
         if (neededBytes > this.bvhCapacityBytes || !this.buffers["bvhNodes"]) {
-            this.buffers["bvhNodes"]?.destroy();
+            // Do not call destroy() synchronously: an earlier command encoder in the same submit may still reference it.
             this.bvhCapacityBytes = Math.max(neededBytes, 64);
             this.buffers["bvhNodes"] = new Buffer(this.device, {
                 size: this.bvhCapacityBytes,
