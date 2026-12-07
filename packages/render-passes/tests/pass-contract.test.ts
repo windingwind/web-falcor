@@ -565,6 +565,37 @@ const kContractCases: readonly PassContractCase[] = [
             iso: 0.75,
         },
     },
+    {
+        type: "Outline",
+        nonDefault: {
+            threshold: 0.25,
+            thickness: 2.5,
+            opacity: 0.8,
+            color: 0.1,
+        },
+    },
+    {
+        type: "Posterise",
+        nonDefault: {
+            levels: 8,
+            softness: 0.12,
+        },
+    },
+    {
+        type: "Xdog",
+        nonDefault: {
+            sigma: 2.0,
+            threshold: 0.05,
+            strength: 0.7,
+        },
+    },
+    {
+        type: "Lut",
+        nonDefault: {
+            name: "sepia",
+            strength: 0.65,
+        },
+    },
 ];
 
 function propertiesToObject(props: Properties): Record<string, PropertyValue> {

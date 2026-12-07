@@ -90,4 +90,4 @@ export class Xdog extends RenderPass {
         run(3, {}, { t0: T.src!, t1: b1, t2: b2 }, dst, W, H);
     }
 }
-registerRenderPass("Xdog", (d, p) => new Xdog(d, p), { desc: "RPI XDoG-style line darkening (DoG of luminance)" });
+registerRenderPass("RPIXdog", (d, p) => new Xdog(d, p), { desc: "RPI XDoG-style line darkening (DoG of luminance)" });

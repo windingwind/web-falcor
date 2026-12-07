@@ -39,4 +39,4 @@ export class Outline extends RenderPass {
         this.pass.execute(ctx, dst.width, dst.height);
     }
 }
-registerRenderPass("Outline", (d, p) => new Outline(d, p), { desc: "RPI outline (depth/normal edges)" });
+registerRenderPass("RPIOutline", (d, p) => new Outline(d, p), { desc: "RPI outline (depth/normal edges)" });

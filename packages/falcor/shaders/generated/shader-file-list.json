@@ -1181,6 +1181,14 @@
       "url": "/packages/render-passes/src/Stylize/LightShafts.cs.slang"
     },
     {
+      "path": "RenderPasses/Stylize/Lut.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/Lut.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Stylize/Outline.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/Outline.cs.slang"
+    },
+    {
       "path": "RenderPasses/Stylize/PaintCanvasAdvection.cs.slang",
       "url": "/packages/render-passes/src/Stylize/PaintCanvasAdvection.cs.slang"
     },
@@ -1195,6 +1203,10 @@
     {
       "path": "RenderPasses/Stylize/PixelateV2.cs.slang",
       "url": "/packages/render-passes/src/Stylize/PixelateV2.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Stylize/Posterise.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/Posterise.cs.slang"
     },
     {
       "path": "RenderPasses/Stylize/RampShade.cs.slang",
@@ -1243,6 +1255,10 @@
     {
       "path": "RenderPasses/Stylize/WorldRevealMask.cs.slang",
       "url": "/packages/render-passes/src/Stylize/WorldRevealMask.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Stylize/Xdog.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/Xdog.cs.slang"
     },
     {
       "path": "RenderPasses/SubsurfaceScattering/SubsurfaceBlur.cs.slang",

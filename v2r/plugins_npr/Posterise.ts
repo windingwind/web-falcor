@@ -81,4 +81,4 @@ export class Posterise extends RenderPass {
         run(0, { L: pyRound(P.levels!) }, { t0: T.src! }, dst, W, H);
     }
 }
-registerRenderPass("Posterise", (d, p) => new Posterise(d, p), { desc: "RPI soft per-channel posterisation" });
+registerRenderPass("RPIPosterise", (d, p) => new Posterise(d, p), { desc: "RPI soft per-channel posterisation" });

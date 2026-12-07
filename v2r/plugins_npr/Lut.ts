@@ -81,4 +81,4 @@ export class Lut extends RenderPass {
         run(0, {}, { t0: T.src! }, dst, W, H);
     }
 }
-registerRenderPass("Lut", (d, p) => new Lut(d, p), { desc: "RPI 3D-LUT colour look (17^3 lattice, trilinear)" });
+registerRenderPass("RPILut", (d, p) => new Lut(d, p), { desc: "RPI 3D-LUT colour look (17^3 lattice, trilinear)" });
