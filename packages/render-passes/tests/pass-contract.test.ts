@@ -466,7 +466,11 @@ describe.each(["SkyVisibility", "DeferredLighting", "ForwardAlphaBlend", "StyleS
                 connected.addInput("skyIndirect").texture2D(4, 4).format(ResourceFormat.RGBA32Float);
             expect(check).not.toThrow();
             pass.setProperties(new Properties({ requirePrefiltered: false }));
-            expect(check).toThrow(/set requirePrefiltered to true/);
+            expect(check).not.toThrow();
+            expect(() => pass.compile({} as RenderContext, { defaultTexDims: [4, 4], connectedResources: shOnly }))
+                .toThrow(/envPrefiltered.*envIrradianceSH.*connected together/);
+            expect(() => pass.compile({} as RenderContext, { defaultTexDims: [4, 4], connectedResources: new RenderPassReflection() }))
+                .not.toThrow();
         });
     },
 );

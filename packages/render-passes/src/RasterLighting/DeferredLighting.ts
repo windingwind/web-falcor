@@ -377,7 +377,7 @@ export class DeferredLighting extends RenderPass {
                 "DeferredLighting: unknown specular input 'bentNormal'; connect 'ao' for SSAO SH bent normals or remove the obsolete edge.",
             );
         }
-        validateSkyReceiver("DeferredLighting", compileData, this.scene);
+        validateSkyReceiver("DeferredLighting", compileData, this.scene, this.skyLighting !== "Off");
         if (this.indirectSpecular) {
             if (!connected?.getField("skyBounce")) {
                 throw new RuntimeError("DeferredLighting: 'indirectSpecular' requires a connected 'skyBounce' edge (from SkyVisibility).");

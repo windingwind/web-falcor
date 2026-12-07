@@ -76,6 +76,20 @@ describe.each(["DeferredLighting", "ForwardAlphaBlend", "StyleShade", "GlassRefr
         data.inputSource = (field,node) => field === geometry ? {owner:"GB",type:"GBufferRaster",field} :
             field === "clipBuffer" ? {owner:node === "GB" ? "ClipA" : "ClipB",type:"Clip",field:"entries"} : undefined;
         expect(() => pass.compile(ctx,data)).toThrow(/clipBuffer.*source/);
+        const unwiredReceiver: CompileData = {
+            defaultTexDims: [8, 8],
+            connectedResources: new RenderPassReflection(),
+            inputSource: (field, node) =>
+                field === geometry ? { owner: "GB", type: "GBufferRaster", field } :
+                field === "clipBuffer" && node === "GB" ? { owner: "ClipA", type: "Clip", field: "entries" } : undefined,
+        };
+        unwiredReceiver.connectedResources!.addInput(geometry).texture2D(8, 8)
+            .format(opaque ? ResourceFormat.RGBA32Uint : ResourceFormat.D32Float);
+        expect(() => pass.compile(ctx, unwiredReceiver)).not.toThrow();
+        if (type === "DeferredLighting") {
+            const noSky = createPass(device, type, { shadowMode: "None", skyLighting: "Off" });
+            expect(() => noSky.compile(ctx, data)).not.toThrow();
+        }
     });
 });
 

@@ -259,7 +259,7 @@ export class StyleShade extends RenderPass {
                 `StyleShade: input '${kCascadeDataField}' must be a RawBuffer (>= ${kCascadeDataBytes} B from CascadedShadowMap), got ${FieldType[connCascade.type_]} (${connCascade.width} B).`,
             );
         }
-        validateSkyReceiver("StyleShade", data, this.scene);
+        validateSkyReceiver("StyleShade", data, this.scene, this.envLighting);
         validateEnvironment("StyleShade", data, this.device, this.requirePrefiltered);
         if (this.requirePrefiltered && this.envLighting && !data.connectedResources?.getField("skyIndirect"))
             throw new RuntimeError("StyleShade: the prefiltered SkyVisibility diffuse profile requires skyIndirect.");

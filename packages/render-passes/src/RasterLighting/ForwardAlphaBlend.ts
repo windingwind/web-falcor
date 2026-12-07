@@ -206,7 +206,7 @@ export class ForwardAlphaBlend extends RenderPass {
             return;
         }
 
-        validateSkyReceiver("ForwardAlphaBlend", compileData, this.scene);
+        validateSkyReceiver("ForwardAlphaBlend", compileData, this.scene, this.skyLighting !== "Off");
         validateEnvironment("ForwardAlphaBlend", compileData, this.device, this.requirePrefiltered);
         if (this.shadowMode === "ShadowMap" && !compileData.connectedResources?.getField("shadowMap")) {
             throw new RuntimeError(

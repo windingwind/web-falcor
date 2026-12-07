@@ -60,7 +60,7 @@ export function reflectSkyClip(r: RenderPassReflection): void {
         .rawBuffer(0).bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
 }
 
-export function validateSkyReceiver(name: string, data: CompileData, scene: Scene | null): void {
+export function validateSkyReceiver(name: string, data: CompileData, scene: Scene | null, tracesSkyRays = true): void {
     if (scene && scene.getGeometryInstanceCount() > 0 && !scene.hasTriangleVisibilityData())
         throw new RuntimeError(`${name}: scene geometry requires a BVH and hit material data.`);
     if (name !== "DeferredLighting" && data.connectedResources?.getField("bentNormal"))
@@ -82,10 +82,10 @@ export function validateSkyReceiver(name: string, data: CompileData, scene: Scen
             throw new RuntimeError(`${name}: '${field}' requires a frame-sized ${ResourceFormat[format]} texture.`);
     }
     const geometry = data.inputSource?.(name === "ForwardAlphaBlend" ? "depth" : "vbuffer");
-    if (geometry && typeof geometry.owner === "string") {
+    const receiverClip = data.inputSource?.("clipBuffer");
+    if (tracesSkyRays && receiverClip && geometry && typeof geometry.owner === "string") {
         const geometryClip = data.inputSource?.("clipBuffer", geometry.owner);
-        const receiverClip = data.inputSource?.("clipBuffer");
-        if (geometryClip?.owner !== receiverClip?.owner || geometryClip?.field !== receiverClip?.field)
+        if (geometryClip && (geometryClip.owner !== receiverClip.owner || geometryClip.field !== receiverClip.field))
             throw new RuntimeError(`${name}: clipBuffer must share the geometry producer's clipBuffer source.`);
     }
 }
@@ -133,8 +133,6 @@ export function reflectEnvironment(r: RenderPassReflection, data: CompileData, d
 export function validateEnvironmentProfile(name: string, required: boolean, cube: boolean, sh: boolean): void {
     if (cube !== sh || (required && !cube))
         throw new RuntimeError(`${name}: 'envPrefiltered' and 'envIrradianceSH' must be connected together.`);
-    if (!required && cube)
-        throw new RuntimeError(`${name}: set requirePrefiltered to true to use the connected environment pair.`);
 }
 
 export function validateEnvironment(name: string, data: CompileData, device: Device, required: boolean): void {
