@@ -84,4 +84,4 @@ export class Sketch extends RenderPass {
         run(6, { ns: Math.max(1, pyRound(P.strokes!)) }, { t0: T.src!, t1: k > 1 ? e2 : e }, dst, W, H);
     }
 }
-registerRenderPass("Sketch", (d, p) => new Sketch(d, p), { desc: "RPI/SPG jittered multi-stroke sketch lines" });
+registerRenderPass("RPISketch", (d, p) => new Sketch(d, p), { desc: "RPI/SPG jittered multi-stroke sketch lines (legacy plugin; canonical engine node is Sketch)" });

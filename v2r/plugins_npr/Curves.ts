@@ -81,4 +81,4 @@ export class Curves extends RenderPass {
         run(0, {}, { t0: T.src! }, dst, W, H);
     }
 }
-registerRenderPass("Curves", (d, p) => new Curves(d, p), { desc: "RPI lift/gamma/gain curves" });
+registerRenderPass("RPICurves", (d, p) => new Curves(d, p), { desc: "RPI lift/gamma/gain curves (legacy plugin; canonical engine node is Curves)" });

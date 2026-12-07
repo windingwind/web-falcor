@@ -627,6 +627,52 @@ const kContractCases: readonly PassContractCase[] = [
             radius: 5,
         },
     },
+    {
+        type: "Painterly",
+        nonDefault: {
+            length: 12.0,
+            smooth: 6.0,
+            texture: 0.75,
+            strength: 0.8,
+        },
+    },
+    {
+        type: "Sketch",
+        nonDefault: {
+            strokes: 3,
+            jitter: 2.5,
+            threshold: 0.2,
+            wash: 0.25,
+            strength: 0.85,
+        },
+    },
+    {
+        type: "Watercolor",
+        nonDefault: {
+            wetness: 4.0,
+            edge: 0.8,
+            paper: 0.7,
+            granulation: 0.3,
+            grain_scale: 8.0,
+            strength: 0.9,
+        },
+    },
+    {
+        type: "ColorBalance",
+        nonDefault: {
+            saturation: 1.4,
+            temperature: 0.25,
+            tint: -0.15,
+        },
+    },
+    {
+        type: "Curves",
+        nonDefault: {
+            lift: 0.05,
+            gamma: 1.25,
+            gain: 0.9,
+        },
+    },
 ];
 
 function propertiesToObject(props: Properties): Record<string, PropertyValue> {

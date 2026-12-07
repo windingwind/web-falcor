@@ -93,4 +93,4 @@ export class Painterly extends RenderPass {
         run(7, { hdim: [w2, h2], nh, sig: f32(L / 3), sqk: f32(Math.sqrt(2 * nh + 1)) }, { t0: T.src!, t1: JB, t2: S }, dst, W, H);
     }
 }
-registerRenderPass("Painterly", (d, p) => new Painterly(d, p), { desc: "RPI/SPG painterly strokes (structure-tensor LIC + brush-streak noise)" });
+registerRenderPass("RPIPainterly", (d, p) => new Painterly(d, p), { desc: "RPI/SPG painterly strokes (structure-tensor LIC + brush-streak noise) (legacy plugin; canonical engine node is Painterly)" });

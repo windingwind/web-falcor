@@ -81,4 +81,4 @@ export class ColorBalance extends RenderPass {
         run(0, {}, { t0: T.src! }, dst, W, H);
     }
 }
-registerRenderPass("ColorBalance", (d, p) => new ColorBalance(d, p), { desc: "RPI saturation / temperature / tint" });
+registerRenderPass("RPIColorBalance", (d, p) => new ColorBalance(d, p), { desc: "RPI saturation / temperature / tint (legacy plugin; canonical engine node is ColorBalance)" });

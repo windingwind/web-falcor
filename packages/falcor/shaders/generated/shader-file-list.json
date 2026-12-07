@@ -1153,6 +1153,14 @@
       "url": "/packages/render-passes/src/Stylize/CharcoalPaper.slang"
     },
     {
+      "path": "RenderPasses/Stylize/ColorBalance.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/ColorBalance.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Stylize/Curves.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/Curves.cs.slang"
+    },
+    {
       "path": "RenderPasses/Stylize/DitherV2.cs.slang",
       "url": "/packages/render-passes/src/Stylize/DitherV2.cs.slang"
     },
@@ -1209,6 +1217,10 @@
       "url": "/packages/render-passes/src/Stylize/PaintCanvasAdvection.cs.slang"
     },
     {
+      "path": "RenderPasses/Stylize/Painterly.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/Painterly.cs.slang"
+    },
+    {
       "path": "RenderPasses/Stylize/PaletteQuant.cs.slang",
       "url": "/packages/render-passes/src/Stylize/PaletteQuant.cs.slang"
     },
@@ -1241,6 +1253,10 @@
       "url": "/packages/render-passes/src/Stylize/ShadowTint.cs.slang"
     },
     {
+      "path": "RenderPasses/Stylize/Sketch.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/Sketch.cs.slang"
+    },
+    {
       "path": "RenderPasses/Stylize/SkinnedInvertedHull.3d.slang",
       "url": "/packages/render-passes/src/Stylize/SkinnedInvertedHull.3d.slang"
     },
@@ -1267,6 +1283,10 @@
     {
       "path": "RenderPasses/Stylize/VHS.cs.slang",
       "url": "/packages/render-passes/src/Stylize/VHS.cs.slang"
+    },
+    {
+      "path": "RenderPasses/Stylize/Watercolor.cs.slang",
+      "url": "/packages/render-passes/src/Stylize/Watercolor.cs.slang"
     },
     {
       "path": "RenderPasses/Stylize/WorldRevealMask.cs.slang",

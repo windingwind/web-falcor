@@ -96,4 +96,4 @@ export class Watercolor extends RenderPass {
         run(7, { hdim: [w2, h2], ...cells }, { t0: T.src!, t1: cb, t2: lb, t3: eb }, dst, W, H);
     }
 }
-registerRenderPass("Watercolor", (d, p) => new Watercolor(d, p), { desc: "RPI/SPG watercolour (wet blur, edge darkening, paper + granulation noise)" });
+registerRenderPass("RPIWatercolor", (d, p) => new Watercolor(d, p), { desc: "RPI/SPG watercolour (wet blur, edge darkening, paper + granulation noise) (legacy plugin; canonical engine node is Watercolor)" });
