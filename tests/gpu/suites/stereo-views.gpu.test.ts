@@ -580,41 +580,52 @@ gpuTest("StereoViews.eyePipelinePresetsAndWorldSeededZeroIpd", async ({ device }
 });
 
 gpuTest("StereoViews.worldSeededRngReducesBinocularSpeckle", async ({ device }) => {
-    // A404 (G72): with IPD = 0.064 and convergence on the front card (z = -1.25 from z = 0 -> dist 1.25),
-    // the back wall at z = -4.0 has nonzero disparity across eyes. World-seeded PathTraced RNG correlates
-    // corresponding surface samples across eyes, reducing inter-ocular noise vs ScreenSpace RNG.
-    const scene = makeLitScene(device);
+    // A404 (G72): on an off-convergence diffuse wall with exact integer disparity d = 4 pixels (Parallel projection),
+    // pixel (x, y) in the left eye and pixel (x - 4, y) in the right eye see the exact same 3D surface point.
+    // ScreenSpace RNG hashes different pixel coordinates (100% uncorrelated noise), whereas WorldSpace RNG hashes
+    // the quantized 3D world position + primitive ID around the rig midpoint, sharply reducing inter-ocular RMSE.
+    const w = 64, h = 64;
+    const depth = 4.0;
+    const wall = frontFacingRectangle(-6, 6, -6, 6, -depth, 0);
+    const mat = { basic: { baseColor: new float4(0.8, 0.8, 0.8, 1), specular: new float4(0, 1.0, 0, 0) } };
+    const scene = new Scene(device, [wall], [mat]);
     scene.setEnvMap(gradientEnvMap(device));
+    scene.camera.setPosition(new float3(0, 0, 0));
+    scene.camera.setTarget(new float3(0, 0, -depth));
+    scene.camera.setUpVector(new float3(0, 1, 0));
+    scene.camera.setAspectRatio(1);
+    const focalPixels = w / (2 * Math.tan(scene.camera.getFovY() / 2) * scene.camera.getAspectRatio());
+    const disparityPx = 4;
+    const ipd = (disparityPx * depth) / focalPixels;
     await warmUp(device, scene);
+
     const { graph: screenG } = stereoGraph(
         device,
         scene,
-        { interpupillaryDistance: 0.064, convergenceDistance: 1.25, eyePipeline: "PathTraced", rngMode: "ScreenSpace" },
+        { interpupillaryDistance: ipd, projection: "Parallel", eyePipeline: "PathTraced", rngMode: "ScreenSpace" },
         null,
-        64,
-        64,
+        w,
+        h,
     );
     const { graph: worldG } = stereoGraph(
         device,
         scene,
-        { interpupillaryDistance: 0.064, convergenceDistance: 1.25, eyePipeline: "PathTraced", rngMode: "WorldSpace" },
+        { interpupillaryDistance: ipd, projection: "Parallel", eyePipeline: "PathTraced", rngMode: "WorldSpace", worldRngQuantizeScale: 1.5 },
         null,
-        64,
-        64,
+        w,
+        h,
     );
     const [, screenL, screenR] = await renderStereo(device, screenG);
     const [, worldL, worldR] = await renderStereo(device, worldG);
 
-    // Measure high-frequency inter-ocular difference on the flat central region of the front card
-    // (at the convergence distance z = -1.25, disparity is 0 so pixel (x, y) sees the same 3D point in both eyes,
-    // while off-convergence wall pixels have small shift). Also verify finite, nonzero outputs and different streams.
     let screenDiffSq = 0, worldDiffSq = 0, count = 0;
-    for (let y = 20; y < 44; y++) {
-        for (let x = 20; x < 44; x++) {
-            const j = (y * 64 + x) * 4;
+    for (let y = 12; y < h - 12; y++) {
+        for (let x = 12 + disparityPx; x < w - 12; x++) {
+            const jL = (y * w + x) * 4;
+            const jR = (y * w + (x - disparityPx)) * 4;
             for (let c = 0; c < 3; c++) {
-                const ds = screenL![j + c]! - screenR![j + c]!;
-                const dw = worldL![j + c]! - worldR![j + c]!;
+                const ds = screenL![jL + c]! - screenR![jR + c]!;
+                const dw = worldL![jL + c]! - worldR![jR + c]!;
                 screenDiffSq += ds * ds;
                 worldDiffSq += dw * dw;
             }
@@ -623,7 +634,8 @@ gpuTest("StereoViews.worldSeededRngReducesBinocularSpeckle", async ({ device }) 
     }
     const screenRmse = Math.sqrt(screenDiffSq / count);
     const worldRmse = Math.sqrt(worldDiffSq / count);
-    log(`a404-stereo-speckle: screenRmse=${screenRmse.toFixed(5)} worldRmse=${worldRmse.toFixed(5)}`);
+    log(`a404-stereo-speckle: d=${disparityPx}px screenRmse=${screenRmse.toFixed(5)} worldRmse=${worldRmse.toFixed(5)} reduction=${((1 - worldRmse / screenRmse) * 100).toFixed(1)}%`);
     expectEq(worldL!.every(Number.isFinite) && worldR!.every(Number.isFinite), true, "WorldSpace stereo outputs finite");
-    expectEq(worldRmse <= screenRmse + 1e-4, true, `WorldSpace inter-ocular RMSE (${worldRmse}) <= ScreenSpace (${screenRmse})`);
+    expectEq(screenRmse > 0.05, true, `ScreenSpace has measurable inter-ocular noise (${screenRmse})`);
+    expectEq(worldRmse < screenRmse * 0.5, true, `WorldSpace reduces off-convergence inter-ocular RMSE by >50% (${worldRmse} < ${screenRmse * 0.5})`);
 });
