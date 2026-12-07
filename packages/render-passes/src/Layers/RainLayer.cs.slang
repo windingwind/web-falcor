@@ -21,6 +21,37 @@
 #ifndef RAIN_USE_OCCLUSION_MAP
 #define RAIN_USE_OCCLUSION_MAP 0
 #endif
+#ifndef RAIN_SCENE_LIGHTING
+#define RAIN_SCENE_LIGHTING 0
+#endif
+#ifndef RAIN_HAS_SH
+#define RAIN_HAS_SH 0
+#endif
+
+#if RAIN_SCENE_LIGHTING
+#if RAIN_HAS_SH
+#include "RenderPasses/RasterLighting/EnvPrefilter.slangh"
+StructuredBuffer<float4> gEnvIrradianceSH;
+#endif
+
+struct RainLight
+{
+    float4 posType;      ///< xyz = world position (Point/Area), w = type (0=Point/Spot, 1=Dir/Distant, 2=Area)
+    float4 dirCosOut;    ///< xyz = unit ray travel direction, w = cos(openingAngle) (-2 for omni)
+    float4 intensityPen; ///< rgb = emitted intensity/radiance (scaled by area for area lights), w = cos(innerAngle)
+    float4 rangePad;     ///< x = range (0 = unbounded), y = spotFalloff (0=Falcor, 1=Khronos), zw = 0
+};
+
+cbuffer LightCB
+{
+    uint gLightCount;
+    float gScatterG;
+    float gAmbientScale;
+    float gDirectScale;
+};
+
+StructuredBuffer<RainLight> gLights;
+#endif
 
 #if RAIN_SKY_OCCLUSION
 #include "Scene/SceneDefines.slangh"
@@ -136,12 +167,86 @@ void clearAccum(uint3 tid: SV_DispatchThreadID)
     gDepthBits[k].store(0xffffffffu);
 }
 
-void plot(int2 q, float w, float d)
+#if RAIN_SCENE_LIGHTING
+float hgPhase4Pi(const float cosTheta, const float g)
+{
+    const float g2 = g * g;
+    const float denom = max(1.f + g2 - 2.f * g * cosTheta, 1e-4f);
+    return (1.f - g2) / (denom * sqrt(denom));
+}
+
+float3 evalDropLighting(const float3 mid)
+{
+    float3 directRad = float3(0.f);
+    const float3 toCam = gCamPos - mid;
+    const float camDist2 = dot(toCam, toCam);
+    const float3 V = camDist2 > 1e-8f ? toCam * rsqrt(camDist2) : -gCamFwd;
+    for (uint li = 0u; li < gLightCount; li++)
+    {
+        const RainLight lt = gLights[li];
+        const uint ltype = uint(lt.posType.w + 0.5f);
+        float3 L = float3(0.f, 1.f, 0.f);
+        float3 irrad = float3(0.f);
+        if (ltype == 1u)
+        {
+            L = normalize(-lt.dirCosOut.xyz);
+            irrad = lt.intensityPen.rgb;
+        }
+        else
+        {
+            const float3 toL = lt.posType.xyz - mid;
+            const float d2 = dot(toL, toL);
+            const float dist = sqrt(max(d2, 1e-8f));
+            L = toL / dist;
+            float atten = 1.f / max(d2, 1e-4f);
+            const float range = lt.rangePad.x;
+            if (range > 0.f)
+            {
+                if (dist >= range) continue;
+                const float ratio = dist / range;
+                const float r2 = ratio * ratio;
+                const float win = saturate(1.f - r2 * r2);
+                atten *= win * win;
+            }
+            if (ltype == 0u && lt.dirCosOut.w > -1.5f)
+            {
+                const float cosSpot = dot(-L, normalize(lt.dirCosOut.xyz));
+                const float cosOut = lt.dirCosOut.w;
+                const float cosIn = lt.intensityPen.w;
+                if (cosSpot <= cosOut) continue;
+                if (cosIn > cosOut + 1e-5f)
+                {
+                    const float t = saturate((cosSpot - cosOut) / (cosIn - cosOut));
+                    const float spot = lt.rangePad.y > 0.5f ? (t * t) : (t * t * (3.f - 2.f * t));
+                    atten *= spot;
+                }
+            }
+            irrad = lt.intensityPen.rgb * atten;
+        }
+        // Garg & Nayar 2006 / Henyey-Greenstein forward scattering + isotropic internal-reflection floor.
+        const float cosTheta = dot(-L, V);
+        const float phase = 0.15f + 0.85f * hgPhase4Pi(cosTheta, gScatterG);
+        directRad += irrad * phase;
+    }
+    float3 envRad = float3(0.f);
+#if RAIN_HAS_SH
+    envRad = 0.5f * (evalEnvIrradianceSH(gEnvIrradianceSH, gUp) + evalEnvIrradianceSH(gEnvIrradianceSH, -gUp)) * M_1_PI;
+#endif
+    const float3 total = gColour * (directRad * gDirectScale + envRad * gAmbientScale) * gIntensity;
+    return min(max(total, float3(0.f)), float3(1e4f));
+}
+#endif
+
+void plot(int2 q, float w, float d, float3 dropRad)
 {
     if (any(q < 0) || any(q >= int2(gFrameDim)) || w <= 0.f) return;
     if (d >= sceneDepthAt(uint2(q))) return;
     const uint k = uint(q.y) * gFrameDim.x + uint(q.x);
+#if RAIN_SCENE_LIGHTING
+    const float3 e = dropRad * w;
+#else
     const float3 e = gColour * (w * gIntensity);
+#endif
     gAccum[4 * k + 0].add(uint(fma(e.r, kFixed, 0.5f)));
     gAccum[4 * k + 1].add(uint(fma(e.g, kFixed, 0.5f)));
     gAccum[4 * k + 2].add(uint(fma(e.b, kFixed, 0.5f)));
@@ -180,6 +285,11 @@ void splat(uint3 tid: SV_DispatchThreadID)
     }
     if (all(max(a, b) < -4.f) || any(min(a, b) > float2(gFrameDim) + 4.f)) return;
     const float w0 = gOpacity * fade;
+#if RAIN_SCENE_LIGHTING
+    const float3 dropRad = evalDropLighting(0.5f * (head + tail));
+#else
+    const float3 dropRad = float3(0.f);
+#endif
     // Walk the major axis one pixel at a time; cover +-(halfWidth + 1) pixels on the minor axis.
     const bool xMajor = abs(ab.x) >= abs(ab.y);
     const float2 dir = len > 1e-6f ? ab / len : float2(0.f, 1.f);
@@ -206,7 +316,7 @@ void splat(uint3 tid: SV_DispatchThreadID)
             const float endCov = saturate(0.5f + min(along, len - along) + 0.5f);
             const float cov = saturate(gHalfWidth + 0.5f - dist) * endCov;
             const float taper = lerp(0.35f, 1.f, 1.f - tt);   // brighter at the head
-            plot(q, w0 * cov * taper, lerp(dh, dtail, tt));
+            plot(q, w0 * cov * taper, lerp(dh, dtail, tt), dropRad);
         }
     }
 }

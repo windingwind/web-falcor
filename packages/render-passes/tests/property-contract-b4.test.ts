@@ -13,6 +13,7 @@ describePropertyContract("ParticleLayer", {
 describePropertyContract("RainLayer", {
     count: 1000, seed: 3, box: 8, speed: 10, speedJitter: 0.5, wind: [1, 0, 0.5], exposure: 0.04, width: 1.5, maxLengthPx: 32,
     colour: "#99aabb", intensity: 2, opacity: 0.5, near: 0.3, time: 1.25, upAxis: [0, 0, 1], skyOcclusion: "RayTraced", skyOcclusionDistance: 50,
+    lightingMode: "Scene", scatterAnisotropy: 0.65, ambientScale: 0.5, directScale: 1.5,
 });
 
 describePropertyContract(
@@ -59,6 +60,10 @@ describe("b4 value validation", () => {
             ["RainLayer", { skyOcclusion: "Maybe" }, /skyOcclusion.*None, RayTraced/],
             ["RainLayer", { speedJitter: 2 }, /speedJitter/],
             ["RainLayer", { box: 0 }, /box/],
+            ["RainLayer", { lightingMode: "Phong" }, /lightingMode.*Unlit, Scene/],
+            ["RainLayer", { scatterAnisotropy: 0.99 }, /scatterAnisotropy/],
+            ["RainLayer", { ambientScale: -0.1 }, /ambientScale/],
+            ["RainLayer", { directScale: -1 }, /directScale/],
             ["LensFlare", { ghostCount: 9 }, /ghostCount/],
             ["LensFlare", { ghostCount: 2.5 }, /ghostCount/],
             ["SceneLighting", { period: 0 }, /period/],

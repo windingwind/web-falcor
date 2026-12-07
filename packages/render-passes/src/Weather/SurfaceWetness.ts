@@ -22,6 +22,7 @@ import {
     ResourceBindFlags,
     ResourceFormat,
     RuntimeError,
+    readFrameClockState,
     registerRenderPass,
     type CompileData,
     type Device,
@@ -196,6 +197,7 @@ export class SurfaceWetness extends RenderPass {
         const [w, h] = compileData.defaultTexDims;
         r.addInput("vbuffer", "Packed primary hit information (V-buffer)").bindFlags(ResourceBindFlags.ShaderResource);
         r.addInput("viewW", "Optional view direction (world)").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
+        r.addInput("clock", "Optional FrameClock / HitStopClock / MultiClockShutter state").bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
         addRainOcclusionInputs(r);
         r.addOutput("wetnessMap", "Pre-lighting wetness (r=wet, g=puddle, b=diffuseScale, a=glossScale)")
             .texture2D(w, h)
@@ -241,13 +243,14 @@ export class SurfaceWetness extends RenderPass {
             this.passKey = key;
         }
 
+        const time = readFrameClockState(renderData, "clock", "SurfaceWetness")?.presentationTime ?? this.p.time;
         const { up, t1, t2 } = planarBasis(this.p.upAxis);
         const root = this.cp.getRootVar();
         scene.bindShaderData(root);
         const cb = root["CB"];
         cb["gFrameDim"] = [wetnessMap.width, wetnessMap.height];
         cb["gSeed"] = this.p.seed >>> 0;
-        cb["gTime"] = this.p.time;
+        cb["gTime"] = time;
         cb["gUp"] = up;
         cb["gWetness"] = this.p.wetness;
         cb["gT1"] = t1;

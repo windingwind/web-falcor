@@ -30,18 +30,30 @@
 import {
     Buffer,
     ComputePass,
+    FieldFlags,
+    FieldType,
+    LightType,
     MemoryType,
     Properties,
     RenderData,
     RenderPass,
     RenderPassReflection,
     ResourceBindFlags,
+    RuntimeError,
+    float3,
+    float4x4,
+    length3,
+    readFrameClockState,
     registerRenderPass,
+    transformPoint,
+    transformVector,
+    type AnalyticLight,
     type CompileData,
     type Device,
     type RenderContext,
     type UIWidgets,
 } from "@web-falcor/falcor";
+import { kEnvIrradianceSHBytes } from "../RasterLighting/EnvPrefilterPass.js";
 import { addColorOutput, addTexInput, dummyTexture, parseColour } from "../Stylize/StyleCommon.js";
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 import { addRainOcclusionInputs, requireRainOcclusionResources, validateRainOcclusionInputs } from "../Weather/RainOcclusionMap.js";
@@ -69,10 +81,19 @@ const kDefaults = {
     upAxis: [0, 1, 0] as number[],
     skyOcclusion: "None" as RainSkyOcclusion,
     skyOcclusionDistance: 1e30,
+    lightingMode: "Unlit" as RainLightingMode,
+    scatterAnisotropy: 0.72,
+    ambientScale: 0.35,
+    directScale: 1.0,
 };
 export const kRainSkyOcclusionModes = ["None", "RayTraced", "OcclusionMap"] as const;
 export type RainSkyOcclusion = (typeof kRainSkyOcclusionModes)[number];
+export const kRainLightingModes = ["Unlit", "Scene"] as const;
+export type RainLightingMode = (typeof kRainLightingModes)[number];
 export type RainLayerParams = typeof kDefaults;
+
+const kMaxRainLights = 16;
+const kRainLightStrideBytes = 64;
 
 const kPassName = "RainLayer";
 const kMaxCount = 1 << 20;
@@ -92,14 +113,96 @@ function parseSkyOcclusion(value: unknown): RainSkyOcclusion {
     return value as RainSkyOcclusion;
 }
 
+function parseLightingMode(value: unknown): RainLightingMode {
+    if (typeof value !== "string" || !(kRainLightingModes as readonly string[]).includes(value)) {
+        throw new Error(`expected one of ${kRainLightingModes.join(", ")}, got ${JSON.stringify(value)}`);
+    }
+    return value as RainLightingMode;
+}
+
+/** Packs up to kMaxRainLights active scene analytic lights into 4xfloat4 records matching RainLight in RainLayer.cs.slang. */
+function packRainLights(lights: readonly AnalyticLight[]): { data: Float32Array; count: number } {
+    const data = new Float32Array(kMaxRainLights * 16);
+    let count = 0;
+    for (const light of lights) {
+        if (count >= kMaxRainLights) break;
+        if (light.active === false) continue;
+        const base = count * 16;
+        const I = light.intensity;
+        if (light.type === LightType.Directional || light.type === LightType.Distant) {
+            const d = light.dirW ?? new float3(0, -1, 0);
+            const len = Math.hypot(d.x, d.y, d.z) || 1;
+            data[base + 3] = 1; // type = Directional/Distant
+            data[base + 4] = d.x / len;
+            data[base + 5] = d.y / len;
+            data[base + 6] = d.z / len;
+            data[base + 7] = -2;
+            data[base + 8] = I.x;
+            data[base + 9] = I.y;
+            data[base + 10] = I.z;
+            data[base + 11] = -2;
+            count++;
+        } else if (light.type === LightType.Point) {
+            const p = light.posW ?? new float3(0, 0, 0);
+            const d = light.dirW ?? new float3(0, -1, 0);
+            const len = Math.hypot(d.x, d.y, d.z) || 1;
+            const opening = light.openingAngle ?? Math.PI;
+            const penumbra = light.penumbraAngle ?? 0;
+            const isSpot = opening < Math.PI - 1e-4;
+            data[base + 0] = p.x;
+            data[base + 1] = p.y;
+            data[base + 2] = p.z;
+            data[base + 3] = 0; // type = Point/Spot
+            data[base + 4] = d.x / len;
+            data[base + 5] = d.y / len;
+            data[base + 6] = d.z / len;
+            data[base + 7] = isSpot ? Math.cos(opening) : -2;
+            data[base + 8] = I.x;
+            data[base + 9] = I.y;
+            data[base + 10] = I.z;
+            data[base + 11] = isSpot ? Math.cos(Math.max(0, opening - penumbra)) : -2;
+            data[base + 12] = light.range ?? 0;
+            data[base + 13] = light.spotFalloff ?? 0;
+            count++;
+        } else if (light.type === LightType.Rect || light.type === LightType.Disc || light.type === LightType.Sphere) {
+            const m = light.transMat ?? float4x4.identity();
+            const pos = transformPoint(m, new float3(0, 0, 0));
+            const rx = length3(transformVector(m, new float3(1, 0, 0)));
+            const ry = length3(transformVector(m, new float3(0, 1, 0)));
+            const rz = length3(transformVector(m, new float3(0, 0, 1)));
+            let area = 4 * rx * ry;
+            if (light.type === LightType.Disc) area = Math.PI * rx * ry;
+            else if (light.type === LightType.Sphere) {
+                area = 4 * Math.PI * Math.pow(Math.pow(rx * ry, 1.6) + Math.pow(ry * rz, 1.6) + Math.pow(rx * rz, 1.6) / 3, 1 / 1.6);
+            }
+            const scale = area / Math.PI;
+            data[base + 0] = pos.x;
+            data[base + 1] = pos.y;
+            data[base + 2] = pos.z;
+            data[base + 3] = 2; // type = Area
+            data[base + 7] = -2;
+            data[base + 8] = I.x * scale;
+            data[base + 9] = I.y * scale;
+            data[base + 10] = I.z * scale;
+            data[base + 11] = -2;
+            data[base + 12] = light.range ?? 0;
+            count++;
+        }
+    }
+    return { data, count };
+}
+
 export class RainLayer extends RenderPass {
     private p: RainLayerParams = JSON.parse(JSON.stringify(kDefaults));
     private passes = new Map<Entry, ComputePass>();
     private skyKey = "";
+    private splatKey = "";
     private accum: Buffer | null = null;
     private depthBits: Buffer | null = null;
     /** Per-drop sky visibility (RayTraced), or a one-element placeholder. */
     private dropVisible: Buffer | null = null;
+    /** Packed active scene analytic lights for lightingMode === "Scene". */
+    private lightBuf: Buffer | null = null;
 
     constructor(device: Device, props: Properties) {
         super(device);
@@ -130,6 +233,10 @@ export class RainLayer extends RenderPass {
             upAxis: reader.vector3("upAxis", cur.upAxis as Vector3, -kLimit, kLimit),
             skyOcclusion: reader.structured("skyOcclusion", cur.skyOcclusion, parseSkyOcclusion),
             skyOcclusionDistance: reader.number("skyOcclusionDistance", cur.skyOcclusionDistance, kMinSkyDistance, kMaxSkyDistance),
+            lightingMode: reader.structured("lightingMode", cur.lightingMode, parseLightingMode),
+            scatterAnisotropy: reader.number("scatterAnisotropy", cur.scatterAnisotropy, -0.95, 0.95),
+            ambientScale: reader.number("ambientScale", cur.ambientScale, 0, 100),
+            directScale: reader.number("directScale", cur.directScale, 0, 100),
         };
         reader.rejectUnknown();
         this.p = next;
@@ -164,6 +271,19 @@ export class RainLayer extends RenderPass {
         const [w, h] = compileData.defaultTexDims;
         addTexInput(r, "posW", "Scene world position (occlusion)", true);
         addRainOcclusionInputs(r);
+        r.addInput("envIrradianceSH", "EnvPrefilterPass.envIrradianceSH (144 B = 9 x float4 L2 SH coefficients)")
+            .rawBuffer(kEnvIrradianceSHBytes)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
+        r.addInput("lightingState", "LightEdit / SceneLighting ordering dependency")
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
+        r.addInput("clock", "Optional FrameClock / HitStopClock / MultiClockShutter state")
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
+        r.addInput("cameraState", "Optional CameraEdit / CameraShake / DollyZoom ordering dependency")
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         addColorOutput(r, "color", "Rain layer: streak radiance (rgb), coverage (a)", w, h);
         addColorOutput(r, "depth", "Nearest streak view depth (r)", w, h, true);
         return r;
@@ -171,6 +291,14 @@ export class RainLayer extends RenderPass {
 
     override compile(_ctx: RenderContext, compileData: CompileData): void {
         validateRainOcclusionInputs(kPassName, this.p.skyOcclusion === "OcclusionMap", compileData);
+        const connSH = compileData.connectedResources?.getField("envIrradianceSH");
+        if (connSH) {
+            if (connSH.type_ !== FieldType.RawBuffer || connSH.width < kEnvIrradianceSHBytes) {
+                throw new RuntimeError(
+                    `${kPassName}: input 'envIrradianceSH' must be a RawBuffer of at least ${kEnvIrradianceSHBytes} bytes, got ${FieldType[connSH.type_]} (${connSH.width} B).`,
+                );
+            }
+        }
     }
 
     /** Sky occlusion mode active on this execute: "RayTraced" (BVH), "OcclusionMap" (top-down depth), or "None". */
@@ -183,9 +311,9 @@ export class RainLayer extends RenderPass {
         return "None";
     }
 
-    private kernel(e: Entry, skyMode: RainSkyOcclusion): ComputePass {
+    private kernel(e: Entry, skyMode: RainSkyOcclusion, sceneLit: boolean, hasEnvSH: boolean): ComputePass {
         // Only skyVisibility performs occlusion: RayTraced uses BVH defines, OcclusionMap uses RAIN_USE_OCCLUSION_MAP.
-        // The other kernels (splat included) stay identical across all modes.
+        // Splat specializes on lightingMode / envIrradianceSH; default Unlit compiles with empty defines (unchanged).
         if (e === "skyVisibility") {
             const key = skyMode === "OcclusionMap"
                 ? "OcclusionMap"
@@ -197,6 +325,18 @@ export class RainLayer extends RenderPass {
                     : this.scene!.getSceneDefines().addAll({ RAIN_SKY_OCCLUSION: 1, VIS_MODE: 2 });
                 this.passes.set(e, (k = ComputePass.create(this.device, { path: kShaderFile, csEntry: e, defines })));
                 this.skyKey = key;
+            }
+            return k;
+        }
+        if (e === "splat") {
+            const key = sceneLit ? `Scene:${hasEnvSH ? 1 : 0}` : "Unlit";
+            let k = this.passes.get(e);
+            if (!k || key !== this.splatKey) {
+                const defines = sceneLit
+                    ? { RAIN_SCENE_LIGHTING: 1, RAIN_HAS_SH: hasEnvSH ? 1 : 0 }
+                    : undefined;
+                this.passes.set(e, (k = ComputePass.create(this.device, { path: kShaderFile, csEntry: e, ...(defines ? { defines } : {}) })));
+                this.splatKey = key;
             }
             return k;
         }
@@ -215,6 +355,30 @@ export class RainLayer extends RenderPass {
             this.depthBits = new Buffer(this.device, { size: W * H * 4, structSize: 4, bindFlags: flags, memoryType: MemoryType.DeviceLocal, name: "RainLayer::depth" });
         }
         const posW = rd.getTexture("posW"), depthOut = rd.getTexture("depth");
+        const envIrradianceSH = rd.getBuffer("envIrradianceSH");
+        if (envIrradianceSH && envIrradianceSH.size < kEnvIrradianceSHBytes) {
+            throw new RuntimeError(
+                `${kPassName}: input 'envIrradianceSH' must be at least ${kEnvIrradianceSHBytes} bytes, got ${envIrradianceSH.size}.`,
+            );
+        }
+        const time = readFrameClockState(rd, "clock", kPassName)?.presentationTime ?? Number(this.p.time);
+        const sceneLit = this.p.lightingMode === "Scene";
+        const hasEnvSH = sceneLit && envIrradianceSH !== undefined;
+        let lightCount = 0;
+        if (sceneLit) {
+            if (!this.lightBuf) {
+                this.lightBuf = new Buffer(this.device, {
+                    size: kMaxRainLights * kRainLightStrideBytes,
+                    structSize: kRainLightStrideBytes,
+                    bindFlags: ResourceBindFlags.ShaderResource,
+                    memoryType: MemoryType.DeviceLocal,
+                    name: "RainLayer::lights",
+                });
+            }
+            const packed = packRainLights(this.scene?.lights ?? []);
+            lightCount = packed.count;
+            this.lightBuf.setBlob(packed.data);
+        }
         const cam = this.scene?.camera;
         const vp = cam?.getData().viewProjMatNoJitter;
         const rows = [0, 1, 2, 3].map((r) => (vp ? [vp.get(r, 0), vp.get(r, 1), vp.get(r, 2), vp.get(r, 3)] : [0, 0, 0, 0]));
@@ -234,14 +398,14 @@ export class RainLayer extends RenderPass {
         const consts: Record<string, unknown> = {
             gFrameDim: [W, H], gCount: count, gSeed: Math.max(0, Math.round(this.p.seed)) >>> 0,
             gUp: u.map((x) => x / ul), gBox: Math.max(Number(this.p.box), 1e-3), gWind: this.p.wind.map(Number), gSpeed: Number(this.p.speed),
-            gColour: parseColour(this.p.colour), gIntensity: Number(this.p.intensity), gCamPos: [pos.x, pos.y, pos.z], gTime: Number(this.p.time),
+            gColour: parseColour(this.p.colour), gIntensity: Number(this.p.intensity), gCamPos: [pos.x, pos.y, pos.z], gTime: time,
             gCamFwd: [f[0]! / fl, f[1]! / fl, f[2]! / fl], gExposure: Math.max(Number(this.p.exposure), 0), gHalfWidth: Math.max(Number(this.p.width), 0.1) * 0.5,
             gOpacity: Math.max(Number(this.p.opacity), 0), gMaxLenPx: Math.max(Number(this.p.maxLengthPx), 1), gNear: Math.max(Number(this.p.near), 1e-3),
             gHasPosW: posW ? 1 : 0, gSpeedJitter: Math.min(Math.max(Number(this.p.speedJitter), 0), 1.9),
             gViewProj0: rows[0], gViewProj1: rows[1], gViewProj2: rows[2], gViewProj3: rows[3], gSkyOcc: sky ? 1 : 0,
         };
         const run = (e: Entry, x: number, y: number) => {
-            const k = this.kernel(e, skyMode);
+            const k = this.kernel(e, skyMode, sceneLit, hasEnvSH);
             const root = k.getRootVar();
             const cb = root["CB"]!;
             for (const [name, v] of Object.entries(consts)) cb[name] = v as never;
@@ -261,6 +425,15 @@ export class RainLayer extends RenderPass {
                 root["gDropVisibleOut"] = this.dropVisible!;
             } else {
                 root["gDropVisible"] = this.dropVisible!;
+                if (e === "splat" && sceneLit) {
+                    const lcb = root["LightCB"]!;
+                    lcb["gLightCount"] = lightCount;
+                    lcb["gScatterG"] = Number(this.p.scatterAnisotropy);
+                    lcb["gAmbientScale"] = Number(this.p.ambientScale);
+                    lcb["gDirectScale"] = Number(this.p.directScale);
+                    root["gLights"] = this.lightBuf!;
+                    if (hasEnvSH) root["gEnvIrradianceSH"] = envIrradianceSH!;
+                }
             }
             k.execute(ctx, x, y);
         };
