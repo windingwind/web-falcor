@@ -230,7 +230,11 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             if (m.a > 0.f) materialID = uint(m.g + 0.5f);
         }
         const StyleRecord st = loadRecord(findRecord(materialID));
+#if ADJUST_VBUFFER_SHADING_NORMALS
+        const float3 N = ensureValidReflection(sd.getOrientedFaceNormal(), sd.V, props.guideNormal);
+#else
         const float3 N = props.guideNormal;
+#endif
         const float NoVs = dot(N, sd.V);
         const float3 albedo = props.diffuseReflectionAlbedo;
         // Reference model = DeferredLighting LambertGGX, including its Principled energy terms (BsdfEnergyLut.slangh).

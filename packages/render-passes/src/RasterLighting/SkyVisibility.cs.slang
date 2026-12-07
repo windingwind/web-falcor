@@ -125,7 +125,11 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #endif
     let mi = gScene.materials.getMaterialInstance(sd, lod, hints);
     const BSDFProperties props = mi.getProperties(sd);
+#if ADJUST_VBUFFER_SHADING_NORMALS
+    const float3 shadingN = ensureValidReflection(sd.getOrientedFaceNormal(), sd.V, props.guideNormal);
+#else
     const float3 shadingN = props.guideNormal;
+#endif
 
 #if USE_ENV_LIGHT
     const float3 origin = offsetTriangleRayOrigin(sd, sd.getOrientedFaceNormal(), trianglePositionError(hit));

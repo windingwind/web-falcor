@@ -538,7 +538,7 @@ export class DeferredLighting extends RenderPass {
         const vbuffer = renderData.getTexture("vbuffer")!;
         const defines = scene.getSceneDefines().addAll({
             BRDF_MODEL: this.brdf === "Material" ? 0 : 1,
-            ADJUST_VBUFFER_SHADING_NORMALS: useSkyIndirect && getVBufferNormalPolicy(renderData, vbuffer) ? 1 : 0,
+            ADJUST_VBUFFER_SHADING_NORMALS: getVBufferNormalPolicy(renderData, vbuffer) ? 1 : 0,
             SHADOW_MODE: shadowMode,
             SHADOW_TERMINATOR_GEOMETRY_OFFSET: this.shadowTerminatorGeometryOffset,
             HAS_FINITE_EMITTERS: scene.activeLights.some((light) => light.type >= LightType.Distant) ? 1 : 0,

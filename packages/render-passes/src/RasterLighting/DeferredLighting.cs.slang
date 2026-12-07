@@ -575,7 +575,11 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         // that flipped normal without the normal map: the clearcoat's normal when it has no clearcoatNormalTexture (glTF:
         // the coat ignores the base map).
         const float3 geometricN = (!sd.frontFacing && (sd.mtl.isDoubleSided() || sd.mtl.isTwoSidedShading())) ? -sd.frame.N : sd.frame.N;
+#if ADJUST_VBUFFER_SHADING_NORMALS
+        const float3 shadingN = ensureValidReflection(sd.getOrientedFaceNormal(), sd.V, props.guideNormal);
+#else
         const float3 shadingN = props.guideNormal;
+#endif
 #else
         // A1c (always on since render-fix step 5; the backFaceShadingNormal switch is gone). glTF and the material's own
         // flipShadingNormal reverse the normal on back faces of double-sided materials, as Cycles reverses N and Ng on

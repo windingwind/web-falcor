@@ -558,20 +558,51 @@ gpuTest("DeferredLighting.respectsGBufferNormalAdjustment", async ({ device }) =
     scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]) }));
     const props = { envSpecularOcclusion: "Off" };
     const center = (size / 2) * size + size / 2;
-    const run = async (adjustShadingNormals: boolean) => {
-        const data = await renderLighting(device, scene, props, ["specular"], true, adjustShadingNormals);
+    const run = async (connectSky: boolean, adjustShadingNormals: boolean) => {
+        const data = await renderLighting(device, scene, props, ["diffuse", "specular"], connectSky, adjustShadingNormals);
         expectEq(data["mask"]![center], 1, "center ray hits the grazing plane");
         const pixel = center * 4;
         const toEye = eye.map((axis, channel) => axis - data["posW"]![pixel + channel]!);
         const length = Math.hypot(...toEye);
         const viewCosine = toEye.reduce((sum, axis, channel) => sum + axis * data["guide"]![pixel + channel]! / length, 0);
-        return { viewCosine, specular: data["specular"]![pixel]! };
+        return { viewCosine, diffuse: data["diffuse"]![pixel]!, specular: data["specular"]![pixel]! };
     };
-    const raw = await run(false);
-    const adjusted = await run(true);
-    console.error(`# grazing normal hint: raw=${JSON.stringify(raw)} adjusted=${JSON.stringify(adjusted)}`);
-    expectEq(raw.viewCosine < 0 && raw.specular === 0, true, "unadjusted back-facing guide preserves zero environment specular");
-    expectEq(adjusted.viewCosine > 0 && adjusted.specular > 0.001, true, "deferred shading follows the adjusted forward-facing guide");
+    for (const connectSky of [true, false]) {
+        const mode = connectSky ? "wired" : "SH-only";
+        const raw = await run(connectSky, false);
+        const adjusted = await run(connectSky, true);
+        console.error(`# grazing normal hint (${mode}): raw=${JSON.stringify(raw)} adjusted=${JSON.stringify(adjusted)}`);
+        expectEq(raw.viewCosine < 0 && raw.specular === 0, true, `${mode}: unadjusted back-facing guide preserves zero environment specular`);
+        expectEq(adjusted.viewCosine > 0 && adjusted.specular > 0.001, true, `${mode}: deferred shading follows the adjusted forward-facing guide`);
+    }
+});
+
+gpuTest("DeferredLighting.ensureValidReflectionLiftsGrazingMirrorLobe", async ({ device }) => {
+    // Grazing smooth surface where dot(V, N) > 0.1 (Falcor adjustShadingNormal is a no-op) yet reflect(-V, N) dips
+    // below Ng. Cycles ensure_valid_reflection lifts N toward Ng just enough for the reflection to clear the horizon.
+    const mesh = { ...quad(0, 0, 0, 2), materialID: 0 };
+    const nLen = Math.hypot(0.975, -0.222);
+    for (const vertex of mesh.vertices) vertex.normal = new float3(0, 0.975 / nLen, -0.222 / nLen);
+    const scene = new Scene(device, [mesh], [
+        { basic: { baseColor: new float4(0.1, 0.1, 0.1, 1), specular: new float4(0, 0.05, 0, 0) } },
+    ]);
+    const eye = [0, 0.35, 0.9367] as const;
+    scene.camera.setPosition(new float3(...eye));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]) }));
+    const center = (size / 2) * size + size / 2;
+    for (const connectSky of [true, false]) {
+        const mode = connectSky ? "wired" : "SH-only";
+        const raw = await renderLighting(device, scene, { envSpecularOcclusion: "On" }, ["specular"], connectSky, false);
+        const adj = await renderLighting(device, scene, { envSpecularOcclusion: "On" }, ["specular"], connectSky, true);
+        expectEq(raw["mask"]![center], 1, `${mode}: center ray hits grazing plane`);
+        const sRaw = raw["specular"]![center * 4]!;
+        const sAdj = adj["specular"]![center * 4]!;
+        console.error(`# a333-ensure-valid-reflection (${mode}): raw=${sRaw.toFixed(5)} adj=${sAdj.toFixed(5)}`);
+        expectEq(sRaw < 1e-5, true, `${mode}: unadjusted grazing normal drops mirror reflection below horizon (${sRaw})`);
+        expectEq(sAdj > 0.01, true, `${mode}: ensureValidReflection lifts grazing mirror reflection above horizon (${sAdj})`);
+    }
 });
 
 gpuTest("SkyVisibility.bentNormalSeparatesSharpHitFromDistantSky", async ({ device }) => {

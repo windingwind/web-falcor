@@ -352,7 +352,7 @@ export class StyleShade extends RenderPass {
             // V4: primary-hit sky visibility + one-bounce indirect irradiance arrive over the SkyVisibility.skyIndirect edge.
             ...(useSkyIndirect && { SKY_INDIRECT_INPUT: 1 }),
             HAS_FINITE_EMITTERS: scene.activeLights.some((light) => light.type >= LightType.Distant) ? 1 : 0,
-            ADJUST_VBUFFER_SHADING_NORMALS: useSkyIndirect && getVBufferNormalPolicy(rd, vbuffer) ? 1 : 0,
+            ADJUST_VBUFFER_SHADING_NORMALS: getVBufferNormalPolicy(rd, vbuffer) ? 1 : 0,
             SAMPLE_GENERATOR_TYPE: SAMPLE_GENERATOR_UNIFORM,
             BRDF_MODEL: 1, // the reference model is DeferredLighting's LambertGGX (also for the sky rays' secondary hits)
             is_valid_gViewW: viewW ? 1 : 0,
