@@ -9,6 +9,9 @@ cbuffer CB
     int R;
     int nameId;
     float strength;
+    uint cubeSize;
+    float3 domainMin;
+    float3 domainMax;
 }
 
 Texture2D<float4> t0;
@@ -17,6 +20,7 @@ Texture2D<float4> t2;
 Texture2D<float4> t3;
 Texture2D<float4> t4;
 Texture2D<float4> t5;
+StructuredBuffer<float4> gCubeLut;
 RWTexture2D<float4> outT;
 
 static const float INV22 = 0.45454545454545453f;   // python 1/2.2
@@ -175,6 +179,28 @@ void main(uint3 tid: SV_DispatchThreadID)
     if (mode == 1) { outT[p] = blur1d(p, int2(1, 0)); return; }
     if (mode == 2) { outT[p] = blur1d(p, int2(0, 1)); return; }
     const float3 x = t0[p].rgb;
+    if (cubeSize >= 2u)
+    {
+        const float3 span = max(domainMax - domainMin, float3(1e-6f));
+        const float3 u = saturate((x - domainMin) / span) * float(cubeSize - 1u);
+        const float3 f0 = floor(u);
+        const uint3 i0 = uint3(f0);
+        const uint3 i1 = min(i0 + 1u, uint3(cubeSize - 1u));
+        const float3 w1 = u - f0;
+        const float3 w0 = 1.f - w1;
+        float3 acc = float3(0.f);
+        for (int c = 0; c < 8; c++)
+        {
+            const int3 b = int3(c & 1, (c >> 1) & 1, (c >> 2) & 1);
+            const float w = (b.x != 0 ? w1.x : w0.x) * (b.y != 0 ? w1.y : w0.y) * (b.z != 0 ? w1.z : w0.z);
+            const uint rx = b.x != 0 ? i1.x : i0.x;
+            const uint gy = b.y != 0 ? i1.y : i0.y;
+            const uint bz = b.z != 0 ? i1.z : i0.z;
+            acc += w * gCubeLut[rx + cubeSize * (gy + cubeSize * bz)].rgb;
+        }
+        outT[p] = float4(tlerp(x, acc, strength), 1.f);
+        return;
+    }
     const float X = float(p.x) / scale, Y = float(p.y) / scale;   // rpi coords(): reference-px coordinates
     float3 g = clamp(x, 0.f, 1.f) * 2.f - 1.f;
     float3 pos = ((g + 1.f) / 2.f) * 16.f;

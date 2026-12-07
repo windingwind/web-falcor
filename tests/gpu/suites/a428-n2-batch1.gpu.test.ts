@@ -118,3 +118,49 @@ gpuTest("A428.batch1OutlinePosteriseXdogLutRenderFiniteAndDistinct", async ({ de
         }
     }
 });
+
+gpuTest("A428.batch1LutCubeDataMatchesCpuReference", async ({ device }) => {
+    const size = 32;
+    const scene = makeBatch1Scene(device);
+    const swapRB = [
+        'TITLE "SwapRB"',
+        "LUT_3D_SIZE 2",
+        "0 0 0",
+        "0 0 1",
+        "0 1 0",
+        "0 1 1",
+        "1 0 0",
+        "1 0 1",
+        "1 1 0",
+        "1 1 1",
+    ].join("\n");
+
+    const g = new RenderGraph(device, "A428-lut-cube");
+    g.onResize(size, size);
+    g.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
+    g.addPass(createPass(device, "DeferredLighting", { shadowMode: "None", envLighting: true }), "L");
+    g.addPass(createPass(device, "Lut", { cubeData: swapRB, strength: 1.0 }), "CubeLut");
+    g.addEdge("G.vbuffer", "L.vbuffer");
+    g.addEdge("L.color", "CubeLut.src");
+    g.markOutput("L.color");
+    g.markOutput("CubeLut.dst");
+    g.setScene(scene);
+
+    g.execute(device.getRenderContext());
+    const src = await readOutput(device, g, "L.color", size, size);
+    const dst = await readOutput(device, g, "CubeLut.dst", size, size);
+
+    // Center pixel has foreground orange (R > B); after SwapRB LUT, dst.r ~= clamp(src.b) and dst.b ~= clamp(src.r)!
+    const mid = ((size >> 1) * size + (size >> 1)) * 4;
+    const sr = Math.min(1, Math.max(0, src[mid]!));
+    const sg = Math.min(1, Math.max(0, src[mid + 1]!));
+    const sb = Math.min(1, Math.max(0, src[mid + 2]!));
+    const err = Math.max(
+        Math.abs(dst[mid]! - sb),
+        Math.abs(dst[mid + 1]! - sg),
+        Math.abs(dst[mid + 2]! - sr),
+    );
+    if (!(err < 1e-3 && Math.abs(sr - sb) > 0.2)) {
+        throw new Error(`Expected .cube SwapRB LUT to swap R<->B accurately (src=[${sr.toFixed(3)},${sg.toFixed(3)},${sb.toFixed(3)}], dst=[${dst[mid]!.toFixed(3)},${dst[mid + 1]!.toFixed(3)},${dst[mid + 2]!.toFixed(3)}], err=${err.toFixed(5)})`);
+    }
+});

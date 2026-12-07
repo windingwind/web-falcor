@@ -144,6 +144,7 @@ export * from "./Stylize/PaperOverlay.js";
 export * from "./Stylize/Outline.js";
 export * from "./Stylize/Posterise.js";
 export * from "./Stylize/Xdog.js";
+export * from "./Stylize/CubeLut.js";
 export * from "./Stylize/Lut.js";
 export * from "./SensorNoise/SensorNoise.js";
 export * from "./SensorNoise/SensorNoiseModel.js";
