@@ -1,5 +1,5 @@
 /**
- * Shared top-down orthographic rain occlusion lookup for RainLayer, Ripples, and RainWetness (A339 / M7-RAIN-b).
+ * Shared top-down orthographic rain occlusion lookup for RainLayer, Ripples, and SurfaceWetness (A339 / M7-RAIN-b).
  * Reads the R32Float depth texture and 64-byte (4 x float4 row-major) world-to-ortho-NDC matrix produced by RainOcclusionMap.
  */
 #pragma once

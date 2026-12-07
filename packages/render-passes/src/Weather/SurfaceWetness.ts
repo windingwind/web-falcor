@@ -32,8 +32,21 @@ import {
 } from "@web-falcor/falcor";
 import { getVBufferNormalPolicy } from "../GBuffer/GBufferNormalPolicy.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
-import { planarBasis } from "./RainWetness.js";
 import { addRainOcclusionInputs, requireRainOcclusionResources, validateRainOcclusionInputs } from "./RainOcclusionMap.js";
+
+/** Unit up vector and an orthonormal planar basis (t1, t2) for it (shared with snow/weather passes). */
+export function planarBasis(upAxis: ArrayLike<number>): { up: number[]; t1: number[]; t2: number[] } {
+    let up = [Number(upAxis[0]), Number(upAxis[1]), Number(upAxis[2])];
+    const l = Math.hypot(up[0]!, up[1]!, up[2]!);
+    up = l > 0 ? up.map((x) => x / l) : [0, 1, 0];
+    const a = Math.abs(up[0]!) < 0.9 ? [1, 0, 0] : [0, 0, 1];
+    const cross = (x: number[], y: number[]) => [x[1]! * y[2]! - x[2]! * y[1]!, x[2]! * y[0]! - x[0]! * y[2]!, x[0]! * y[1]! - x[1]! * y[0]!];
+    let t2 = cross(up, a);
+    const l2 = Math.hypot(t2[0]!, t2[1]!, t2[2]!);
+    t2 = t2.map((x) => x / l2);
+    const t1 = cross(t2, up);
+    return { up, t1, t2 };
+}
 
 /** Per-execution provenance record for one SurfaceWetness output pair. */
 export interface SurfaceWetnessProvenance {

@@ -432,7 +432,7 @@ const kContractCases: readonly PassContractCase[] = [
         },
     },
     {
-        type: "RainWetness",
+        type: "SurfaceWetness",
         nonDefault: {
             wetness: 0.6,
             sideWetness: 0.2,
@@ -443,7 +443,6 @@ const kContractCases: readonly PassContractCase[] = [
             puddleScale: 0.5,
             puddleUpMin: 0.85,
             puddleRoughness: 0.04,
-            puddleSpecular: 0.9,
             rippleStrength: 0.5,
             rippleScale: 0.4,
             rippleRate: 2.0,

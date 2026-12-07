@@ -5,7 +5,7 @@
  * scene.camera.position (snapped to texel increments to prevent shimmer under camera translation) and writes the
  * 64-byte row-major world-to-ortho-NDC matrix into `occlusionMatrix`.
  *
- * Consumers (RainLayer, Ripples, RainWetness) connect `occlusionDepth` -> `rainOcclusionDepth` and
+ * Consumers (RainLayer, Ripples, SurfaceWetness) connect `occlusionDepth` -> `rainOcclusionDepth` and
  * `occlusionMatrix` -> `rainOcclusionMatrix` with `skyOcclusion: "OcclusionMap"` for O(1) sky-occlusion lookups
  * instead of per-drop / per-pixel BVH ray traces.
  *
@@ -341,5 +341,5 @@ export class RainOcclusionMap extends RenderPass {
 }
 
 registerRenderPass("RainOcclusionMap", (device, props) => new RainOcclusionMap(device, props), {
-    desc: "Top-down orthographic depth map (R32F) + matrix for shared O(1) rain occlusion across RainLayer, Ripples, and RainWetness",
+    desc: "Top-down orthographic depth map (R32F) + matrix for shared O(1) rain occlusion across RainLayer, Ripples, and SurfaceWetness",
 });

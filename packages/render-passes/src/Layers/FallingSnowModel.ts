@@ -27,7 +27,7 @@
 
 import { seededUniform, type PropertyValue } from "@web-falcor/falcor";
 import { enumNames, type PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
-import { planarBasis } from "../Weather/RainWetness.js";
+import { planarBasis } from "../Weather/SurfaceWetness.js";
 
 /** Sky occlusion mode. Values mirror kSkyOcclusion* in FallingSnow.cs.slang. */
 export enum SnowSkyOcclusion {
@@ -291,7 +291,7 @@ export interface SnowBasis {
     readonly bitangent: Vector3;
 }
 
-/** The basis of the settings' up axis (RainWetness's planar basis, shared with the rain passes). */
+/** The basis of the settings' up axis (SurfaceWetness's planar basis, shared with the rain passes). */
 export function snowBasis(settings: FallingSnowSettings): SnowBasis {
     const basis = planarBasis(settings.upAxis);
     return { up: toVector3(basis.up), tangent: toVector3(basis.t1), bitangent: toVector3(basis.t2) };

@@ -24,7 +24,7 @@
  *
  * Identity: strength 0 copies normW bit for bit (as does every pixel off the water or with a flat field).
  *
- * Inputs : posW, normW, mask? (e.g. RainWetness.wetness, puddles in g), ids? (StyleAovs.ids, for contactIds)
+ * Inputs : posW, normW, mask? (e.g. SurfaceWetness.wetnessMap, puddles in g), ids? (StyleAovs.ids, for contactIds)
  * Outputs: normW (perturbed), height? (h, weight, dh/dt1, dh/dt2)
  */
 
@@ -273,7 +273,7 @@ export class Ripples extends RenderPass {
         const [w, h] = compileData.defaultTexDims;
         addTexInput(r, "posW", "World position");
         addTexInput(r, "normW", "World shading normal");
-        addTexInput(r, "mask", "Optional water mask (channel maskChannel), e.g. RainWetness.wetness (puddles in g)", true);
+        addTexInput(r, "mask", "Optional water mask (channel maskChannel), e.g. SurfaceWetness.wetnessMap (puddles in g)", true);
         addTexInput(r, "ids", "Optional StyleAovs.ids (raw geometry instance id in r) for contactIds", true);
         addRainOcclusionInputs(r);
         addColorOutput(r, "normWOut", "Normal with the ripples", w, h);

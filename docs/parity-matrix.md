@@ -398,7 +398,7 @@ SkyVisibility.blockedSharpReflectionShowsTheHit: Cycles governs here (A196 S0=(b
    orthographic depth map over a `box × box` world-space footprint centered on `scene.camera.position`.
    Points outside `box` conservatively report unoccluded, and roof edges quantize to `box / resolution`
    texels (vs Cycles exact ray occlusion). `skyOcclusion: "RayTraced"` remains available on `RainLayer`
-   and `RainWetness` when exact out-of-box BVH occlusion is needed.
+   and `SurfaceWetness` when exact out-of-box BVH occlusion is needed.
 26. **Closest-hit BLEND layer and alpha sampling limits (A217).** BLEND layers
    at the same representable ray distance collapse into one null event, since
    continuation advances beyond the reported hit. This has the same

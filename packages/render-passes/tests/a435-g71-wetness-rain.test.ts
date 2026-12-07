@@ -39,11 +39,12 @@ describe("A435 G71 RainLayer + SurfaceWetness reflection and property contracts"
         expect(pass.getProperties().get("lightingMode")).toBe("Unlit");
     });
 
-    it("SurfaceWetness reflects optional clock input for synchronized ripple + rain animation", () => {
+    it("SurfaceWetness reflects optional clock input and legacy post-lighting RainWetness is retired", () => {
         const pass = createPass(kStubDevice, "SurfaceWetness", new Properties());
         const refl = pass.reflect(kCompileData);
         const clock = refl.getField("clock");
         expect(clock).toBeDefined();
         expect((clock!.flags_ & FieldFlags.Optional) !== 0).toBe(true);
+        expect(() => createPass(kStubDevice, "RainWetness", new Properties())).toThrow();
     });
 });

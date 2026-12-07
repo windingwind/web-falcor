@@ -1,24 +1,21 @@
 /**
- * RainWetness, RainLayer and the rainy-night chain (lighting -> wetness -> SSR -> rain layer).
- *  1. RainWetness CPU parity: wet darkening, gloss, puddle mask (planar fBm, up-facing only), puddle F0/roughness/normal
- *     and analytic ripples against a CPU reference of every pixel of the test scene.
- *  2. RainWetness identity: wetness 0 + puddleCoverage 0 copy color/specRough/normW bit for bit.
- *  3. RainLayer CPU parity: drop positions at `time`, streak projection, line coverage, occlusion and the integer
+ * SurfaceWetness, RainLayer and the rainy-night chain (pre-lighting SurfaceWetness -> DeferredLighting -> SSR -> RainLayer).
+ *  1. RainLayer CPU parity: drop positions at `time`, streak projection, line coverage, occlusion and the integer
  *     accumulation against a CPU splat of the same drops.
- *  4. RainLayer is stateless and time-driven: same time = same layer (same graph, fresh graph), other time differs;
+ *  2. RainLayer is stateless and time-driven: same time = same layer (same graph, fresh graph), other time differs;
  *     opacity 0 = empty layer = DepthComposite identity.
- *  5. Cold vs consecutive on the whole rainy-night graph (SSR temporal on): shot X on a fresh graph equals X after shots
+ *  3. Cold vs consecutive on the whole rainy-night graph (SSR temporal on): shot X on a fresh graph equals X after shots
  *     A and B on one graph with a camera reset, a prime render or resetGraphHistory in between (bit for bit); without
  *     a cut X differs (control: SSR's history); with SSR temporal off the chain is stateless.
- *  6. RainLayer sky occlusion (RayTraced): under the floor plane (the "roof") drops vanish, drops with open sky above
+ *  4. RainLayer sky occlusion (RayTraced): under the floor plane (the "roof") drops vanish, drops with open sky above
  *     them are drawn exactly as without occlusion (bit for bit wherever no roofed drop lands); parity against the CPU
  *     splat minus the roofed drops (camera above the floor: only drops ending inside a box or below the floor are
  *     roofed; camera below the floor: the floor is a roof); default layer hashes (defaultHash) for comparison with the
  *     pass before the option existed.
+ *  5. RainOcclusionMap -> RainLayer, SurfaceWetness, Ripples parity + fail-fast compile() checks.
  */
 
 import { Properties, type Device, type RenderGraph, type Scene } from "@web-falcor/falcor";
-import { planarBasis } from "@web-falcor/render-passes";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { bitwiseEqual, kBoxA, kBoxB, kSize, log, makeScene, read, type PassDecl } from "./stylize-helpers.js";
 import { buildGraph, coldVsConsecutive, kPoseA, setPose, warmUp } from "./fx-helpers.js";
@@ -27,6 +24,7 @@ const kFar = 3.402823466e38;
 /** One scene for every test of this file (a second Scene on the same device renders empty until the CopyContext fix lands). */
 const kSky: [number, number, number] = [0.3, 0.35, 0.45];
 const f32 = Math.fround;
+const sat = (x: number) => Math.min(Math.max(x, 0), 1);
 
 // ---------------------------------------------------------------------------------------------------------------- hash
 
@@ -36,165 +34,17 @@ function pcg(v: number): number {
     return ((word >>> 22) ^ word) >>> 0;
 }
 
-function hash2(cx: number, cy: number, salt: number, seed: number): number {
-    const inner = pcg((Math.imul(cy >>> 0, 19349663) ^ pcg((Math.imul(seed, 83492791) + salt) >>> 0)) >>> 0);
-    return (pcg((Math.imul(cx >>> 0, 73856093) ^ inner) >>> 0) >>> 8) / 16777216;
-}
-
-function valueNoise(x: number, y: number, salt: number, seed: number): number {
-    const ix = Math.floor(x), iy = Math.floor(y);
-    const fx = x - ix, fy = y - iy;
-    const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
-    const a = hash2(ix, iy, salt, seed), b = hash2(ix + 1, iy, salt, seed), c = hash2(ix, iy + 1, salt, seed), d = hash2(ix + 1, iy + 1, salt, seed);
-    const l0 = a + (b - a) * sx, l1 = c + (d - c) * sx;
-    return l0 + (l1 - l0) * sy;
-}
-
-function fbm(x: number, y: number, seed: number): number {
-    let v = 0, a = 0.5, n = 0;
-    for (let o = 0; o < 4; o++) {
-        v += a * valueNoise(x, y, o, seed);
-        n += a;
-        a *= 0.5;
-        x = x * 2.03 + 17.1;
-        y = y * 2.03 + 9.7;
-    }
-    return v / n;
-}
-
-const sat = (x: number) => Math.min(Math.max(x, 0), 1);
-const smooth = (e0: number, e1: number, x: number) => { const t = sat((x - e0) / Math.max(e1 - e0, 1e-6)); return t * t * (3 - 2 * t); };
-const dot3 = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
-const frac = (x: number) => x - Math.floor(x);
-
-interface WetParams {
-    wetness: number; sideWetness: number; darkening: number; gloss: number; puddleCoverage: number; puddleEdge: number; puddleScale: number;
-    puddleUpMin: number; puddleRoughness: number; puddleSpecular: number; rippleStrength: number; rippleScale: number; rippleRate: number; time: number; seed: number;
-}
-
-function ripplesCpu(qx: number, qy: number, p: WetParams): [number, number, number] {
-    const acc: [number, number, number] = [0, 0, 0];
-    const cell = p.rippleScale;
-    for (let layer = 0; layer < 2; layer++) {
-        const gx = qx / cell + 0.37 * layer, gy = qy / cell + 0.71 * layer;
-        const c0x = Math.floor(gx), c0y = Math.floor(gy);
-        for (let dy = -1; dy <= 1; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
-                const cx = c0x + dx, cy = c0y + dy, salt = 100 + 10 * layer;
-                const ox = (gx - (cx + hash2(cx, cy, salt, p.seed))) * cell, oy = (gy - (cy + hash2(cx, cy, salt + 1, p.seed))) * cell;
-                const tau = frac(p.time * p.rippleRate + hash2(cx, cy, salt + 2, p.seed));
-                const d = Math.hypot(ox, oy), r = tau * cell, w = 0.08 * cell, k = (2 * Math.PI) / (0.12 * cell), x = d - r;
-                const env = Math.exp(-(x * x) / (w * w)) * (1 - tau);
-                const h = Math.sin(k * x) * env;
-                const dh = (k * Math.cos(k * x) - (2 * x) / (w * w) * Math.sin(k * x)) * env;
-                const s = 0.08 * cell;
-                acc[0] += h * s;
-                if (d > 1e-6) { acc[1] += dh * (ox / d) * s; acc[2] += dh * (oy / d) * s; }
-            }
-        }
-    }
-    return acc;
-}
-
-/** CPU reference of RainWetness for one pixel: [dst rgba, specRough, normW, wetness]. */
-function wetCpu(col: ArrayLike<number>, diff: ArrayLike<number>, spec: ArrayLike<number>, pos: ArrayLike<number>, nw: ArrayLike<number>, sr: ArrayLike<number>, p: WetParams, basis: ReturnType<typeof planarBasis>): number[][] {
-    let wet = 0, puddle = 0, N = [0, 0, 1], qx = 0, qy = 0;
-    if (pos[3] !== 0 && dot3(nw, nw) > 0) {
-        const l = Math.sqrt(dot3(nw, nw));
-        N = [nw[0]! / l, nw[1]! / l, nw[2]! / l];
-        const u = dot3(N, basis.up);
-        const facing = u >= 0 ? p.sideWetness + (1 - p.sideWetness) * smooth(0, 1, u) : p.sideWetness * sat(1 + u);
-        wet = sat(p.wetness * facing);
-        qx = dot3(pos, basis.t1); qy = dot3(pos, basis.t2);
-        if (p.puddleCoverage > 0) {
-            const lo = 1 - p.puddleCoverage;
-            puddle = smooth(p.puddleUpMin, 1, u) * smooth(lo, lo + p.puddleEdge, fbm(qx * p.puddleScale, qy * p.puddleScale, p.seed));
-        }
-    }
-    const w = Math.max(wet, puddle);
-    if (w === 0) return [[...Array.from(col)], [...Array.from(sr)], [...Array.from(nw)], [0, 0, 0, 1]];
-    const rgb = [0, 1, 2].map((c) => Math.max(col[c]! - p.darkening * w * diff[c]! - p.puddleSpecular * puddle * spec[c]!, 0));
-    const rough = sr[3]! * (1 - p.gloss * wet) * (1 - puddle) + p.puddleRoughness * puddle;
-    const f0 = [0, 1, 2].map((c) => sr[c]! + (0.02 - sr[c]!) * puddle);
-    let n2 = [0, 1, 2].map((c) => N[c]! + (basis.up[c]! - N[c]!) * puddle);
-    let rip: [number, number, number] = [0, 0, 0];
-    if (puddle > 0 && p.rippleStrength > 0) {
-        rip = ripplesCpu(qx, qy, p);
-        n2 = [0, 1, 2].map((c) => n2[c]! - p.rippleStrength * puddle * (rip[1] * basis.t1[c]! + rip[2] * basis.t2[c]!));
-    }
-    const nl = Math.hypot(n2[0]!, n2[1]!, n2[2]!);
-    return [[...rgb, col[3]!], [...f0, rough], [n2[0]! / nl, n2[1]! / nl, n2[2]! / nl, nw[3]!], [wet, puddle, rip[0], 1]];
-}
-
-const kWet: WetParams = {
+const kWet = {
     wetness: 0.8, sideWetness: 0.3, darkening: 0.45, gloss: 0.6, puddleCoverage: 0.45, puddleEdge: 0.08, puddleScale: 0.6,
-    puddleUpMin: 0.9, puddleRoughness: 0.02, puddleSpecular: 0.8, rippleStrength: 1, rippleScale: 0.5, rippleRate: 1.5, time: 1.3, seed: 3,
+    puddleUpMin: 0.9, puddleRoughness: 0.02, rippleStrength: 1, rippleScale: 0.5, rippleRate: 1.5, time: 1.3, seed: 3,
 };
 
 const kWetEdges: [string, string][] = [
     ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"],
+    ["G.vbuffer", "W.vbuffer"], ["G.viewW", "W.viewW"],
     ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"],
-    ["L.color", "W.color"], ["L.diffuse", "W.diffuse"], ["L.specular", "W.specular"], ["G.posW", "W.posW"], ["G.normW", "W.normW"], ["G.specRough", "W.specRough"],
+    ["W.wetnessMap", "L.wetnessMap"], ["W.wetNormal", "L.wetNormal"],
 ];
-
-function wetGraph(device: Device, scene: Scene, props: Partial<WetParams>, outputs: string[]): RenderGraph {
-    return buildGraph(device, scene, [["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }], ["RainWetness", "W", props]], kWetEdges, outputs, kSize, kSize);
-}
-
-gpuTest("RainWetness.cpuParity", async ({ device }) => {
-    const scene = makeScene(device, kSky);
-    await warmUp(device, scene);
-    setPose(scene, kPoseA);
-    scene.camera.resetHistory();
-    const ins = ["L.color", "L.diffuse", "L.specular", "G.posW", "G.normW", "G.specRough"];
-    const outs = ["W.dst", "W.specRoughOut", "W.normWOut", "W.wetness"];
-    const g = wetGraph(device, scene, kWet, [...ins, ...outs]);
-    g.execute(device.renderContext);
-    const b: Float32Array[] = [];
-    for (const o of [...ins, ...outs]) b.push(await read(device, g.getOutput(o)!));
-    const [col, dif, spe, pos, nw, sr, dst, srO, nO, wt] = b;
-    const basis = planarBasis([0, 1, 0]);
-    let maxErr = 0, off = 0, geo = 0, puddlePx = 0, puddleNotUp = 0, sideOk = 0, sidePx = 0, rippled = 0;
-    const tol = 2e-3;
-    for (let i = 0; i < kSize * kSize; i++) {
-        const s = (a: Float32Array) => a.subarray(i * 4, i * 4 + 4);
-        const ref = wetCpu(s(col!), s(dif!), s(spe!), s(pos!), s(nw!), s(sr!), kWet, basis);
-        const gpu = [s(dst!), s(srO!), s(nO!), s(wt!)];
-        let e = 0;
-        for (let k = 0; k < 4; k++) for (let c = 0; c < 4; c++) e = Math.max(e, Math.abs(gpu[k]![c]! - ref[k]![c]!) / Math.max(1, Math.abs(ref[k]![c]!)));
-        if (e > tol) off++;
-        else maxErr = Math.max(maxErr, e);
-        if (pos![i * 4 + 3] === 0) continue;
-        geo++;
-        const n = s(nw!), l = Math.hypot(n[0]!, n[1]!, n[2]!), u = n[1]! / l;
-        if (wt![i * 4 + 1]! > 0) { puddlePx++; if (u < kWet.puddleUpMin) puddleNotUp++; }
-        if (wt![i * 4 + 2] !== 0) rippled++;
-        if (Math.abs(u) < 1e-3) { sidePx++; if (Math.abs(wt![i * 4]! - kWet.wetness * kWet.sideWetness) < 1e-5) sideOk++; }
-    }
-    log(`RainWetness parity: ${geo} geometry px, off-ref (> ${tol}) ${off}, max rel err of the rest ${maxErr.toExponential(2)}; puddle px ${puddlePx} (not up-facing ${puddleNotUp}), rippled ${rippled}; vertical px ${sidePx}, wet = wetness x sideWetness ${sideOk}`);
-    expectEq(off <= Math.ceil(0.001 * kSize * kSize), true, "<= 0.1 % of the pixels off the CPU reference");
-    expectEq(maxErr < 1e-3, true, "max rel err < 1e-3");
-    expectEq(puddlePx > 200 && puddleNotUp === 0, true, "puddles exist and only on up-facing surfaces");
-    expectEq(rippled > 50, true, "ripples on the puddles");
-    expectEq(sidePx > 100 && sideOk === sidePx, true, "vertical surfaces get wetness x sideWetness");
-});
-
-gpuTest("RainWetness.identity", async ({ device }) => {
-    const scene = makeScene(device, kSky);
-    await warmUp(device, scene);
-    setPose(scene, kPoseA);
-    const outs = ["W.dst", "W.specRoughOut", "W.normWOut", "L.color", "G.specRough", "G.normW"];
-    const res: boolean[] = [];
-    for (const props of [{ ...kWet, wetness: 0, puddleCoverage: 0 }, { wetness: 0, puddleCoverage: 0 }]) {
-        const g = wetGraph(device, scene, props, outs);
-        g.execute(device.renderContext);
-        const b: Float32Array[] = [];
-        for (const o of outs) b.push(await read(device, g.getOutput(o)!));
-        res.push(bitwiseEqual(b[0]!, b[3]!) && bitwiseEqual(b[1]!, b[4]!) && bitwiseEqual(b[2]!, b[5]!));
-    }
-    log(`RainWetness identity (wetness 0, puddleCoverage 0; with other params set / defaults): ${res.join(", ")}`);
-    expectEq(res.every((x) => x), true, "dst/specRoughOut/normWOut = color/specRough/normW bit for bit");
-});
 
 // ---------------------------------------------------------------------------------------------------------- RainLayer
 
@@ -357,16 +207,16 @@ gpuTest("RainLayer.statelessTimeDrivenAndIdentity", async ({ device }) => {
 function rainyNight(device: Device, scene: Scene, ssrTemporal: boolean, outputs: string[]): RenderGraph {
     const passes: PassDecl[] = [
         ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
+        ["SurfaceWetness", "W", kWet],
         ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }],
-        ["RainWetness", "W", kWet],
         ["HiZBuild", "Z", {}],
-        ["SSR", "S", { maxRoughness: 0.6, temporal: ssrTemporal }],
+        ["SSR", "S", { maxRoughness: 0.95, temporal: ssrTemporal }],
         ["RainLayer", "R", { ...kRain, count: 2000 }],
         ["DepthComposite", "D", { alphaMode: "premultiplied" }],
     ];
     const edges: [string, string][] = [
         ...kWetEdges, ["G.depth", "Z.depth"],
-        ["W.dst", "S.color"], ["G.depth", "S.depth"], ["W.normWOut", "S.normW"], ["W.specRoughOut", "S.specRough"], ["Z.hiz", "S.hiz"], ["G.mvec", "S.mvec"],
+        ["L.color", "S.color"], ["G.depth", "S.depth"], ["W.wetNormal", "S.normW"], ["G.specRough", "S.specRough"], ["Z.hiz", "S.hiz"], ["G.mvec", "S.mvec"],
         ["G.posW", "R.posW"], ["S.dst", "D.src"], ["G.posW", "D.posW"], ["R.color", "D.layer"], ["R.depth", "D.layerDepth"],
     ];
     return buildGraph(device, scene, passes, edges, outputs, kSize, kSize);
@@ -374,7 +224,7 @@ function rainyNight(device: Device, scene: Scene, ssrTemporal: boolean, outputs:
 
 gpuTest("RainyNight.coldVsConsecutive", async ({ device }) => {
     const scene = makeScene(device, kSky);
-    const outs = ["D.dst", "S.reflection", "W.wetness"];
+    const outs = ["D.dst", "S.reflection", "W.wetnessMap"];
     const res = await coldVsConsecutive(device, scene, () => rainyNight(device, scene, true, outs), outs, ["camera-reset", "prime", "explicit", "none"]);
     for (const r of res) log(`RainyNight (wetness + SSR temporal + rain) cold vs consecutive [${r.method}]: X frames bitwise equal ${r.equalFrames}/${r.frames} (cold drift ${r.coldDrift})`);
     // A88: a failing cut names the outputs that differ (D.dst / S.reflection / W.wetness), so a rare failure is diagnosable.
@@ -510,51 +360,46 @@ gpuTest("RainOcclusionMap.occludesRainLayerRipplesAndWetness", async ({ device }
     expectEq(agreeFrac >= 0.98, true, `RainLayer OcclusionMap agrees with RayTraced >= 98% (got ${(agreeFrac * 100).toFixed(2)}%)`);
     expectEq(litOM > 200, true, "RainLayer OcclusionMap still draws open-sky streaks");
 
-    // 2. RainWetness with skyOcclusion: "OcclusionMap" at kPoseA: agrees with RayTraced on >= 98% of pixels.
+    // 2. SurfaceWetness with skyOcclusion: "OcclusionMap" at kPoseA: agrees with RayTraced on >= 98% of pixels.
     setPose(scene, kPoseA);
     const gWetRT = buildGraph(
         device,
         scene,
-        [
-            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
-            ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }],
-            ["RainWetness", "W", { ...kWet, skyOcclusion: "RayTraced" }],
-        ],
-        kWetEdges,
-        ["W.wetness"],
+        [["SurfaceWetness", "W", { ...kWet, skyOcclusion: "RayTraced" }]],
+        [["G.vbuffer", "W.vbuffer"], ["G.viewW", "W.viewW"]],
+        ["W.wetnessMap"],
         kSize,
         kSize,
     );
     gWetRT.execute(device.renderContext);
-    const wetRT = await read(device, gWetRT.getOutput("W.wetness")!);
+    const wetRT = await read(device, gWetRT.getOutput("W.wetnessMap")!);
 
     const gWetOM = buildGraph(
         device,
         scene,
         [
             ["RainOcclusionMap", "Occ", { box: 24, resolution: 512 }],
-            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
-            ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }],
-            ["RainWetness", "W", { ...kWet, skyOcclusion: "OcclusionMap" }],
+            ["SurfaceWetness", "W", { ...kWet, skyOcclusion: "OcclusionMap" }],
         ],
         [
-            ...kWetEdges,
+            ["G.vbuffer", "W.vbuffer"],
+            ["G.viewW", "W.viewW"],
             ["Occ.occlusionDepth", "W.rainOcclusionDepth"],
             ["Occ.occlusionMatrix", "W.rainOcclusionMatrix"],
         ],
-        ["W.wetness"],
+        ["W.wetnessMap"],
         kSize,
         kSize,
     );
     gWetOM.execute(device.renderContext);
-    const wetOM = await read(device, gWetOM.getOutput("W.wetness")!);
+    const wetOM = await read(device, gWetOM.getOutput("W.wetnessMap")!);
     let agreeWet = 0;
     for (let k = 0; k < kSize * kSize; k++) {
         if (Math.abs(wetOM[k * 4]! - wetRT[k * 4]!) <= 1e-2) agreeWet++;
     }
     const wetFrac = agreeWet / (kSize * kSize);
-    log(`RainOcclusionMap -> RainWetness: agree with RayTraced ${(wetFrac * 100).toFixed(2)}%`);
-    expectEq(wetFrac >= 0.98, true, `RainWetness OcclusionMap agrees with RayTraced >= 98%`);
+    log(`RainOcclusionMap -> SurfaceWetness: agree with RayTraced ${(wetFrac * 100).toFixed(2)}%`);
+    expectEq(wetFrac >= 0.98, true, `SurfaceWetness OcclusionMap agrees with RayTraced >= 98%`);
 
     // 3. Ripples with skyOcclusion: "OcclusionMap": drops on a water plane at y = -1 underneath the y = 0 floor
     //    must be occluded (zero wave height), whereas drops on y = 0 open sky produce non-zero ripples.
@@ -590,7 +435,7 @@ gpuTest("RainOcclusionMap.occludesRainLayerRipplesAndWetness", async ({ device }
     for (const [passType, props] of [
         ["RainLayer", { skyOcclusion: "OcclusionMap" }],
         ["Ripples", { skyOcclusion: "OcclusionMap" }],
-        ["RainWetness", { skyOcclusion: "OcclusionMap" }],
+        ["SurfaceWetness", { skyOcclusion: "OcclusionMap" }],
     ] as const) {
         let threw = false;
         try {
@@ -602,8 +447,8 @@ gpuTest("RainOcclusionMap.occludesRainLayerRipplesAndWetness", async ({ device }
                     ? [["G.posW", "P.posW"]]
                     : passType === "Ripples"
                         ? [["G.posW", "P.posW"], ["G.normW", "P.normW"]]
-                        : [["G.posW", "P.posW"], ["G.normW", "P.normW"], ["G.specRough", "P.specRough"], ["G.posW", "P.color"]],
-                [passType === "RainLayer" ? "P.color" : passType === "Ripples" ? "P.normWOut" : "P.dst"],
+                        : [["G.vbuffer", "P.vbuffer"]],
+                [passType === "RainLayer" ? "P.color" : passType === "Ripples" ? "P.normWOut" : "P.wetnessMap"],
                 kSize,
                 kSize,
             );
@@ -628,11 +473,11 @@ gpuTest("RainOcclusionMap.occludesRainLayerRipplesAndWetness", async ({ device }
                         ? [["G.posW", "P.posW"] as [string, string]]
                         : passType === "Ripples"
                             ? [["G.posW", "P.posW"] as [string, string], ["G.normW", "P.normW"] as [string, string]]
-                            : [["G.posW", "P.posW"] as [string, string], ["G.normW", "P.normW"] as [string, string], ["G.specRough", "P.specRough"] as [string, string], ["G.posW", "P.color"] as [string, string]]),
+                            : [["G.vbuffer", "P.vbuffer"] as [string, string]]),
                     ["G.posW", "P.rainOcclusionDepth"],
                     ["Occ.occlusionMatrix", "P.rainOcclusionMatrix"],
                 ],
-                [passType === "RainLayer" ? "P.color" : passType === "Ripples" ? "P.normWOut" : "P.dst"],
+                [passType === "RainLayer" ? "P.color" : passType === "Ripples" ? "P.normWOut" : "P.wetnessMap"],
                 kSize,
                 kSize,
             );

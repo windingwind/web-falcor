@@ -190,16 +190,14 @@ void main(uint3 tid: SV_DispatchThreadID)
 #if WET_SKY_OCCLUSION
     if (wet > 0.f || puddle > 0.f)
     {
-        const float3 faceN = sd.getOrientedFaceNormal();
-        const float3 origin = computeRayOrigin(sd.posW, faceN);
-        const float skyVis = evalRayVisibility(origin, gUp, 1e6f);
+        const float skyVis = visibility(sd.posW, sd.getOrientedFaceNormal(), gUp, 1e6f);
         wet *= skyVis;
         puddle *= skyVis;
     }
 #elif RAIN_USE_OCCLUSION_MAP
     if (wet > 0.f || puddle > 0.f)
     {
-        const float skyVis = sampleRainOcclusion(sd.posW);
+        const float skyVis = rainOcclusionVisibleSurface(sd.posW, N) ? 1.f : 0.f;
         wet *= skyVis;
         puddle *= skyVis;
     }
