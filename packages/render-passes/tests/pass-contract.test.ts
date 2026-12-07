@@ -25,6 +25,24 @@ import "../src/index.js";
 const kStubDevice = {
     createSampler: () => ({}),
     createTexture2D: () => ({}),
+    limits: {
+        maxBindingsPerBindGroup: 1000,
+        maxBindGroups: 4,
+        maxStorageBuffersPerShaderStage: 8,
+        maxSampledTexturesPerShaderStage: 16,
+        maxSamplersPerShaderStage: 16,
+        maxUniformBuffersPerShaderStage: 12,
+        maxStorageTexturesPerShaderStage: 4,
+        maxDynamicUniformBuffersPerPipelineLayout: 8,
+        maxDynamicStorageBuffersPerPipelineLayout: 4,
+    },
+    gpuDevice: {
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createComputePipeline: () => ({}),
+        createBuffer: () => ({}),
+        createTexture: () => ({ createView: () => ({}) }),
+    },
     programManager: {
         createProgram: () => ({
             addDefine: () => {},
@@ -32,13 +50,8 @@ const kStubDevice = {
             setDefines: () => {},
             getDefines: () => new Map(),
             getActiveVersion: () => ({
-                getReflector: () => ({
-                    getDefaultParameterBlock: () => ({
-                        getResourceRangeCount: () => 0,
-                        getSize: () => 0,
-                        getMembers: () => new Map(),
-                    }),
-                }),
+                reflection: { parameters: [], entryPoints: [] },
+                getKernel: (name: string) => ({ name, module: {}, bindings: [] }),
             }),
         }),
     },
