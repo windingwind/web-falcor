@@ -840,10 +840,6 @@ export class PathTracer extends RenderPass {
             this.dummySampler = new Sampler(this.device, {});
         }
         if (!this.cameraShutter) var_["viewDir"] = this.viewDirInput ?? this.dummyTexFloat;
-        if (this.useSurfaceWetness) {
-            var_["wetnessMap"] = this.wetnessMapInput!;
-            var_["wetNormal"] = this.wetNormalInput!;
-        }
         var_["sampleCount"] = this.sampleCountInput ?? this.dummyTexUint;
         var_["sampleOffset"] = this.sampleOffset ?? this.dummyTexUint;
         var_["sampleColor"] = this.sampleColor ?? this.dummyBufferA;
@@ -1232,6 +1228,10 @@ export class PathTracer extends RenderPass {
                 wr["origin"] = origin;
                 wr["pixelConeScale"] = (2 * tanHalfFovY) / Math.max(frameDim[1], 1);
                 wr["quantizeScale"] = this.worldRngQuantizeScale;
+            }
+            if (this.useSurfaceWetness) {
+                block["wetnessMap"] = this.wetnessMapInput!;
+                block["wetNormal"] = this.wetNormalInput!;
             }
             if (this.mHeightFog.density > 0) {
                 const fog = block["heightFog"] as ShaderVar;
