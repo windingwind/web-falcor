@@ -147,7 +147,7 @@ export class Lut extends RenderPass {
 
     private async loadCubeFile(filename: string): Promise<void> {
         try {
-            const url = AssetResolver.resolvePath(filename) ?? filename;
+            const url = (await AssetResolver.getDefaultResolver().resolvePath(filename)) ?? filename;
             const res = await fetch(url);
             if (!res.ok) {
                 throw new Error(`HTTP ${res.status} fetching '${url}'`);
