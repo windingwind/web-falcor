@@ -2372,11 +2372,19 @@ export class Scene {
     }
     /** True when a WorldBend / Sculpt graph node installed a deformation stage or vertex poses in the prior execution. */
     get hasDeformationEditOverrides(): boolean { return this.ownedDeformationBeforeChain !== null; }
-    /** Restores ONLY deformation state owned by prior WorldBend / Sculpt nodes (preserving unrelated API deformation stages). */
+    /** Restores ONLY deformation state owned by prior WorldBend / Sculpt / PhysicsMeshWriteback nodes (preserving unrelated API deformation stages). */
     restoreOwnedDeformationEdit(): void {
         if (this.ownedDeformationBeforeChain === null) return;
         const prev = this.ownedDeformationBeforeChain;
         this.ownedDeformationBeforeChain = null;
+        if (this.gpuRefitRequested) {
+            this.gpuBvhRefit?.destroy();
+            this.gpuBvhRefit = null;
+            this.gpuRefitRequested = false;
+            this.animatedBvh = this.uploadedBvh = this.staticBvh = this.dynamicBvh = null;
+            this.dynamicVerts = this.dynamicTriVerts = null;
+            this.dynamicVertBase.clear();
+        }
         this.setDeformationStage(prev.stage);
         this.vertexPoses = new Map(prev.vertexPoses);
         this.invalidateAnimation();
@@ -2386,6 +2394,119 @@ export class Scene {
             this.animate(prev.poseTime);
             this.animate(prev.poseTime);
         }
+    }
+
+    /**
+     * Evaluates imported light animations (`KHR_animation_pointer` property tracks and node-bound
+     * light transforms) at `timeSec`, recording owned light edits so outermost `RenderGraph.execute()`
+     * restores pre-graph light state cleanly. Returns the number of animated lights updated.
+     */
+    evaluateLightAnimationAt(timeSec: number, loop = true): number {
+        if (!Number.isFinite(timeSec)) throw new Error("Scene.evaluateLightAnimationAt: time must be finite.");
+        let sampleTime = timeSec;
+        let globals: float4x4[] | null = null;
+        if (this.animData) {
+            const start = this.animData.start;
+            const duration = this.animData.duration;
+            if (loop && duration > 0) {
+                const shifted = timeSec - start;
+                sampleTime = start + (((shifted % duration) + duration) % duration);
+            }
+            globals = evaluateGlobals(this.animData, sampleTime);
+        }
+        const ZERO = new float3(0, 0, 0);
+        const FWD = new float3(0, 0, -1);
+        let updated = 0;
+        for (let i = 0; i < this.analyticLights.length; i++) {
+            const light = this.analyticLights[i]!;
+            const hasProp = light.propertyAnimation !== undefined;
+            const hasNode = light.nodeID !== undefined && globals !== null && globals[light.nodeID] !== undefined;
+            if (!hasProp && !hasNode) continue;
+            const lightId = this.analyticLightIds[i] ?? `scene:${i}`;
+            this.markLightEditModified(lightId, i, light);
+            if (hasProp) {
+                const sampled = sampleLightProperties(light.propertyAnimation!, sampleTime);
+                light.intensity = sampled.intensity;
+                if (sampled.openingAngle !== undefined) light.openingAngle = sampled.openingAngle;
+                if (sampled.penumbraAngle !== undefined) light.penumbraAngle = sampled.penumbraAngle;
+            }
+            if (hasNode) {
+                const g = globals![light.nodeID!]!;
+                const isArea = light.type === LightType.Rect || light.type === LightType.Disc || light.type === LightType.Sphere;
+                if (isArea) {
+                    light.transMat = g;
+                } else {
+                    light.posW = transformPoint(g, ZERO);
+                    light.dirW = normalize3(transformVector(g, FWD));
+                }
+            }
+            updated++;
+        }
+        if (updated > 0) this.updateLights();
+        return updated;
+    }
+
+    /**
+     * Prepares GPU-resident vertex and BVH buffers for synchronous graph-node physics writeback
+     * (`PhysicsMeshWriteback`, A437). Captures pre-chain deformation state so outermost
+     * `RenderGraph.execute()` restores undeformed geometry if the node is removed or disabled.
+     */
+    prepareGpuPhysicsWriteback(meshIndices: readonly number[]): {
+        vertices: Buffer;
+        prevVertices: Buffer;
+        meshInfos: Map<number, { vbOffset: number; vertexCount: number; sourceVertices: readonly StaticVertex[] }>;
+    } {
+        this.markDeformationEditApplied(0);
+        if (!this.deformationEnabled) this.enableDeformation();
+        const meshes = this.sourceMeshes ?? this.lcMeshes;
+        const meshInfos = new Map<number, { vbOffset: number; vertexCount: number; sourceVertices: readonly StaticVertex[] }>();
+        const targetSet = new Set(meshIndices);
+        let vbOffset = 0;
+        let dirtyFlags = false;
+        for (let i = 0; i < meshes.length; i++) {
+            const mesh = meshes[i]!;
+            if (targetSet.has(i)) {
+                const src = this.mTriangleMeshSources[i];
+                if (!src || src.skin || src.morph || src.vertexCache || src.polytubeCache) {
+                    throw new Error(`Scene.prepareGpuPhysicsWriteback: mesh ${i} is not a fixed-topology triangle mesh.`);
+                }
+                meshInfos.set(i, { vbOffset, vertexCount: mesh.vertices.length, sourceVertices: src.vertices });
+                if (!this.deformedMeshes[i]) {
+                    this.deformedMeshes[i] = true;
+                    dirtyFlags = true;
+                }
+            }
+            vbOffset += mesh.vertices.length;
+        }
+        for (const m of meshIndices) {
+            if (!meshInfos.has(m)) throw new Error(`Scene.prepareGpuPhysicsWriteback: unknown mesh index ${m}.`);
+        }
+        if (dirtyFlags) {
+            this.uploadDeformedInstanceFlags();
+            // Posed meshes store world-space vertices directly, so their world/prevWorld matrices are identity.
+            const nodeCount = this.invTransposeOffset;
+            const world = this.lastWorldMats ? new Float32Array(this.lastWorldMats) : new Float32Array(nodeCount * 2 * 16);
+            const id = float4x4.identity();
+            for (const m of targetSet) putNodeMatrix(world, nodeCount, m, id);
+            this.buffers["worldMatrices"]!.setBlob(world);
+            if (this.buffers["prevWorldMatrices"]) this.buffers["prevWorldMatrices"]!.setBlob(world);
+            this.lastWorldMats = world;
+        }
+        return {
+            vertices: this.buffers["vertices"]!,
+            prevVertices: this.buffers["prevVertices"]!,
+            meshInfos,
+        };
+    }
+
+    /** Refits the GPU ray-tracing BVH after `PhysicsMeshWriteback` updates `Scene::vertices` on the GPU. */
+    refitGpuPhysicsBvh(): void {
+        const meshes = this.sourceMeshes ?? this.lcMeshes;
+        const gpu = (this.gpuBvhRefit ??= new GpuBvhRefit(this.device, this.buffers["bvhNodes"]!, meshes));
+        this.bvhTrisOffset = gpu.triangleOffset;
+        gpu.refit(this.buffers["vertices"]!, this.buffers["worldMatrices"]!);
+        this.gpuRefitRequested = true;
+        this.bumpUpdates();
     }
 
     /** Installs world-space sculpted vertex poses (A429) on the deformation pipeline without requiring physics-only constraints. */

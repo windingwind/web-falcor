@@ -13,7 +13,16 @@ import {
 } from "@web-falcor/falcor";
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 import { FixedStepTimeline, physicsStepAtTime, type PhysicsStepPass } from "./FixedStepTimeline.js";
-import { boundedPhysicsStep, PhysicsActions, readAction } from "./PhysicsActions.js";
+import {
+    PhysicsActions,
+    addPhysicsClockInput,
+    boundedPhysicsStep,
+    extractActionsProperty,
+    parsePhysicsActionsProperty,
+    readAction,
+    resolvePhysicsStep,
+    type PhysicsActionSpec,
+} from "./PhysicsActions.js";
 import { prepareConvexHull, readConvexHull, type ConvexHullInput } from "./ConvexHull.js";
 import {
     kJointObservationBytes,
@@ -188,6 +197,7 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
     private mSettings: ReturnType<typeof readSettings>;
     private readonly mTimeline = new FixedStepTimeline();
     private readonly mActions = new PhysicsActions<RigidAction>(this.mTimeline);
+    private mPropertyActions: PhysicsActionSpec[] = [];
     private mShapes: Float32Array;
     private mStaticTriangles: Float32Array;
     private mHullGeometry?: { vertices: Float32Array; faces: Uint32Array; edges: Uint32Array };
@@ -202,7 +212,8 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
 
     constructor(device: Device, properties: Properties) {
         super(device);
-        this.mSettings = readSettings(properties);
+        const { hasActions, actionsRaw, rest } = extractActionsProperty(properties);
+        this.mSettings = readSettings(rest);
         const state = buildRigidState(this.mSettings);
         this.mStaticTriangles = state.mStaticTriangles;
         this.mInitialJoints = state.mInitialJoints;
@@ -211,19 +222,51 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
         this.mInitial = state.mInitial;
         this.mShapes = state.mShapes;
         this.mHullGeometry = state.mHullGeometry;
+        if (hasActions) {
+            const parsed = parsePhysicsActionsProperty(kName, actionsRaw, (v) => this.parseActionValue(v, this.mSettings));
+            this.mPropertyActions = parsed.specs;
+            this.mActions.replaceAll(parsed.entries);
+        }
+    }
+
+    private parseActionValue(value: unknown, cfg: ReturnType<typeof readSettings>): RigidAction {
+        const { kind, ...fields } = readAction(value);
+        const reader = new PropertyReader(kName, new Properties(fields as Record<string, PropertyValue>));
+        if (kind === "motor") {
+            if (fields.mode === undefined || fields.target === undefined)
+                throw new Error("RigidBodies: motor actions require mode and target.");
+            return readRigidJointAction(reader, cfg.joints);
+        }
+        if (kind !== "impulse" || fields.body === undefined || fields.momentum === undefined) {
+            throw new Error("RigidBodies: provide the body index and momentum for an impulse.");
+        }
+        const body = reader.integer("body", 0, 0, cfg.bodies.length - 1);
+        if (cfg.bodies[body]!.mass === 0) throw new Error("Cannot apply an impulse to a static body.");
+        const momentum = reader.vector3("momentum", [0, 0, 0], -100, 100);
+        const arm = cfg.rotation ? reader.vector3("arm", [0, 0, 0], -10, 10) : ([0, 0, 0] as Vector3);
+        reader.rejectUnknown();
+        return { kind, body, momentum, arm };
     }
 
     override getProperties(): Properties {
         const { joints, solver, staticTriangles, ...legacy } = this.mSettings;
         const settings = solver === "legacy" ? legacy : { ...legacy, solver };
         return new Properties(structuredClone({
-            ...settings, ...(joints.length > 0 && { joints }), ...(staticTriangles.length > 0 && { staticTriangles }),
-        }));
+            ...settings,
+            ...(joints.length > 0 && { joints }),
+            ...(staticTriangles.length > 0 && { staticTriangles }),
+            ...(this.mPropertyActions.length > 0 && { actions: this.mPropertyActions }),
+        }) as unknown as Record<string, PropertyValue>);
     }
 
     override setProperties(properties: Properties): void {
-        const next = readSettings(new Properties({ ...this.getProperties().toJSON(), ...properties.toJSON() }));
+        const { hasActions, actionsRaw, rest } = extractActionsProperty(properties);
+        const { actions: _prevActions, ...curRest } = this.getProperties().toJSON();
+        const next = readSettings(new Properties({ ...curRest, ...rest.toJSON() }));
         const state = buildRigidState(next);
+        const parsedActions = hasActions
+            ? parsePhysicsActionsProperty(kName, actionsRaw, (v) => this.parseActionValue(v, next))
+            : null;
         this.mSettings = next;
         this.mStaticTriangles = state.mStaticTriangles;
         this.mInitialJoints = state.mInitialJoints;
@@ -232,6 +275,10 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
         this.mInitial = state.mInitial;
         this.mShapes = state.mShapes;
         this.mHullGeometry = state.mHullGeometry;
+        if (parsedActions) {
+            this.mPropertyActions = parsedActions.specs;
+            this.mActions.replaceAll(parsedActions.entries);
+        }
         this.mState = undefined;
         this.mIntegrate = undefined;
         this.mJointPublish = undefined;
@@ -240,23 +287,7 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
     }
 
     schedulePhysicsAction(step: number, value: unknown): void {
-        const { kind, ...fields } = readAction(value);
-        const reader = new PropertyReader(kName, new Properties(fields as Record<string, PropertyValue>));
-        if (kind === "motor") {
-            if (fields.mode === undefined || fields.target === undefined)
-                throw new Error("RigidBodies: motor actions require mode and target.");
-            this.mActions.add(step, readRigidJointAction(reader, this.mSettings.joints));
-            return;
-        }
-        if (kind !== "impulse" || fields.body === undefined || fields.momentum === undefined) {
-            throw new Error("RigidBodies: provide the body index and momentum for an impulse.");
-        }
-        const body = reader.integer("body", 0, 0, this.mSettings.bodies.length - 1);
-        if (this.mSettings.bodies[body]!.mass === 0) throw new Error("Cannot apply an impulse to a static body.");
-        const momentum = reader.vector3("momentum", [0, 0, 0], -100, 100);
-        const arm = this.mSettings.rotation ? reader.vector3("arm", [0, 0, 0], -10, 10) : ([0, 0, 0] as Vector3);
-        reader.rejectUnknown();
-        this.mActions.add(step, { kind, body, momentum, arm });
+        this.mActions.add(step, this.parseActionValue(value, this.mSettings));
     }
 
     get physicsStepSeconds(): number {
@@ -277,6 +308,7 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
 
     override reflect(): RenderPassReflection {
         const reflection = new RenderPassReflection();
+        addPhysicsClockInput(reflection);
         reflection
             .addOutput("bodies", "Current and previous rigid poses and velocities")
             .rawBuffer(this.mInitial.byteLength)
@@ -347,8 +379,9 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
         }
         const contacts = this.mSettings.contactManifold ? data.getBuffer("contacts") : undefined;
         if (this.mSettings.contactManifold && !contacts) throw new Error("Missing rigid contact cache.");
+        const targetStep = resolvePhysicsStep(data, kName, this.mStep, this.mSettings.stepSeconds);
         this.mTimeline.advanceTo(
-            this.mStep,
+            targetStep,
             () => {
                 state.setBlob(this.mInitial);
                 if (contacts) context.clearBuffer(contacts);

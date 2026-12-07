@@ -13,7 +13,16 @@ import {
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 import { FixedStepTimeline, physicsStepAtTime, type PhysicsStepPass } from "./FixedStepTimeline.js";
-import { boundedPhysicsStep, PhysicsActions, readAction } from "./PhysicsActions.js";
+import {
+    PhysicsActions,
+    addPhysicsClockInput,
+    boundedPhysicsStep,
+    extractActionsProperty,
+    parsePhysicsActionsProperty,
+    readAction,
+    resolvePhysicsStep,
+    type PhysicsActionSpec,
+} from "./PhysicsActions.js";
 
 const kName = "SPHLiquid";
 const kShader = "RenderPasses/Physics/SPHLiquid.cs.slang";
@@ -101,6 +110,7 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
     private mSettings: ReturnType<typeof readSettings>;
     private readonly mTimeline = new FixedStepTimeline();
     private readonly mActions = new PhysicsActions<LiquidAction>(this.mTimeline);
+    private mPropertyActions: PhysicsActionSpec[] = [];
     private readonly mKernels = new Map<Kernel, ComputePass>();
     private mCount: number;
     private mStep = 0;
@@ -111,26 +121,59 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
 
     constructor(device: Device, properties: Properties) {
         super(device);
-        this.mSettings = readSettings(properties);
+        const { hasActions, actionsRaw, rest } = extractActionsProperty(properties);
+        this.mSettings = readSettings(rest);
         const s = this.mSettings;
         this.mCount = s.width * s.height * s.depth;
         this.mGateOpen = s.gateOpen;
         this.mPreviousGateOpen = s.gateOpen;
         this.mViscosity = s.viscosity;
+        if (hasActions) {
+            const parsed = parsePhysicsActionsProperty(kName, actionsRaw, (v) => this.parseActionValue(v));
+            this.mPropertyActions = parsed.specs;
+            this.mActions.replaceAll(parsed.entries);
+        }
+    }
+
+    private parseActionValue(value: unknown): LiquidAction {
+        const { kind, ...fields } = readAction(value);
+        const reader = new PropertyReader(kName, new Properties(fields as Record<string, PropertyValue>));
+        if (kind === "gate") {
+            reader.rejectUnknown();
+            return { kind };
+        }
+        if (kind === "viscosity" && fields.value !== undefined) {
+            const next = reader.number("value", 0, 0, 30);
+            reader.rejectUnknown();
+            return { kind, value: next };
+        }
+        throw new Error("SPHLiquid: use 'gate' or 'viscosity' with a value.");
     }
 
     override getProperties(): Properties {
         const { cubicKernel, ...legacy } = this.mSettings;
-        return new Properties(structuredClone(cubicKernel ? { ...legacy, cubicKernel } : legacy));
+        return new Properties(structuredClone({
+            ...(cubicKernel ? { ...legacy, cubicKernel } : legacy),
+            ...(this.mPropertyActions.length > 0 ? { actions: this.mPropertyActions } : {}),
+        }) as unknown as Record<string, PropertyValue>);
     }
 
     override setProperties(properties: Properties): void {
-        const next = readSettings(new Properties({ ...this.getProperties().toJSON(), ...properties.toJSON() }));
+        const { hasActions, actionsRaw, rest } = extractActionsProperty(properties);
+        const { actions: _prevActions, ...curRest } = this.getProperties().toJSON();
+        const next = readSettings(new Properties({ ...curRest, ...rest.toJSON() }));
+        const parsedActions = hasActions
+            ? parsePhysicsActionsProperty(kName, actionsRaw, (v) => this.parseActionValue(v))
+            : null;
         this.mSettings = next;
         this.mCount = next.width * next.height * next.depth;
         this.mGateOpen = next.gateOpen;
         this.mPreviousGateOpen = next.gateOpen;
         this.mViscosity = next.viscosity;
+        if (parsedActions) {
+            this.mPropertyActions = parsedActions.specs;
+            this.mActions.replaceAll(parsedActions.entries);
+        }
         this.mState = undefined;
         this.mKernels.clear();
         this.mTimeline.invalidate();
@@ -138,16 +181,7 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
     }
 
     schedulePhysicsAction(step: number, value: unknown): void {
-        const { kind, ...fields } = readAction(value);
-        const reader = new PropertyReader(kName, new Properties(fields as Record<string, PropertyValue>));
-        if (kind === "gate") {
-            reader.rejectUnknown();
-            this.mActions.add(step, { kind });
-        } else if (kind === "viscosity" && fields.value !== undefined) {
-            const next = reader.number("value", 0, 0, 30);
-            reader.rejectUnknown();
-            this.mActions.add(step, { kind, value: next });
-        } else throw new Error("SPHLiquid: use 'gate' or 'viscosity' with a value.");
+        this.mActions.add(step, this.parseActionValue(value));
     }
 
     setTime(time: number): void {
@@ -168,6 +202,7 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
 
     override reflect(): RenderPassReflection {
         const r = new RenderPassReflection();
+        addPhysicsClockInput(r);
         const bytes = this.mCount * kLiquidParticleBytes;
         r.addOutput("particles", "SPH particle positions, preceding positions and velocities")
             .rawBuffer(bytes)
@@ -207,8 +242,9 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
             this.mTimeline.invalidate();
         }
         const s = this.mSettings;
+        const targetStep = resolvePhysicsStep(data, kName, this.mStep, s.stepSeconds);
         this.mTimeline.advanceTo(
-            this.mStep,
+            targetStep,
             () => {
                 this.mGateOpen = s.gateOpen;
                 this.mPreviousGateOpen = s.gateOpen;

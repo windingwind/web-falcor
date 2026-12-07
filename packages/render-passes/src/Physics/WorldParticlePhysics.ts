@@ -21,6 +21,7 @@ import {
     validatePhysicsStep,
     type PhysicsStepPass,
 } from "./FixedStepTimeline.js";
+import { addPhysicsClockInput, resolvePhysicsStep } from "./PhysicsActions.js";
 
 const kPassName = "WorldParticlePhysics";
 const kShaderFile = "RenderPasses/Physics/WorldParticlePhysics.cs.slang";
@@ -144,6 +145,7 @@ export class WorldParticlePhysics extends RenderPass implements PhysicsStepPass 
 
     override reflect(_compileData: CompileData): RenderPassReflection {
         const reflection = new RenderPassReflection();
+        addPhysicsClockInput(reflection);
         reflection
             .addOutput("records", "World-space ParticleRecord buffer")
             .rawBuffer(this.mSettings.count * kParticleRecordBytes)
@@ -158,8 +160,9 @@ export class WorldParticlePhysics extends RenderPass implements PhysicsStepPass 
             this.mRecords = records;
             this.mTimeline.invalidate();
         }
+        const targetStep = resolvePhysicsStep(renderData, kPassName, this.mRequestedStep, this.mSettings.stepSeconds);
         this.mTimeline.advanceTo(
-            this.mRequestedStep,
+            targetStep,
             () => this.initialize(context, records),
             (step) => this.integrate(context, records, step),
         );

@@ -14,7 +14,16 @@ import {
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 import { FixedStepTimeline, physicsStepAtTime, type PhysicsStepPass } from "./FixedStepTimeline.js";
 import { clothHinges } from "./ClothHinges.js";
-import { boundedPhysicsStep, PhysicsActions, readAction } from "./PhysicsActions.js";
+import {
+    PhysicsActions,
+    addPhysicsClockInput,
+    boundedPhysicsStep,
+    extractActionsProperty,
+    parsePhysicsActionsProperty,
+    readAction,
+    resolvePhysicsStep,
+    type PhysicsActionSpec,
+} from "./PhysicsActions.js";
 
 const kName = "XPBDCloth";
 const kShader = "RenderPasses/Physics/XPBDCloth.cs.slang";
@@ -76,6 +85,7 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
     private mSettings: ReturnType<typeof readSettings>;
     private readonly mTimeline = new FixedStepTimeline();
     private readonly mActions = new PhysicsActions<ClothAction>(this.mTimeline);
+    private mPropertyActions: PhysicsActionSpec[] = [];
     private mHinges?: Uint32Array;
     private mStep = 0;
     private mWind: Vector3;
@@ -87,36 +97,21 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
 
     constructor(device: Device, properties: Properties) {
         super(device);
-        this.mSettings = readSettings(properties);
+        const { hasActions, actionsRaw, rest } = extractActionsProperty(properties);
+        this.mSettings = readSettings(rest);
         const s = this.mSettings;
         if (s.bending) this.mHinges = clothHinges(s.columns, s.rows);
         this.mWind = s.wind;
         this.mSphereCenter = s.sphereCenter;
         this.mPinMask = this.mSettings.pinMask;
+        if (hasActions) {
+            const parsed = parsePhysicsActionsProperty(kName, actionsRaw, (v) => this.parseActionValue(v, this.mSettings));
+            this.mPropertyActions = parsed.specs;
+            this.mActions.replaceAll(parsed.entries);
+        }
     }
 
-    override getProperties(): Properties {
-        const { newton, arealDensity, stretchDamping, bendDamping, contactFriction, ...legacy } = this.mSettings;
-        return new Properties(structuredClone(newton ? {
-            ...legacy, newton, arealDensity, stretchDamping, bendDamping, contactFriction,
-        } : legacy));
-    }
-
-    override setProperties(properties: Properties): void {
-        const next = readSettings(new Properties({ ...this.getProperties().toJSON(), ...properties.toJSON() }));
-        this.mSettings = next;
-        this.mHinges = next.bending ? clothHinges(next.columns, next.rows) : undefined;
-        this.mWind = next.wind;
-        this.mSphereCenter = next.sphereCenter;
-        this.mPinMask = next.pinMask;
-        this.mState = undefined;
-        this.mInit = undefined;
-        this.mIntegrate = undefined;
-        this.mTimeline.invalidate();
-        this.requestRecompile();
-    }
-
-    schedulePhysicsAction(step: number, value: unknown): void {
+    private parseActionValue(value: unknown, cfg: ReturnType<typeof readSettings>): ClothAction {
         const action = readAction(value);
         const { kind, ...fields } = action;
         const reader = new PropertyReader(kName, new Properties(fields as Record<string, PropertyValue>));
@@ -125,29 +120,61 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
                 if (fields.mask === undefined) throw new Error("XPBDCloth: provide a pin mask.");
                 const mask = reader.integer("mask", 0, 0, 3);
                 reader.rejectUnknown();
-                this.mActions.add(step, { kind, mask });
-                break;
+                return { kind, mask };
             }
             case "wind": {
                 if (fields.acceleration === undefined) throw new Error("XPBDCloth: provide acceleration in m/s².");
                 const acceleration = reader.vector3("acceleration", [0, 0, 0], -100, 100);
                 reader.rejectUnknown();
-                this.mActions.add(step, { kind, acceleration });
-                break;
+                return { kind, acceleration };
             }
             case "sphere": {
-                if (!this.mSettings.newton || this.mSettings.sphereRadius <= 0 || fields.center === undefined)
+                if (!cfg.newton || cfg.sphereRadius <= 0 || fields.center === undefined)
                     throw new Error("XPBDCloth: moving sphere actions need newton, positive radius and a centre.");
-                const center = reader.vector3("center", this.mSphereCenter, -1000, 1000);
-                if (center[1] < this.mSettings.floor)
+                const center = reader.vector3("center", cfg.sphereCenter, -1000, 1000);
+                if (center[1] < cfg.floor)
                     throw new Error("XPBDCloth: the sphere center must be at or above the floor.");
                 reader.rejectUnknown();
-                this.mActions.add(step, { kind, center });
-                break;
+                return { kind, center };
             }
             default:
                 throw new Error("XPBDCloth: action must be 'pins', 'wind' or 'sphere'.");
         }
+    }
+
+    override getProperties(): Properties {
+        const { newton, arealDensity, stretchDamping, bendDamping, contactFriction, ...legacy } = this.mSettings;
+        return new Properties(structuredClone({
+            ...(newton ? { ...legacy, newton, arealDensity, stretchDamping, bendDamping, contactFriction } : legacy),
+            ...(this.mPropertyActions.length > 0 ? { actions: this.mPropertyActions } : {}),
+        }) as unknown as Record<string, PropertyValue>);
+    }
+
+    override setProperties(properties: Properties): void {
+        const { hasActions, actionsRaw, rest } = extractActionsProperty(properties);
+        const { actions: _prevActions, ...curRest } = this.getProperties().toJSON();
+        const next = readSettings(new Properties({ ...curRest, ...rest.toJSON() }));
+        const parsedActions = hasActions
+            ? parsePhysicsActionsProperty(kName, actionsRaw, (v) => this.parseActionValue(v, next))
+            : null;
+        this.mSettings = next;
+        this.mHinges = next.bending ? clothHinges(next.columns, next.rows) : undefined;
+        this.mWind = next.wind;
+        this.mSphereCenter = next.sphereCenter;
+        this.mPinMask = next.pinMask;
+        if (parsedActions) {
+            this.mPropertyActions = parsedActions.specs;
+            this.mActions.replaceAll(parsedActions.entries);
+        }
+        this.mState = undefined;
+        this.mInit = undefined;
+        this.mIntegrate = undefined;
+        this.mTimeline.invalidate();
+        this.requestRecompile();
+    }
+
+    schedulePhysicsAction(step: number, value: unknown): void {
+        this.mActions.add(step, this.parseActionValue(value, this.mSettings));
     }
 
     setTime(time: number): void {
@@ -171,6 +198,7 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
 
     override reflect(): RenderPassReflection {
         const r = new RenderPassReflection();
+        addPhysicsClockInput(r);
         r.addOutput("vertices", "Cloth position, preceding position and velocity")
             .rawBuffer(this.mSettings.columns * this.mSettings.rows * kStateBytes)
             .bindFlags(kStorage);
@@ -200,8 +228,9 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
             this.mTimeline.invalidate();
             if (hinges) hinges.setBlob(this.mHinges!);
         }
+        const targetStep = resolvePhysicsStep(data, kName, this.mStep, this.mSettings.stepSeconds);
         this.mTimeline.advanceTo(
-            this.mStep,
+            targetStep,
             () => {
                 this.mPinMask = s.pinMask;
                 this.mWind = s.wind;

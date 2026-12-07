@@ -4,7 +4,16 @@ import {
 } from "@web-falcor/falcor";
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 import { FixedStepTimeline, physicsStepAtTime, type PhysicsStepPass } from "./FixedStepTimeline.js";
-import { boundedPhysicsStep, PhysicsActions, readAction } from "./PhysicsActions.js";
+import {
+    PhysicsActions,
+    addPhysicsClockInput,
+    boundedPhysicsStep,
+    extractActionsProperty,
+    parsePhysicsActionsProperty,
+    readAction,
+    resolvePhysicsStep,
+    type PhysicsActionSpec,
+} from "./PhysicsActions.js";
 import { packSoftBodyMesh, readSoftVertices, readTetrahedra } from "./SoftBodyMesh.js";
 
 const kName = "XPBDSoftBody";
@@ -44,6 +53,7 @@ export class XPBDSoftBody extends RenderPass implements PhysicsStepPass {
     private mMesh: ReturnType<typeof packSoftBodyMesh>;
     private readonly mTimeline = new FixedStepTimeline();
     private readonly mActions = new PhysicsActions<number>(this.mTimeline);
+    private mPropertyActions: PhysicsActionSpec[] = [];
     private mState?: Buffer;
     private mInitial?: ComputePass;
     private mIntegrate?: ComputePass;
@@ -53,22 +63,51 @@ export class XPBDSoftBody extends RenderPass implements PhysicsStepPass {
 
     constructor(device: Device, properties: Properties) {
         super(device);
-        this.mSettings = settings(properties);
+        const { hasActions, actionsRaw, rest } = extractActionsProperty(properties);
+        this.mSettings = settings(rest);
         const { vertices, tetrahedra, density, platen } = this.mSettings;
         this.mMesh = packSoftBodyMesh(vertices, tetrahedra, density);
         this.mPlaten = this.mPreviousPlaten = platen;
+        if (hasActions) {
+            const parsed = parsePhysicsActionsProperty(kName, actionsRaw, (v) => this.parseActionValue(v, this.mSettings));
+            this.mPropertyActions = parsed.specs;
+            this.mActions.replaceAll(parsed.entries);
+        }
+    }
+
+    private parseActionValue(value: unknown, cfg: ReturnType<typeof settings>): number {
+        const { kind, ...fields } = readAction(value);
+        if (kind !== "platen" || fields.height === undefined)
+            throw new Error("XPBDSoftBody: provide a platen action with a height in metres.");
+        const reader = new PropertyReader(kName, new Properties(fields as Record<string, PropertyValue>));
+        const height = reader.number("height", cfg.platen, cfg.floor, 1000);
+        reader.rejectUnknown();
+        if (height <= cfg.floor) throw new Error("XPBDSoftBody: the platen must remain above the floor.");
+        return height;
     }
 
     override getProperties(): Properties {
-        return new Properties(structuredClone(this.mSettings));
+        return new Properties(structuredClone({
+            ...this.mSettings,
+            ...(this.mPropertyActions.length > 0 ? { actions: this.mPropertyActions } : {}),
+        }) as unknown as Record<string, PropertyValue>);
     }
 
     override setProperties(properties: Properties): void {
-        const next = settings(new Properties({ ...this.getProperties().toJSON(), ...properties.toJSON() }));
+        const { hasActions, actionsRaw, rest } = extractActionsProperty(properties);
+        const { actions: _prevActions, ...curRest } = this.getProperties().toJSON();
+        const next = settings(new Properties({ ...curRest, ...rest.toJSON() }));
         const mesh = packSoftBodyMesh(next.vertices, next.tetrahedra, next.density);
+        const parsedActions = hasActions
+            ? parsePhysicsActionsProperty(kName, actionsRaw, (v) => this.parseActionValue(v, next))
+            : null;
         this.mSettings = next;
         this.mMesh = mesh;
         this.mPlaten = this.mPreviousPlaten = next.platen;
+        if (parsedActions) {
+            this.mPropertyActions = parsedActions.specs;
+            this.mActions.replaceAll(parsedActions.entries);
+        }
         this.mState = undefined;
         this.mTimeline.invalidate();
         this.requestRecompile();
@@ -87,14 +126,7 @@ export class XPBDSoftBody extends RenderPass implements PhysicsStepPass {
     }
 
     schedulePhysicsAction(step: number, value: unknown): void {
-        const { kind, ...fields } = readAction(value);
-        if (kind !== "platen" || fields.height === undefined)
-            throw new Error("XPBDSoftBody: provide a platen action with a height in metres.");
-        const reader = new PropertyReader(kName, new Properties(fields as Record<string, PropertyValue>));
-        const height = reader.number("height", this.mPlaten, this.mSettings.floor, 1000);
-        reader.rejectUnknown();
-        if (height <= this.mSettings.floor) throw new Error("XPBDSoftBody: the platen must remain above the floor.");
-        this.mActions.add(step, height);
+        this.mActions.add(step, this.parseActionValue(value, this.mSettings));
     }
 
     temporalState() {
@@ -103,6 +135,7 @@ export class XPBDSoftBody extends RenderPass implements PhysicsStepPass {
 
     override reflect(): RenderPassReflection {
         const reflection = new RenderPassReflection();
+        addPhysicsClockInput(reflection);
         const { rest, elements, ranges } = this.mMesh;
         reflection.addOutput("vertices", "Position, previous position, and velocity")
             .rawBuffer(this.mSettings.vertices.length * 48).bindFlags(kStorage);
@@ -134,7 +167,8 @@ export class XPBDSoftBody extends RenderPass implements PhysicsStepPass {
             colors.setBlob(this.mMesh.ranges);
         }
         const s = this.mSettings;
-        this.mTimeline.advanceTo(this.mStep, () => {
+        const targetStep = resolvePhysicsStep(data, kName, this.mStep, s.stepSeconds);
+        this.mTimeline.advanceTo(targetStep, () => {
             this.mPlaten = this.mPreviousPlaten = s.platen;
             const pass = this.mInitial ??= ComputePass.create(this.device, { path: kPath, csEntry: "initialize" });
             const root = pass.getRootVar();

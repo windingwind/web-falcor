@@ -918,6 +918,10 @@
       "url": "/packages/render-passes/src/Physics/NewtonCloth.slang"
     },
     {
+      "path": "RenderPasses/Physics/PhysicsMeshWriteback.cs.slang",
+      "url": "/packages/render-passes/src/Physics/PhysicsMeshWriteback.cs.slang"
+    },
+    {
       "path": "RenderPasses/Physics/RigidBodies.cs.slang",
       "url": "/packages/render-passes/src/Physics/RigidBodies.cs.slang"
     },

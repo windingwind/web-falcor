@@ -13,7 +13,16 @@ import {
 } from "@web-falcor/falcor";
 import { PropertyReader, type Vector3 } from "../Utils/PropertyReader.js";
 import { FixedStepTimeline, physicsStepAtTime, type PhysicsStepPass } from "./FixedStepTimeline.js";
-import { boundedPhysicsStep, PhysicsActions, readAction } from "./PhysicsActions.js";
+import {
+    PhysicsActions,
+    addPhysicsClockInput,
+    boundedPhysicsStep,
+    extractActionsProperty,
+    parsePhysicsActionsProperty,
+    readAction,
+    resolvePhysicsStep,
+    type PhysicsActionSpec,
+} from "./PhysicsActions.js";
 
 const kName = "SmokeFireGrid";
 const kShader = "RenderPasses/Physics/SmokeFireGrid.cs.slang";
@@ -102,6 +111,7 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
     private settings: ReturnType<typeof readSettings>;
     private readonly timeline = new FixedStepTimeline();
     private readonly actions = new PhysicsActions<SmokeAction>(this.timeline);
+    private propertyActions: PhysicsActionSpec[] = [];
     private readonly passes = new Map<Kernel, ComputePass>();
     private count: number;
     private requestedStep = 0;
@@ -115,11 +125,33 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
 
     constructor(device: Device, properties: Properties) {
         super(device);
-        this.settings = readSettings(properties);
+        const { hasActions, actionsRaw, rest } = extractActionsProperty(properties);
+        this.settings = readSettings(rest);
         const { dims, enabled, wind } = this.settings;
         this.count = dims[0] * dims[1] * dims[2];
         this.enabled = enabled;
         this.wind = wind;
+        if (hasActions) {
+            const parsed = parsePhysicsActionsProperty(kName, actionsRaw, (v) => this.parseActionValue(v));
+            this.propertyActions = parsed.specs;
+            this.actions.replaceAll(parsed.entries);
+        }
+    }
+
+    private parseActionValue(value: unknown): SmokeAction {
+        const { kind, ...fields } = readAction(value);
+        const reader = new PropertyReader(kName, new Properties(fields as Record<string, PropertyValue>));
+        if (kind === "wind" && fields.velocity !== undefined) {
+            const velocity = reader.vector3("velocity", [0, 0, 0], -5, 5);
+            reader.rejectUnknown();
+            return { kind, velocity };
+        }
+        if (kind === "emitter" && fields.enabled !== undefined) {
+            const enabled = reader.boolean("enabled", false);
+            reader.rejectUnknown();
+            return { kind, enabled };
+        }
+        throw new Error("SmokeFireGrid: use 'wind' with a velocity or 'emitter' with an enabled flag.");
     }
 
     override getProperties(): Properties {
@@ -129,16 +161,26 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
             ...(vorticity > 0 && { vorticity }),
             ...(detailStrength > 0 && { detailStrength }),
             ...((detailStrength > 0 || detailSeed !== 839) && { detailSeed }),
-        }));
+            ...(this.propertyActions.length > 0 && { actions: this.propertyActions }),
+        }) as unknown as Record<string, PropertyValue>);
     }
 
     override setProperties(properties: Properties): void {
-        const next = readSettings(new Properties({ ...this.getProperties().toJSON(), ...properties.toJSON() }));
+        const { hasActions, actionsRaw, rest } = extractActionsProperty(properties);
+        const { actions: _prevActions, ...curRest } = this.getProperties().toJSON();
+        const next = readSettings(new Properties({ ...curRest, ...rest.toJSON() }));
+        const parsedActions = hasActions
+            ? parsePhysicsActionsProperty(kName, actionsRaw, (v) => this.parseActionValue(v))
+            : null;
         this.settings = next;
         const { dims, enabled, wind } = next;
         this.count = dims[0] * dims[1] * dims[2];
         this.enabled = enabled;
         this.wind = wind;
+        if (parsedActions) {
+            this.propertyActions = parsedActions.specs;
+            this.actions.replaceAll(parsedActions.entries);
+        }
         this.cells = undefined;
         this.domain = undefined;
         this.source = undefined;
@@ -162,19 +204,7 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
     }
 
     schedulePhysicsAction(step: number, value: unknown): void {
-        const { kind, ...fields } = readAction(value);
-        const reader = new PropertyReader(kName, new Properties(fields as Record<string, PropertyValue>));
-        if (kind === "wind" && fields.velocity !== undefined) {
-            const velocity = reader.vector3("velocity", [0, 0, 0], -5, 5);
-            reader.rejectUnknown();
-            this.actions.add(step, { kind, velocity });
-        } else if (kind === "emitter" && fields.enabled !== undefined) {
-            const enabled = reader.boolean("enabled", false);
-            reader.rejectUnknown();
-            this.actions.add(step, { kind, enabled });
-        } else {
-            throw new Error("SmokeFireGrid: use 'wind' with a velocity or 'emitter' with an enabled flag.");
-        }
+        this.actions.add(step, this.parseActionValue(value));
     }
 
     temporalState() {
@@ -183,6 +213,7 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
 
     override reflect(): RenderPassReflection {
         const reflection = new RenderPassReflection();
+        addPhysicsClockInput(reflection);
         const cellBytes = this.count * kSmokeCellBytes;
         reflection.addOutput("cells", "Face velocities and smoke, temperature, fuel, burn rate").rawBuffer(cellBytes).bindFlags(kStorage);
         reflection.addOutput("domain", "Dimensions, origin and cell spacing").rawBuffer(kSmokeDomainBytes).bindFlags(kStorage);
@@ -241,7 +272,8 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
             this.cells = cells;
             this.timeline.invalidate();
         }
-        this.timeline.advanceTo(this.requestedStep, () => {
+        const targetStep = resolvePhysicsStep(data, kName, this.requestedStep, settings.stepSeconds);
+        this.timeline.advanceTo(targetStep, () => {
             this.enabled = settings.enabled;
             this.wind = settings.wind;
             this.publishedDetailStep = undefined;
