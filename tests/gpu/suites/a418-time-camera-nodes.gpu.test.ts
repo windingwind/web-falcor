@@ -264,3 +264,90 @@ gpuTest("A418.worldBendNodeEdgeOrderingAndRestore", async ({ device }) => {
         throw new Error(`Expected unedited graph on same Scene to restore undeformed geometry (maxDiff=${maxDiff(restoredImg, unbentImg)})`);
     }
 });
+
+gpuTest("A418.cameraEditTemporalHistoryAndMotionVectors", async ({ device }) => {
+    const size = 32;
+    const scene = makeTestScene(device); // base camera at [0, 0, 4]
+    let jitterTicks = 0;
+    scene.camera.setPatternGenerator(
+        {
+            next: () => {
+                jitterTicks++;
+                return new float2(0.0, 0.0);
+            },
+            reset: () => {},
+            getSampleCount: () => 1,
+        } as never,
+        new float2(1 / size, 1 / size),
+    );
+
+    const editGraph = new RenderGraph(device, "A418-cam-history");
+    editGraph.onResize(size, size);
+    const camEdit = createPass(device, "CameraEdit", { origin: [0.8, 0.2, 3.0], target: [0, 0, 0] });
+    editGraph.addPass(createPass(device, "GBufferRaster", {}), "GBuffer");
+    editGraph.addPass(camEdit, "CamEdit");
+    editGraph.addEdge("CamEdit.cameraState", "GBuffer.cameraState");
+    editGraph.markOutput("GBuffer.mvec");
+    editGraph.setScene(scene);
+
+    // 1. Fixed-edit two-frame zero-motion control (far from base [0, 0, 4]).
+    const mvecF1 = await execAndRead(device, editGraph, "GBuffer.mvec", size);
+    const mvecF2 = await execAndRead(device, editGraph, "GBuffer.mvec", size);
+    if (jitterTicks !== 2) {
+        throw new Error(`Expected jitter pattern to advance once per frame (2 total), got ${jitterTicks}`);
+    }
+    const maxAbs = (buf: Float32Array) => {
+        let m = 0;
+        for (let i = 0; i < buf.length; i += 4) {
+            m = Math.max(m, Math.abs(buf[i]!), Math.abs(buf[i + 1]!));
+        }
+        return m;
+    };
+    if (maxAbs(mvecF1) > 1e-5) {
+        throw new Error(`Expected zero motion on first frame of CameraEdit, got maxAbs=${maxAbs(mvecF1)}`);
+    }
+    if (maxAbs(mvecF2) > 1e-5) {
+        throw new Error(`Expected zero motion on second frame of constant CameraEdit, got maxAbs=${maxAbs(mvecF2)}`);
+    }
+
+    // 2. Changing edit on Frame 3: [0.8, 0.2, 3.0] -> [1.4, 0.2, 3.0].
+    // Must match a plain camera moving directly from [0.8, 0.2, 3.0] to [1.4, 0.2, 3.0] (not from base [0, 0, 4]!).
+    camEdit.setProperties(new Properties({ origin: [1.4, 0.2, 3.0], target: [0, 0, 0] }));
+    const mvecF3 = await execAndRead(device, editGraph, "GBuffer.mvec", size);
+    if (jitterTicks !== 3) {
+        throw new Error(`Expected jitter pattern to advance once on Frame 3 (3 total), got ${jitterTicks}`);
+    }
+    if (maxAbs(mvecF3) < 1e-3) {
+        throw new Error(`Expected nonzero motion on changing CameraEdit frame 3, got maxAbs=${maxAbs(mvecF3)}`);
+    }
+
+    // Verify PathTracer shutter prior-pose accessor sees Frame 2's edited pose [0.8, 0.2, 3.0], not base [0, 0, 4].
+    // With current [1.4, 0.2, 3.0], previousOffset = prev - cur = [-0.6, 0, 0].
+    scene.camera.setShutterInterval(0, 1);
+    const shutter = scene.camera.getShutterMotion();
+    if (
+        !shutter ||
+        Math.abs(shutter.previousOffset.x - -0.6) > 1e-5 ||
+        Math.abs(shutter.previousOffset.y) > 1e-5 ||
+        Math.abs(shutter.previousOffset.z) > 1e-5
+    ) {
+        throw new Error(`Expected camera shutter previousOffset [-0.6, 0, 0], got ${JSON.stringify(shutter?.previousOffset)}`);
+    }
+
+    // Build exact reference mvec with plain camera moving [0.8, 0.2, 3.0] -> [1.4, 0.2, 3.0].
+    const refScene = makeTestScene(device);
+    const refGraph = new RenderGraph(device, "A418-cam-history-ref");
+    refGraph.onResize(size, size);
+    refGraph.addPass(createPass(device, "GBufferRaster", {}), "GBuffer");
+    refGraph.markOutput("GBuffer.mvec");
+    refGraph.setScene(refScene);
+    refScene.camera.setPosition(new float3(0.8, 0.2, 3.0));
+    refScene.camera.setTarget(new float3(0, 0, 0));
+    await execAndRead(device, refGraph, "GBuffer.mvec", size);
+    refScene.camera.setPosition(new float3(1.4, 0.2, 3.0));
+    const refMvec = await execAndRead(device, refGraph, "GBuffer.mvec", size);
+
+    if (maxDiff(mvecF3, refMvec) > 1e-5) {
+        throw new Error(`Expected changing CameraEdit mvec to match direct pose transition (maxDiff=${maxDiff(mvecF3, refMvec)})`);
+    }
+});

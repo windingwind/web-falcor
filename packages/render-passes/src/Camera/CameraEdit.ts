@@ -204,6 +204,7 @@ export class CameraEdit extends RenderPass {
         if (p.projectionShift) cam.setProjectionShift(p.projectionShift[0], p.projectionShift[1]);
         if (p.focalDistance !== undefined) cam.setFocalDistance(p.focalDistance);
         if (p.apertureRadius !== undefined) cam.setApertureRadius(p.apertureRadius);
+        cam.commitEditedPose();
     }
 }
 

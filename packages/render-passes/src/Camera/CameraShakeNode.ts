@@ -156,6 +156,7 @@ export class CameraShakeNode extends RenderPass {
             focalLength: cam.getFocalLength(),
         };
         this.mShake.apply(cam, presentationTime, basePose);
+        cam.commitEditedPose();
     }
 }
 

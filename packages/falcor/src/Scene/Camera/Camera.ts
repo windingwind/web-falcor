@@ -93,6 +93,7 @@ export class Camera {
     private lastFrameViewProjMatNoJitter: float4x4 | null = null;
     private previousFramePose: CameraData | null = null;
     private lastFramePose: CameraData | null = null;
+    private hadLastFrameBeforeBeginFrame = false;
     private shutter: [number, number] = [0, 0];
 
     constructor(name = "") {
@@ -147,6 +148,7 @@ export class Camera {
             const j = this.jitterPattern.generator.next();
             this.setJitter(Math.fround(j.x * this.jitterPattern.scale.x), Math.fround(j.y * this.jitterPattern.scale.y));
         }
+        this.hadLastFrameBeforeBeginFrame = this.lastFrameViewProjMatNoJitter !== null;
         const data = this.getData();
         this.previousFramePose = this.lastFramePose;
         this.lastFramePose = data;
@@ -154,6 +156,26 @@ export class Camera {
         this.prevViewProjMatNoJitter = this.lastFrameViewProjMatNoJitter ?? cur;
         this.lastFrameViewProjMatNoJitter = cur;
         this.dirty = true; // data.prevViewProjMatNoJitter must be rebuilt
+    }
+
+    /**
+     * Records the current frame's edited pose after a graph camera node (`CameraEdit`, `CameraShake`,
+     * `DollyZoom`) mutates this camera mid-execute, without advancing jitter or rolling prior-frame
+     * history a second time (A418).
+     * - On a fresh frame (first frame or right after `resetHistory()`), `prevViewProjMatNoJitter`
+     *   also syncs to the edited pose so cuts / first frames report zero motion.
+     * - On subsequent frames, `previousFramePose` and `prevViewProjMatNoJitter` keep the previous
+     *   frame's final rendered pose while `lastFramePose` and `lastFrameViewProjMatNoJitter` update
+     *   to this frame's final edited pose for the next frame's `beginFrame()`.
+     */
+    commitEditedPose(): void {
+        const cur = this.getData().viewProjMatNoJitter.clone();
+        if (!this.hadLastFrameBeforeBeginFrame) {
+            this.prevViewProjMatNoJitter = cur;
+            this.dirty = true;
+        }
+        this.lastFrameViewProjMatNoJitter = cur;
+        this.lastFramePose = this.getData();
     }
 
     /**
@@ -171,6 +193,7 @@ export class Camera {
         this.lastFrameViewProjMatNoJitter = null;
         this.previousFramePose = null;
         this.lastFramePose = null;
+        this.hadLastFrameBeforeBeginFrame = false;
         this.historyEpoch++;
     }
 

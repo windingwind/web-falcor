@@ -185,6 +185,7 @@ export class DollyZoomNode extends RenderPass {
         cam.setUpVector(sample.up);
         cam.setFocalLength(sample.focalLength);
         cam.setFocalDistance(sample.focalDistance);
+        cam.commitEditedPose();
     }
 }
 
