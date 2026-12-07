@@ -25,11 +25,17 @@ import Rendering.Materials.TexLODHelpers;
 static int2 gClipPixel;
 #endif
 
+#if RNG_MODE_WORLD_SPACE
+#include "RenderPasses/RasterLighting/WorldRngSeed.slangh"
+#endif
+
 cbuffer CB
 {
     uint2 gFrameDim;
     float gEnvSpecLodScale;
-    uint _pad0;
+    float gWorldRngPixelScale;
+    float3 gWorldRngOrigin;
+    float gWorldRngQuantizeScale;
 };
 
 Texture2D<uint4> gVBuffer;
@@ -129,7 +135,21 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 
 #if USE_ENV_LIGHT
     const float3 origin = offsetTriangleRayOrigin(sd, sd.getOrientedFaceNormal(), trianglePositionError(hit));
+#if RNG_MODE_WORLD_SPACE
+    uint worldSeed = 0u;
+    bool hasWorldSeed = false;
+#if SCENE_HAS_GEOMETRY_TYPE(GEOMETRY_TYPE_TRIANGLE_MESH)
+    if (hit.getType() == HitType::Triangle)
+    {
+        const TriangleHit th = hit.getTriangleHit();
+        worldSeed = worldRngHashSeed(sd.posW, th.instanceID.index, th.primitiveIndex, gWorldRngOrigin, gWorldRngPixelScale, gWorldRngQuantizeScale);
+        hasWorldSeed = true;
+    }
+#endif
+    const SkyVisibilityResult sky = sampleSkyVisibilityGrid(sd, shadingN, pixel, kSkyGrid, origin, hasWorldSeed, worldSeed);
+#else
     const SkyVisibilityResult sky = sampleSkyVisibilityGrid(sd, shadingN, pixel, kSkyGrid, origin);
+#endif
 #if WRITE_BENT_NORMAL
     gBentNormal[pixel] = float4(sky.bentNormal, 0.f);
 #endif

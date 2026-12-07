@@ -1,0 +1,31 @@
+/**
+ * A404 (G72 / A238 DESIGN_P0_1): view-invariant quantized world-space RNG seed for stereoscopic rendering.
+ * Hashing quantized hit world position (using the stereo rig midpoint so left/right eyes share identical
+ * quantization buckets) together with (meshInstanceID, primitiveID) gives both eyes the same RNG stream
+ * for corresponding 3D surface points, eliminating binocular stereo speckle while preserving zero-IPD
+ * bit-identity and spatial decorrelation across neighbouring pixels.
+ */
+#pragma once
+
+uint worldRngPcg(uint v)
+{
+    const uint state = v * 747796405u + 2891336453u;
+    const uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+uint worldRngHashSeed(
+    const float3 posW,
+    const uint instanceID,
+    const uint primitiveID,
+    const float3 rigMidpointPosW,
+    const float pixelConeScale,
+    const float quantizeScale)
+{
+    const float dist = length(posW - rigMidpointPosW);
+    const float delta = max(1e-4f, quantizeScale * dist * pixelConeScale);
+    const int3 q = int3(floor(posW / delta + 0.5f));
+    const uint hq = worldRngPcg(asuint(q.x) ^ worldRngPcg(asuint(q.y) ^ worldRngPcg(asuint(q.z) ^ 0x5bd1e995u)));
+    const uint hp = worldRngPcg(instanceID ^ worldRngPcg(primitiveID ^ 0x9e3779b9u));
+    return worldRngPcg(hq ^ hp);
+}

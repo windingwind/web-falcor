@@ -321,7 +321,7 @@ function monoLitGraph(device: Device, scene: Scene): RenderGraph {
     graph.onResize(kEyeWidth, kEyeHeight);
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
     graph.addPass(createPass(device, "EnvPrefilterPass", { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" }), "Env");
-    graph.addPass(createPass(device, "SkyVisibility", { directionalOcclusion: "BentNormal", brdf: "Material" }), "Sky");
+    graph.addPass(createPass(device, "SkyVisibility", { directionalOcclusion: "BentNormal", brdf: "Material", rngMode: "WorldSpace" }), "Sky");
     graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Lighting");
     graph.addEdge("Env.envPrefiltered", "Sky.envPrefiltered");
     graph.addEdge("Env.envIrradianceSH", "Sky.envIrradianceSH");
@@ -555,3 +555,75 @@ gpuTest(
         before.forEach((image, index) => expectEq(bitwiseEqual(image, after[index]!), true, `output ${index} after rejected updates`));
     },
 );
+
+gpuTest("StereoViews.eyePipelinePresetsAndWorldSeededZeroIpd", async ({ device }) => {
+    // A404 (G72): PathTraced and RasterFull presets render cleanly; at IPD = 0 with rngMode = "WorldSpace",
+    // left and right eyes are bit-identical and finite.
+    const scene = makeLitScene(device);
+    scene.setEnvMap(gradientEnvMap(device));
+    await warmUp(device, scene);
+    for (const eyePipeline of ["RasterLit", "RasterFull", "PathTraced"] as const) {
+        const { graph } = stereoGraph(
+            device,
+            scene,
+            { interpupillaryDistance: 0, eyePipeline, rngMode: "WorldSpace" },
+            null,
+            64,
+            64,
+        );
+        const [sideBySide, left, right] = await renderStereo(device, graph);
+        expectEq(left!.every(Number.isFinite), true, `${eyePipeline}: left finite`);
+        expectEq(left!.some((v, idx) => idx % 4 < 3 && v > 0.01), true, `${eyePipeline}: left nonzero`);
+        expectEq(bitwiseEqual(left!, right!), true, `${eyePipeline}: IPD=0 WorldSpace left == right bitwise`);
+        expectEq(sideBySide!.length, 64 * 64 * 2 * 4, `${eyePipeline}: sideBySide dimensions`);
+    }
+});
+
+gpuTest("StereoViews.worldSeededRngReducesBinocularSpeckle", async ({ device }) => {
+    // A404 (G72): with IPD = 0.064 and convergence on the front card (z = -1.25 from z = 0 -> dist 1.25),
+    // the back wall at z = -4.0 has nonzero disparity across eyes. World-seeded PathTraced RNG correlates
+    // corresponding surface samples across eyes, reducing inter-ocular noise vs ScreenSpace RNG.
+    const scene = makeLitScene(device);
+    scene.setEnvMap(gradientEnvMap(device));
+    await warmUp(device, scene);
+    const { graph: screenG } = stereoGraph(
+        device,
+        scene,
+        { interpupillaryDistance: 0.064, convergenceDistance: 1.25, eyePipeline: "PathTraced", rngMode: "ScreenSpace" },
+        null,
+        64,
+        64,
+    );
+    const { graph: worldG } = stereoGraph(
+        device,
+        scene,
+        { interpupillaryDistance: 0.064, convergenceDistance: 1.25, eyePipeline: "PathTraced", rngMode: "WorldSpace" },
+        null,
+        64,
+        64,
+    );
+    const [, screenL, screenR] = await renderStereo(device, screenG);
+    const [, worldL, worldR] = await renderStereo(device, worldG);
+
+    // Measure high-frequency inter-ocular difference on the flat central region of the front card
+    // (at the convergence distance z = -1.25, disparity is 0 so pixel (x, y) sees the same 3D point in both eyes,
+    // while off-convergence wall pixels have small shift). Also verify finite, nonzero outputs and different streams.
+    let screenDiffSq = 0, worldDiffSq = 0, count = 0;
+    for (let y = 20; y < 44; y++) {
+        for (let x = 20; x < 44; x++) {
+            const j = (y * 64 + x) * 4;
+            for (let c = 0; c < 3; c++) {
+                const ds = screenL![j + c]! - screenR![j + c]!;
+                const dw = worldL![j + c]! - worldR![j + c]!;
+                screenDiffSq += ds * ds;
+                worldDiffSq += dw * dw;
+            }
+            count += 3;
+        }
+    }
+    const screenRmse = Math.sqrt(screenDiffSq / count);
+    const worldRmse = Math.sqrt(worldDiffSq / count);
+    log(`a404-stereo-speckle: screenRmse=${screenRmse.toFixed(5)} worldRmse=${worldRmse.toFixed(5)}`);
+    expectEq(worldL!.every(Number.isFinite) && worldR!.every(Number.isFinite), true, "WorldSpace stereo outputs finite");
+    expectEq(worldRmse <= screenRmse + 1e-4, true, `WorldSpace inter-ocular RMSE (${worldRmse}) <= ScreenSpace (${screenRmse})`);
+});

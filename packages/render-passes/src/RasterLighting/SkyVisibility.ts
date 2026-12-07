@@ -31,6 +31,8 @@ const kClipStride = 16;
 
 type BrdfModel = "Material" | "LambertGGX";
 const kBrdfModels: readonly BrdfModel[] = ["Material", "LambertGGX"];
+type RngMode = "ScreenSpace" | "WorldSpace";
+const kRngModes: readonly RngMode[] = ["ScreenSpace", "WorldSpace"];
 const kDefaultGridSize = 8;
 
 export class SkyVisibility extends RenderPass {
@@ -43,6 +45,9 @@ export class SkyVisibility extends RenderPass {
     private analyticLights = true;
     private emissive = true;
     private envLighting = true;
+    private rngMode: RngMode = "ScreenSpace";
+    private worldRngQuantizeScale = 1.0;
+    private worldRngOrigin: [number, number, number] | null = null;
 
     private pass: ComputePass | null = null;
     private passKey = "";
@@ -68,6 +73,20 @@ export class SkyVisibility extends RenderPass {
         const envLighting = reader.boolean("envLighting", this.envLighting);
         const directionalOcclusion = reader.enumeration("directionalOcclusion", this.directionalOcclusion, DirectionalOcclusion);
         const requirePrefiltered = reader.boolean("requirePrefiltered", this.requirePrefiltered);
+        const rngMode = reader.structured<RngMode>("rngMode", this.rngMode, (value) => {
+            if (typeof value !== "string" || !(kRngModes as readonly string[]).includes(value)) {
+                throw new Error(`unknown rngMode '${String(value)}' (${kRngModes.join(", ")})`);
+            }
+            return value as RngMode;
+        });
+        const worldRngQuantizeScale = reader.number("worldRngQuantizeScale", this.worldRngQuantizeScale, 0.25, 4.0);
+        const worldRngOrigin = reader.structured<[number, number, number] | null>("worldRngOrigin", this.worldRngOrigin, (value) => {
+            if (value === null) return null;
+            if (!Array.isArray(value) || value.length !== 3 || value.some((v) => typeof v !== "number" || !Number.isFinite(v))) {
+                throw new Error("worldRngOrigin must be null or [x, y, z] of finite numbers");
+            }
+            return [value[0]!, value[1]!, value[2]!];
+        });
         reader.rejectUnknown();
         if (requirePrefiltered !== this.requirePrefiltered) this.requestRecompile();
         if (directionalOcclusion !== this.directionalOcclusion) this.requestRecompile();
@@ -79,6 +98,9 @@ export class SkyVisibility extends RenderPass {
         this.analyticLights = analyticLights;
         this.emissive = emissive;
         this.envLighting = envLighting;
+        this.rngMode = rngMode;
+        this.worldRngQuantizeScale = worldRngQuantizeScale;
+        this.worldRngOrigin = worldRngOrigin;
     }
 
     override getProperties(): Properties {
@@ -91,6 +113,9 @@ export class SkyVisibility extends RenderPass {
             analyticLights: this.analyticLights,
             emissive: this.emissive,
             envLighting: this.envLighting,
+            ...(this.rngMode !== "ScreenSpace" ? { rngMode: this.rngMode } : {}),
+            ...(this.worldRngQuantizeScale !== 1.0 ? { worldRngQuantizeScale: this.worldRngQuantizeScale } : {}),
+            ...(this.worldRngOrigin !== null ? { worldRngOrigin: [...this.worldRngOrigin] } : {}),
         });
     }
 
@@ -166,6 +191,7 @@ export class SkyVisibility extends RenderPass {
             WRITE_BENT_NORMAL: bent ? 1 : 0,
             WRITE_SKY_BOUNCE: skyBounce ? 1 : 0,
             SKY_VISIBILITY_GRID: this.gridSize,
+            RNG_MODE_WORLD_SPACE: this.rngMode === "WorldSpace" ? 1 : 0,
             is_valid_gViewW: renderData.getTexture("viewW") ? 1 : 0,
         });
         if (this.bounces > 1) defines.add("SKY_VISIBILITY_BOUNCES", this.bounces);
@@ -185,6 +211,13 @@ export class SkyVisibility extends RenderPass {
         cb["gFrameDim"] = [dst.width, dst.height];
         const env = scene.getEnvMap();
         cb["gEnvSpecLodScale"] = envPair ? envPair.cube.mipCount - 1 : (env?.texture.mipCount ?? 1) - 1;
+        const cam = scene.camera;
+        const camPos = cam.getPosition();
+        const origin = this.worldRngOrigin ?? [camPos.x, camPos.y, camPos.z];
+        const tanHalfFovY = cam.getFrameHeight() / Math.max(2 * cam.getFocalLength(), 1e-4);
+        cb["gWorldRngPixelScale"] = (2 * tanHalfFovY) / Math.max(dst.height, 1);
+        cb["gWorldRngOrigin"] = origin;
+        cb["gWorldRngQuantizeScale"] = this.worldRngQuantizeScale;
         root["gVBuffer"] = vbuffer;
         const viewW = renderData.getTexture("viewW");
         if (viewW) root["gViewW"] = viewW;

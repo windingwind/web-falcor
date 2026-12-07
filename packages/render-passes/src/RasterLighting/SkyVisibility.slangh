@@ -142,16 +142,17 @@ void shadeSecondaryHit(const TriangleHit hit, const float3 rayDir, const uint se
 
 /** Integrate the shading-normal hemisphere from a caller-selected geometric origin. */
 SkyVisibilityResult sampleSkyVisibilityGrid(const ShadingData sd, const float3 shadingN, const uint2 pixel,
-                                            const uint grid, const float3 origin)
+                                            const uint grid, const float3 origin,
+                                            const bool useSeedOverride = false, const uint seedOverride = 0u)
 {
     const uint rayCount = grid * grid;
     SkyVisibilityResult result = { float3(0.f), float3(0.f), float3(0.f), 0.f, float3(0.f) };
     float3 bounceDirect = float3(0.f), bounceSky = float3(0.f);
     const float3 faceN = sd.getOrientedFaceNormal();
     float visible = 0.f;
-    // One jittered sample in every stratum of the (u, v) square, jitter hashed from pixel and stratum: deterministic,
-    // and decorrelated across pixels (a fixed cell-centre set would trace the same directions everywhere).
-    const uint seed = skyHash(pixel.x ^ skyHash(pixel.y ^ 0x5bd1e995u));
+    // One jittered sample in every stratum of the (u, v) square, jitter hashed from pixel (or world seed) and stratum:
+    // deterministic, and decorrelated across pixels (a fixed cell-centre set would trace the same directions everywhere).
+    const uint seed = useSeedOverride ? seedOverride : skyHash(pixel.x ^ skyHash(pixel.y ^ 0x5bd1e995u));
     for (uint y = 0u; y < grid; ++y)
     for (uint x = 0u; x < grid; ++x)
     {

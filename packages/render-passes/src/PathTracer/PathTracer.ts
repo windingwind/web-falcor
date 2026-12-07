@@ -278,6 +278,9 @@ export class PathTracer extends RenderPass {
     private frameCount = 0;
     /** The runtime PathTracerParams members native's Debugging UI and Python edit. */
     private readonly params = { useFixedSeed: false, fixedSeed: 1, specularRoughnessThreshold: 0.25, lodBias: 0 };
+    private rngMode: "ScreenSpace" | "WorldSpace" = "ScreenSpace";
+    private worldRngQuantizeScale = 1.0;
+    private worldRngOrigin: [number, number, number] | null = null;
     private sampleGenerator!: SampleGenerator;
     // Dummies for optional members that survive dead-code elimination
     // (viewDir/sampleCount/... are only live for other configurations).
@@ -421,6 +424,20 @@ export class PathTracer extends RenderPass {
             rtxdiOptions: reader.structured("RTXDIOptions", this.rtxdiOptions, (value) => readRTXDIOptions(value, this.rtxdiOptions)),
             primaryLodMode: readEnumIndex(reader, "primaryLodMode", this.primaryLodMode, kTexLODModes),
             lightBVHOptions: reader.structured("lightBVHOptions", this.lightBVHOptions, (value) => readBVHOptions(value, this.lightBVHOptions)),
+            rngMode: reader.structured<"ScreenSpace" | "WorldSpace">("rngMode", this.rngMode, (value) => {
+                if (value !== "ScreenSpace" && value !== "WorldSpace") {
+                    throw new Error(`unknown rngMode '${String(value)}' (ScreenSpace, WorldSpace)`);
+                }
+                return value;
+            }),
+            worldRngQuantizeScale: reader.number("worldRngQuantizeScale", this.worldRngQuantizeScale, 0.25, 4.0),
+            worldRngOrigin: reader.structured<[number, number, number] | null>("worldRngOrigin", this.worldRngOrigin, (value) => {
+                if (value === null) return null;
+                if (!Array.isArray(value) || value.length !== 3 || value.some((v) => typeof v !== "number" || !Number.isFinite(v))) {
+                    throw new Error("worldRngOrigin must be null or [x, y, z] of finite numbers");
+                }
+                return [value[0]!, value[1]!, value[2]!];
+            }),
         };
         reader.rejectUnknown();
         if (next.cameraShutter && (next.useRTXDI || next.primaryLodMode !== 0)) {
@@ -447,8 +464,10 @@ export class PathTracer extends RenderPass {
         const reflectionChanged = next.outputSize !== this.outputSize || next.fixedOutputSize !== this.fixedOutputSize
             || next.cameraShutter !== this.cameraShutter;
         Object.assign(this, next);
+        const keys = Object.keys(props.toJSON());
+        const onlyWorldRngUniform = keys.length > 0 && keys.every((k) => k === "worldRngOrigin" || k === "worldRngQuantizeScale");
         Object.assign(this.params, nextParams);
-        this.recreatePrograms();
+        if (!onlyWorldRngUniform) this.recreatePrograms();
         if (reflectionChanged) this.requestRecompile();
     }
 
@@ -573,6 +592,9 @@ export class PathTracer extends RenderPass {
             maxTransparentBounces: this.maxTransparentBounces,
             sampleGenerator: this.sampleGeneratorType,
             ...(this.params.useFixedSeed ? { fixedSeed: this.params.fixedSeed } : {}),
+            ...(this.rngMode !== "ScreenSpace" ? { rngMode: this.rngMode } : {}),
+            ...(this.worldRngQuantizeScale !== 1.0 ? { worldRngQuantizeScale: this.worldRngQuantizeScale } : {}),
+            ...(this.worldRngOrigin !== null ? { worldRngOrigin: [...this.worldRngOrigin] } : {}),
             useBSDFSampling: this.useBSDFSampling,
             useRussianRoulette: this.useRussianRoulette,
             rrStartBounce: this.rrStartBounce,
@@ -733,6 +755,7 @@ export class PathTracer extends RenderPass {
             USE_MIS: this.useMIS ? 1 : 0,
             USE_RUSSIAN_ROULETTE: this.useRussianRoulette ? 1 : 0,
             ROULETTE_MODE: this.rouletteMode,
+            ...(this.rngMode === "WorldSpace" ? { RNG_MODE_WORLD_SPACE: 1 } : {}),
             USE_PATH_LIGHT_DISTRIBUTION: this.hasLightDistribution ? 1 : 0,
             ...(this.cameraShutter ? { PT_CAMERA_SHUTTER: 1 } : {}),
             USE_RTXDI: this.rtxdi ? 1 : 0,
@@ -1161,6 +1184,16 @@ export class PathTracer extends RenderPass {
             }
             controls["sampleClampDirect"] = this.sampleClampDirect;
             controls["sampleClampIndirect"] = this.sampleClampIndirect;
+            if (this.rngMode === "WorldSpace" && !this.cameraShutter) {
+                const cam = this.scene!.camera;
+                const camPos = cam.getPosition();
+                const origin = this.worldRngOrigin ?? [camPos.x, camPos.y, camPos.z];
+                const tanHalfFovY = cam.getFrameHeight() / Math.max(2 * cam.getFocalLength(), 1e-4);
+                const wr = block["worldRng"] as ShaderVar;
+                wr["origin"] = origin;
+                wr["pixelConeScale"] = (2 * tanHalfFovY) / Math.max(frameDim[1], 1);
+                wr["quantizeScale"] = this.worldRngQuantizeScale;
+            }
             if (this.mHeightFog.density > 0) {
                 const fog = block["heightFog"] as ShaderVar;
                 const up = this.mHeightFog.upAxis;

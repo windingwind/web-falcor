@@ -227,8 +227,18 @@ describe("StereoViews properties", () => {
             projection: "OffAxis",
             outputFormat: "RGBA32Float",
             viewBudgetMiB: 1024,
+            eyePipeline: "RasterLit",
+            rngMode: "WorldSpace",
+            worldRngQuantizeScale: 1,
         });
-        const configured = createPass({ projection: "ToeIn", outputFormat: "RGBA8Unorm", interpupillaryDistance: 0.1 });
+        const configured = createPass({
+            projection: "ToeIn",
+            outputFormat: "RGBA8Unorm",
+            interpupillaryDistance: 0.1,
+            eyePipeline: "PathTraced",
+            rngMode: "ScreenSpace",
+            worldRngQuantizeScale: 1.5,
+        });
         expect(createPass(configured.getProperties().toJSON()).getProperties().toJSON()).toEqual(configured.getProperties().toJSON());
     });
 
@@ -243,6 +253,10 @@ describe("StereoViews properties", () => {
             /unknown property 'eyeSeparation'/,
         );
         expect(() => pass.setProperties(new Properties({ outputFormat: "RGBA16Unorm" }))).toThrow(/outputFormat/);
+        expect(() => pass.setProperties(new Properties({ eyePipeline: "InvalidPreset" }))).toThrow(/eyePipeline/);
+        expect(() => pass.setProperties(new Properties({ rngMode: "PixelSpace" }))).toThrow(/rngMode/);
+        expect(() => pass.setProperties(new Properties({ worldRngQuantizeScale: 0.1 }))).toThrow(/worldRngQuantizeScale/);
+        expect(() => pass.setProperties(new Properties({ worldRngQuantizeScale: 8.0 }))).toThrow(/worldRngQuantizeScale/);
         expect(pass.getProperties().toJSON()).toEqual(before);
     });
 });

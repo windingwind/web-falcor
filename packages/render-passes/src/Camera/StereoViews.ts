@@ -39,11 +39,14 @@ import {
     type ViewGraphBuilder,
 } from "@web-falcor/falcor";
 import "../GBuffer/GBufferRaster.js";
+import "../GBuffer/VBufferRT.js";
+import "../PathTracer/PathTracer.js";
 import "../RasterLighting/DeferredLighting.js";
 import "../RasterLighting/EnvPrefilterPass.js";
 import "../RasterLighting/SkyVisibility.js";
 import "../RasterLighting/ForwardAlphaBlend.js";
 import "../RasterLighting/SceneColorPyramid.js";
+import "../Glass/GlassRefraction.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 import { StereoEye, StereoProjection, createStereoEyeViews, stereoLensOf, type StereoRigSettings } from "./StereoRig.js";
 
@@ -64,6 +67,19 @@ const kBytesPerMiB = 1024 * 1024;
 // 1920 x 1080 eyes take about 216 MB; 1 GiB leaves headroom for richer eye graphs.
 const kDefaultViewBudgetMiB = 1024;
 const kMaxViewBudgetMiB = 16384;
+
+/** Declarative eye rendering pipeline presets (A404 / G72 / A238 DESIGN_P0_1). */
+export enum StereoEyePipeline {
+    RasterLit = 0,
+    RasterFull = 1,
+    PathTraced = 2,
+}
+
+/** RNG seeding mode for stochastic passes inside StereoViews eye subgraphs. */
+export enum StereoRngMode {
+    WorldSpace = 0,
+    ScreenSpace = 1,
+}
 
 /** Readback formats of the outputs. */
 export enum StereoOutputFormat {
@@ -87,12 +103,51 @@ const kResourceFormats: Readonly<Record<StereoOutputFormat, ResourceFormat>> = {
  * direction (one flat colour instead of the sky). Without it DeferredLighting takes each pixel's direction from the
  * eye camera (computeRayPinhole, which includes the off-axis shift), for geometry and background alike.
  */
-function litEyeGraph(device: Device, view: DerivedView): RenderGraph {
+function buildPresetEyeGraph(
+    device: Device,
+    view: DerivedView,
+    pipeline: StereoEyePipeline,
+    rngMode: StereoRngMode,
+    quantizeScale: number,
+    worldRngPasses: RenderPass[],
+): RenderGraph {
+    const modeName = rngMode === StereoRngMode.WorldSpace ? "WorldSpace" : "ScreenSpace";
     const graph = new RenderGraph(device, `${kPassName}:${view.name}`);
+    if (pipeline === StereoEyePipeline.PathTraced) {
+        graph.addPass(createPass(device, "VBufferRT", { samplePattern: "Center", useAlphaTest: true }), "VBuffer");
+        const pt = createPass(device, "PathTracer", {
+            samplesPerPixel: 4,
+            fixedSeed: 1,
+            rngMode: modeName,
+            worldRngQuantizeScale: quantizeScale,
+        });
+        worldRngPasses.push(pt);
+        graph.addPass(pt, "PT");
+        graph.addEdge("VBuffer.vbuffer", "PT.vbuffer");
+        return graph;
+    }
+
+    const full = pipeline === StereoEyePipeline.RasterFull;
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center", alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" }), "GBuffer");
     graph.addPass(createPass(device, "EnvPrefilterPass", { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" }), "Env");
-    graph.addPass(createPass(device, "SkyVisibility", { requirePrefiltered: true, directionalOcclusion: "BentNormal", brdf: "Material" }), "Sky");
-    graph.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, skySpecularSamples: 256, skySpecularSeed: 0, shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Lighting");
+    const sky = createPass(device, "SkyVisibility", {
+        requirePrefiltered: true,
+        directionalOcclusion: "BentNormal",
+        brdf: "Material",
+        ...(full ? { bounces: 3 } : {}),
+        rngMode: modeName,
+        worldRngQuantizeScale: quantizeScale,
+    });
+    worldRngPasses.push(sky);
+    graph.addPass(sky, "Sky");
+    graph.addPass(createPass(device, "DeferredLighting", {
+        requirePrefiltered: true,
+        skySpecularSamples: 256,
+        skySpecularSeed: 0,
+        shadowMode: "RayTraced",
+        skyLighting: "SkyVisibility",
+        ...(full ? { indirectSpecular: true } : {}),
+    }), "Lighting");
     graph.addPass(createPass(device, "SceneColorPyramid", {}), "Opaque");
     graph.addPass(createPass(device, "ForwardTranslucency", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Translucency");
     graph.addEdge("GBuffer.vbuffer", "Sky.vbuffer");
@@ -101,6 +156,7 @@ function litEyeGraph(device: Device, view: DerivedView): RenderGraph {
     graph.addEdge("Env.envPrefiltered", "Lighting.envPrefiltered");
     graph.addEdge("Env.envIrradianceSH", "Lighting.envIrradianceSH");
     graph.addEdge("Sky.skyIndirect", "Lighting.skyIndirect");
+    if (full) graph.addEdge("Sky.skyBounce", "Lighting.skyBounce");
     graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
     graph.addEdge("Lighting.color", "Opaque.color");
     graph.addEdge("Opaque.pyramid", "Translucency.color");
@@ -109,7 +165,9 @@ function litEyeGraph(device: Device, view: DerivedView): RenderGraph {
     return graph;
 }
 
-const kLitEyeOutput = "Translucency.dst";
+function presetEyeOutput(pipeline: StereoEyePipeline): string {
+    return pipeline === StereoEyePipeline.PathTraced ? "PT.color" : "Translucency.dst";
+}
 
 /** A stereoscopic pair from the scene camera; see the file comment. */
 export class StereoViews extends RenderPass {
@@ -120,10 +178,13 @@ export class StereoViews extends RenderPass {
     };
     private mOutputFormat = StereoOutputFormat.RGBA32Float;
     private mViewBudgetMiB = kDefaultViewBudgetMiB;
+    private mEyePipeline = StereoEyePipeline.RasterLit;
+    private mRngMode = StereoRngMode.WorldSpace;
+    private mWorldRngQuantizeScale = 1.0;
 
-    private mBuildEyeGraph: ViewGraphBuilder = litEyeGraph;
-    private mEyeOutput = kLitEyeOutput;
-    /** Bumped by setViewGraph so that the next execute rebuilds the eyes with the new graph. */
+    private mCustomEyeGraph: { build: ViewGraphBuilder; output: string } | null = null;
+    private mWorldRngPasses: RenderPass[] = [];
+    /** Bumped by setViewGraph or preset changes so that the next execute rebuilds the eyes. */
     private mEyeGraphGeneration = 0;
     private mEyes: MultiViewSubgraph | null = null;
     private mEyesKey = "";
@@ -158,10 +219,24 @@ export class StereoViews extends RenderPass {
         const projection = reader.enumeration("projection", this.mRig.projection, StereoProjection);
         const outputFormat = reader.enumeration("outputFormat", this.mOutputFormat, StereoOutputFormat);
         const viewBudgetMiB = reader.integer("viewBudgetMiB", this.mViewBudgetMiB, 1, kMaxViewBudgetMiB);
+        const eyePipeline = reader.enumeration("eyePipeline", this.mEyePipeline, StereoEyePipeline);
+        const rngMode = reader.enumeration("rngMode", this.mRngMode, StereoRngMode);
+        const worldRngQuantizeScale = reader.number("worldRngQuantizeScale", this.mWorldRngQuantizeScale, 0.25, 4.0);
         reader.rejectUnknown();
+        const presetChanged =
+            eyePipeline !== this.mEyePipeline ||
+            rngMode !== this.mRngMode ||
+            worldRngQuantizeScale !== this.mWorldRngQuantizeScale;
         this.mRig = { interpupillaryDistance, convergenceDistance, projection };
         this.mOutputFormat = outputFormat;
         this.mViewBudgetMiB = viewBudgetMiB;
+        this.mEyePipeline = eyePipeline;
+        this.mRngMode = rngMode;
+        this.mWorldRngQuantizeScale = worldRngQuantizeScale;
+        if (presetChanged) {
+            this.mCustomEyeGraph = null;
+            this.mEyeGraphGeneration++;
+        }
     }
 
     /** Every property, enums by name; feeding it back to setProperties is a no-op. */
@@ -172,6 +247,9 @@ export class StereoViews extends RenderPass {
             projection: StereoProjection[this.mRig.projection]!,
             outputFormat: StereoOutputFormat[this.mOutputFormat]!,
             viewBudgetMiB: this.mViewBudgetMiB,
+            eyePipeline: StereoEyePipeline[this.mEyePipeline]!,
+            rngMode: StereoRngMode[this.mRngMode]!,
+            worldRngQuantizeScale: this.mWorldRngQuantizeScale,
         });
     }
 
@@ -190,8 +268,7 @@ export class StereoViews extends RenderPass {
         if (typeof colorOutput !== "string" || colorOutput.lastIndexOf(".") <= 0 || colorOutput.endsWith(".")) {
             throw new Error(`${kPassName}: setViewGraph output must be "Pass.field", got ${JSON.stringify(colorOutput)}`);
         }
-        this.mBuildEyeGraph = buildGraph;
-        this.mEyeOutput = colorOutput;
+        this.mCustomEyeGraph = { build: buildGraph, output: colorOutput };
         this.mEyeGraphGeneration++;
     }
 
@@ -246,6 +323,13 @@ export class StereoViews extends RenderPass {
         const eyeHeight = sideBySide.height;
         const views = createStereoEyeViews(this.mRig, stereoLensOf(scene.camera));
         const eyes = this.prepareEyes(context, eyeWidth, eyeHeight, views);
+        if (this.mRngMode === StereoRngMode.WorldSpace && this.mWorldRngPasses.length > 0) {
+            const pos = scene.camera.getPosition();
+            const origin: [number, number, number] = [pos.x, pos.y, pos.z];
+            for (const pass of this.mWorldRngPasses) {
+                pass.setProperties(new Properties({ worldRngOrigin: origin }));
+            }
+        }
         eyes.execute(context, scene);
         this.compose(context, eyes.getChannel(kEyeChannel)!, sideBySide, left, right);
     }
@@ -258,12 +342,19 @@ export class StereoViews extends RenderPass {
             return this.mEyes;
         }
         this.mEyes?.dispose(context);
+        this.mWorldRngPasses = [];
+        const custom = this.mCustomEyeGraph;
+        const buildGraph: ViewGraphBuilder = custom
+            ? custom.build
+            : (device, view) =>
+                buildPresetEyeGraph(device, view, this.mEyePipeline, this.mRngMode, this.mWorldRngQuantizeScale, this.mWorldRngPasses);
+        const eyeOutput = custom ? custom.output : presetEyeOutput(this.mEyePipeline);
         this.mEyes = new MultiViewSubgraph(this.device, {
             views,
             width,
             height,
-            channels: { [kEyeChannel]: this.mEyeOutput },
-            buildGraph: this.mBuildEyeGraph,
+            channels: { [kEyeChannel]: eyeOutput },
+            buildGraph,
             maxBytes: this.mViewBudgetMiB * kBytesPerMiB,
             name: `${kPassName}::eyes`,
         });

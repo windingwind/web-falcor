@@ -66,6 +66,15 @@ import WebFalcor.PathLightDistribution;
 #if USE_HEIGHT_FOG
 import PathTracedGridVolume;
 #endif
+#if RNG_MODE_WORLD_SPACE
+#include "RenderPasses/RasterLighting/WorldRngSeed.slangh"
+struct WorldRngData
+{
+    float3 origin;
+    float pixelConeScale;
+    float quantizeScale;
+};
+#endif
 
 /** WebFalcor: sample-clamp and Russian-roulette controls. A member of PathTracer and PathGenerator, not a global
     cbuffer: a global cbuffer is its own bind group, and TracePass with RTXDI needs the group (WebGPU allows 4). */
@@ -138,6 +147,9 @@ struct PathTracer
 {
     PathTracerParams params;                        ///< Runtime parameters.
     PathSamplingControlsData samplingControls;      ///< WebFalcor: sample clamps and Russian roulette controls.
+#if RNG_MODE_WORLD_SPACE
+    WorldRngData worldRng;                          ///< WebFalcor (A404): world-space RNG rig midpoint & quantization.
+#endif
 #if USE_HEIGHT_FOG
     PathHeightFogData heightFog;                    ///< WebFalcor: analytical height-fog parameters (A355).
 #endif
@@ -369,10 +381,6 @@ struct PathTracer
         path.dir = cameraRay.dir;
 #endif
 
-        // Create sample generator.
-        const uint maxSpp = kSamplesPerPixel > 0 ? kSamplesPerPixel : kMaxSamplesPerPixel;
-        path.sg = makePathSampleGenerator(pixel, params.seed, path.getSampleIdx(), maxSpp, kSamplesPerPixel == 0);
-
 #if !PT_CAMERA_SHUTTER
         // Load the primary hit info from the V-buffer.
         const HitInfo hit = unpackHitInfo(vbuffer[pixel]);
@@ -384,6 +392,21 @@ struct PathTracer
             path.setVertexIndex(1);
         }
 #endif
+
+        // Create sample generator.
+        const uint maxSpp = kSamplesPerPixel > 0 ? kSamplesPerPixel : kMaxSamplesPerPixel;
+        uint2 sgCoord = pixel;
+#if RNG_MODE_WORLD_SPACE && !PT_CAMERA_SHUTTER
+        if (hit.isValid() && hit.getType() == HitType::Triangle)
+        {
+            const TriangleHit th = hit.getTriangleHit();
+            const float3 posW = gScene.getVertexData(th).posW;
+            const uint ws = worldRngHashSeed(posW, th.instanceID.index, th.primitiveIndex,
+                                             worldRng.origin, worldRng.pixelConeScale, worldRng.quantizeScale);
+            sgCoord = uint2(ws & 0xffffu, ws >> 16u);
+        }
+#endif
+        path.sg = makePathSampleGenerator(sgCoord, params.seed, path.getSampleIdx(), maxSpp, kSamplesPerPixel == 0);
     }
 
 #if PT_CAMERA_SHUTTER
