@@ -123,4 +123,23 @@ describe("A369: ProceduralNightSky env edge + EnvMapPass HDRI graph node", () =>
         expect(env16.width).toBe(kDefaultEnvMapPassWidth);
         expect(env16.format_).toBe(ResourceFormat.RGBA16Float);
     });
+
+    it("A434: ProceduralNightSky reflects optional clock/cameraState and EnvMapPass reflects cameraState + validates envFile", () => {
+        const sky = new ProceduralNightSky(stubDevice, new Properties({}));
+        const skyRefl = sky.reflect({ defaultTexDims: [320, 180] });
+        expect(skyRefl.getField("clock")?.isOptional()).toBe(true);
+        expect(skyRefl.getField("cameraState")?.isOptional()).toBe(true);
+
+        const envPass = new EnvMapPass(stubDevice, new Properties({}));
+        const envRefl = envPass.reflect({ defaultTexDims: [320, 180] });
+        expect(envRefl.getField("cameraState")?.isOptional()).toBe(true);
+        expect(envPass.getProperties().has("envFile")).toBe(false);
+
+        expect(() => envPass.setProperties(new Properties({ envFile: 123 as unknown as string }))).toThrow(/envFile/i);
+        envPass.setProperties(new Properties({ envFile: "sky/sunset.hdr", intensity: 1.5 }));
+        expect(envPass.getProperties().get("envFile")).toBe("sky/sunset.hdr");
+        const rt = new EnvMapPass(stubDevice, envPass.getProperties());
+        expect(rt.getProperties().get("envFile")).toBe("sky/sunset.hdr");
+        expect(rt.params.intensity).toBe(1.5);
+    });
 });

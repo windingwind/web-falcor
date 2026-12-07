@@ -272,3 +272,81 @@ gpuTest("NightSkyEnv.a369ProceduralNightSkyEnvAndEnvMapPass", async ({ device })
     expectEq(sim180.dstBg[0] > sim180.dstBg[1] * 3, true, `simultaneous dst bg swaps to red HDRI at rot=180 (${sim180.dstBg})`);
     expectEq(sim180.lightFg[1] > sim180.lightFg[0] * 3, true, `simultaneous Light fg swaps to green HDRI via Night.env at rot=180 (${sim180.lightFg})`);
 });
+
+gpuTest("NightSkyEnv.a434SimultaneousEnvMapDstEnvClockAndCameraEdges", async ({ device }) => {
+    // 1. EnvMapPass simultaneous dst + env with CameraEdit -> EnvMapPass.cameraState:
+    //    Camera looking toward -z sees green bg while +z quad is lit red; rotating camera to look toward +z sees red bg.
+    const renderEnvBoth = async (camOrigin: [number, number, number], camTarget: [number, number, number]) => {
+        const scene = makeMatteQuadScene(device);
+        scene.setEnvMap(makeDirectionalEnvMap(device));
+        const g = new RenderGraph(device, "A434EnvBoth");
+        g.onResize(W, H);
+        g.addPass(createPass(device, "CameraEdit", { origin: camOrigin, target: camTarget, up: [0, 1, 0] }), "Cam");
+        g.addPass(createPass(device, "GBufferRaster", {}), "GB");
+        g.addPass(createPass(device, "EnvMapPass", { intensity: 1.0, envWidth: 128 }), "Env");
+        g.addPass(createPass(device, "EnvPrefilterPass", { resolution: 32, mipLevels: 4, sampleCount: 32 }), "Prefilter");
+        g.addPass(createPass(device, "DeferredLighting", { shadowMode: "None" }), "Light");
+        g.addEdge("Cam.cameraState", "GB.cameraState");
+        g.addEdge("Cam.cameraState", "Env.cameraState");
+        g.addEdge("GB.posW", "Env.posW");
+        g.addEdge("GB.diffuseOpacity", "Env.color");
+        g.addEdge("Env.env", "Prefilter.envMap");
+        g.addEdge("GB.vbuffer", "Light.vbuffer");
+        g.addEdge("GB.viewW", "Light.viewW");
+        g.addEdge("Prefilter.envPrefiltered", "Light.envPrefiltered");
+        g.addEdge("Prefilter.envIrradianceSH", "Light.envIrradianceSH");
+        g.markOutput("Env.dst");
+        g.markOutput("Light.color");
+        g.setScene(scene);
+        g.execute(device.renderContext);
+        const dstBuf = await readOut(device, g, "Env.dst");
+        const lightBuf = await readOut(device, g, "Light.color");
+        return { dstBg: samplePixel(dstBuf, 2, 2), lightFg: samplePixel(lightBuf, W >> 1, H >> 1) };
+    };
+
+    const lookNegZ = await renderEnvBoth([0, 0, 2.5], [0, 0, 0]);
+    const lookPosZ = await renderEnvBoth([0, 0, -2.5], [0, 0, 0]);
+    expectEq(lookNegZ.dstBg[1] > lookNegZ.dstBg[0] * 3, true, `EnvMapPass simultaneous dst shows -z green bg (${lookNegZ.dstBg})`);
+    expectEq(lookNegZ.lightFg[0] > lookNegZ.lightFg[1] * 3, true, `EnvMapPass simultaneous env lights +z quad red (${lookNegZ.lightFg})`);
+    expectEq(lookPosZ.dstBg[0] > lookPosZ.dstBg[1] * 3, true, `CameraEdit -> EnvMapPass.cameraState flips dst bg to +z red (${lookPosZ.dstBg})`);
+
+    // 2. FrameClock -> ProceduralNightSky.clock drives time animation and replays bit-identically on return to frame 0.
+    const scene = makeMatteQuadScene(device);
+    const g = new RenderGraph(device, "A434NightClock");
+    g.onResize(W, H);
+    g.addPass(createPass(device, "FrameClock", { frameIndex: 0, frameRate: 24 }), "Clock");
+    g.addPass(
+        createPass(device, "ProceduralNightSky", {
+            mode: "aurora",
+            composite: "replace",
+            auroraIntensity: 1.5,
+            auroraSpeed: 2.0,
+            zenithColour: [0.02, 0.04, 0.08],
+            horizonColour: [0.02, 0.04, 0.08],
+            envWidth: 128,
+        }),
+        "Night",
+    );
+    g.addEdge("Clock.clock", "Night.clock");
+    g.markOutput("Night.dst");
+    g.markOutput("Night.env");
+    g.setScene(scene);
+
+    const captureFrame = async (frameIndex: number) => {
+        g.getPass("Clock")!.setProperties(new (await import("@web-falcor/falcor")).Properties({ frameIndex, frameRate: 24 }));
+        g.execute(device.renderContext);
+        return readOut(device, g, "Night.dst");
+    };
+    const f0 = await captureFrame(0);
+    const f48 = await captureFrame(48);
+    const f0Again = await captureFrame(0);
+
+    let diff48 = 0;
+    let diffReplay = 0;
+    for (let i = 0; i < f0.length; i++) {
+        diff48 = Math.max(diff48, Math.abs(f0[i]! - f48[i]!));
+        diffReplay = Math.max(diffReplay, Math.abs(f0[i]! - f0Again[i]!));
+    }
+    expectEq(diff48 > 1e-3, true, `FrameClock advances ProceduralNightSky animation (maxDiff=${diff48})`);
+    expectEq(diffReplay, 0, `ProceduralNightSky replays frame 0 bit-identically after frame 48 (maxDiff=${diffReplay})`);
+});

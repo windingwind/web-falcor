@@ -13,7 +13,9 @@
  */
 
 import {
+    AssetResolver,
     ComputePass,
+    EnvMap,
     FieldFlags,
     FieldType,
     Properties,
@@ -57,6 +59,8 @@ export interface EnvMapPassParams {
     /** Fallback constant sky radiance when neither `envIn` nor `Scene.envMap` is present. */
     backgroundColor: [number, number, number];
     envWidth: number;
+    /** Optional HDRI file path (.hdr / .exr) loaded via AssetResolver + EnvMap.createFromUrl (overridden by `envIn`). */
+    envFile?: string;
 }
 
 export const kDefaultEnvMapPass: EnvMapPassParams = {
@@ -82,8 +86,12 @@ export class EnvMapPass extends RenderPass {
         backgroundColor: [...kDefaultEnvMapPass.backgroundColor],
         envWidth: kDefaultEnvMapPass.envWidth,
     };
-    private pass: ComputePass | null = null;
+    private screenPass: ComputePass | null = null;
+    private envPass: ComputePass | null = null;
     private sampler: Sampler | null = null;
+    private mEnvFile = "";
+    private mLoadedEnv: EnvMap | null = null;
+    private mLoadedEnvFile = "";
 
     constructor(device: Device, props: Properties) {
         super(device);
@@ -107,6 +115,7 @@ export class EnvMapPass extends RenderPass {
             rotation: [...this.p.rotation],
             backgroundColor: [...this.p.backgroundColor],
             ...(this.p.envWidth !== kDefaultEnvMapPassWidth ? { envWidth: this.p.envWidth } : {}),
+            ...(this.mEnvFile ? { envFile: this.mEnvFile } : {}),
         });
     }
 
@@ -120,10 +129,30 @@ export class EnvMapPass extends RenderPass {
         if ((envWidth & 1) !== 0) {
             throw new Error(`EnvMapPass: envWidth must be an even integer in [${kMinEnvWidth}, ${kMaxEnvWidth}] (got ${envWidth})`);
         }
+        const envFile = reader.string("envFile", this.mEnvFile);
         reader.rejectUnknown();
         const envSizeChanged = envWidth !== this.p.envWidth;
+        const envFileChanged = envFile !== this.mEnvFile;
         this.p = { intensity, tint, rotation, backgroundColor, envWidth };
+        this.mEnvFile = envFile;
+        if (envFileChanged && !envFile) {
+            this.mLoadedEnv = null;
+            this.mLoadedEnvFile = "";
+        }
         if (envSizeChanged) this.requestRecompile();
+    }
+
+    override async init(): Promise<void> {
+        if (!this.mEnvFile) {
+            this.mLoadedEnv = null;
+            this.mLoadedEnvFile = "";
+            return;
+        }
+        if (this.mLoadedEnv && this.mLoadedEnvFile === this.mEnvFile) return;
+        const resolved = await AssetResolver.getDefaultResolver().resolvePath(this.mEnvFile);
+        const url = resolved || this.mEnvFile;
+        this.mLoadedEnv = await EnvMap.createFromUrl(this.device, url);
+        this.mLoadedEnvFile = this.mEnvFile;
     }
 
     override renderUI(ui: UIWidgets): void {
@@ -139,7 +168,12 @@ export class EnvMapPass extends RenderPass {
         const inFmt = connEnvIn && isSupportedEnvTextureFormat(connEnvIn.format_, this.device) ? connEnvIn.format_ : envFmt;
         addTexInput(r, "color", "Scene color (optional)", true);
         addTexInput(r, "posW", "World position, w = 0 marks background (optional)", true);
-        r.addInput("envIn", "Optional lat-long HDRI input (overrides Scene.envMap)")
+        r.addInput("cameraState", "Optional CameraEdit/CameraShake/DollyZoom state token (ordering)")
+            .texture2D(0, 0, 1, 0)
+            .format(ResourceFormat.RGBA32Float)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
+        r.addInput("envIn", "Optional lat-long HDRI input (overrides envFile and Scene.envMap)")
             .texture2D(0, 0, 1, 0)
             .format(inFmt)
             .bindFlags(ResourceBindFlags.ShaderResource)
@@ -177,23 +211,24 @@ export class EnvMapPass extends RenderPass {
         const envIn = rd.getTexture("envIn");
         validateEnvTextureResource("EnvMapPass", "envIn", envIn, ResourceType.Texture2D, this.device);
 
-        const sceneEnv = envIn ? null : (this.scene?.getEnvMap() ?? null);
-        const sourceTex = envIn ?? sceneEnv?.texture ?? null;
+        const fileEnv = envIn ? null : (this.mLoadedEnvFile === this.mEnvFile ? this.mLoadedEnv : null);
+        const sceneEnv = envIn || fileEnv ? null : (this.scene?.getEnvMap() ?? null);
+        const activeEnv = fileEnv ?? sceneEnv;
+        const sourceTex = envIn ?? activeEnv?.texture ?? null;
 
-        // Compose world -> env-local rotation: pass rotation applied in world space, then sceneEnv's own rotation.
+        // Compose world -> env-local rotation: pass rotation applied in world space, then activeEnv's own rotation.
         const invPass = inverse(matrixFromRotationXYZ(rad(this.p.rotation[0]), rad(this.p.rotation[1]), rad(this.p.rotation[2])));
-        const invMat = sceneEnv
-            ? mulMat(inverse(matrixFromRotationXYZ(rad(sceneEnv.rotationDeg[0]), rad(sceneEnv.rotationDeg[1]), rad(sceneEnv.rotationDeg[2]))), invPass)
+        const invMat = activeEnv
+            ? mulMat(inverse(matrixFromRotationXYZ(rad(activeEnv.rotationDeg[0]), rad(activeEnv.rotationDeg[1]), rad(activeEnv.rotationDeg[2]))), invPass)
             : invPass;
         const m = invMat.toArray();
-        const scale = this.p.intensity * (sceneEnv ? sceneEnv.intensity : 1);
+        const scale = this.p.intensity * (activeEnv ? activeEnv.intensity : 1);
         const tint: [number, number, number] = [
-            scale * this.p.tint[0] * (sceneEnv ? sceneEnv.tint[0] : 1),
-            scale * this.p.tint[1] * (sceneEnv ? sceneEnv.tint[1] : 1),
-            scale * this.p.tint[2] * (sceneEnv ? sceneEnv.tint[2] : 1),
+            scale * this.p.tint[0] * (activeEnv ? activeEnv.tint[0] : 1),
+            scale * this.p.tint[1] * (activeEnv ? activeEnv.tint[1] : 1),
+            scale * this.p.tint[2] * (activeEnv ? activeEnv.tint[2] : 1),
         ];
 
-        this.pass ??= ComputePass.create(this.device, { path: kShaderFile });
         this.sampler ??= new Sampler(this.device, {
             magFilter: TextureFilteringMode.Linear,
             minFilter: TextureFilteringMode.Linear,
@@ -203,8 +238,7 @@ export class EnvMapPass extends RenderPass {
             addressModeW: TextureAddressingMode.Clamp,
         });
 
-        const root = this.pass.getRootVar();
-        const bindCommon = (cb: ReturnType<ComputePass["getRootVar"]>) => {
+        const bindCommon = (root: ReturnType<ComputePass["getRootVar"]>, cb: ReturnType<ComputePass["getRootVar"]>) => {
             cb["gHasEnv"] = sourceTex ? 1 : 0;
             cb["gInvRow0"] = [m[0]!, m[1]!, m[2]!, 0];
             cb["gInvRow1"] = [m[4]!, m[5]!, m[6]!, 0];
@@ -216,6 +250,9 @@ export class EnvMapPass extends RenderPass {
         };
 
         if (dst) {
+            // Dedicated ComputePass (own constant buffer) so simultaneous dst + env dispatches in one encoder never alias.
+            const pass = (this.screenPass ??= ComputePass.create(this.device, { path: kShaderFile }));
+            const root = pass.getRootVar();
             const W = dst.width, H = dst.height;
             let fwd: [number, number, number] = [0, 0, -1];
             let up: [number, number, number] = [0, 1, 0];
@@ -239,14 +276,16 @@ export class EnvMapPass extends RenderPass {
             cb["gCamRight"] = [right[0] * tanY * aspect, right[1] * tanY * aspect, right[2] * tanY * aspect, 0];
             cb["gCamUp"] = [trueUp[0]! * tanY, trueUp[1]! * tanY, trueUp[2]! * tanY, 0];
             cb["gCamFwd"] = [fwd[0], fwd[1], fwd[2], 0];
-            bindCommon(cb);
+            bindCommon(root, cb);
             root["gColor"] = color ?? dummyTexture(this.device);
             root["gPosW"] = posW ?? dummyTexture(this.device);
             root["gDst"] = dst;
-            this.pass.execute(ctx, W, H);
+            pass.execute(ctx, W, H);
         }
 
         if (envOut) {
+            const pass = (this.envPass ??= ComputePass.create(this.device, { path: kShaderFile }));
+            const root = pass.getRootVar();
             const EW = envOut.width, EH = envOut.height;
             const cb = root["CB"]!;
             cb["gFrameDim"] = [EW, EH];
@@ -256,11 +295,11 @@ export class EnvMapPass extends RenderPass {
             cb["gCamRight"] = [1, 0, 0, 0];
             cb["gCamUp"] = [0, 1, 0, 0];
             cb["gCamFwd"] = [0, 0, -1, 0];
-            bindCommon(cb);
+            bindCommon(root, cb);
             root["gColor"] = dummyTexture(this.device);
             root["gPosW"] = dummyTexture(this.device);
             root["gDst"] = envOut;
-            this.pass.execute(ctx, EW, EH);
+            pass.execute(ctx, EW, EH);
         }
     }
 }

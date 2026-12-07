@@ -43,11 +43,13 @@ import {
     RenderPass,
     RenderPassReflection,
     ResourceBindFlags,
+    ResourceFormat,
     ResourceType,
     RuntimeError,
     Sampler,
     TextureAddressingMode,
     TextureFilteringMode,
+    readFrameClockState,
     registerRenderPass,
     type CompileData,
     type Device,
@@ -381,7 +383,8 @@ const norm3 = (v: number[]): [number, number, number] => {
 export class ProceduralNightSky extends RenderPass {
     private p: NightSkyParams = { ...kDefaultNightSky };
     private mEnvWidth = kDefaultNightSkyEnvWidth;
-    private pass: ComputePass | null = null;
+    private screenPass: ComputePass | null = null;
+    private envPass: ComputePass | null = null;
     private envSampler: Sampler | null = null;
 
     constructor(device: Device, props: Properties) {
@@ -452,6 +455,16 @@ export class ProceduralNightSky extends RenderPass {
         const inFmt = connEnvIn && isSupportedEnvTextureFormat(connEnvIn.format_, this.device) ? connEnvIn.format_ : envFmt;
         addTexInput(r, "color", "Scene / background colour", true);
         addTexInput(r, "posW", "World position, w = 0 marks background", true);
+        r.addInput("clock", "Optional FrameClock state (presentationTime drives sky animation)")
+            .texture2D(0, 0, 1, 0)
+            .format(ResourceFormat.RGBA32Float)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
+        r.addInput("cameraState", "Optional CameraEdit/CameraShake/DollyZoom state token (ordering)")
+            .texture2D(0, 0, 1, 0)
+            .format(ResourceFormat.RGBA32Float)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         r.addInput("envIn", "Optional lat-long HDRI environment to overlay night-sky layers onto when composite='add'")
             .texture2D(0, 0, 1, 0)
             .format(inFmt)
@@ -487,9 +500,9 @@ export class ProceduralNightSky extends RenderPass {
         const color = rd.getTexture("color"), posW = rd.getTexture("posW");
         const envIn = rd.getTexture("envIn");
         validateEnvTextureResource("ProceduralNightSky", "envIn", envIn, ResourceType.Texture2D, this.device);
-        const p = resolveNightSkyParams(this.p);
+        const clockState = readFrameClockState(rd, "clock", "ProceduralNightSky");
+        const p = resolveNightSkyParams(clockState ? { ...this.p, time: clockState.presentationTime } : this.p);
         const D = derived(p);
-        this.pass ??= ComputePass.create(this.device, { path: kShaderFile });
         this.envSampler ??= new Sampler(this.device, {
             magFilter: TextureFilteringMode.Linear,
             minFilter: TextureFilteringMode.Linear,
@@ -503,9 +516,8 @@ export class ProceduralNightSky extends RenderPass {
         const skyY = toSky([0, 1, 0]);
         const skyZ = toSky([0, 0, 1]);
         const S = p.skyScale;
-        const root = this.pass.getRootVar();
 
-        const bindCommon = (cb: ReturnType<ComputePass["getRootVar"]>, hasDst: number) => {
+        const bindCommon = (root: ReturnType<ComputePass["getRootVar"]>, cb: ReturnType<ComputePass["getRootVar"]>, hasDst: number) => {
             cb["gMask"] = D.mask;
             cb["gReplace"] = p.composite === "replace" ? 1 : 0;
             cb["gSalt"] = D.salt;
@@ -533,6 +545,9 @@ export class ProceduralNightSky extends RenderPass {
         };
 
         if (screenRef) {
+            // Dedicated ComputePass (own constant buffer) so simultaneous screen + env dispatches in one encoder never alias.
+            const pass = (this.screenPass ??= ComputePass.create(this.device, { path: kShaderFile }));
+            const root = pass.getRootVar();
             const W = screenRef.width, H = screenRef.height;
             let fwd = [0, 0, -1], up = [0, 1, 0], tanY = Math.tan(Math.PI / 8), aspect = W / H;
             if (this.scene) {
@@ -556,16 +571,18 @@ export class ProceduralNightSky extends RenderPass {
             cb["gCamRight"] = [...rs.map((v) => v * tanY * aspect), (2 * tanY) / H];
             cb["gCamUp"] = [...us.map((v) => v * tanY), S];
             cb["gCamFwd"] = [...fs, p.horizonFade];
-            bindCommon(cb, dst ? 1 : 0);
+            bindCommon(root, cb, dst ? 1 : 0);
             root["gColor"] = color ?? dummyTexture(this.device);
             root["gPosW"] = posW ?? dummyTexture(this.device);
             root["gDst"] = dst ?? dummyTexture(this.device, "out:dst");
             root["gLayer"] = layer ?? dummyTexture(this.device, "out:layer");
             root["gLayerDepth"] = layerDepth ?? dummyTexture(this.device, "out:layerDepth");
-            this.pass.execute(ctx, W, H);
+            pass.execute(ctx, W, H);
         }
 
         if (env) {
+            const pass = (this.envPass ??= ComputePass.create(this.device, { path: kShaderFile }));
+            const root = pass.getRootVar();
             const EW = env.width, EH = env.height;
             const cb = root["CB"]!;
             cb["gFrameDim"] = [EW, EH];
@@ -577,13 +594,13 @@ export class ProceduralNightSky extends RenderPass {
             cb["gCamRight"] = [1, 0, 0, (2 * Math.PI) / EW];
             cb["gCamUp"] = [0, 1, 0, S];
             cb["gCamFwd"] = [0, 0, -1, p.horizonFade];
-            bindCommon(cb, 1);
+            bindCommon(root, cb, 1);
             root["gColor"] = dummyTexture(this.device);
             root["gPosW"] = dummyTexture(this.device);
             root["gDst"] = env;
             root["gLayer"] = dummyTexture(this.device, "out:layer");
             root["gLayerDepth"] = dummyTexture(this.device, "out:layerDepth");
-            this.pass.execute(ctx, EW, EH);
+            pass.execute(ctx, EW, EH);
         }
     }
 }
