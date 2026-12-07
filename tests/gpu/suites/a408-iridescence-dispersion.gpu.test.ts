@@ -251,13 +251,150 @@ gpuTest("A408.dispersionSplitsRgbInPtForwardTranslucencyAndGlassRefraction", asy
 
 gpuTest("A408.editableMaterialParametersUpdateRuntime", async ({ device }) => {
     const size = 32;
-    const scene = makeIridescenceScene(device, { factor: 1, ior: 1.33, thicknessMinimum: 200, thicknessMaximum: 200 });
-    const before = centerRgb(await renderDeferred(device, scene, size), size);
-    const mat = scene.getMaterial("irid") as { iridescenceThicknessMaximum: number };
+    // 1. Same live Deferred + PathTracer graphs: iridescence 0 (no extension record) -> 1 (grows materialBuffer0) -> 0.
+    const iridScene = makeIridescenceScene(device, undefined);
+    const defGraph = new RenderGraph(device, "A408 live deferred");
+    defGraph.onResize(size, size);
+    defGraph.addPass(createPass(device, "GBufferRaster", {}), "G");
+    defGraph.addPass(createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" }), "L");
+    defGraph.addEdge("G.vbuffer", "L.vbuffer");
+    defGraph.markOutput("L.color");
+    defGraph.setScene(iridScene);
+
+    const ptGraph = new RenderGraph(device, "A408 live pt irid");
+    ptGraph.onResize(size, size);
+    ptGraph.addPass(createPass(device, "VBufferRT", {}), "V");
+    ptGraph.addPass(createPass(device, "PathTracer", { samplesPerPixel: 16, maxSurfaceBounces: 4, maxTransmissionBounces: 4 }), "PT");
+    ptGraph.addEdge("V.vbuffer", "PT.vbuffer");
+    ptGraph.addEdge("V.viewW", "PT.viewW");
+    ptGraph.markOutput("PT.color");
+    ptGraph.setScene(iridScene);
+
+    const runDef = async () => { defGraph.execute(device.getRenderContext()); return centerRgb(await readOutput(device, defGraph, "L.color", size, size), size); };
+    const runPt = async () => { ptGraph.execute(device.getRenderContext()); return centerRgb(await readOutput(device, ptGraph, "PT.color", size, size), size); };
+
+    const def0 = await runDef();
+    const pt0 = await runPt();
+
+    const mat = iridScene.getMaterial("irid") as { iridescenceFactor: number; iridescenceIor: number; iridescenceThicknessMaximum: number };
+    mat.iridescenceFactor = 1.0;
+    mat.iridescenceIor = 1.33;
     mat.iridescenceThicknessMaximum = 450;
-    const after = centerRgb(await renderDeferred(device, scene, size), size);
-    const delta = Math.hypot(before[0] - after[0], before[1] - after[1], before[2] - after[2]);
-    if (delta < 0.05) {
-        throw new Error(`Expected runtime iridescenceThicknessMaximum edit to change rendered hue, before=${before} after=${after}`);
+    const defOn = await runDef();
+    const ptOn = await runPt();
+    const chroma = (c: [number, number, number]) => Math.max(...c) - Math.min(...c);
+    if (chroma(defOn) < 0.05 || chroma(ptOn) < 0.05) {
+        throw new Error(`Expected live-graph 0->1 iridescence chroma: def=${defOn} pt=${ptOn}`);
+    }
+
+    mat.iridescenceFactor = 0.0;
+    const defBack = await runDef();
+    const ptBack = await runPt();
+    const dist = (a: [number, number, number], b: [number, number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    if (dist(def0, defBack) > 1e-5 || dist(pt0, ptBack) > 0.05) {
+        throw new Error(`Expected live-graph 1->0 iridescence to restore baseline: def0=${def0} defBack=${defBack} pt0=${pt0} ptBack=${ptBack}`);
+    }
+
+    // 2. Same live ForwardTranslucency + PathTracer graphs: dispersion 0 (no extension record) -> 6 (grows materialBuffer0) -> 0.
+    const dispSize = 64;
+    const dispScene = makeDispersionStepScene(device, undefined, 0.65);
+    const fwdGraph = new RenderGraph(device, "A408 live fwd disp");
+    fwdGraph.onResize(dispSize, dispSize);
+    fwdGraph.addPass(createPass(device, "GBufferRaster", { alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" }), "G");
+    fwdGraph.addPass(createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" }), "L");
+    fwdGraph.addPass(createPass(device, "SceneColorPyramid", {}), "P");
+    fwdGraph.addPass(createPass(device, "ForwardTranslucency", { slabThickness: 0.8 }), "F");
+    fwdGraph.addEdge("G.vbuffer", "L.vbuffer");
+    fwdGraph.addEdge("L.color", "P.color");
+    fwdGraph.addEdge("P.pyramid", "F.color");
+    fwdGraph.addEdge("G.depth", "F.depth");
+    fwdGraph.markOutput("F.dst");
+    fwdGraph.setScene(dispScene);
+
+    const ptDispGraph = new RenderGraph(device, "A408 live pt disp");
+    ptDispGraph.onResize(dispSize, dispSize);
+    ptDispGraph.addPass(createPass(device, "VBufferRT", {}), "V");
+    ptDispGraph.addPass(createPass(device, "PathTracer", { samplesPerPixel: 16, maxSurfaceBounces: 4, maxTransmissionBounces: 4 }), "PT");
+    ptDispGraph.addEdge("V.vbuffer", "PT.vbuffer");
+    ptDispGraph.addEdge("V.viewW", "PT.viewW");
+    ptDispGraph.markOutput("PT.color");
+    ptDispGraph.setScene(dispScene);
+
+    const runFwdDisp = async () => { fwdGraph.execute(device.getRenderContext()); return maxChromaticSpread(await readOutput(device, fwdGraph, "F.dst", dispSize, dispSize)); };
+    const runPtDisp = async () => { ptDispGraph.execute(device.getRenderContext()); return maxChromaticSpread(await readOutput(device, ptDispGraph, "PT.color", dispSize, dispSize)); };
+
+    const fwdDisp0 = await runFwdDisp();
+    const ptDisp0 = await runPtDisp();
+    if (fwdDisp0 > 1e-4 || ptDisp0 > 1e-4) {
+        throw new Error(`Expected zero dispersion spread initially: fwd=${fwdDisp0} pt=${ptDisp0}`);
+    }
+
+    const glassMat = dispScene.getMaterial("glass") as { dispersion: number };
+    glassMat.dispersion = 6.0;
+    const fwdDispOn = await runFwdDisp();
+    const ptDispOn = await runPtDisp();
+    if (fwdDispOn < 0.25 || ptDispOn < 0.25) {
+        throw new Error(`Expected live-graph 0->6 dispersion fringe: fwd=${fwdDispOn} pt=${ptDispOn}`);
+    }
+
+    glassMat.dispersion = 0.0;
+    const fwdDispBack = await runFwdDisp();
+    const ptDispBack = await runPtDisp();
+    if (fwdDispBack > 1e-4 || ptDispBack > 1e-4) {
+        throw new Error(`Expected live-graph 6->0 dispersion to restore zero spread: fwd=${fwdDispBack} pt=${ptDispBack}`);
+    }
+});
+
+gpuTest("A408.glassRefractionDispersionNearCriticalTirConservesEnergy", async ({ device }) => {
+    const size = 32;
+    // Backface exit interface (normal -Z facing away from +Z camera -> frontFacing=false, eta = ior_c > 1).
+    // With ior = 1.6, dispersion = 8.0 -> halfSpread = 0.6 * 0.025 * 8 = 0.12 -> ior_R = 1.48, ior_G = 1.60, ior_B = 1.72.
+    // Critical angles: sin(theta_c) = 1 / ior_c -> R: 0.6757 (42.5 deg), G: 0.6250 (38.7 deg), B: 0.5814 (35.5 deg).
+    // At camera angle 38.0 deg (sin = 0.6157): Blue is in TOTAL INTERNAL REFLECTION (eta_B * sin = 1.059 > 1),
+    // while Red and Green still refract! Under a uniform white (1,1,1) env map, Blue must route 100% of its energy
+    // to reflection (output B ~= 1.0) in both sharp (roughness=0) and rough (roughness=0.15, ROUGH_BLUR) modes.
+    for (const roughness of [0.0, 0.15]) {
+        const glassMat: SceneMaterialDesc = {
+            name: "tirGlass",
+            header: { materialType: MaterialType.Standard, ior: 1.6, thinSurface: false, doubleSided: true, alphaMode: AlphaMode.Opaque },
+            basic: {
+                baseColor: new float4(1, 1, 1, 1),
+                transmission: new float3(1, 1, 1),
+                specularTransmission: 1.0,
+                specular: new float4(0, roughness, 0, 0),
+            },
+            extension: { dispersion: 8.0 },
+        };
+        // Winding facing -Z so camera at +Z sees the backface (frontFacing=false -> exiting glass into air).
+        const backFacingQuad: SceneMeshDesc = {
+            materialID: 0,
+            vertices: [
+                new float3(-2, -2, 0), new float3(-2, 2, 0),
+                new float3(2, 2, 0), new float3(2, -2, 0),
+            ].map((position, index) => ({
+                position,
+                normal: new float3(0, 0, -1),
+                tangent: new float4(-1, 0, 0, 1),
+                texCrd: new float2(index >= 2 ? 1 : 0, index === 1 || index === 2 ? 1 : 0),
+            })),
+            indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+        };
+        const scene = new Scene(device, [backFacingQuad], [glassMat], []);
+        scene.setEnvMap(makeWhiteEnv(device));
+        const angle = (38.0 * Math.PI) / 180.0;
+        scene.camera.setPosition(new float3(2.0 * Math.sin(angle), 0, 2.0 * Math.cos(angle)));
+        scene.camera.setTarget(new float3(0, 0, 0));
+        scene.camera.setAspectRatio(1);
+
+        const buf = await renderGlassRefraction(device, scene, size, "RayTraced");
+        const c = centerRgb(buf, size);
+        // Blue is in entry TIR -> entryFresnel.b = 1.0 -> reflected = 1.0 -> output B must be ~1.0 (not dropped to base Fresnel < 0.3!).
+        if (c[2] < 0.95 || c[2] > 1.05) {
+            throw new Error(`Expected TIR Blue channel energy conservation (~1.0) at roughness=${roughness}, got RGB=${c}`);
+        }
+        // Red is below critical angle (transmits with exit loss 1 - F_R, plus entry reflection F_R -> lower than TIR 1.0, > 0.3).
+        if (c[0] < 0.3 || c[0] >= c[2] - 0.01) {
+            throw new Error(`Expected Red channel (transmitting) < Blue channel (TIR) at roughness=${roughness}, got RGB=${c}`);
+        }
     }
 });

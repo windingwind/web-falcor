@@ -84,11 +84,14 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
     const float4 optics = asfloat(gRecords[rec+1u]);
     const float4 attenuation = asfloat(gRecords[rec+2u]);
-    const float3 emission = asfloat(gRecords[rec+3u].xyz);
-    const float3 background = resolvePath(i, 0u, header.y, asfloat(gRecords[rec+4u].xyz));
+    const float4 emissionAndFg = asfloat(gRecords[rec+3u]);
+    const float4 backgroundAndFb = asfloat(gRecords[rec+4u]);
+    const float3 emission = emissionAndFg.xyz;
+    const float3 entryFresnel = float3(optics.w, emissionAndFg.w, backgroundAndFb.w);
+    const float3 background = resolvePath(i, 0u, header.y, backgroundAndFb.xyz);
     const float3 reflected = resolvePath(i, 1u, header.z, asfloat(gRecords[rec+5u].xyz));
-    const float3 reflectedAndEmitted = optics.w * reflected + emission;
-    const float3 radiance = reflectedAndEmitted + (1.f - optics.w) * (attenuation.xyz * background);
+    const float3 reflectedAndEmitted = entryFresnel * reflected + emission;
+    const float3 radiance = reflectedAndEmitted + (1.f - entryFresnel) * (attenuation.xyz * background);
     gOutput[pixel] = float4(color.rgb * (1.f - optics.z) + radiance * optics.z, color.a);
 #if is_valid_gTransmission
     gTransmission[pixel] = optics.z;
@@ -98,7 +101,7 @@ void main(uint3 tid : SV_DispatchThreadID)
 #endif
 #if ROUGH_BLUR
     gBlurPartial[pixel] = float4(color.rgb * (1.f - optics.z) + reflectedAndEmitted * optics.z, color.a);
-    gBlurFactor[pixel] = float4((1.f - optics.w) * attenuation.xyz * optics.z, attenuation.w);
+    gBlurFactor[pixel] = float4((1.f - entryFresnel) * attenuation.xyz * optics.z, attenuation.w);
     gBlurBackground[pixel] = float4(background, 1.f);
 #endif
 }

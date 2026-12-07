@@ -323,11 +323,10 @@ export class ForwardAlphaBlend extends RenderPass {
     private ensureProgram(effectiveShadowMode: number, rtLightVis: boolean, skyLightingMode: number, envSpecOcc: boolean, prefiltered: boolean, clip: boolean): void {
         const useAnalytic = this.useAnalyticLights && this.scene!.useAnalyticLights;
         const hasEnv = this.includeTransmission && (prefiltered || this.scene!.getEnvMap() !== null);
-        const key = `${this.includeTransmission ? 1 : 0}|${hasEnv ? 1 : 0}|${this.envSpecularOcclusion}|${this.skyGridSize}|${prefiltered}|${clip}|${effectiveShadowMode}|${rtLightVis ? 1 : 0}|${useAnalytic ? 1 : 0}|${skyLightingMode}|${envSpecOcc ? 1 : 0}|${this.adjustShadingNormals ? 1 : 0}|${this.shadowTerminatorGeometryOffset}|${this.shadowTerminatorShadingOffset}`;
-        if (this.vars && this.programKey === key) return;
-
         const scene = this.scene!;
         const defines = scene.getSceneDefines();
+        const key = `${defines.key()}|${this.includeTransmission ? 1 : 0}|${hasEnv ? 1 : 0}|${this.envSpecularOcclusion}|${this.skyGridSize}|${prefiltered}|${clip}|${effectiveShadowMode}|${rtLightVis ? 1 : 0}|${useAnalytic ? 1 : 0}|${skyLightingMode}|${envSpecOcc ? 1 : 0}|${this.adjustShadingNormals ? 1 : 0}|${this.shadowTerminatorGeometryOffset}|${this.shadowTerminatorShadingOffset}`;
+        if (this.vars && this.programKey === key) return;
         if (clip) defines.add("INSTANCE_CLIP", 1);
         defines.add("SHADOW_MODE", effectiveShadowMode);
         if (this.includeTransmission) {

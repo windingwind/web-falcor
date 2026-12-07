@@ -279,6 +279,7 @@ export class PathTracer extends RenderPass {
     /** Mirrors mpTraceDeltaReflectionPass / mpTraceDeltaTransmissionPass (NRD additional data). */
     private traceDeltaReflectionPass: ComputePass | null = null;
     private traceDeltaTransmissionPass: ComputePass | null = null;
+    private sceneDefinesKey = "";
     private frameCount = 0;
     /** The runtime PathTracerParams members native's Debugging UI and Python edit. */
     private readonly params = { useFixedSeed: false, fixedSeed: 1, specularRoughnessThreshold: 0.25, lodBias: 0 };
@@ -1097,7 +1098,12 @@ export class PathTracer extends RenderPass {
             }
         }
 
+        const sceneDefinesKey = this.scene.getSceneDefines().key();
+        if (this.tracePass && sceneDefinesKey !== this.sceneDefinesKey) {
+            this.tracePass = null;
+        }
         if (!this.tracePass) {
+            this.sceneDefinesKey = sceneDefinesKey;
             if (this.emissiveSampler === "LightBVH" && this.scene.useEmissiveLights && !this.lightBVHSampler) {
                 this.lightBVHSampler = new LightBVHSampler(this.device, this.scene.getEmissiveTriangles(), this.lightBVHOptions);
                 this.lightBVHVersion = this.scene.emissiveVersion;

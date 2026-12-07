@@ -466,7 +466,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         const float halfSpread = max(baseIor - 1.f, 0.f) * 0.025f * glass.dispersion;
         const float3 iorRgb = float3(max(baseIor - halfSpread, 1.f), max(baseIor, 1.f), max(baseIor, 1.f) + halfSpread);
         const float3 etas = glass.eta < 1.f ? (float3(1.f) / iorRgb) : iorRgb;
-        const float fresnel = fresnelDielectric(cosIncident, glass.eta);
+        float3 entryFresnel = float3(1.f);
         float3 transmittance = float3(0.f);
         float3 background = float3(0.f);
         float2 samplePosition = float2(pixel) + 0.5f;
@@ -474,14 +474,19 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         for (int ch = 0; ch < 3; ++ch)
         {
             const float etaC = etas[ch];
+            const float fresnelC = fresnelDielectric(cosIncident, etaC);
+            entryFresnel[ch] = fresnelC;
             float3 transC;
             float cosTransC;
-            if (!refractDirection(incident, glass.normal, cosIncident, etaC, transC, cosTransC)) continue;
+            if (!refractDirection(incident, glass.normal, cosIncident, etaC, transC, cosTransC))
+            {
+                entryFresnel[ch] = 1.f;
+                continue;
+            }
             cosTransC = max(cosTransC, kMinCosine);
             const bool dispC = etaC != 1.f;
             const float slabLenC = thickness / cosTransC;
             float pathLenC = slabLenC;
-            const float fresnelC = fresnelDielectric(cosIncident, etaC);
             float exitTransC = dispC ? (1.f - fresnelC) : 1.f;
             float2 posC = float2(pixel) + 0.5f;
             float3 bgC = float3(0.f);
@@ -581,10 +586,10 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         gWaveRay = 0u;
         const float3 reflected = reflectedRadiance(pixel, glass);
         gReceiverHits[record] = uint4(1u, gWaveCounts, 0u);
-        gReceiverHits[record+1u] = asuint(float4(samplePosition, glass.weight, fresnel));
+        gReceiverHits[record+1u] = asuint(float4(samplePosition, glass.weight, entryFresnel.r));
         gReceiverHits[record+2u] = asuint(float4(transmittance, glass.roughness * gRoughnessBlur));
-        gReceiverHits[record+3u] = asuint(float4(glass.emission, 0.f));
-        gReceiverHits[record+4u] = asuint(float4(background, 0.f));
+        gReceiverHits[record+3u] = asuint(float4(glass.emission, entryFresnel.g));
+        gReceiverHits[record+4u] = asuint(float4(background, entryFresnel.b));
         gReceiverHits[record+5u] = asuint(float4(reflected, 0.f));
         return;
     }
@@ -629,8 +634,8 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
     gReceiverHits[record] = uint4(1u, gWaveCounts, 0u);
     gReceiverHits[record+1u] = asuint(float4(samplePosition, glass.weight, fresnel));
     gReceiverHits[record+2u] = asuint(float4(transmittance, glass.roughness * gRoughnessBlur));
-    gReceiverHits[record+3u] = asuint(float4(glass.emission, 0.f));
-    gReceiverHits[record+4u] = asuint(float4(background, 0.f));
+    gReceiverHits[record+3u] = asuint(float4(glass.emission, fresnel));
+    gReceiverHits[record+4u] = asuint(float4(background, fresnel));
     gReceiverHits[record+5u] = asuint(float4(reflected, 0.f));
 }
 #endif
