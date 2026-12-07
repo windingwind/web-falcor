@@ -133,16 +133,19 @@ function compare(name: string, eng: number[], ref: readonly number[], tol: { rms
 
 // ---- 1. zero size is the old delta light ----
 
-for (const kind of ["point", "spot", "sun"] as const) {
-    gpuTest(`A401.zeroSizeIsBitExact.${kind}`, async ({ device }) => {
-        const a = await render(device, await penumbraScene(device, kind, 0, {}, true), "PathTracer");
-        const b = await render(device, await penumbraScene(device, kind, 0), "PathTracer");
-        let diff = 0;
-        for (let i = 0; i < a.length; i++) diff = Math.max(diff, Math.abs(a[i]! - b[i]!));
-        console.log(`# A401_ZERO ${kind} maxdiff=${diff}`);
-        expectEq(diff, 0, "radius 0 / angle 0 renders identically to a light without them");
-    });
+async function checkZero(device: Device, kind: Kind) {
+    const a = await render(device, await penumbraScene(device, kind, 0, {}, true), "PathTracer");
+    const b = await render(device, await penumbraScene(device, kind, 0), "PathTracer");
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) diff = Math.max(diff, Math.abs(a[i]! - b[i]!));
+    console.log(`# A401_ZERO ${kind} maxdiff=${diff}`);
+    expectEq(diff, 0, "radius 0 / angle 0 renders identically to a light without them");
 }
+
+// Literal names: devrender's --test-set matches gpuTest names in the source text.
+gpuTest("A401.zeroSizeIsBitExact.point", async ({ device }) => checkZero(device, "point"));
+gpuTest("A401.zeroSizeIsBitExact.spot", async ({ device }) => checkZero(device, "spot"));
+gpuTest("A401.zeroSizeIsBitExact.sun", async ({ device }) => checkZero(device, "sun"));
 
 // ---- 2. Cycles-anchored penumbra, path tracer ----
 
