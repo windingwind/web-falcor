@@ -269,8 +269,6 @@ export interface AnalyticLight {
     openingAngle?: number;
     /** Point/spot light: penumbra half-angle (radians) for soft cutoff. */
     penumbraAngle?: number;
-    /** Point/spot physical emitter radius in scene units (default 0 = punctual; shared with LightSize.ts / A401). */
-    radius?: number;
     /** Spot angular attenuation model. Native lights default to Falcor. */
     readonly spotFalloff?: SpotFalloff;
     /** Area lights (Rect/Disc/Sphere): local->world transform incl. scaling.
@@ -307,7 +305,6 @@ export class SceneLight implements AnalyticLight {
     private _radius?: number;
     private _openingAngle?: number;
     private _penumbraAngle?: number;
-    private _radius?: number;
     private _transMat?: float4x4;
 
     constructor(desc: AnalyticLight, private readonly changed: () => void = () => {}) {
@@ -325,7 +322,6 @@ export class SceneLight implements AnalyticLight {
         this._radius = checkLightRadius(desc.radius);
         this._openingAngle = desc.openingAngle;
         this._penumbraAngle = desc.penumbraAngle;
-        this._radius = desc.radius;
         this._transMat = desc.transMat;
         this._active = desc.active !== false;
         this.animated = desc.animated !== false;
@@ -345,8 +341,6 @@ export class SceneLight implements AnalyticLight {
     set openingAngle(v: number | undefined) { this._openingAngle = v; this.changed(); }
     get penumbraAngle(): number | undefined { return this._penumbraAngle; }
     set penumbraAngle(v: number | undefined) { this._penumbraAngle = v; this.changed(); }
-    get radius(): number | undefined { return this._radius; }
-    set radius(v: number | undefined) { this._radius = v; this.changed(); }
     get transMat(): float4x4 | undefined { return this._transMat; }
     set transMat(v: float4x4 | undefined) { this._transMat = v; this.changed(); }
 
