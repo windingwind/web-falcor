@@ -293,7 +293,7 @@ describe("v1 pass cards: examples, defaults, ranges, choices are accepted", () =
     });
 });
 
-const EXPECTED_CARD_CASES = 547;
+const EXPECTED_CARD_CASES = 598;
 
 /* ------------------------------------------------------------------ catalogs */
 
