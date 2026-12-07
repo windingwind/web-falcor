@@ -639,6 +639,60 @@ gpuTest("PathTracer.ensureValidSpecularReflectionLiftsGrazingGlossy", async ({ d
     expectEq(Number.isFinite(lum) && lum > 0.2, true, `PathTracer grazing metal reflection lifted above horizon (${lum})`);
 });
 
+gpuTest("MinimalPathTracer.anisotropicDiffuseGrazingImportanceMatchesReference", async ({ device }) => {
+    // Mixed anisotropic glossy + diffuse material at a grazing normal where ensureValidSpecularReflection splits
+    // specSf from sf: importance sampling (anisotropic branch) and geometric-hemisphere cosine reference
+    // (useImportanceSampling=false) must agree without PDF misweighting or missing support.
+    const mesh = { ...quad(0, 0, 0, 2), materialID: 0 };
+    const nLen = Math.hypot(0.975, -0.222);
+    for (const vertex of mesh.vertices) vertex.normal = new float3(0, 0.975 / nLen, -0.222 / nLen);
+    generateTangents(mesh.vertices, mesh.indices);
+    const scene = new Scene(device, [mesh], [
+        {
+            basic: { baseColor: new float4(0.5, 0.5, 0.5, 1), specular: new float4(0, 0.4, 0, 0) },
+            extension: { anisotropy: { strength: 0.85, rotation: 0 } },
+        },
+    ]);
+    scene.camera.setPosition(new float3(0, 0.35, 0.9367));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]) }));
+
+    const runMean = async (useImportanceSampling: boolean): Promise<number> => {
+        const g = new RenderGraph(device, `A333Aniso${useImportanceSampling ? "IS" : "Ref"}`);
+        g.onResize(size, size);
+        g.addPass(createPass(device, "VBufferRT", { samplePattern: "Center" }), "V");
+        g.addPass(createPass(device, "MinimalPathTracer", { maxBounces: 1, useImportanceSampling }), "PT");
+        g.addPass(createPass(device, "AccumulatePass", { precisionMode: "SingleCompensated" }), "Acc");
+        g.addEdge("V.vbuffer", "PT.vbuffer");
+        g.addEdge("V.viewW", "PT.viewW");
+        g.addEdge("PT.color", "Acc.input");
+        g.markOutput("Acc.output");
+        g.setScene(scene);
+        await g.init();
+        g.compile(device.renderContext);
+        for (let f = 0; f < 32; f++) g.execute(device.renderContext);
+        const out = new Float32Array((await device.renderContext.readTextureSubresource(g.getOutput("Acc.output")!)).buffer);
+        let sum = 0, n = 0;
+        for (let y = size / 2 - 16; y < size / 2 + 16; y++) {
+            for (let x = size / 2 - 16; x < size / 2 + 16; x++) {
+                const v = out[(y * size + x) * 4]!;
+                expectEq(Number.isFinite(v) && v >= 0, true, `finite nonnegative radiance (${v})`);
+                sum += v;
+                n++;
+            }
+        }
+        return sum / n;
+    };
+
+    const imp = await runMean(true);
+    const ref = await runMean(false);
+    const relErr = Math.abs(imp - ref) / Math.max(ref, 1e-6);
+    console.error(`# a333-aniso-diffuse-grazing: imp=${imp.toFixed(5)} ref=${ref.toFixed(5)} relErr=${(relErr * 100).toFixed(2)}%`);
+    expectEq(imp > 0.2 && ref > 0.2, true, `nonzero mixed anisotropic+diffuse grazing mean (imp=${imp}, ref=${ref})`);
+    expectEq(relErr < 0.05, true, `importance sampling matches geometric-hemisphere reference within 5% (relErr=${relErr})`);
+});
+
 gpuTest("SkyVisibility.bentNormalSeparatesSharpHitFromDistantSky", async ({ device }) => {
     const props = { directionalOcclusion: "BentNormal", emissive: true };
     for (const roughness of [0.05, 0.8]) {

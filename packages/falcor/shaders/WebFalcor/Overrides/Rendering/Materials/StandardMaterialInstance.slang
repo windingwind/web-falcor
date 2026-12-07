@@ -616,10 +616,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
 
         if (!useImportanceSampling)
         {
-            if (!sampleReference(sd, wiLocal, woLocal, result.pdf, result.weight, result.lobeType, sg))
-                return false;
-            result.wo = sf.fromLocal(woLocal);
-            return isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, result.wo);
+            return sampleReference(sd, wiLocal, result.wo, result.pdf, result.weight, result.lobeType, sg);
         }
 
         const ShadingFrame specSf = specularFrame(sd);
@@ -635,6 +632,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
             // Sheen (LTC).
             if (wiLocal.z < kMinCosTheta) return false;
             woLocal = sampleSheenLobe(wiLocal, sampleNext2D(sg));
+            if (woLocal.z <= 0.f) return false;
             result.wo = sf.fromLocal(woLocal);
             result.lobeType = (uint)LobeType::DiffuseReflection;
         }
@@ -661,6 +659,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
                 const AnisotropicGGX ndf = AnisotropicGGX(anisotropicAlpha());
                 const float3 h = fromAnisotropyFrame(ndf.sample(toAnisotropyFrame(wiSpec), sg));
                 woSpec = reflect(-wiSpec, h);
+                if (woSpec.z < kMinCosTheta) return false;
                 result.wo = specSf.fromLocal(woSpec);
                 result.lobeType = (uint)LobeType::SpecularReflection;
             }
@@ -745,8 +744,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
 
         if (!useImportanceSampling)
         {
-            if (!isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, wo)) return 0.f;
-            return evalPdfReference(sd, wiLocal, woLocal);
+            return evalPdfReference(sd, wo);
         }
         const ShadingFrame specSf = specularFrame(sd);
         const float3 wiSpec = specSf.toLocal(sd.V);
@@ -832,68 +830,74 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
 
     // Additional functions
 
-    /** Reference implementation that uses cosine-weighted hemisphere sampling (testing only); evaluates the full
-        layered BSDF.
-        \param[in] sd Shading data.
-        \param[in] wi Incident direction in local space.
-        \param[out] wo Outgoing direction in local space.
-        \param[out] pdf pdf with respect to solid angle for sampling outgoing direction wo (0 if a delta event is sampled).
-        \param[out] weight Sample weight f(wi, wo) * dot(wo, n) / pdf(wo).
-        \param[out] lobeType Sampled lobeType (see LobeType).
-        \param[in,out] sg Sample generator.
-        \return True if a sample was generated, false otherwise.
-    */
-    bool sampleReference<S : ISampleGenerator>(const ShadingData sd, const float3 wi, out float3 wo, out float pdf, out float3 weight, out uint lobeType, inout S sg)
+    /// Orthonormal frame around the oriented geometric face normal (Duff et al. 2017 branchless basis).
+    ShadingFrame geometricFrame(const ShadingData sd)
     {
+        const float3 n = sd.getOrientedFaceNormal();
+        const float sgn = n.z >= 0.f ? 1.f : -1.f;
+        const float a = -1.f / (sgn + n.z);
+        const float b = n.x * n.y * a;
+        ShadingFrame f;
+        f.N = n;
+        f.T = float3(1.f + sgn * n.x * n.x * a, sgn * b, -sgn * n.x);
+        f.B = float3(b, sgn + n.y * n.y * a, -n.y);
+        return f;
+    }
+
+    /** Reference implementation that uses cosine-weighted sampling over the oriented geometric hemisphere
+        (MinimalPathTracer useImportanceSampling=false); covers every direction visible to sf, specSf, and coatFrame.
+    */
+    bool sampleReference<S : ISampleGenerator>(const ShadingData sd, const float3 wi, out float3 woWorld, out float pdf, out float3 weight, out uint lobeType, inout S sg)
+    {
+        woWorld = {};
         weight = {};
         lobeType = {};
 
         const bool isTransmissive = (getLobeTypes(sd) & (uint)LobeType::Transmission) != 0;
-
-        wo = sample_cosine_hemisphere_concentric(sampleNext2D(sg), pdf); // pdf = cos(theta) / pi
+        const ShadingFrame gf = geometricFrame(sd);
+        float3 woGeom = sample_cosine_hemisphere_concentric(sampleNext2D(sg), pdf); // pdf = cos(theta_g) / pi
 
         if (isTransmissive)
         {
             if (sampleNext1D(sg) < 0.5f)
             {
-                wo.z = -wo.z;
+                woGeom.z = -woGeom.z;
             }
             pdf *= 0.5f;
-            if (min(abs(wi.z), abs(wo.z)) < kMinCosTheta || pdf == 0.f) return false;
+            if (abs(woGeom.z) < kMinCosTheta || pdf <= 0.f) return false;
         }
         else
         {
-            if (min(wi.z, wo.z) < kMinCosTheta || pdf == 0.f) return false;
+            if (woGeom.z < kMinCosTheta || pdf <= 0.f) return false;
         }
 
-        const float3 woWorld = sf.fromLocal(wo);
+        woWorld = gf.fromLocal(woGeom);
+        const bool sameGeomHemi = woGeom.z > 0.f;
+        const bool oppGeomHemi = woGeom.z < 0.f;
+        const float3 woLocal = sf.toLocal(woWorld);
         const ShadingFrame specSf = specularFrame(sd);
-        const BSDFComponents c = evalLocal(sd, wi, wo, specSf.toLocal(sd.V), specSf.toLocal(woWorld), woWorld, wo.z > 0.f, wo.z < 0.f, sg);
+        const BSDFComponents c = evalLocal(sd, wi, woLocal, specSf.toLocal(sd.V), specSf.toLocal(woWorld), woWorld, sameGeomHemi, oppGeomHemi, sg);
         weight = (c.diffuse + c.specular) / pdf;
-        lobeType = (uint)(wo.z > 0.f ? LobeType::DiffuseReflection : LobeType::DiffuseTransmission);
+        lobeType = (uint)(sameGeomHemi ? LobeType::DiffuseReflection : LobeType::DiffuseTransmission);
 
         return true;
     }
 
-    /** Evaluates the directional pdf for sampling the given direction using the reference implementation.
-        \param[in] sd Shading data.
-        \param[in] wi Incident direction in local space.
-        \param[in] wo Outgoing direction in local space.
-        \return PDF with respect to solid angle for sampling direction wo.
-    */
-    float evalPdfReference(const ShadingData sd, const float3 wi, const float3 wo)
+    /** Evaluates the directional pdf for sampling the given world direction using the reference implementation. */
+    float evalPdfReference(const ShadingData sd, const float3 woWorld)
     {
         const bool isTransmissive = (getLobeTypes(sd) & (uint)LobeType::Transmission) != 0;
+        const float cosG = dot(woWorld, sd.getOrientedFaceNormal());
 
         if (isTransmissive)
         {
-            if (min(abs(wi.z), abs(wo.z)) < kMinCosTheta) return 0.f;
-            return 0.5f * wo.z * M_1_PI; // pdf = 0.5 * cos(theta) / pi
+            if (abs(cosG) < kMinCosTheta) return 0.f;
+            return 0.5f * abs(cosG) * M_1_PI;
         }
         else
         {
-            if (min(wi.z, wo.z) < kMinCosTheta) return 0.f;
-            return wo.z * M_1_PI; // pdf = cos(theta) / pi
+            if (cosG < kMinCosTheta) return 0.f;
+            return cosG * M_1_PI;
         }
     }
 
