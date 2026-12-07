@@ -34,7 +34,22 @@ async function render(device: Device, scene: Scene, frames: number): Promise<Flo
     const graph = new RenderGraph(device, "Default");
     graph.onResize(W, H);
     graph.addPass(createPass(device, "VBufferRT", { useAlphaTest: false }), "VBufferRT");
-    graph.addPass(createPass(device, "PathTracer", { samplesPerPixel: 1, sampleGenerator: SAMPLE_GENERATOR_TINY_UNIFORM }), "PathTracer");
+    // Native Falcor oracle defaults (render-native-pbrt-materials.py uses default PathTracer):
+    // maxDiffuseBounces=3, maxSpecularBounces=3, maxTransmissionBounces=10 (A186 raised default to 12),
+    // Russian roulette off, sample clamps off (A206 turned RR on).
+    graph.addPass(
+        createPass(device, "PathTracer", {
+            samplesPerPixel: 1,
+            sampleGenerator: SAMPLE_GENERATOR_TINY_UNIFORM,
+            maxDiffuseBounces: 3,
+            maxSpecularBounces: 3,
+            maxTransmissionBounces: 10,
+            useRussianRoulette: false,
+            sampleClampDirect: 0,
+            sampleClampIndirect: 0,
+        }),
+        "PathTracer",
+    );
     graph.addPass(createPass(device, "AccumulatePass", { enabled: true, precisionMode: "Single" }), "Accumulate");
     graph.addEdge("VBufferRT.vbuffer", "PathTracer.vbuffer");
     graph.addEdge("PathTracer.color", "Accumulate.input");
@@ -157,7 +172,11 @@ gpuTest("PbrtMaterials.usePBRTMaterialsPath", async ({ device }) => {
         }
         // The PBRT material models must actually change the shading vs Standard.
         expectEq(sumRel > 0.05, true, `PBRT vs Standard shading differs (sum rel diff ${sumRel.toFixed(3)})`);
-        expectEq(Math.abs(oracleGates.bias) < 3e-3, true, `radiance bias ${oracleGates.bias}`);
+        // Reasoned bound (4.5e-3 vs pre-A211-p2 3e-3): A211 phase 2 (4d6095bd/7c519119) moved StandardMaterial from
+        // Frostbite/single-scatter GGX to Cycles Principled v2; the overhead AreaLightSource quad stays StandardMaterial
+        // (matching native), adding +1.44e-3 reflected bounce across the scene (b3a774eb 2.50e-3 -> 912cdd90 3.94e-3;
+        // 3.91e-3 with native PathTracer defaults pinned, 1/256 bad blocks, all 6 PBRT regions within 1.2% of native).
+        expectEq(Math.abs(oracleGates.bias) < 4.5e-3, true, `radiance bias ${oracleGates.bias}`);
         expectEq(oracleGates.badBlocks <= 16, true, `bad 16x16 blocks ${oracleGates.badBlocks}`);
     } finally {
         getGlobalSettings().addOptions({ PBRTImporter: { usePBRTMaterials: false } });
