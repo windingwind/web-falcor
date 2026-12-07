@@ -264,7 +264,7 @@ async function deferredCenter(device: Device, blocker: Blocker, mode: "RayTraced
     const graph = new RenderGraph(device, `A387-DL-${mode}`);
     graph.onResize(kSize, kSize);
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
-    graph.addPass(createPass(device, "DeferredLighting", { brdf: "Material", shadowMode: mode, envLighting: false }), "DL");
+    graph.addPass(createPass(device, "DeferredLighting", { shadowMode: mode, envLighting: false }), "DL");
     graph.addEdge("G.vbuffer", "DL.vbuffer");
     if (mode === "ShadowMap") {
         graph.addPass(createPass(device, "CascadedShadowMap", { cascadeCount: 1, mapSize: 512 }), "CSM");
@@ -309,7 +309,7 @@ async function skyVisibilityCenter(device: Device, blocker: Blocker) {
     const graph = new RenderGraph(device, "A387-SkyVis");
     graph.onResize(kSize, kSize);
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
-    graph.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX" }), "SkyVis");
+    graph.addPass(createPass(device, "SkyVisibility", {}), "SkyVis");
     graph.addEdge("G.vbuffer", "SkyVis.vbuffer");
     graph.addEdge("G.viewW", "SkyVis.viewW");
     graph.markOutput("SkyVis.skyIndirect");
@@ -354,7 +354,7 @@ async function bounceIrradiance(device: Device, blocker: Blocker) {
     const graph = new RenderGraph(device, "A396-SkyVisBounce");
     graph.onResize(kSize, kSize);
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
-    graph.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX" }), "SkyVis");
+    graph.addPass(createPass(device, "SkyVisibility", {}), "SkyVis");
     graph.addEdge("G.vbuffer", "SkyVis.vbuffer");
     graph.addEdge("G.viewW", "SkyVis.viewW");
     graph.markOutput("SkyVis.skyIndirect");

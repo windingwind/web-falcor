@@ -141,7 +141,7 @@ gpuTest("GltfMaterialTextures.normalMapChangesActualLighting", async ({ device }
         const graph = buildGraph(
             device,
             scene,
-            [["DeferredLighting", "Lighting", { brdf: "Material", shadowMode: "None", envLighting: false, emissive: false }]],
+            [["DeferredLighting", "Lighting", { shadowMode: "None", envLighting: false, emissive: false }]],
             [
                 ["G.vbuffer", "Lighting.vbuffer"],
                 ["G.viewW", "Lighting.viewW"],

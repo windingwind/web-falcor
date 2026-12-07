@@ -619,7 +619,7 @@ gpuTest("TrueWideAngleProjection.galleryArtifacts", async ({ device }) => {
     perspective.addEdge("Env.envPrefiltered", "L.envPrefiltered");
     perspective.addEdge("Env.envIrradianceSH", "L.envIrradianceSH");
     perspective.addEdge("G.vbuffer", "L.vbuffer");
-    perspective.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
+    perspective.addPass(createPass(device, "SkyVisibility", {}), "Sky");
     perspective.addEdge("G.vbuffer", "Sky.vbuffer");
     perspective.addEdge("G.viewW", "Sky.viewW");
     perspective.addEdge("Sky.skyIndirect", "L.skyIndirect");

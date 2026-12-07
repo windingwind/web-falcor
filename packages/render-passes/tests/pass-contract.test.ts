@@ -79,7 +79,6 @@ const kContractCases: readonly PassContractCase[] = [
     {
         type: "DeferredLighting",
         nonDefault: {
-            brdf: "LambertGGX",
             shadowMode: "RayTraced",
             shadowTerminatorGeometryOffset: 0.2,
             areaLightGrid: 4,
@@ -115,7 +114,6 @@ const kContractCases: readonly PassContractCase[] = [
             strength: 0.75,
             envSpecularOcclusionMaxRoughness: 0.6,
             envSpecularOcclusionFade: true,
-            brdf: "LambertGGX",
         },
     },
     {
@@ -123,7 +121,6 @@ const kContractCases: readonly PassContractCase[] = [
         nonDefault: {
             directionalOcclusion: "BentNormal",
             gridSize: 4,
-            brdf: "Material",
             analyticLights: false,
             emissive: false,
             envLighting: false,
@@ -1019,6 +1016,7 @@ describe("ArchConformance CPU: pass property contract (V3 / R3)", () => {
             skySpecularOcclusion: true,
             skyVisibilityGrid: 8,
             transmission: "Auto",
+            brdf: "LambertGGX", // A211 phase 4
         };
         for (const [key, value] of Object.entries(removedKeys)) {
             expect(() => createPass(kStubDevice, "DeferredLighting", new Properties({ [key]: value }))).toThrow(
@@ -1026,12 +1024,30 @@ describe("ArchConformance CPU: pass property contract (V3 / R3)", () => {
             );
             const pass = createPass(kStubDevice, "DeferredLighting", new Properties());
             const before = propertiesToObject(pass.getProperties());
-            expect(() => pass.setProperties(new Properties({ brdf: "LambertGGX", [key]: value }))).toThrow(
+            expect(() => pass.setProperties(new Properties({ [key]: value }))).toThrow(
                 /removed property/i,
             );
             expect(propertiesToObject(pass.getProperties())).toEqual(before);
         }
     });
+});
+
+describe("A211 phase 4: the brdf property is removed from every pass that had it (R3)", () => {
+    for (const type of ["DeferredLighting", "SkyVisibility", "GlassRefraction"]) {
+        for (const value of ["Material", "LambertGGX"]) {
+            it(`${type}: brdf '${value}' is rejected on createPass and setProperties, keeping the previous state, and is not reported`, () => {
+                expect(() => createPass(kStubDevice, type, new Properties({ brdf: value }))).toThrow(/removed property 'brdf'/);
+                const pass = createPass(kStubDevice, type, new Properties());
+                const before = propertiesToObject(pass.getProperties());
+                expect(before).not.toHaveProperty("brdf");
+                expect(() => pass.setProperties(new Properties({ brdf: value }))).toThrow(/removed property 'brdf'/);
+                expect(propertiesToObject(pass.getProperties())).toEqual(before);
+                // R3 round trip: the reported properties are accepted back unchanged.
+                pass.setProperties(pass.getProperties());
+                expect(propertiesToObject(pass.getProperties())).toEqual(before);
+            });
+        }
+    }
 });
 
 function walkTsFiles(directory: string): string[] {

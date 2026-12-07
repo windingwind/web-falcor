@@ -50,8 +50,8 @@ async function render(device: Device, materials: SceneMaterialDesc[], manager: T
         scene,
         [
             ["CascadedShadowMap", "CSM"],
-            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
-            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto", skyLighting: v.skyLighting ?? "SkyVisibility" }],
+            ["SkyVisibility", "Sky", {}],
+            ["DeferredLighting", "Light", { shadowMode: "ShadowMap", envSpecularOcclusion: "Auto", skyLighting: v.skyLighting ?? "SkyVisibility" }],
         ],
         [
             ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"],

@@ -3,7 +3,7 @@
  *
  * Per pixel the V-buffer hit is turned into ShadingData (same material stack as DeferredLighting), then two results are
  * computed in one light loop:
- *  - ref    : DeferredLighting's LambertGGX model (Lambert diffuse + GGX specular per analytic light, SH9 sky diffuse,
+ *  - ref    : DeferredLighting's model (Lambert diffuse + GGX specular per analytic light, SH9 sky diffuse,
  *             env-map specular, emission), with the visibility input applied to the shadowed light;
  *  - styled : the same terms with the material's style record applied (diffuse model, hemisphere ambient, flat-albedo
  *             mix, specular shape, specular scale).
@@ -57,7 +57,7 @@ cbuffer CB
     uint2 gFrameDim;
     int gShadowLightIndex;    ///< Analytic light the visibility input belongs to (-1: none).
     uint gRecordCount;        ///< Number of records (>= 1; record 0 = default).
-    float gStyleMix;          ///< 0 = DeferredLighting LambertGGX result, 1 = fully styled.
+    float gStyleMix;          ///< 0 = DeferredLighting's model result, 1 = fully styled.
     float gEnvSpecLodScale;   ///< Env map lod = roughness * scale.
 };
 
@@ -78,7 +78,7 @@ RWTexture2D<float4> gDiffuse;      // optional: styled diffuse radiance (analyti
 RWTexture2D<float4> gSpecular;     // optional: styled specular radiance (analytic + env)
 
 // ---------------------------------------------------------------------------
-// Reference model (identical to DeferredLighting's BRDF_MODEL 1: the material BSDF for direct light)
+// Reference model (identical to DeferredLighting: the material BSDF for direct light)
 
 #include "RenderPasses/RasterLighting/SelectedSkySH.slangh"
 float3 shIrradiance(float3 n) { return selectedSkyIrradiance(n); }
@@ -220,7 +220,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         let mi = gScene.materials.getMaterialInstance(sd, lod, hints);
         BSDFProperties props = mi.getProperties(sd);
         {
-            // As DeferredLighting's LambertGGX: the plain diffuse albedo (coat and sheen are layered by the model).
+            // As DeferredLighting's: the plain diffuse albedo (coat and sheen are layered by the model).
             float3 plainAlbedo;
             if (gScene.materials.getPrincipledDiffuseAlbedo(sd.materialID, sd.uv, sd.uv1, lod, plainAlbedo)) props.diffuseReflectionAlbedo = plainAlbedo;
         }
@@ -238,7 +238,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #endif
         const float NoVs = dot(N, sd.V);
         const float3 albedo = props.diffuseReflectionAlbedo;
-        // Reference model = DeferredLighting LambertGGX, including its Principled energy terms (BsdfEnergyLut.slangh).
+        // Reference model = DeferredLighting's model, including its Principled energy terms (BsdfEnergyLut.slangh).
         float lobeMetallic = 0.f;
         float3 lobeBase = float3(0.f), lobeDielectricF0 = props.specularReflectance;
         const bool hasPrincipledLobes = gScene.materials.getPrincipledLobes(sd.materialID, sd.uv, sd.uv1, lod, lobeMetallic, lobeBase, lobeDielectricF0);

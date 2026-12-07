@@ -28,8 +28,8 @@ const kLightI = 3;
 function fogGraph(device: Device, scene: Scene, props: Record<string, unknown>, outputs: string[], shadow = "ShadowMap"): RenderGraph {
     const passes: PassDecl[] = [
         ["CascadedShadowMap", "CSM", { cascadeCount: 2, mapSize: 1024 }],
-        ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
-        ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: shadow }],
+        ["SkyVisibility", "Sky", {}],
+        ["DeferredLighting", "L", { shadowMode: shadow }],
         ["FroxelFog", "F", props],
     ];
     const edges: [string, string][] = [
@@ -430,8 +430,8 @@ gpuTest("FroxelFog.envSHAmbientAndMultiScatter", async ({ device }) => {
         const passes: PassDecl[] = [
             ["EnvPrefilterPass", "Env", {}],
             ["CascadedShadowMap", "CSM", { cascadeCount: 2, mapSize: 1024 }],
-            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
-            ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "RayTraced" }],
+            ["SkyVisibility", "Sky", {}],
+            ["DeferredLighting", "L", { shadowMode: "RayTraced" }],
             ["FroxelFog", "F", props],
         ];
         const edges: [string, string][] = [

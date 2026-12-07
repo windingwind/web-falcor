@@ -66,7 +66,7 @@ export const inlineReceiver = `float3 shadeOpaqueHit(TriangleHit hit, float3 ray
         }
     }
     const float3 coat = coatShare * radiance[1];
-#if SKY_VISIBILITY && BRDF_MODEL != 0
+#if SKY_VISIBILITY
     receiver.diffuse *= 1.f - coatShare;
     receiver.specular = (1.f - coatShare) * (receiver.specular + radiance[0] * receiver.baseAlbedo) + coat;
 #else

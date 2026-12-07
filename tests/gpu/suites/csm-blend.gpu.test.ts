@@ -26,7 +26,7 @@ async function render(device: Device, scene: Scene, blendFraction: number | unde
     g.addEdge("G.vbuffer", "V.vbuffer");
     g.addEdge("CSM.shadowMap", "V.shadowMap");
     g.addEdge("CSM.cascadeData", "V.cascadeData");
-    g.addPass(createPass(device, "DeferredLighting", { brdf: "Material", shadowMode: "ShadowMap", envLighting: false }), "DL");
+    g.addPass(createPass(device, "DeferredLighting", { shadowMode: "ShadowMap", envLighting: false }), "DL");
     g.addEdge("G.vbuffer", "DL.vbuffer");
     g.addEdge("CSM.shadowMap", "DL.shadowMap");
     g.addEdge("CSM.cascadeData", "DL.cascadeData");

@@ -12,12 +12,6 @@
  *  - emission.
  *
  * Host defines:
- *  BRDF_MODEL          0 = scene material eval for direct light (IMaterialInstance::eval; for Standard materials the
- *                          Principled v2 BSDF of StandardMaterialInstance, A211 phase 2) and the material's own
- *                          directional albedos for env light
- *                      1 = the same material BSDF for direct light, split into diffuse / specular
- *                          (StandardMaterialInstance.evalComponents, A211 phase 3), with the Principled energy terms and
- *                          layers applied to the env light; to be unified with 0 in A211 phase 4
  *  SHADOW_MODE         0 = none, 1 = shadow map (cascaded, PCF), 2 = ray traced (SceneRayQuery)
  *  RT_LIGHT_VISIBILITY (SHADOW_MODE 1 with scene geometry) every light the shadow map does not cover is ray traced
  *  USE_ANALYTIC_LIGHTS / USE_ENV_LIGHT / USE_ENV_BACKGROUND / USE_EMISSIVE  (0/1)
@@ -398,23 +392,19 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #endif
         let mi = gScene.materials.getMaterialInstance(sd, lod, hints);
         BSDFProperties props = mi.getProperties(sd);
-#if BRDF_MODEL != 0
-        // LambertGGX layers coat and sheen itself: use the plain diffuse albedo (getProperties' albedo already folds the
+        // The model layers coat and sheen itself: use the plain diffuse albedo (getProperties' albedo already folds the
         // coat's 1 - c Fc and the Charlie sheen in, which double-counted both; render-fix step 9).
         {
             float3 plainAlbedo;
             if (gScene.materials.getPrincipledDiffuseAlbedo(sd.materialID, sd.uv, sd.uv1, lod, plainAlbedo)) props.diffuseReflectionAlbedo = plainAlbedo;
         }
-#endif
         SampleGenerator sg = SampleGenerator(pixel, 0);
-#if BRDF_MODEL != 0
         // A211 phase 3: direct analytic light is the material BSDF itself (StandardMaterialInstance.evalComponents: Principled v2,
         // coat, sheen, anisotropy and thin/diffuse transmission layered as in the path tracer). It is accumulated apart from the
         // env terms below, which this model layers afterwards (the BSDF's own layering must not be applied twice).
         float3 directDiffuse = float3(0.f), directSpecular = float3(0.f);
         StandardMaterialInstance smi;
         const bool stdMtl = gScene.materials.getStandardMaterialInstance(sd, lod, hints, smi);
-#endif
 
 #if USE_EMISSIVE
         other += props.emission;
@@ -454,7 +444,6 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
                 lobeDielectricF0 = applyWetnessF0(lobeDielectricF0, wet);
                 props.specularReflectance = lerp(lobeDielectricF0, lobeBase, lobeMetallic);
                 shadingN = applyWetnessNormal(shadingN, wet);
-#if BRDF_MODEL != 0
                 if (stdMtl)
                 {
                     smi.data.diffuse *= wet.diffuseScale;
@@ -469,7 +458,6 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
                     smi.energy.specularAlbedo = wetSpecE.specularAlbedo;
                     smi.energy.diffuseLayerWeight = wetDiffE.diffuseWeight;
                 }
-#endif
             }
         }
 #endif
@@ -481,7 +469,6 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         const PrincipledEnergy energy = gScene.materials.bsdfEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, dot(shadingN, sd.V));
         const PrincipledEnergy specEnergy = gScene.materials.bsdfEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, dot(specularN, sd.V));
         const float specularF90 = gScene.materials.getSpecularF90(sd.materialID, sd.uv, sd.uv1, lod);
-#if BRDF_MODEL != 0
         // WebFalcor: glTF KHR_materials_specular F90 and KHR_materials_clearcoat for the LambertGGX model (the material
         // BRDF gets both from the material instance). The coat uses the shading normal, as LambertGGX does.
         float coatWeight = 0.f, coatRoughness = 0.f;
@@ -557,7 +544,6 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             }
         }
 #endif
-#endif
 
 #if USE_ANALYTIC_LIGHTS
         const uint lobeTypes = mi.getLobeTypes(sd);
@@ -620,10 +606,6 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #endif
                 if (int(i) == csmLightIndex()) visOut = vis;
                 if (vis <= 0.f) continue;
-#if BRDF_MODEL == 0
-                // Scene material: total BSDF (diffuse/specular split not exposed by eval(); reported as diffuse).
-                diffuse += mi.eval(sd, ls.dir, sg) * ls.Li * (vis / float(sampleCount));
-#else
                 if (stdMtl)
                 {
                     const BSDFComponents bc = smi.evalComponents(sd, ls.dir, sg);
@@ -631,7 +613,6 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
                     directSpecular += bc.specular * ls.Li * (vis / float(sampleCount));
                 }
                 else directDiffuse += mi.eval(sd, ls.dir, sg) * ls.Li * (vis / float(sampleCount));
-#endif
             }
         }
 #endif
@@ -653,10 +634,8 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         const float4 skyIn = gSkyIndirect[pixel];
         const float3 indirectIrradiance = skyIn.rgb;
         diffuse += props.diffuseReflectionAlbedo * indirectIrradiance * M_1_PI;
-#if BRDF_MODEL != 0
         // The sheen lobe is broad (normalised LTC): its env light is its albedo times the same irradiance / pi.
         if (hasSheen) sheenLight += sheenWeight * indirectIrradiance * M_1_PI;
-#endif
 #else
         // Both baked and screen-space visibility can describe the same occluders.
         const float materialAO = gScene.materials.getOcclusion(sd.materialID, sd.uv, sd.uv1, lod);
@@ -675,14 +654,11 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #endif
         const float materialSpecAO = gScene.materials.computeMaterialSpecularAO(saturate(dot(specularN, sd.V)), diffuseAO, props.roughness);
         diffuse += props.diffuseReflectionAlbedo * shIrradiance(aoDiffuseN) * M_1_PI * diffuseAO;
-#if BRDF_MODEL != 0
         if (hasSheen) sheenLight += sheenWeight * shIrradiance(aoDiffuseN) * M_1_PI * diffuseAO;
-#endif
 #endif
         // Bent-normal env reflection for KHR_materials_anisotropy (three.js / Khronos glTF-Sample-Renderer): bend N
         // towards V in the rougher T-N plane (orthogonal to the smoother bitangent B), leaving the B-N plane sharp.
         float3 envSpecN = specularN;
-#if BRDF_MODEL != 0
         if (hasAnisotropy)
         {
             const float3 anisoTangent = cross(anisotropyB, sd.V);
@@ -692,31 +668,18 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             const float bendFactor4 = (bendFactor * bendFactor) * (bendFactor * bendFactor);
             if (anisoLen2 > 1e-8f) envSpecN = normalize(lerp(anisoNormal * rsqrt(anisoLen2), specularN, bendFactor4));
         }
-#endif
         float3 R = reflect(-sd.V, envSpecN);
-#if BRDF_MODEL == 0
-        const float3 envAlbedo = props.specularReflectionAlbedo;
-#else
         const float3 envAlbedo = iridEnvAlbedo;
-#endif
         float3 envSpecular = float3(0.f);
         // Keep the environment lobe on the visible shading hemisphere, as for direct GGX.
         const bool frontEnvLobe = dot(specularN, sd.V) > kMinCosTheta;
-#if BRDF_MODEL != 0
         const bool anisoEnvLobe = hasAnisotropy;
-#else
-        const bool anisoEnvLobe = false;
-#endif
         const float envSpecF90 = specularF90;
         if (frontEnvLobe)
         {
             float3 radiance = sampleEnvSpecularRadiance(envSpecN, R, props.roughness, anisoEnvLobe);
 #if SAMPLED_SKY_GGX
-#if BRDF_MODEL != 0
             const SkyLobeFrame baseFrame = skyLobeFrame(sd, specularN, props.roughness, anisotropyDirection, anisotropyStrength);
-#else
-            const SkyLobeFrame baseFrame = skyBaseFrame(sd, specularN, props.roughness, lod);
-#endif
             radiance = skyOpenLobe(baseFrame, sd.V, props.roughness,
 #ifdef ENV_PREFILTERED_INPUT
                 gEnvPrefilteredMaxLod,
@@ -724,40 +687,20 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
                 gEnvSpecLodScale,
 #endif
                 R);
-#if BRDF_MODEL != 0
             const float3 lobeMultiscatter = specEnergy.multiscatter;
-#else
-            const float3 lobeMultiscatter = float3(1.f);
-#endif
             radiance = resolveSkyLobe(sd, baseFrame, R, props.roughness,
                                       lobeMetallic, props.specularReflectance, lobeDielectricF0, envSpecF90,
                                       envAlbedo, lobeMultiscatter,
                                       radiance, pixel, 0u, sharpLocal, sharpDistant, skyIndirectRadiance);
-#if BRDF_MODEL == 0
-            float share;
-            float3 coatLocal, coatDistant;
-#ifdef ENV_PREFILTERED_INPUT
-            const float maxLod = gEnvPrefilteredMaxLod;
-#else
-            const float maxLod = gEnvSpecLodScale;
-#endif
-            const float3 coat = sampledCoatRadiance(sd, maxLod, pixel, 0u, 0u, 0u, share, coatLocal, coatDistant, skyIndirectRadiance);
-            const float3 baseAlbedo = max(envAlbedo - share, float3(0.f));
-            sharpLocal = sharpLocal * baseAlbedo + coatLocal * share;
-            sharpDistant = sharpDistant * baseAlbedo + coatDistant * share;
-            envSpecular = radiance * baseAlbedo + coat;
-#else
             sharpLocal *= envAlbedo;
             sharpDistant *= envAlbedo;
             envSpecular = radiance * envAlbedo;
-#endif
 #else
             envSpecular = radiance * envAlbedo;
 #endif
         }
         specular += envSpecular * materialSpecAO;
 #endif
-#if BRDF_MODEL != 0
         // The dielectric specular layer over the diffuse (direct and env): Cycles' closure_layering_weight.
         diffuse *= energy.diffuseWeight;
         // WebFalcor: the clearcoat layer over everything above, attenuating it by 1 - c F(n_c . v, 1.5) (Cycles: the coat
@@ -804,9 +747,8 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         }
         diffuse += directDiffuse;
         specular += directSpecular;
-#endif
         // A material without active lobes (the glTF importer's KHR_materials_unlit) reflects nothing. The material
-        // eval honours that, but the LambertGGX model and its env specular albedo do not, so drop both terms;
+        // eval honours that, but the env model and its env specular albedo do not, so drop both terms;
         // emission and the shadow visibility output stay.
         if (sd.mtl.getActiveLobes() == 0)
         {

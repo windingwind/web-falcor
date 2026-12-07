@@ -95,7 +95,7 @@ function defaultFaceGraphSpec(): SubgraphSpec {
         passes: [
             { name: "GBuffer", type: "GBufferRaster", properties: { samplePattern: "Center", alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" } },
             { name: "Env", type: "EnvPrefilterPass", properties: { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" } },
-            { name: "Sky", type: "SkyVisibility", properties: { requirePrefiltered: true, directionalOcclusion: "BentNormal", brdf: "Material" } },
+            { name: "Sky", type: "SkyVisibility", properties: { requirePrefiltered: true, directionalOcclusion: "BentNormal" } },
             { name: "Lighting", type: "DeferredLighting", properties: { requirePrefiltered: true, skySpecularSamples: 256, skySpecularSeed: 0, shadowMode: "RayTraced", skyLighting: "SkyVisibility" } },
             { name: "Opaque", type: "SceneColorPyramid", properties: {} },
             { name: "Translucency", type: "ForwardTranslucency", properties: { requirePrefiltered: true, shadowMode: "RayTraced", skyLighting: "SkyVisibility" } },

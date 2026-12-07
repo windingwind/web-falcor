@@ -57,15 +57,15 @@ async function renderCenter(
         // recipes.base_program: CSM -> DeferredLighting(LambertGGX, ShadowMap, envSpecularOcclusion Auto) -> ToneMapper(Aces).
         passes = [
             ["CascadedShadowMap", "CSM"],
-            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
-            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto" }],
+            ["SkyVisibility", "Sky", {}],
+            ["DeferredLighting", "Light", { shadowMode: "ShadowMap", envSpecularOcclusion: "Auto" }],
             ["ToneMapper", "T", { ...kProductionToneMapper, exposureCompensation: o.exposure ?? 0 }],
         ];
         edges.push(["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["CSM.shadowMap", "Light.shadowMap"], ["CSM.cascadeData", "Light.cascadeData"], ["Light.color", "T.src"]);
         output = "T.dst";
     } else if (o.graph === "PathTracer") passes = [["MinimalPathTracer", "Light", { maxBounces: 2 }]];
     else {
-        passes = [["SkyVisibility", "Sky", { brdf: "Material" }], ["DeferredLighting", "Light", { brdf: "Material", shadowMode: "None" }]];
+        passes = [["SkyVisibility", "Sky", {}], ["DeferredLighting", "Light", { shadowMode: "None" }]];
         edges.push(["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"]);
     }
     const graph = buildGraph(device, scene, passes, edges, ["Light.color", output], kSize, kSize);
@@ -172,8 +172,8 @@ async function renderLitSide(device: Device, materials: SceneMaterialDesc[], man
         scene,
         [
             ["CascadedShadowMap", "CSM"],
-            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
-            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto", ...lighting }],
+            ["SkyVisibility", "Sky", {}],
+            ["DeferredLighting", "Light", { shadowMode: "ShadowMap", envSpecularOcclusion: "Auto", ...lighting }],
         ],
         [
             ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"],
@@ -288,9 +288,9 @@ gpuTest("GltfKhrMaterials.glassIsSeeThroughAsAGraphNode", async ({ device }) => 
         scene,
         [
             ["CascadedShadowMap", "CSM"],
-            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
-            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto" }],
-            ["GlassRefraction", "Glass", { brdf: "LambertGGX" }],
+            ["SkyVisibility", "Sky", {}],
+            ["DeferredLighting", "Light", { shadowMode: "ShadowMap", envSpecularOcclusion: "Auto" }],
+            ["GlassRefraction", "Glass", {}],
         ],
         [
             ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"],
@@ -327,8 +327,8 @@ async function renderPanelPoints(device: Device, materials: SceneMaterialDesc[],
         scene,
         [
             ["CascadedShadowMap", "CSM"],
-            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
-            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap", envSpecularOcclusion: "Auto" }],
+            ["SkyVisibility", "Sky", {}],
+            ["DeferredLighting", "Light", { shadowMode: "ShadowMap", envSpecularOcclusion: "Auto" }],
         ],
         [
             ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"],
@@ -394,7 +394,7 @@ gpuTest("GltfKhrMaterials.specularScalesDielectricF0", async ({ device }) => {
         scene.camera.setPosition(new float3(0, 0, 3));
         scene.camera.setTarget(new float3(0, 0, 0));
         scene.camera.setAspectRatio(1);
-        const graph = buildGraph(device, scene, [["SkyVisibility", "Sky", { brdf: "Material", analyticLights: false }], ["DeferredLighting", "Light", { brdf: "Material", shadowMode: "None", analyticLights: false }]], [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.color"], kSize, kSize);
+        const graph = buildGraph(device, scene, [["SkyVisibility", "Sky", { analyticLights: false }], ["DeferredLighting", "Light", { shadowMode: "None", analyticLights: false }]], [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.color"], kSize, kSize);
         graph.execute(device.renderContext);
         const color = await readOutput(device, graph, "Light.color");
         return [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
@@ -415,7 +415,7 @@ gpuTest("GltfKhrMaterials.specularScalesDielectricF0", async ({ device }) => {
 });
 
 /** Centre pixel of a panel material in DeferredLighting under a sun and a uniform sky, camera at `eye`. */
-async function shadePanel(device: Device, material: GltfMaterialInput, o: { brdf: "LambertGGX" | "Material"; eye: float3; sunDir: float3; sun: number; sky: number }): Promise<number[]> {
+async function shadePanel(device: Device, material: GltfMaterialInput, o: { eye: float3; sunDir: float3; sun: number; sky: number }): Promise<number[]> {
     const manager = new TextureManager();
     const materials = await buildGltfMaterials([material], [], manager); // KHR_materials_specular always mapped (step 6)
     const scene = await sceneWith(device, [panel()], materials, [{ type: LightType.Directional, dirW: o.sunDir, intensity: new float3(o.sun, o.sun, o.sun) }], manager);
@@ -423,7 +423,7 @@ async function shadePanel(device: Device, material: GltfMaterialInput, o: { brdf
     scene.camera.setPosition(o.eye);
     scene.camera.setTarget(new float3(0, 0, 0));
     scene.camera.setAspectRatio(1);
-    const graph = buildGraph(device, scene, [["SkyVisibility", "Sky", { brdf: o.brdf }], ["DeferredLighting", "Light", { brdf: o.brdf, shadowMode: "None" }]], [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.color"], kSize, kSize);
+    const graph = buildGraph(device, scene, [["SkyVisibility", "Sky", {}], ["DeferredLighting", "Light", { shadowMode: "None" }]], [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.color"], kSize, kSize);
     graph.execute(device.renderContext);
     const color = await readOutput(device, graph, "Light.color");
     return [color[kCenter]!, color[kCenter + 1]!, color[kCenter + 2]!];
@@ -433,15 +433,15 @@ gpuTest("GltfKhrMaterials.specularFactorZeroHasNoGrazingReflection", async ({ de
     // The specular weight scales F90 too: specularFactor 0 means no specular, even at grazing angles.
     const grazing = { eye: new float3(0, 4, 0.8), sunDir: new float3(0, 0.98, -0.196), sun: 3, sky: 1 };
     const black = { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: 0.4 };
-    for (const brdf of ["LambertGGX", "Material"] as const) {
-        const plain = await shadePanel(device, { pbrMetallicRoughness: black }, { brdf, ...grazing });
-        const none = await shadePanel(device, { pbrMetallicRoughness: black, extensions: { KHR_materials_specular: { specularFactor: 0 } } }, { brdf, ...grazing });
-        expectEq(plain[0]! > 0.05, true, `${brdf}: a black dielectric shows a grazing reflection without the extension (${plain})`);
-        expectEq(Math.max(...none) < 2e-3, true, `${brdf}: specularFactor 0 leaves no grazing reflection (${none})`);
+    {
+        const plain = await shadePanel(device, { pbrMetallicRoughness: black }, { ...grazing });
+        const none = await shadePanel(device, { pbrMetallicRoughness: black, extensions: { KHR_materials_specular: { specularFactor: 0 } } }, { ...grazing });
+        expectEq(plain[0]! > 0.05, true, `a black dielectric shows a grazing reflection without the extension (${plain})`);
+        expectEq(Math.max(...none) < 2e-3, true, `specularFactor 0 leaves no grazing reflection (${none})`);
         // Blender/Cycles semantics: a weight above 0 only rescales F0 and keeps F90 = 1, so the grazing reflection of
         // specularFactor 0.25 stays close to the unweighted one (the Khronos F90 = w scaling would leave a quarter).
-        const quarter = await shadePanel(device, { pbrMetallicRoughness: black, extensions: { KHR_materials_specular: { specularFactor: 0.25 } } }, { brdf, ...grazing });
-        expectEq(quarter[0]! > 0.6 * plain[0]! && quarter[0]! <= plain[0]! + 1e-4, true, `${brdf}: specularFactor 0.25 keeps F90 = 1 (${quarter} vs ${plain})`);
+        const quarter = await shadePanel(device, { pbrMetallicRoughness: black, extensions: { KHR_materials_specular: { specularFactor: 0.25 } } }, { ...grazing });
+        expectEq(quarter[0]! > 0.6 * plain[0]! && quarter[0]! <= plain[0]! + 1e-4, true, `specularFactor 0.25 keeps F90 = 1 (${quarter} vs ${plain})`);
     }
 });
 
@@ -450,13 +450,13 @@ gpuTest("GltfKhrMaterials.clearcoatAddsWhiteReflection", async ({ device }) => {
     // uncoloured reflection (blue rises), in both raster BRDF models. A zero coat factor changes nothing.
     const red = { baseColorFactor: [1, 0, 0, 1], metallicFactor: 0, roughnessFactor: 1 };
     const view = { eye: new float3(0, 2.5, 1.2), sunDir: new float3(0, 0.9, -0.43), sun: 3, sky: 1 };
-    for (const brdf of ["LambertGGX", "Material"] as const) {
-        const plain = await shadePanel(device, { pbrMetallicRoughness: red }, { brdf, ...view });
-        const zero = await shadePanel(device, { pbrMetallicRoughness: red, extensions: { KHR_materials_clearcoat: { clearcoatFactor: 0 } } }, { brdf, ...view });
-        const coated = await shadePanel(device, { pbrMetallicRoughness: red, extensions: { KHR_materials_clearcoat: { clearcoatFactor: 1, clearcoatRoughnessFactor: 0.1 } } }, { brdf, ...view });
-        expectEq(close(zero, plain, 1e-6), true, `${brdf}: clearcoatFactor 0 changes nothing (${zero} vs ${plain})`);
-        expectEq(coated[2]! > plain[2]! + 0.02, true, `${brdf}: the coat adds an uncoloured reflection (blue ${plain[2]} -> ${coated[2]})`);
-        expectEq(coated[0]! < plain[0]! + coated[2]! - plain[2]!, true, `${brdf}: the coat attenuates the base (red ${plain[0]} -> ${coated[0]})`);
+    {
+        const plain = await shadePanel(device, { pbrMetallicRoughness: red }, { ...view });
+        const zero = await shadePanel(device, { pbrMetallicRoughness: red, extensions: { KHR_materials_clearcoat: { clearcoatFactor: 0 } } }, { ...view });
+        const coated = await shadePanel(device, { pbrMetallicRoughness: red, extensions: { KHR_materials_clearcoat: { clearcoatFactor: 1, clearcoatRoughnessFactor: 0.1 } } }, { ...view });
+        expectEq(close(zero, plain, 1e-6), true, `clearcoatFactor 0 changes nothing (${zero} vs ${plain})`);
+        expectEq(coated[2]! > plain[2]! + 0.02, true, `the coat adds an uncoloured reflection (blue ${plain[2]} -> ${coated[2]})`);
+        expectEq(coated[0]! < plain[0]! + coated[2]! - plain[2]!, true, `the coat attenuates the base (red ${plain[0]} -> ${coated[0]})`);
     }
 });
 
@@ -486,16 +486,16 @@ gpuTest("GltfKhrMaterials.sheenAddsGrazingTint", async ({ device }) => {
     // KHR_materials_sheen on a black, rough base: a red sheen shows up (strongest at grazing), black sheen is a no-op.
     const black = { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: 1 };
     const view = { eye: new float3(0, 3, 0.9), sunDir: new float3(0, -0.3, -1), sun: 3, sky: 0.5 };
-    for (const brdf of ["LambertGGX", "Material"] as const) {
-        const plain = await shadePanel(device, { pbrMetallicRoughness: black }, { brdf, ...view });
-        const none = await shadePanel(device, { pbrMetallicRoughness: black, extensions: { KHR_materials_sheen: { sheenRoughnessFactor: 0.8 } } }, { brdf, ...view });
-        const sheen = await shadePanel(device, { pbrMetallicRoughness: black, extensions: { KHR_materials_sheen: { sheenColorFactor: [1, 0, 0], sheenRoughnessFactor: 0.8 } } }, { brdf, ...view });
-        expectEq(close(none, plain, 1e-6), true, `${brdf}: a black sheen changes nothing (${none} vs ${plain})`);
+    {
+        const plain = await shadePanel(device, { pbrMetallicRoughness: black }, { ...view });
+        const none = await shadePanel(device, { pbrMetallicRoughness: black, extensions: { KHR_materials_sheen: { sheenRoughnessFactor: 0.8 } } }, { ...view });
+        const sheen = await shadePanel(device, { pbrMetallicRoughness: black, extensions: { KHR_materials_sheen: { sheenColorFactor: [1, 0, 0], sheenRoughnessFactor: 0.8 } } }, { ...view });
+        expectEq(close(none, plain, 1e-6), true, `a black sheen changes nothing (${none} vs ${plain})`);
         // Both models layer as Cycles does: 1 - albedo(NoV, r) of the Zeltner lobe (LambertGGX since render-fix step 9;
         // the Material model, StandardMaterialInstance / path tracer, since A211 phase 2 replaced three.js's Charlie layer).
         const eyeDir = [0, 3, 0.9], cosV = eyeDir[2]! / Math.hypot(eyeDir[0]!, eyeDir[1]!, eyeDir[2]!);
         const scale = 1 - sheenAlbedo(cosV, 0.8);
-        expectEq(sheen[0]! > plain[0]! + 0.02 && Math.abs(sheen[1]! - plain[1]! * scale) < 0.02, true, `${brdf}: red sheen ${sheen} over ${plain} (green scale ${scale})`);
+        expectEq(sheen[0]! > plain[0]! + 0.02 && Math.abs(sheen[1]! - plain[1]! * scale) < 0.02, true, `red sheen ${sheen} over ${plain} (green scale ${scale})`);
     }
 });
 
@@ -512,12 +512,12 @@ gpuTest("GltfKhrMaterials.sheenWhiteFurnaceMatchesCycles", async ({ device }) =>
     const base = principledEnergy(0, [0, 0, 0], [0.04, 0.04, 0.04], 1, cosV).specularAlbedo[1]!;
     // Control: the same base without sheen reflects L * E_spec.
     const control = await shadePanel(device, { pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: 1 } },
-        { brdf: "LambertGGX", eye, sunDir: new float3(0, -1, 0), sun: 0, sky: L });
+        { eye, sunDir: new float3(0, -1, 0), sun: 0, sky: L });
     console.log(`[sheenFurnace] control pixel=${control[1]!.toFixed(5)} expected=${(L * base).toFixed(5)}`);
     const results: [number, number, number][] = [];
     for (const r of [0.3, 0.6, 1.0]) {
         const pixel = await shadePanel(device, { pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: 1 }, extensions: { KHR_materials_sheen: { sheenColorFactor: [1, 1, 1], sheenRoughnessFactor: r } } },
-            { brdf: "LambertGGX", eye, sunDir: new float3(0, -1, 0), sun: 0, sky: L });
+            { eye, sunDir: new float3(0, -1, 0), sun: 0, sky: L });
         const albedo = sheenAlbedo(cosV, r);
         const expected = L * (albedo + (1 - albedo) * base);
         console.log(`[sheenFurnace] r=${r} albedo=${albedo.toFixed(4)} pixel=${pixel[1]!.toFixed(5)} expected=${expected.toFixed(5)}`);
@@ -538,7 +538,7 @@ gpuTest("GltfKhrMaterials.anisotropyStretchesHighlight", async ({ device }) => {
     // KHR_materials_anisotropy (render-fix step 10): the highlight of a black panel under a directional light stretches
     // along one axis, and a 90-degree anisotropyRotation stretches it along the other. Strength 0 changes nothing.
     const black = { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: 0.3 };
-    const moments = async (material: GltfMaterialInput, brdf: "LambertGGX" | "Material") => {
+    const moments = async (material: GltfMaterialInput) => {
         const manager = new TextureManager();
         const materials = await buildGltfMaterials([material], [], manager);
         const scene = await sceneWith(device, [panel()], materials, [{ type: LightType.Directional, dirW: new float3(0, 0, -1), intensity: new float3(5, 5, 5) }], manager);
@@ -546,7 +546,7 @@ gpuTest("GltfKhrMaterials.anisotropyStretchesHighlight", async ({ device }) => {
         scene.camera.setPosition(new float3(0, 0, 1.6));
         scene.camera.setTarget(new float3(0, 0, 0));
         scene.camera.setAspectRatio(1);
-        const graph = buildGraph(device, scene, [["SkyVisibility", "Sky", { brdf: brdf }], ["DeferredLighting", "Light", { brdf, shadowMode: "None" }]], [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.color"], kSize, kSize);
+        const graph = buildGraph(device, scene, [["SkyVisibility", "Sky", {}], ["DeferredLighting", "Light", { shadowMode: "None" }]], [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.color"], kSize, kSize);
         graph.execute(device.renderContext);
         const color = await readOutput(device, graph, "Light.color");
         let sum = 0, sx = 0, sy = 0, sxx = 0, syy = 0;
@@ -558,15 +558,15 @@ gpuTest("GltfKhrMaterials.anisotropyStretchesHighlight", async ({ device }) => {
         const mx = sx / sum, my = sy / sum;
         return { sum, xx: sxx / sum - mx * mx, yy: syy / sum - my * my, pixels: Array.from(color) };
     };
-    for (const brdf of ["LambertGGX", "Material"] as const) {
-        const iso = await moments({ pbrMetallicRoughness: black }, brdf);
-        const zero = await moments({ pbrMetallicRoughness: black, extensions: { KHR_materials_anisotropy: { anisotropyStrength: 0 } } }, brdf);
-        const along = await moments({ pbrMetallicRoughness: black, extensions: { KHR_materials_anisotropy: { anisotropyStrength: 0.9 } } }, brdf);
-        const across = await moments({ pbrMetallicRoughness: black, extensions: { KHR_materials_anisotropy: { anisotropyStrength: 0.9, anisotropyRotation: Math.PI / 2 } } }, brdf);
-        expectEq(zero.pixels.every((v, i) => v === iso.pixels[i]), true, `${brdf}: strength 0 is byte-identical to no extension`);
+    {
+        const iso = await moments({ pbrMetallicRoughness: black });
+        const zero = await moments({ pbrMetallicRoughness: black, extensions: { KHR_materials_anisotropy: { anisotropyStrength: 0 } } });
+        const along = await moments({ pbrMetallicRoughness: black, extensions: { KHR_materials_anisotropy: { anisotropyStrength: 0.9 } } });
+        const across = await moments({ pbrMetallicRoughness: black, extensions: { KHR_materials_anisotropy: { anisotropyStrength: 0.9, anisotropyRotation: Math.PI / 2 } } });
+        expectEq(zero.pixels.every((v, i) => v === iso.pixels[i]), true, `strength 0 is byte-identical to no extension`);
         const isoRatio = iso.xx / iso.yy, alongRatio = along.xx / along.yy, acrossRatio = across.xx / across.yy;
-        expectEq(Math.abs(Math.log(isoRatio)) < 0.2, true, `${brdf}: isotropic highlight is round (xx/yy ${isoRatio})`);
-        expectEq(Math.abs(Math.log(alongRatio)) > 0.4 && Math.abs(Math.log(acrossRatio)) > 0.4 && Math.sign(Math.log(alongRatio)) !== Math.sign(Math.log(acrossRatio)), true, `${brdf}: anisotropic highlight stretches one way, rotated the other (xx/yy ${alongRatio} vs ${acrossRatio})`);
+        expectEq(Math.abs(Math.log(isoRatio)) < 0.2, true, `isotropic highlight is round (xx/yy ${isoRatio})`);
+        expectEq(Math.abs(Math.log(alongRatio)) > 0.4 && Math.abs(Math.log(acrossRatio)) > 0.4 && Math.sign(Math.log(alongRatio)) !== Math.sign(Math.log(acrossRatio)), true, `anisotropic highlight stretches one way, rotated the other (xx/yy ${alongRatio} vs ${acrossRatio})`);
     }
 });
 
@@ -578,7 +578,7 @@ gpuTest("GltfKhrMaterials.anisotropyMatchesCyclesAlphasAndBentEnv", async ({ dev
     // 2) Bent-normal env reflection bends R toward zenith when viewing in the rougher T-N plane, while leaving the
     //    smoother B-N plane unbent.
     const base = { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: 0.4 };
-    const normalView = { brdf: "LambertGGX" as const, eye: new float3(0, 0, 3), sunDir: new float3(0, 0, -1), sun: 5, sky: 0 };
+    const normalView = { eye: new float3(0, 0, 3), sunDir: new float3(0, 0, -1), sun: 5, sky: 0 };
     const isoPeak = await shadePanel(device, { pbrMetallicRoughness: base }, normalView);
     const anisoPeak = await shadePanel(device, { pbrMetallicRoughness: base, extensions: { KHR_materials_anisotropy: { anisotropyStrength: 0.9 } } }, normalView);
     expectEq(Math.abs(anisoPeak[0]! / isoPeak[0]! - 1) < 0.02, true, `Cycles ax*ay=r^4 normal-incidence peak invariance: aniso ${anisoPeak[0]} vs iso ${isoPeak[0]}`);
@@ -613,7 +613,7 @@ gpuTest("GltfKhrMaterials.anisotropyMatchesCyclesAlphasAndBentEnv", async ({ dev
         scene.camera.setPosition(new float3(2, 0, 1));
         scene.camera.setTarget(new float3(0, 0, 0));
         scene.camera.setAspectRatio(1);
-        const graph = buildGraph(device, scene, [["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }]], [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.specular"], kSize, kSize);
+        const graph = buildGraph(device, scene, [["SkyVisibility", "Sky", {}], ["DeferredLighting", "Light", { shadowMode: "None" }]], [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]], ["Light.specular"], kSize, kSize);
         const light = graph.getPass("Light")!;
         const c = ((kSize >> 1) * kSize + (kSize >> 1)) * 4;
         const sum: [number, number, number] = [0, 0, 0];
@@ -673,8 +673,8 @@ gpuTest("GltfKhrMaterials.blendFiftyPercentQuadEqualsMix", async ({ device }) =>
         device,
         scene,
         [
-            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
-            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }],
+            ["SkyVisibility", "Sky", {}],
+            ["DeferredLighting", "Light", { shadowMode: "None" }],
             ["ForwardAlphaBlend", "Blend", { shadowMode: "None" }],
         ],
         [
@@ -706,8 +706,8 @@ gpuTest("GltfKhrMaterials.blendFiftyPercentQuadEqualsMix", async ({ device }) =>
         device,
         opaqueScene,
         [
-            ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
-            ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }],
+            ["SkyVisibility", "Sky", {}],
+            ["DeferredLighting", "Light", { shadowMode: "None" }],
             ["ForwardAlphaBlend", "Blend", { shadowMode: "None" }],
         ],
         [
@@ -811,9 +811,9 @@ gpuTest("GltfKhrMaterials.blendShadowTransmittance", async ({ device }) => {
         scene.camera.setTarget(new float3(0, 0, 0));
         scene.camera.setAspectRatio(1);
         const passes: PassDecl[] = shadowMode === "ShadowMap"
-            ? [["CascadedShadowMap", "CSM"], ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode }]]
-            : [["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode }]];
-        passes.push(["SkyVisibility", "Sky", { brdf: "LambertGGX" }]);
+            ? [["CascadedShadowMap", "CSM"], ["DeferredLighting", "Light", { shadowMode }]]
+            : [["DeferredLighting", "Light", { shadowMode }]];
+        passes.push(["SkyVisibility", "Sky", {}]);
         const edges: [string, string][] = [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"], ["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]];
         if (shadowMode === "ShadowMap") edges.push(["CSM.shadowMap", "Light.shadowMap"], ["CSM.cascadeData", "Light.cascadeData"]);
         const graph = buildGraph(device, scene, passes, edges, ["Light.color"], kSize, kSize);

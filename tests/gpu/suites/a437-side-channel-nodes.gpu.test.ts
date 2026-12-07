@@ -121,7 +121,7 @@ gpuTest("LightAnimation.drivesKhrAnimationPointerFromClockEdge", async ({ device
         g.addPass(createPass(device, "FrameClock", { frameIndex, frameRate: 24 }), "Clock");
         g.addPass(createPass(device, "LightAnimation", { mode, loop }), "LightAnim");
         g.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GB");
-        g.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", shadowMode: "None" }), "Lit");
+        g.addPass(createPass(device, "DeferredLighting", { shadowMode: "None" }), "Lit");
         g.addEdge("Clock.clock", "LightAnim.clock");
         g.addEdge("LightAnim.state", "Lit.lightingState");
         g.addEdge("GB.vbuffer", "Lit.vbuffer");
@@ -146,7 +146,7 @@ gpuTest("LightAnimation.drivesKhrAnimationPointerFromClockEdge", async ({ device
     const gPlain = new RenderGraph(device, "A437LightAnimRestore");
     gPlain.onResize(kSize, kSize);
     gPlain.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GB");
-    gPlain.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", shadowMode: "None" }), "Lit");
+    gPlain.addPass(createPass(device, "DeferredLighting", { shadowMode: "None" }), "Lit");
     gPlain.addEdge("GB.vbuffer", "Lit.vbuffer");
     gPlain.addEdge("GB.viewW", "Lit.viewW");
     gPlain.markOutput("Lit.color");
@@ -198,7 +198,7 @@ gpuTest("PhysicsMeshWriteback.drivesRigidBodyMotionAndActionsFromGraphNodes", as
             "Writeback",
         );
         g.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GB");
-        g.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", shadowMode: "RayTraced" }), "Lit");
+        g.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced" }), "Lit");
         g.addEdge("Clock.clock", "Bodies.clock");
         g.addEdge("Clock.clock", "Writeback.clock");
         g.addEdge("Bodies.bodies", "Writeback.buffer");

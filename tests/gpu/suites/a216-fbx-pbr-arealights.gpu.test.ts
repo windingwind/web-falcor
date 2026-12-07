@@ -116,7 +116,7 @@ gpuTest("A216FbxPbr.assimpAreaLightIlluminatesScene", async ({ device }) => {
     const graph = buildGraph(
         device,
         scene,
-        [["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }]],
+        [["DeferredLighting", "Light", { shadowMode: "None" }]],
         [["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]],
         ["Light.color"],
         kSize,

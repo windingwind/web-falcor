@@ -25,7 +25,7 @@ async function render(device: Device, scene: Scene, mode: string, dlShadow: stri
     g.markOutput("V.visibility");
     g.markOutput("G.posW");
     if (dlShadow) {
-        g.addPass(createPass(device, "DeferredLighting", { brdf: "Material", shadowMode: dlShadow, envLighting: false, ...extra }), "DL");
+        g.addPass(createPass(device, "DeferredLighting", { shadowMode: dlShadow, envLighting: false, ...extra }), "DL");
         g.addEdge("G.vbuffer", "DL.vbuffer");
         g.addEdge("CSM.shadowMap", "DL.shadowMap");
         g.addEdge("CSM.cascadeData", "DL.cascadeData");
@@ -112,7 +112,7 @@ gpuTest("Visibility.rayTracedMatchesCpuAndShadowMap", async ({ device }) => {
         gBad.onResize(kSize, kSize);
         gBad.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
         gBad.addPass(createPass(device, "CascadedShadowMap", { cascadeCount: 2, mapSize: 512 }), "CSM");
-        gBad.addPass(createPass(device, "DeferredLighting", { brdf: "Material", shadowMode: "ShadowMap", envLighting: false }), "DL");
+        gBad.addPass(createPass(device, "DeferredLighting", { shadowMode: "ShadowMap", envLighting: false }), "DL");
         gBad.addEdge("G.vbuffer", "DL.vbuffer");
         gBad.addEdge("CSM.shadowMap", "DL.shadowMap");
         gBad.markOutput("DL.color");
@@ -131,7 +131,7 @@ gpuTest("Visibility.v1MigrationAndFroxelFogFailClosed", async ({ device }) => {
         passes: [
             { id: "GBuffer", type: "GBufferRaster", params: { samplePattern: "Center" } },
             { id: "CSM", type: "CascadedShadowMap", params: { cascadeCount: 2, mapSize: 1024 } },
-            { id: "P", type: "DeferredLighting", params: { brdf: "Material", shadowMode: "ShadowMap", envLighting: true, analyticLights: true } },
+            { id: "P", type: "DeferredLighting", params: { shadowMode: "ShadowMap", envLighting: true, analyticLights: true } },
             { id: "F", type: "FroxelFog", params: { visMode: "ShadowMap", density: 0.2, far: 8, temporal: false, gridX: 32, gridY: 32, gridZ: 24 } },
         ],
         edges: [
@@ -239,7 +239,7 @@ gpuTest("Visibility.allConsumersFailClosedWithoutCsmEdges", async ({ device }) =
 
     // PlaceableVolume ShadowMap with shadowMap alone (missing cascadeData).
     expectNamedCompileError("PlaceableVolume", "PlaceableVolume", (g) => {
-        g.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", shadowMode: "RayTraced" }), "L");
+        g.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced" }), "L");
         g.addPass(createPass(device, "PlaceableVolume", { visMode: "ShadowMap" }), "PV");
         g.addEdge("G.vbuffer", "L.vbuffer");
         g.addEdge("G.viewW", "L.viewW");
@@ -251,7 +251,7 @@ gpuTest("Visibility.allConsumersFailClosedWithoutCsmEdges", async ({ device }) =
 
     // FroxelFog ShadowMap with shadowMap alone (missing cascadeData).
     expectNamedCompileError("FroxelFog", "FroxelFog", (g) => {
-        g.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", shadowMode: "RayTraced" }), "L");
+        g.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced" }), "L");
         g.addPass(createPass(device, "FroxelFog", { visMode: "ShadowMap" }), "F");
         g.addEdge("G.vbuffer", "L.vbuffer");
         g.addEdge("G.viewW", "L.viewW");

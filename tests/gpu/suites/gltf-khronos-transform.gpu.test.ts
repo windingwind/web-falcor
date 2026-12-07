@@ -29,7 +29,7 @@ for (const [name, model] of [
         const graph = buildGraph(
             device,
             scene,
-            [["SkyVisibility", "Sky", { brdf: "Material" }], ["DeferredLighting", "Light", { brdf: "Material", shadowMode: "None" }]],
+            [["SkyVisibility", "Sky", {}], ["DeferredLighting", "Light", { shadowMode: "None" }]],
             [
                 ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"],
                 ["G.vbuffer", "Light.vbuffer"],

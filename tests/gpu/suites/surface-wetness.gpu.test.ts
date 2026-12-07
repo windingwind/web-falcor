@@ -60,7 +60,7 @@ async function renderRaster(device: Device, scene: Scene, wetProps: Record<strin
         g.addEdge("GB.vbuffer", "Wet.vbuffer");
         g.addEdge("GB.viewW", "Wet.viewW");
     }
-    g.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", shadowMode: "RayTraced" }), "L");
+    g.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced" }), "L");
     g.addEdge("GB.vbuffer", "L.vbuffer");
     g.addEdge("GB.viewW", "L.viewW");
     if (wetProps !== null) {

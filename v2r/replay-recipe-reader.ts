@@ -16,11 +16,20 @@ export function readReplayPassProperties<Value>(
     if (version === undefined) return params;
     if (version !== "v1") throw new Error(`Unsupported replay recipe version: ${JSON.stringify(version)}.`);
 
+    if (kV1BrdfPassTypes.has(type) && "brdf" in params) {
+        // A211 phase 4: the 'Material' / 'LambertGGX' choice is gone, the unified material BSDF is the only model.
+        const { brdf, ...rest } = params;
+        console.info(`A211 v1-brdf-removed: pass ${JSON.stringify(passId)} drops brdf ${JSON.stringify(brdf)} (the unified material BSDF is the only model).`);
+        return rest;
+    }
     if (type !== "PathTracer" || params.colorFormat !== "LogLuvHDR") return params;
 
     console.info(`A227 v1-pathtracer-rgba32f: pass ${JSON.stringify(passId)} maps LogLuvHDR to RGBA32F.`);
     return { ...params, colorFormat: "RGBA32F" };
 }
+
+/** Passes that had the `brdf` property before A211 phase 4. */
+const kV1BrdfPassTypes: ReadonlySet<string> = new Set(["DeferredLighting", "SkyVisibility", "GlassRefraction"]);
 
 /**
  * Composed replay recipe reader (A227 pass-param migration, then A345 CSM edge migration).

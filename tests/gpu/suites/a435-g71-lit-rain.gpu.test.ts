@@ -162,7 +162,7 @@ gpuTest("SurfaceWetness.frameClockDrivesWetRipplesAndSceneLitRainInSync", async 
             }),
             "Wet",
         );
-        g.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", shadowMode: "RayTraced" }), "Lit");
+        g.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced" }), "Lit");
         g.addPass(createPass(device, "RainLayer", { ...kSceneRainBase, time: 0 }), "Rain");
         g.addPass(createPass(device, "DepthComposite", {}), "Comp");
 

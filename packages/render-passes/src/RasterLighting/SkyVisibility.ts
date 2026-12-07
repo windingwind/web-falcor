@@ -28,10 +28,11 @@ const kShaderFile = "RenderPasses/RasterLighting/SkyVisibility.cs.slang";
 const kClipBuffer = "clipBuffer";
 const kClipStride = 16;
 
-type BrdfModel = "Material" | "LambertGGX";
-const kBrdfModels: readonly BrdfModel[] = ["Material", "LambertGGX"];
 type RngMode = "ScreenSpace" | "WorldSpace";
 const kRngModes: readonly RngMode[] = ["ScreenSpace", "WorldSpace"];
+const kRemovedProperties: Record<string, string> = {
+    brdf: "A211 phase 4: the unified material BSDF is the only model (the 'Material' / 'LambertGGX' choice and the BRDF_MODEL permutation are removed); remove this property.",
+};
 const kDefaultGridSize = 8;
 /**
  * Diffuse bounces of the sky-visibility estimate. 3 matches the Cycles diffuse-bounce default of the Blender COMPAT import
@@ -46,7 +47,6 @@ export class SkyVisibility extends RenderPass {
     private cubeSampler?: ReturnType<typeof environmentSampler>;
     private gridSize = kDefaultGridSize;
     private bounces = kDefaultBounces;
-    private brdf: BrdfModel = "LambertGGX";
     private analyticLights = true;
     private emissive = true;
     private envLighting = true;
@@ -64,15 +64,12 @@ export class SkyVisibility extends RenderPass {
 
     /** Validates the whole update atomically; unknown keys or invalid values throw without mutating state. */
     override setProperties(props: Properties): void {
+        for (const [key, hint] of Object.entries(kRemovedProperties)) {
+            if (props.has(key)) throw new Error(`SkyVisibility: removed property '${key}' (${hint})`);
+        }
         const reader = new PropertyReader("SkyVisibility", props);
         const gridSize = reader.integer("gridSize", this.gridSize, 1, 32);
         const bounces = reader.integer("bounces", this.bounces, 1, 8);
-        const brdf = reader.structured<BrdfModel>("brdf", this.brdf, (value) => {
-            if (typeof value !== "string" || !(kBrdfModels as readonly string[]).includes(value)) {
-                throw new Error(`unknown brdf '${String(value)}' (${kBrdfModels.join(", ")})`);
-            }
-            return value as BrdfModel;
-        });
         const analyticLights = reader.boolean("analyticLights", this.analyticLights);
         const emissive = reader.boolean("emissive", this.emissive);
         const envLighting = reader.boolean("envLighting", this.envLighting);
@@ -99,7 +96,6 @@ export class SkyVisibility extends RenderPass {
         this.requirePrefiltered = requirePrefiltered;
         this.gridSize = gridSize;
         this.bounces = bounces;
-        this.brdf = brdf;
         this.analyticLights = analyticLights;
         this.emissive = emissive;
         this.envLighting = envLighting;
@@ -114,7 +110,6 @@ export class SkyVisibility extends RenderPass {
             requirePrefiltered: this.requirePrefiltered,
             gridSize: this.gridSize,
             ...(this.bounces !== kDefaultBounces ? { bounces: this.bounces } : {}),
-            brdf: this.brdf,
             analyticLights: this.analyticLights,
             emissive: this.emissive,
             envLighting: this.envLighting,
@@ -186,7 +181,6 @@ export class SkyVisibility extends RenderPass {
         const vbuffer = renderData.getTexture("vbuffer")!;
         const defines = scene.getSceneDefines().addAll({
             LEGACY_SKY_DIRECTIONS: this.directionalOcclusion === DirectionalOcclusion.Legacy ? 1 : 0,
-            BRDF_MODEL: this.brdf === "Material" ? 0 : 1,
             ADJUST_VBUFFER_SHADING_NORMALS: getVBufferNormalPolicy(renderData, vbuffer) ? 1 : 0,
             HAS_FINITE_EMITTERS: scene.hasFiniteEmitters ? 1 : 0,
             USE_ANALYTIC_LIGHTS: this.analyticLights && scene.useAnalyticLights ? 1 : 0,

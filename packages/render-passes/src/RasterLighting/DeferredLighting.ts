@@ -11,9 +11,9 @@
  * occlusion ray) the visibility rays skip the clipped parts of clipped instances, so clipped / dissolving objects lose
  * their shadow with them. Without it (or without rays) nothing changes; for ShadowMap shadows connect the same buffer
  * to CascadedShadowMap.clipBuffer.
- * brdf = "Material" evaluates the scene material (IMaterialInstance::eval, i.e. the same BSDF
- * the path tracers use); "LambertGGX" is the classic real-time model from the material's
- * BSDFProperties (Lambert + GGX / height-correlated Smith / Schlick).
+ * Direct analytic light is the scene material's BSDF itself (StandardMaterialInstance.evalComponents, i.e. the BSDF the
+ * path tracers use: Principled v2 with coat, sheen, anisotropy and transmission); the env and sky terms use the
+ * Principled energy tables (BsdfEnergyLut). A211 phase 4 removed the `brdf` property (and the LambertGGX model).
  *
  * Light cookie (optional input `cookie`): one light's radiance is multiplied by a projected texture (rgb), e.g. a
  * gobo, window frame or cloud-shadow pattern. `cookieLight` picks the light (-1 = the first directional/distant
@@ -88,10 +88,8 @@ const kShaderFile = "RenderPasses/RasterLighting/DeferredLighting.cs.slang";
 const kDefaultAreaGrid = 16;
 const kMaxAreaGrid = 16;
 
-const kBrdfModels = ["Material", "LambertGGX"] as const;
 const kShadowModes = ["None", "ShadowMap", "RayTraced"] as const;
 const kSkyLightingModes = ["SkyVisibility", "Off"] as const;
-type BrdfModel = (typeof kBrdfModels)[number];
 type ShadowMode = (typeof kShadowModes)[number];
 type SkyLightingMode = (typeof kSkyLightingModes)[number];
 // A1c back-face shading normal: always on since render-fix step 5 (old `backFaceShadingNormal` property accepted, ignored).
@@ -110,12 +108,13 @@ const kRemovedProperties: Record<string, string> = {
     skyVisibility: "V4: wire a SkyVisibility pass via SkyVis.skyIndirect -> L.skyIndirect instead.",
     skySpecularOcclusion: "B2 roughness-blended sky specular occlusion is always on when skyIndirect is connected; remove this property.",
     skyVisibilityGrid: "V4: set 'gridSize' on the SkyVisibility pass instead.",
+    brdf: "A211 phase 4: the unified material BSDF is the only model (the 'Material' / 'LambertGGX' choice and the BRDF_MODEL permutation are removed); remove this property.",
     transmission: "V1: wire SceneColorPyramid + ForwardTranslucency (with GBufferRaster alphaBlendPolicy/transmissionPolicy 'Exclude') as the default raster glass path, or wire an explicit optional GlassRefraction node instead.",
 };
 
 const kOptionalOutputs = [
     { name: "visibility", texname: "gVisibility", format: ResourceFormat.R32Float, desc: "Visibility of the shadowed light (1 = lit)" },
-    { name: "diffuse", texname: "gDiffuse", format: ResourceFormat.RGBA32Float, desc: "Direct diffuse radiance (Material model: whole analytic-light BSDF term)" },
+    { name: "diffuse", texname: "gDiffuse", format: ResourceFormat.RGBA32Float, desc: "Direct diffuse radiance (the BSDF's diffuse reflection and transmission, and the sheen)" },
     { name: "specular", texname: "gSpecular", format: ResourceFormat.RGBA32Float, desc: "Direct specular radiance" },
     { name: "sharpLocal", texname: "gSharpLocal", format: ResourceFormat.RGBA32Float, desc: "Weighted sharp reflections of shaded surfaces" },
     { name: "sharpDistant", texname: "gSharpDistant", format: ResourceFormat.RGBA32Float, desc: "Weighted sharp reflections of the distant environment" },
@@ -130,7 +129,6 @@ export class DeferredLighting extends RenderPass {
     private envLatLongSampler: Sampler | null = null;
     private sampleGenerator: SampleGenerator;
 
-    private brdf: BrdfModel = "Material";
     private mAreaGrid: number = kDefaultAreaGrid;
     private shadowMode: ShadowMode = "ShadowMap";
     /** Pass-wide Cycles geometry cutoff in [0, 1]. Cycles authors it per object. */
@@ -168,12 +166,6 @@ export class DeferredLighting extends RenderPass {
             }
         }
         const reader = new PropertyReader("DeferredLighting", props);
-        const brdf = reader.structured<BrdfModel>("brdf", this.brdf, (value) => {
-            if (typeof value !== "string" || !(kBrdfModels as readonly string[]).includes(value)) {
-                throw new Error(`unknown brdf '${String(value)}' (${kBrdfModels.join(", ")})`);
-            }
-            return value as BrdfModel;
-        });
         const shadowMode = reader.structured<ShadowMode>("shadowMode", this.shadowMode, (value) => {
             if (typeof value !== "string" || !(kShadowModes as readonly string[]).includes(value)) {
                 throw new Error(`unknown shadowMode '${String(value)}' (${kShadowModes.join(", ")})`);
@@ -222,7 +214,6 @@ export class DeferredLighting extends RenderPass {
         this.skySampling = skySampling;
         if (requirePrefiltered !== this.requirePrefiltered) this.requestRecompile();
         this.requirePrefiltered = requirePrefiltered;
-        this.brdf = brdf;
         this.shadowMode = shadowMode;
         this.shadowTerminatorGeometryOffset = shadowTerminatorGeometryOffset;
         this.mAreaGrid = areaGrid;
@@ -248,7 +239,6 @@ export class DeferredLighting extends RenderPass {
         return new Properties({
             ...this.skySampling,
             requirePrefiltered: this.requirePrefiltered,
-            brdf: this.brdf,
             shadowMode: this.shadowMode,
             ...(this.shadowTerminatorGeometryOffset !== 0.1 ? { shadowTerminatorGeometryOffset: this.shadowTerminatorGeometryOffset } : {}),
             areaLightGrid: this.mAreaGrid,
@@ -268,7 +258,6 @@ export class DeferredLighting extends RenderPass {
     }
 
     override renderUI(ui: UIWidgets): void {
-        ui.dropdown("BRDF", [...kBrdfModels], this.brdf, (v) => (this.brdf = v as BrdfModel));
         ui.dropdown("Shadows", [...kShadowModes], this.shadowMode, (v) => (this.shadowMode = v as ShadowMode));
         ui.dropdown("Sky lighting", kSkyLightingModes, this.skyLighting, (v) => this.setProperties(new Properties({ skyLighting: v })));
         ui.checkbox("Analytic lights", this.analyticLights, (v) => (this.analyticLights = v));
@@ -620,7 +609,6 @@ export class DeferredLighting extends RenderPass {
 
         const sampled = useEnv;
         const defines = scene.getSceneDefines().addAll({
-            BRDF_MODEL: this.brdf === "Material" ? 0 : 1,
             ADJUST_VBUFFER_SHADING_NORMALS: getVBufferNormalPolicy(renderData, vbuffer) ? 1 : 0,
             SHADOW_MODE: shadowMode,
             SHADOW_TERMINATOR_GEOMETRY_OFFSET: this.shadowTerminatorGeometryOffset,

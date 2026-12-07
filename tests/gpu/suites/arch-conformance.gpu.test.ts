@@ -169,7 +169,6 @@ gpuTest("ArchConformance.propertySetEquivalenceAndRoundTrip", async ({ device })
             output: "color",
             edges: [["GB.vbuffer", "P.vbuffer"]],
             nonDefault: {
-                brdf: "LambertGGX",
                 shadowMode: "None",
                 skyLighting: "SkyVisibility",
                 analyticLights: true,
@@ -206,7 +205,6 @@ gpuTest("ArchConformance.propertySetEquivalenceAndRoundTrip", async ({ device })
             edges: [["GB.vbuffer", "P.vbuffer"]],
             nonDefault: {
                 gridSize: 2,
-                brdf: "Material",
                 analyticLights: false,
             },
         },
@@ -220,7 +218,7 @@ gpuTest("ArchConformance.propertySetEquivalenceAndRoundTrip", async ({ device })
             if (useSetter) pass.setProperties(new Properties(c.nonDefault));
             g.addPass(pass, "P");
             if (c.passType === "DeferredLighting") {
-                g.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX" }), "Sky");
+                g.addPass(createPass(device, "SkyVisibility", {}), "Sky");
                 g.addEdge("GB.vbuffer", "Sky.vbuffer");
                 g.addEdge("Sky.skyIndirect", "P.skyIndirect");
             }
@@ -251,7 +249,7 @@ gpuTest("ArchConformance.nonDeadProperties", async ({ device }) => {
         g.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
         g.addPass(createPass(device, "DeferredLighting", new Properties(props)), "DL");
         g.addEdge("GB.vbuffer", "DL.vbuffer");
-        g.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
+        g.addPass(createPass(device, "SkyVisibility", {}), "Sky");
         g.addEdge("GB.vbuffer", "Sky.vbuffer");
         g.addEdge("Sky.skyIndirect", "DL.skyIndirect");
         g.markOutput("DL.color");
@@ -300,7 +298,7 @@ gpuTest("ArchConformance.nonDeadProperties", async ({ device }) => {
         const g = new RenderGraph(device, "arch_nondead_glass");
         g.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
         g.addPass(createPass(device, "DeferredLighting", new Properties({ shadowMode: "None" })), "DL");
-        g.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
+        g.addPass(createPass(device, "SkyVisibility", {}), "Sky");
         g.addEdge("GB.vbuffer", "Sky.vbuffer");
         g.addEdge("Sky.skyIndirect", "DL.skyIndirect");
         g.addPass(createPass(device, "GlassRefraction", new Properties({ skyVisibility })), "GR");
@@ -335,7 +333,7 @@ gpuTest("ArchConformance.noHiddenGlassDoubleComposite", async ({ device }) => {
     const gDlOnly = new RenderGraph(device, "arch_dl_only");
     gDlOnly.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
     gDlOnly.addPass(createPass(device, "DeferredLighting", new Properties({ shadowMode: "None" })), "DL");
-    gDlOnly.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
+    gDlOnly.addPass(createPass(device, "SkyVisibility", {}), "Sky");
     gDlOnly.addEdge("GB.vbuffer", "Sky.vbuffer");
     gDlOnly.addEdge("Sky.skyIndirect", "DL.skyIndirect");
     gDlOnly.addEdge("GB.vbuffer", "DL.vbuffer");
@@ -345,7 +343,7 @@ gpuTest("ArchConformance.noHiddenGlassDoubleComposite", async ({ device }) => {
     const gWithGlass = new RenderGraph(device, "arch_glass_explicit");
     gWithGlass.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
     gWithGlass.addPass(createPass(device, "DeferredLighting", new Properties({ shadowMode: "None" })), "DL");
-    gWithGlass.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
+    gWithGlass.addPass(createPass(device, "SkyVisibility", {}), "Sky");
     gWithGlass.addEdge("GB.vbuffer", "Sky.vbuffer");
     gWithGlass.addEdge("Sky.skyIndirect", "DL.skyIndirect");
     gWithGlass.addPass(createPass(device, "GlassRefraction", new Properties()), "GR");
@@ -369,7 +367,6 @@ gpuTest("ArchConformance.noHiddenGlassDoubleComposite", async ({ device }) => {
             device,
             "DeferredLighting",
             new Properties({
-                brdf: "LambertGGX",
                 shadowMode: "None",
                 envLighting: false,
                 emissive: false,
@@ -406,7 +403,7 @@ gpuTest("ArchConformance.graphRewiringAndStateIsolation", async ({ device }) => 
     const gCombined = new RenderGraph(device, "arch_combined");
     gCombined.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
     gCombined.addPass(createPass(device, "DeferredLighting", new Properties({ shadowMode: "None" })), "DL");
-    gCombined.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
+    gCombined.addPass(createPass(device, "SkyVisibility", {}), "Sky");
     gCombined.addEdge("GB.vbuffer", "Sky.vbuffer");
     gCombined.addEdge("Sky.skyIndirect", "DL.skyIndirect");
     gCombined.addPass(createPass(device, "StyleShade", new Properties({ diffuseModel: "wrap", wrap: 0.4 })), "SS");
@@ -424,7 +421,7 @@ gpuTest("ArchConformance.graphRewiringAndStateIsolation", async ({ device }) => 
     const gSoloDL = new RenderGraph(device, "arch_solo_dl");
     gSoloDL.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
     gSoloDL.addPass(createPass(device, "DeferredLighting", new Properties({ shadowMode: "None" })), "DL");
-    gSoloDL.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
+    gSoloDL.addPass(createPass(device, "SkyVisibility", {}), "Sky");
     gSoloDL.addEdge("GB.vbuffer", "Sky.vbuffer");
     gSoloDL.addEdge("Sky.skyIndirect", "DL.skyIndirect");
     gSoloDL.addEdge("GB.vbuffer", "DL.vbuffer");

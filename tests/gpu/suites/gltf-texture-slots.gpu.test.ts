@@ -116,7 +116,7 @@ function difference(a: Float32Array, b: Float32Array, coverage: Float32Array): {
     return { mean: sum / Math.max(1, pixels * 3), max, pixels };
 }
 
-const kLighting: PassDecl[] = [["SkyVisibility", "Sky", { brdf: "Material" }], ["DeferredLighting", "Light", { brdf: "Material", shadowMode: "None" }]];
+const kLighting: PassDecl[] = [["SkyVisibility", "Sky", {}], ["DeferredLighting", "Light", { shadowMode: "None" }]];
 const kLightingEdges: [string, string][] = [
     ["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "Light.skyIndirect"],
     ["G.vbuffer", "Light.vbuffer"],
@@ -170,8 +170,8 @@ gpuTest("GltfTextureSlots.maskCutoutFollowsSlotTransform", async ({ device }) =>
     const sun = new float3(0.2, -0.3, -1);
     const shadowed: PassDecl[] = [
         ["CascadedShadowMap", "CSM"],
-        ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
-        ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "ShadowMap" }],
+        ["SkyVisibility", "Sky", {}],
+        ["DeferredLighting", "Light", { shadowMode: "ShadowMap" }],
     ];
     const edges: [string, string][] = [...kLightingEdges, ["CSM.shadowMap", "Light.shadowMap"], ["CSM.cascadeData", "Light.cascadeData"]];
     const [posA, colorA] = await render(device, await load(device, quadGltf(baked, [holes, white], 1), sun, 0.3), 3, shadowed, edges, ["G.posW", "Light.color"]);
@@ -194,7 +194,7 @@ gpuTest("GltfTextureSlots.envSpecularIsNeverNegative", async ({ device }) => {
     // goes slightly negative at high roughness. A material with F0 = 0 and F90 = 1 (KHR_materials_specular with a black
     // specularColorFactor) and black base colour isolates it under a bright sky; every radiance output must be >= 0
     // (readOutput's invalid-pixel assert), for a range of roughness and view angles.
-    const passes: PassDecl[] = [["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }]];
+    const passes: PassDecl[] = [["SkyVisibility", "Sky", {}], ["DeferredLighting", "Light", { shadowMode: "None" }]];
     for (const roughness of [0.5, 0.85, 1]) {
         const material = { pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 1], metallicFactor: 0, roughnessFactor: roughness }, extensions: { KHR_materials_specular: { specularFactor: 1, specularColorFactor: [0, 0, 0] } } };
         for (const distance of [1.5, 4]) await render(device, await load(device, quadGltf(material, [], 1), new float3(0, 0, -1), 20), distance, passes, kLightingEdges, ["Light.color", "Light.specular"]);
@@ -219,25 +219,22 @@ gpuTest("GltfTextureSlots.normalMapLightsProductionGraph", async ({ device }) =>
         for (let p = 0; p < kSize * kSize; p++) if (cover[p * 4 + 3] !== 0) (sum += color[p * 4]!), n++;
         return { value: sum / Math.max(1, n), n };
     };
-    const ratios: Record<string, number> = {};
-    for (const brdf of ["Material", "LambertGGX"]) {
-        const passes: PassDecl[] = [["SkyVisibility", "Sky", { brdf: brdf }], ["DeferredLighting", "Light", { brdf, shadowMode: "None" }]];
+    let ratio = 0;
+    {
+        const passes: PassDecl[] = [["SkyVisibility", "Sky", {}], ["DeferredLighting", "Light", { shadowMode: "None" }]];
         const [colorFlat, cover] = await render(device, await load(device, quadGltf(flat, [normal, white], 1), sun, 0), 3, passes, kLightingEdges, ["Light.color", "G.posW"]);
         const [colorMapped] = await render(device, await load(device, quadGltf(mapped, [normal, white], 1), sun, 0), 3, passes, kLightingEdges, ["Light.color", "G.posW"]);
         const a = mean(colorFlat!, cover!),
             b = mean(colorMapped!, cover!);
-        expectEq(a.n > 100 && a.value > 0, true, `${brdf}: flat panel is lit (${a.value} over ${a.n} px)`);
-        ratios[brdf] = b.value / a.value;
+        expectEq(a.n > 100 && a.value > 0, true, `flat panel is lit (${a.value} over ${a.n} px)`);
+        ratio = b.value / a.value;
     }
-    // LambertGGX at roughness 1 is nearly pure Lambert: the ratio is N.L of the decoded (8-bit) map normal over the flat
-    // one. The material BRDF's Frostbite diffuse differs from Lambert at this low sun (2.01 vs 2.24 on vp11), so it is
-    // only a cross-check that both graphs see the map.
+    // At roughness 1 the BSDF is nearly pure Lambert: the ratio is N.L of the decoded (8-bit) map normal over the flat one.
     const decoded = encoded.map((c) => (c / 255) * 2 - 1);
     const length = Math.hypot(...decoded);
     const expected = ((decoded[0]! / length) * 0.94 + (decoded[2]! / length) * 0.34) / 0.34;
-    expectEq(Math.abs(ratios["LambertGGX"]! / expected - 1) < 0.03, true, `LambertGGX ratio ${ratios["LambertGGX"]} vs Lambert ${expected}`);
-    expectEq(Math.abs(ratios["LambertGGX"]! / ratios["Material"]! - 1) < 0.15, true, `LambertGGX ratio ${ratios["LambertGGX"]} vs material ${ratios["Material"]}`);
-    expectEq(ratios["Material"]! > 1.5, true, `normal map changes material-BRDF lighting (ratio ${ratios["Material"]})`);
+    expectEq(Math.abs(ratio / expected - 1) < 0.03, true, `ratio ${ratio} vs Lambert ${expected}`);
+    expectEq(ratio > 1.5, true, `normal map changes the lighting (ratio ${ratio})`);
 });
 
 gpuTest("GltfTextureSlots.productionLodFiltersMinifiedTexture", async ({ device }) => {
@@ -254,7 +251,7 @@ gpuTest("GltfTextureSlots.productionLodFiltersMinifiedTexture", async ({ device 
     const uniform = png(1, 1, () => [mean[0]!, mean[1]!, mean[2]!, 255]);
     const tiled = { index: 0, extensions: { KHR_texture_transform: { scale: [7, 7] } } };
     const material = { pbrMetallicRoughness: { baseColorTexture: tiled, metallicFactor: 0, roughnessFactor: 0.7 } };
-    const passes: PassDecl[] = [["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }]];
+    const passes: PassDecl[] = [["SkyVisibility", "Sky", {}], ["DeferredLighting", "Light", { shadowMode: "None" }]];
     const sun = new float3(0.2, -0.3, -1);
     const [colorChecker, cover] = await render(device, await load(device, quadGltf(material, [checker], 1), sun, 0.5), 8, passes, kLightingEdges, ["Light.color", "G.posW"]);
     const [colorUniform] = await render(device, await load(device, quadGltf(material, [uniform], 1), sun, 0.5), 8, passes, kLightingEdges, ["Light.color", "G.posW"]);
@@ -285,7 +282,7 @@ gpuTest("GltfTextureSlots.productionNormalsLodIsOnWithoutASwitch", async ({ devi
     ];
     const same = (a: Float32Array, b: Float32Array) => a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
     const shadeOf = async (material: object, images: Uint8Array[], distance: number, extra: object) =>
-        (await render(device, await load(device, quadGltf(material, images, 1), new float3(0.3, -0.4, -1), 0.5), distance, [["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None", ...extra }]], kLightingEdges, ["Light.color"]))[0]!;
+        (await render(device, await load(device, quadGltf(material, images, 1), new float3(0.3, -0.4, -1), 0.5), distance, [["SkyVisibility", "Sky", {}], ["DeferredLighting", "Light", { shadowMode: "None", ...extra }]], kLightingEdges, ["Light.color"]))[0]!;
     for (const [name, material, images] of cases)
         for (const distance of [3, -3]) {
             await shadeOf(material, images, distance, {});
@@ -338,7 +335,7 @@ gpuTest("SkyVisibility.followsItsConnectedVBufferNormalPolicy", async ({ device 
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center", adjustShadingNormals: false }), "Raw");
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center", adjustShadingNormals: true }), "Adjusted");
     for (const [producer, sky] of [["Raw", "RawSky"], ["Adjusted", "AdjustedSky"]]) {
-        graph.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX", analyticLights: false, gridSize: 16 }), sky!);
+        graph.addPass(createPass(device, "SkyVisibility", { analyticLights: false, gridSize: 16 }), sky!);
         graph.addEdge(`${producer}.vbuffer`, `${sky}.vbuffer`);
         graph.addEdge(`${producer}.viewW`, `${sky}.viewW`);
         graph.markOutput(`${sky}.skyIndirect`);

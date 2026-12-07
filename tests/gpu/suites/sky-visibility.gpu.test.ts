@@ -71,8 +71,8 @@ async function renderLighting(device: Device, scene: Scene, lightingProps: Recor
     }), "GBuffer");
     graph.addPass(createPass(device, "CascadedShadowMap", { cascadeCount: 2, mapSize: 1024 }), "CSM");
     const bent = lightingProps["directionalOcclusion"] === "BentNormal";
-    if (connectSky) graph.addPass(createPass(device, "SkyVisibility", { brdf: "LambertGGX", analyticLights: Boolean(lightingProps["analyticLights"] ?? false), requirePrefiltered: Boolean(lightingProps["requirePrefiltered"]), ...(bent && { directionalOcclusion: "BentNormal" }), ...skyProps }), "SkyVis");
-    graph.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", analyticLights: false, shadowMode: "None", ...lightingProps }), "Lighting");
+    if (connectSky) graph.addPass(createPass(device, "SkyVisibility", { analyticLights: Boolean(lightingProps["analyticLights"] ?? false), requirePrefiltered: Boolean(lightingProps["requirePrefiltered"]), ...(bent && { directionalOcclusion: "BentNormal" }), ...skyProps }), "SkyVis");
+    graph.addPass(createPass(device, "DeferredLighting", { analyticLights: false, shadowMode: "None", ...lightingProps }), "Lighting");
     if (connectSky) {
         graph.addEdge("GBuffer.vbuffer", "SkyVis.vbuffer");
         graph.addEdge("GBuffer.viewW", "SkyVis.viewW");
@@ -960,7 +960,7 @@ gpuTest("SkyVisibility.a388MaskCutoutSamplesMipZeroAndTracedSecondarySkyFillsOve
         const g = new RenderGraph(device, "A388MaskMip0");
         g.onResize(maskSize, maskSize);
         g.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GB");
-        g.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", analyticLights: false, shadowMode: "None" }), "DL");
+        g.addPass(createPass(device, "DeferredLighting", { analyticLights: false, shadowMode: "None" }), "DL");
         g.addEdge("GB.vbuffer", "DL.vbuffer");
         g.addEdge("GB.viewW", "DL.viewW");
         g.markOutput("GB.mask");

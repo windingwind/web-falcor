@@ -77,7 +77,7 @@ const kSsrEdges: [string, string][] = [
 ];
 
 function ssrGraph(device: Device, scene: Scene, props: Record<string, unknown>, outputs: string[]) {
-    return buildGraph(device, scene, [["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }], ["HiZBuild", "Z", {}], ["SSR", "S", props]], kSsrEdges, outputs, kSize, kSize);
+    return buildGraph(device, scene, [["SkyVisibility", "Sky", {}], ["DeferredLighting", "L", { shadowMode: "None" }], ["HiZBuild", "Z", {}], ["SSR", "S", props]], kSsrEdges, outputs, kSize, kSize);
 }
 
 const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];

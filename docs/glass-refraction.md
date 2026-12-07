@@ -24,7 +24,7 @@ must provide, and env-map-only reflections) stays available as `ScreenSpace` / `
 // Explicit optional RT glass node in a raster graph (EnvPrefilterPass supplies glossy cubemap + L2 SH):
 graph.addPass(createPass(device, "GBufferRaster", {}), "G");
 graph.addPass(createPass(device, "EnvPrefilterPass", { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" }), "Env");
-graph.addPass(createPass(device, "SkyVisibility", { requirePrefiltered: true, brdf: "Material" }), "Sky");
+graph.addPass(createPass(device, "SkyVisibility", { requirePrefiltered: true }), "Sky");
 graph.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "L");
 graph.addPass(new GlassRefraction(device, new Properties({ requirePrefiltered: true })), "Glass");
 graph.addEdge("Env.envPrefiltered", "Sky.envPrefiltered");
@@ -72,9 +72,9 @@ graph.addEdge("L.color", "Glass.color");
 // ScreenSpace (batch 6): a glass-free background from a second G-buffer whose clip buffer hides the glass instances (GBufferRaster clipBuffer).
 graph.addPass(createPass(device, "GBufferRaster", {}), "G");
 graph.addPass(createPass(device, "GBufferRaster", {}), "GOpaque");
-graph.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
+graph.addPass(createPass(device, "SkyVisibility", {}), "Sky");
 graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "L");
-graph.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "SkyOpaque");
+graph.addPass(createPass(device, "SkyVisibility", {}), "SkyOpaque");
 graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "LOpaque");
 graph.addPass(
     new GlassRefraction(device, new Properties({ backgroundSource: "ScreenSpace", thicknessModel: "Slab", thickness: 0.02 })),
@@ -127,7 +127,7 @@ viewer is behind the surface):
   inside a body (Beer–Lambert);
 - traced hits (`GlassSceneRadiance.slangh`): every ray skips transmissive triangles (StandardMaterial with
   `specularTransmission > 0`) and alpha-tested cut-outs. The first opaque hit is shaded as `DeferredLighting` does in
-  its default `brdf: Material`: emission, each analytic light through `evalLightApproximate` times the material's
+  its unified material model: emission, each analytic light through `evalLightApproximate` times the material's
   `eval`, shadowed by a visibility ray (stopped by glass unless `shadowsThroughGlass`), and the env light as SH9
   diffuse irradiance (`EnvPrefilterPass.envIrradianceSH`, or the unwired legacy workgroup SH projection) times the sky visibility (`skyVisibility`: the share of four
   stratified cosine rays around the normal that escape past glass), plus the env map in the hit's mirror direction

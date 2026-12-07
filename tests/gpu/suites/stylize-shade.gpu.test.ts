@@ -81,7 +81,7 @@ async function identityCase(device: Device, scene: Scene, shadows: boolean, ssPr
         passes.push(["CascadedShadowMap", "CSM", { cascadeCount: 2, mapSize: 1024 }]);
         edges.push(["CSM.shadowMap", "L.shadowMap"], ["CSM.cascadeData", "L.cascadeData"], ["CSM.cascadeData", "S.cascadeData"], ["L.visibility", "S.visibility"]);
     }
-    passes.push(["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: shadows ? "ShadowMap" : "None" }], ["StyleShade", "S", ssProps]);
+    passes.push(["SkyVisibility", "Sky", {}], ["DeferredLighting", "L", { shadowMode: shadows ? "ShadowMap" : "None" }], ["StyleShade", "S", ssProps]);
     const outs = ["L.color", "S.color", "L.diffuse", "S.diffuse", "L.specular", "S.specular", "L.visibility"];
     const g = await runGraph(device, scene, passes, edges, outs);
     const [lc, sc, ld, sdf, ls, ss, vis] = await readAll(device, g, outs);
@@ -254,7 +254,7 @@ gpuTest("StyleShade.matchesCpuReference", async ({ device }) => {
     let worstAll = 0;
     for (const cs of cases) {
         const props: Record<string, unknown> = { ...cs.rec, envLighting: false, envBackground: false };
-        const passes: [string, string, Record<string, unknown>][] = [["StyleShade", "S", props], ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None", envLighting: false, envBackground: false }]];
+        const passes: [string, string, Record<string, unknown>][] = [["StyleShade", "S", props], ["DeferredLighting", "L", { shadowMode: "None", envLighting: false, envBackground: false }]];
         const edges: [string, string][] = [["G.vbuffer", "S.vbuffer"], ["G.viewW", "S.viewW"], ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"]];
         const outs = ["S.color", ...kGOut, "L.diffuse", "L.specular"];
         if (cs.sphere) {

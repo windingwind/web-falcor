@@ -104,9 +104,9 @@ function checkRatio(withC: Float32Array, without: Float32Array, pos: Float32Arra
 gpuTest("LightCookie.defaultHash", async ({ device }) => {
     const scene = makeScene(device, [0.3, 0.35, 0.4]);
     const configs: Record<string, unknown>[] = [
-        { brdf: "Material", shadowMode: "RayTraced" },
-        { brdf: "LambertGGX", shadowMode: "ShadowMap" },
-        { brdf: "LambertGGX", shadowMode: "None", envLighting: false },
+        { shadowMode: "RayTraced" },
+        { shadowMode: "ShadowMap" },
+        { shadowMode: "None", envLighting: false },
     ];
     for (const props of configs) {
         const passes: [string, string, Record<string, unknown>][] = [["DeferredLighting", "L", props]];
@@ -127,12 +127,12 @@ gpuTest("LightCookie.defaultHash", async ({ device }) => {
 gpuTest("LightCookie.whiteCookieIsBitwise", async ({ device }) => {
     const scene = makeScene(device, [0.3, 0.35, 0.4]);
     const white = cookieTexture(device, 4, 4, () => [1, 1, 1]).tex;
-    for (const props of [{ brdf: "Material", shadowMode: "RayTraced" }, { brdf: "LambertGGX", shadowMode: "RayTraced" }]) {
+    for (const props of [{ shadowMode: "RayTraced" }]) {
         const a = await run(device, scene, [["DeferredLighting", "L", props]], lightingEdges, ["L.color"]);
         const b = await run(device, scene, [["DeferredLighting", "L", { ...props, cookieWorldSize: 0.7, cookieOffset: [0.2, 0.4] }]], lightingEdges, ["L.color"], [["L.cookie", white]]);
         const same = bitwiseEqual(a["L.color"]!, b["L.color"]!);
         log(`white cookie ${JSON.stringify(props)}: bitwise ${same}`);
-        expectEq(same, true, `white cookie leaves the radiance bitwise unchanged (${props.brdf})`);
+        expectEq(same, true, `white cookie leaves the radiance bitwise unchanged (${props.shadowMode})`);
     }
 });
 
@@ -140,7 +140,7 @@ gpuTest("LightCookie.directionalProjectionMatchesCpu", async ({ device }) => {
     const scene = makeScene(device);
     const W = 8, H = 6, size = 1.7, off: [number, number] = [0.3, -0.15];
     const ck = cookieTexture(device, W, H, (x, y) => [rnd(x, y, 0), rnd(x, y, 1), rnd(x, y, 2)]);
-    const props = { brdf: "LambertGGX", shadowMode: "None", envLighting: false, emissive: false };
+    const props = { shadowMode: "None", envLighting: false, emissive: false };
     const a = await run(device, scene, [["DeferredLighting", "L", props]], lightingEdges, ["L.color"]);
     const b = await run(device, scene, [["DeferredLighting", "L", { ...props, cookieWorldSize: size, cookieOffset: off }]], lightingEdges, ["L.color"], [["L.cookie", ck.tex]]);
     const d = scene.getLight(0).dirW!;
@@ -171,7 +171,7 @@ gpuTest("LightCookie.spotProjectionMatchesCpu", async ({ device }) => {
         light.intensity = new float3(30, 30, 30);
         const W = 7, H = 9;
         const ck = cookieTexture(device, W, H, (x, y) => [rnd(x, y, 3), rnd(x, y, 4), rnd(x, y, 5)]);
-        const props = { brdf: "LambertGGX", shadowMode: "None", envLighting: false, emissive: false };
+        const props = { shadowMode: "None", envLighting: false, emissive: false };
         const a = await run(device, scene, [["DeferredLighting", "L", props]], lightingEdges, ["L.color"]);
         const b = await run(device, scene, [["DeferredLighting", "L", { ...props, cookieLight: 0 }]], lightingEdges, ["L.color"], [["L.cookie", ck.tex]]);
         const [T, B] = basis(dir);

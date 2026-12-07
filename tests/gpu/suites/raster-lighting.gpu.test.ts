@@ -87,7 +87,6 @@ function makeScene(device: Device, sky: number[] | null, groundRoughness = 0.5, 
 
 function addSkyVisibility(graph: RenderGraph, device: Device, lightingProps: Record<string, unknown>): void {
     graph.addPass(createPass(device, "SkyVisibility", {
-        brdf: lightingProps["brdf"] ?? "Material",
         analyticLights: lightingProps["analyticLights"] ?? true,
         requirePrefiltered: lightingProps["requirePrefiltered"] ?? false,
     }), "Sky");
@@ -145,7 +144,7 @@ async function renderLighting(device: Device, scene: Scene, lightingProps: Recor
 
 gpuTest("DeferredLighting.rayTracedMatchesMinimalPathTracerDirect", async ({ device }) => {
     const scene = makeScene(device, null);
-    const r = await renderLighting(device, scene, { brdf: "Material", shadowMode: "RayTraced", envLighting: false }, ["color", "visibility"], true);
+    const r = await renderLighting(device, scene, { shadowMode: "RayTraced", envLighting: false }, ["color", "visibility"], true);
     let maxDiff = 0, lit = 0, shadowed = 0;
     for (let i = 0; i < size * size; i++) {
         for (let c = 0; c < 3; c++) maxDiff = Math.max(maxDiff, Math.abs(r["color"]![i * 4 + c]! - r["ref"]![i * 4 + c]!));
@@ -168,7 +167,7 @@ gpuTest("DeferredLighting.lambertGgxMatchesPathTracerBsdf", async ({ device }) =
     ];
     for (const c of cases) {
         const scene = makeScene(device, null, c.roughness, true, c.ground);
-        const r = await renderLighting(device, scene, { brdf: "LambertGGX", shadowMode: "RayTraced", envLighting: false }, ["color"], true, true);
+        const r = await renderLighting(device, scene, { shadowMode: "RayTraced", envLighting: false }, ["color"], true, true);
         let maxRel = 0, n = 0;
         for (let i = 0; i < size * size; i++) {
             // The occluder quad (material 1) is a dielectric: compare the ground only, where the case's material is.
@@ -188,8 +187,8 @@ gpuTest("DeferredLighting.lambertGgxMatchesPathTracerBsdf", async ({ device }) =
 
 gpuTest("CascadedShadowMap.visibilityMatchesRayTraced", async ({ device }) => {
     const scene = makeScene(device, null);
-    const sm = await renderLighting(device, scene, { brdf: "Material", shadowMode: "ShadowMap", envLighting: false, pcfRadius: 0 }, ["visibility", "color"]);
-    const rt = await renderLighting(device, scene, { brdf: "Material", shadowMode: "RayTraced", envLighting: false }, ["visibility", "color"]);
+    const sm = await renderLighting(device, scene, { shadowMode: "ShadowMap", envLighting: false, pcfRadius: 0 }, ["visibility", "color"]);
+    const rt = await renderLighting(device, scene, { shadowMode: "RayTraced", envLighting: false }, ["visibility", "color"]);
     let hits = 0, mismatch = 0, shadowed = 0;
     for (let i = 0; i < size * size; i++) {
         if (sm["mask"]![i] !== 1) continue;
@@ -205,7 +204,7 @@ gpuTest("CascadedShadowMap.visibilityMatchesRayTraced", async ({ device }) => {
 gpuTest("DeferredLighting.constantSkyIrradiance", async ({ device }) => {
     const sky = [0.4, 0.5, 0.6];
     const scene = makeScene(device, sky, 0.5, false);
-    const r = await renderLighting(device, scene, { brdf: "Material", analyticLights: false, envBackground: true }, ["diffuse", "color"], false, false, false, ["diffuseOpacity"]);
+    const r = await renderLighting(device, scene, { analyticLights: false, envBackground: true }, ["diffuse", "color"], false, false, false, ["diffuseOpacity"]);
     // Ground pixels: diffuse = the material's diffuse reflection albedo * L for an unobstructed constant sky. The albedo
     // is the BSDF's (A211: base colour under the dielectric specular layer, 0.8 (1 - E)), as GBuffer.diffuseOpacity reports.
     let n = 0, maxRel = 0;
@@ -232,7 +231,7 @@ function bitwiseDiff(a: Float32Array, b: Float32Array): number {
 
 gpuTest("DeferredLighting.envSpecOcclusionAutoInEveryShadowMode", async ({ device }) => {
     const scene = makeScene(device, [0.4, 0.5, 0.6]);
-    const base = { brdf: "LambertGGX", analyticLights: false };
+    const base = { analyticLights: false };
     const spec: Record<string, Float32Array> = {};
     let ground: Record<string, Float32Array> | undefined;
     for (const mode of ["ShadowMap", "None", "RayTraced"]) {
@@ -255,9 +254,9 @@ gpuTest("DeferredLighting.envSpecOcclusionAutoInEveryShadowMode", async ({ devic
 gpuTest("DeferredLighting.envSpecOcclusionWithoutEnvMapIsNoOp", async ({ device }) => {
     const scene = makeScene(device, null);
     for (const mode of ["ShadowMap", "None", "RayTraced"]) {
-        const ref = await renderLighting(device, scene, { brdf: "LambertGGX", shadowMode: mode, envSpecularOcclusion: "Off" }, ["color", "specular"]);
+        const ref = await renderLighting(device, scene, { shadowMode: mode, envSpecularOcclusion: "Off" }, ["color", "specular"]);
         for (const eo of ["Auto", "On"]) {
-            const r = await renderLighting(device, scene, { brdf: "LambertGGX", shadowMode: mode, envSpecularOcclusion: eo }, ["color", "specular"]);
+            const r = await renderLighting(device, scene, { shadowMode: mode, envSpecularOcclusion: eo }, ["color", "specular"]);
             expectEq(bitwiseDiff(r["color"]!, ref["color"]!) + bitwiseDiff(r["specular"]!, ref["specular"]!), 0, `no env map, ${mode}: ${eo} == Off (bitwise)`);
         }
     }
@@ -265,7 +264,7 @@ gpuTest("DeferredLighting.envSpecOcclusionWithoutEnvMapIsNoOp", async ({ device 
 
 gpuTest("DeferredLighting.roughSurfaceDoesNotUseASingleMirrorRay", async ({ device }) => {
     const scene = makeScene(device, [0.4, 0.5, 0.6]);
-    const common = { brdf: "LambertGGX", analyticLights: false, requirePrefiltered: true, shadowMode: "ShadowMap" };
+    const common = { analyticLights: false, requirePrefiltered: true, shadowMode: "ShadowMap" };
     const measure = (mode: string, extra: Record<string, unknown> = {}) =>
         renderLighting(device, scene, { ...common, envSpecularOcclusion: mode, ...extra }, ["specular"], false, true, true, true);
     const on = await measure("On"), auto = await measure("Auto"), off = await measure("Off");
@@ -326,7 +325,7 @@ gpuTest("DeferredLighting.envSpecOcclusionDarkensRoughWalls", async ({ device })
     for (const roughness of [0.9, 1.0]) {
         const scene = makeScene(device, [0.4, 0.5, 0.6], roughness);
         for (const mode of ["ShadowMap", "None", "RayTraced"]) {
-            const common = { brdf: "LambertGGX", analyticLights: false, shadowMode: mode };
+            const common = { analyticLights: false, shadowMode: mode };
             const on = await renderLighting(device, scene, { ...common, envSpecularOcclusion: "Auto" }, ["specular"], false, true, true);
             const off = await renderLighting(device, scene, { ...common, envSpecularOcclusion: "Off" }, ["specular"]);
             await expectBroadLobeOcclusion(on, off["specular"]!, roughness, `roughness ${roughness}, ${mode}`);
@@ -338,7 +337,7 @@ gpuTest("DeferredLighting.envSpecOcclusionAutoWithPrefilteredEnv", async ({ devi
     // (a) Active prefiltered environment (EnvPrefilterPass -> DeferredLighting): Auto == On bitwise, Off != On,
     // independent of shadow mode, and matching the broad-lobe attenuation reference.
     const activeScene = makeScene(device, [0.4, 0.5, 0.6]);
-    const base = { brdf: "LambertGGX", analyticLights: false, requirePrefiltered: true };
+    const base = { analyticLights: false, requirePrefiltered: true };
     const spec: Record<string, Float32Array> = {};
     let ground: Record<string, Float32Array> | undefined;
     for (const mode of ["ShadowMap", "None", "RayTraced"]) {
@@ -384,7 +383,7 @@ gpuTest("DeferredLighting.envSpecOcclusionAutoWithPrefilteredEnv", async ({ devi
             const ref = await renderLighting(
                 device,
                 inactiveScene,
-                { brdf: "LambertGGX", requirePrefiltered: true, shadowMode: mode, envSpecularOcclusion: "Off" },
+                { requirePrefiltered: true, shadowMode: mode, envSpecularOcclusion: "Off" },
                 ["color", "specular"],
                 false, false, false, true,
             );
@@ -392,7 +391,7 @@ gpuTest("DeferredLighting.envSpecOcclusionAutoWithPrefilteredEnv", async ({ devi
                 const r = await renderLighting(
                     device,
                     inactiveScene,
-                    { brdf: "LambertGGX", requirePrefiltered: true, shadowMode: mode, envSpecularOcclusion: eo },
+                    { requirePrefiltered: true, shadowMode: mode, envSpecularOcclusion: eo },
                     ["color", "specular"],
                     false, false, false, true,
                 );
@@ -408,7 +407,7 @@ gpuTest("DeferredLighting.envSpecOcclusionAutoWithPrefilteredEnv", async ({ devi
 
 gpuTest("CascadedShadowMap.cascadeDataBufferEdgeMatchesDictionaryBitExact", async ({ device }) => {
     const scene = makeScene(device, [0.3, 0.4, 0.5]);
-    const props = { brdf: "LambertGGX", shadowMode: "ShadowMap", envLighting: true, pcfRadius: 1 };
+    const props = { shadowMode: "ShadowMap", envLighting: true, pcfRadius: 1 };
     const legacy = await renderLighting(device, scene, props, ["color", "visibility"]);
 
     const graph = new RenderGraph(device, "CsmBufferEdgeTest");
@@ -463,7 +462,7 @@ gpuTest("DeferredLighting.whiteFurnaceConservesEnergy", async ({ device }) => {
     scene.camera.setPosition(new float3(0, 4.5, 6));
     scene.camera.setTarget(new float3(0, 0, 0));
     scene.camera.setAspectRatio(1.0);
-    const r = await renderLighting(device, scene, { brdf: "LambertGGX", analyticLights: false, envSpecularOcclusion: "Off" }, ["color"], false, true);
+    const r = await renderLighting(device, scene, { analyticLights: false, envSpecularOcclusion: "Off" }, ["color"], false, true);
     const color = r["color"]!, posW = r["posW"]!, mask = r["mask"]!;
     for (let k = 0; k < cases.length; k++) {
         let n = 0, maxRel = 0, sumSignedRel = 0;
@@ -507,8 +506,8 @@ gpuTest("DeferredLighting.shadowMapModeShadowsLightsTheMapDoesNotCover", async (
     scene.camera.setPosition(new float3(0.8, 2.2, 2.4));
     scene.camera.setTarget(new float3(0, 0, 0));
     scene.camera.setAspectRatio(1.0);
-    const sm = await renderLighting(device, scene, { brdf: "LambertGGX", shadowMode: "ShadowMap", envLighting: false }, ["color", "diffuse"], false, true);
-    const rt = await renderLighting(device, scene, { brdf: "LambertGGX", shadowMode: "RayTraced", envLighting: false }, ["color", "diffuse"]);
+    const sm = await renderLighting(device, scene, { shadowMode: "ShadowMap", envLighting: false }, ["color", "diffuse"], false, true);
+    const rt = await renderLighting(device, scene, { shadowMode: "RayTraced", envLighting: false }, ["color", "diffuse"]);
     let ground = 0, dark = 0;
     for (let i = 0; i < size * size; i++) {
         if (sm["mask"]![i] !== 1 || Math.abs(sm["posW"]![i * 4 + 1]!) > 1e-4) continue;
@@ -557,10 +556,10 @@ gpuTest("DeferredLighting.shadowMapSpotlightHonorsOcclusionAndKhrSpecular", asyn
     };
 
     const sceneKhr = makeScene(0.25);
-    const sm = await renderLighting(device, sceneKhr, { brdf: "LambertGGX", shadowMode: "ShadowMap", envLighting: false }, ["color", "diffuse", "specular"], false, true);
-    const rt = await renderLighting(device, sceneKhr, { brdf: "LambertGGX", shadowMode: "RayTraced", envLighting: false }, ["color", "diffuse", "specular"]);
-    const unshadowed = await renderLighting(device, sceneKhr, { brdf: "LambertGGX", shadowMode: "None", envLighting: false }, ["color", "diffuse", "specular"]);
-    const smDefaultSpec = await renderLighting(device, makeScene(undefined), { brdf: "LambertGGX", shadowMode: "ShadowMap", envLighting: false }, ["color", "diffuse", "specular"], false, true);
+    const sm = await renderLighting(device, sceneKhr, { shadowMode: "ShadowMap", envLighting: false }, ["color", "diffuse", "specular"], false, true);
+    const rt = await renderLighting(device, sceneKhr, { shadowMode: "RayTraced", envLighting: false }, ["color", "diffuse", "specular"]);
+    const unshadowed = await renderLighting(device, sceneKhr, { shadowMode: "None", envLighting: false }, ["color", "diffuse", "specular"]);
+    const smDefaultSpec = await renderLighting(device, makeScene(undefined), { shadowMode: "ShadowMap", envLighting: false }, ["color", "diffuse", "specular"], false, true);
 
     let ground = 0, shadowed = 0, unshadowedLitOnShadowed = 0, openCount = 0;
     let openSpecKhr = 0, openSpecDefault = 0;
@@ -592,7 +591,7 @@ gpuTest("DeferredLighting.broadSkyOcclusionOnBothEnvironmentSources", async ({de
             const scene = makeScene(device, active ? [0.4, 0.5, 0.6] : null, 1);
             let first: Float32Array | undefined;
             for (const shadowMode of ["ShadowMap", "None", "RayTraced"]) {
-                const props = {brdf:"LambertGGX", analyticLights:false, requirePrefiltered:wired, shadowMode};
+                const props = {analyticLights:false, requirePrefiltered:wired, shadowMode};
                 const draw = (envSpecularOcclusion: string) => renderLighting(device, scene,
                     {...props, envSpecularOcclusion}, ["specular"], false, true, false, wired);
                 const auto = await draw("Auto"), on = await draw("On"), off = await draw("Off");

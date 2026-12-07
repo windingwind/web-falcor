@@ -137,7 +137,6 @@ gpuTest("A454.deferredSmallAlphaSecondaryReflectionFinite", async ({ device }) =
     graph.addPass(createPass(device, "GBufferRaster", {}), "GB");
     graph.addPass(createPass(device, "CascadedShadowMap", {}), "CSM");
     graph.addPass(createPass(device, "DeferredLighting", {
-        brdf: "LambertGGX",
         shadowMode: "ShadowMap",
         envSpecularOcclusion: "Auto",
         skySpecularSamples: 4,

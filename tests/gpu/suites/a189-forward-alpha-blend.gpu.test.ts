@@ -88,7 +88,7 @@ gpuTest("A189ForwardAlphaBlend.consistentBackFaceShadesLikeFront", async ({ devi
             device,
             scene,
             [
-                ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None", skyLighting: "Off" }],
+                ["DeferredLighting", "Light", { shadowMode: "None", skyLighting: "Off" }],
                 ["ForwardAlphaBlend", "Blend", { shadowMode: "None" }],
             ],
             [
@@ -245,7 +245,7 @@ gpuTest("A189ForwardAlphaBlend.twoSidedSortPreventsBackFaceOverwrite", async ({ 
             device,
             scene,
             [
-                ["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None", skyLighting: "Off", envBackground: false }],
+                ["DeferredLighting", "Light", { shadowMode: "None", skyLighting: "Off", envBackground: false }],
                 ["ForwardAlphaBlend", "Blend", { shadowMode: "None", skyLighting: "Off", twoSidedSort }],
             ],
             [
@@ -474,9 +474,9 @@ gpuTest("A189ForwardAlphaBlend.skyVisibilityEdgeAndMissingEdgeThrow", async ({ d
         const g = new RenderGraph(device, "SkyVisibilityTest");
         g.onResize(kSize, kSize);
         g.addPass(createPass(device, "GBufferRaster", new Properties()), "GB");
-        g.addPass(createPass(device, "SkyVisibility", new Properties({ brdf: "LambertGGX" })), "SkyVis");
+        g.addPass(createPass(device, "SkyVisibility", new Properties({})), "SkyVis");
         g.addPass(
-            createPass(device, "DeferredLighting", new Properties({ brdf: "LambertGGX", shadowMode: "None", skyLighting: "SkyVisibility", envBackground: false })),
+            createPass(device, "DeferredLighting", new Properties({ shadowMode: "None", skyLighting: "SkyVisibility", envBackground: false })),
             "DL",
         );
         g.addPass(

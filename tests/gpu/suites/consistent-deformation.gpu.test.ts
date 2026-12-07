@@ -66,7 +66,7 @@ function gbufferGraph(device: Device, scene: Scene): RenderGraph {
 function shadowGraph(device: Device, scene: Scene): RenderGraph {
     const passes: PassDecl[] = [
         ["CascadedShadowMap", "CSM", { mapSize: 1024 }],
-        ["DeferredLighting", "L", { brdf: "LambertGGX", skyLighting: "Off", shadowMode: "ShadowMap" }],
+        ["DeferredLighting", "L", { skyLighting: "Off", shadowMode: "ShadowMap" }],
     ];
     const edges: [string, string][] = [
         ["G.vbuffer", "L.vbuffer"],
@@ -81,7 +81,7 @@ function shadowGraph(device: Device, scene: Scene): RenderGraph {
 function rayTracedGraph(device: Device, scene: Scene): RenderGraph {
     const passes: PassDecl[] = [
         ["GBufferRT", "RT", { samplePattern: "Center" }],
-        ["DeferredLighting", "L", { brdf: "LambertGGX", skyLighting: "Off", shadowMode: "RayTraced" }],
+        ["DeferredLighting", "L", { skyLighting: "Off", shadowMode: "RayTraced" }],
     ];
     const edges: [string, string][] = [
         ["G.vbuffer", "L.vbuffer"],

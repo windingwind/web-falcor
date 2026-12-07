@@ -159,7 +159,7 @@ function buildGraph(device: Device, scene: Scene, mode: ShadowMode | null, pulli
     const outputs = ["G.posW", "G.normW", "G.faceNormalW"];
     if (pulling && !mode) outputs.push("G.vbuffer");
     if (mode) {
-        g.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", shadowMode: mode, skyLighting: "Off" }), "L");
+        g.addPass(createPass(device, "DeferredLighting", { shadowMode: mode, skyLighting: "Off" }), "L");
         g.addEdge("G.vbuffer", "L.vbuffer");
         g.addEdge("G.viewW", "L.viewW");
         outputs.push("L.color", "L.visibility");

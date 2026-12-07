@@ -142,7 +142,6 @@ function presetEyeGraphSpec(
                 properties: {
                     requirePrefiltered: true,
                     directionalOcclusion: "BentNormal",
-                    brdf: "Material",
                     ...(full ? { bounces: 3 } : {}),
                     rngMode: modeName,
                     worldRngQuantizeScale: quantizeScale,

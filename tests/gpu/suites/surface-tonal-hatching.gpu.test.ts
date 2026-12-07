@@ -216,7 +216,7 @@ function buildGraph(
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
     let color = "G.diffuseOpacity";
     if (source === ColorSource.Lit) {
-        const lighting = { brdf: "LambertGGX", shadowMode: "None", envLighting: false, envBackground: options.envBackground === true };
+        const lighting = { shadowMode: "None", envLighting: false, envBackground: options.envBackground === true };
         graph.addPass(createPass(device, "DeferredLighting", lighting), "L");
         graph.addEdge("G.vbuffer", "L.vbuffer");
         graph.addEdge("G.viewW", "L.viewW");

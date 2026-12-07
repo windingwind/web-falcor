@@ -534,7 +534,7 @@ gpuTest("GlassRefraction.coldVsConsecutive", async ({ device }) => {
             "Glass",
         );
         graph.addEdge("G.vbuffer", "L.vbuffer");
-        graph.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
+        graph.addPass(createPass(device, "SkyVisibility", {}), "Sky");
         graph.addEdge("G.vbuffer", "Sky.vbuffer");
         graph.addEdge("Sky.skyIndirect", "L.skyIndirect");
         graph.addEdge("G.vbuffer", "Glass.vbuffer");
@@ -1019,7 +1019,7 @@ gpuTest("GlassRefraction.seeThroughColdVsConsecutive", async ({ device }) => {
         graph.addPass(createGBuffer(device), "G");
         graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "None" }), "L");
         graph.addPass(new GlassRefraction(device, new Properties({ thicknessModel: "Slab", thickness: 0.1 })), "Glass");
-        graph.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
+        graph.addPass(createPass(device, "SkyVisibility", {}), "Sky");
         graph.addEdge("G.vbuffer", "Sky.vbuffer");
         graph.addEdge("Sky.skyIndirect", "L.skyIndirect");
         graph.addEdge("G.vbuffer", "L.vbuffer");

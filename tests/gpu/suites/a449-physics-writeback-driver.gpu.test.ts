@@ -92,7 +92,7 @@ gpuTest("A449.physicsGeometryDriverUsesInGraphWritebackAndSetPropertiesActions",
     const renderGraph = new RenderGraph(device, "A449-phys-render");
     renderGraph.onResize(kSize, kSize);
     renderGraph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GB");
-    renderGraph.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", shadowMode: "RayTraced" }), "Lit");
+    renderGraph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced" }), "Lit");
     renderGraph.addEdge("GB.vbuffer", "Lit.vbuffer");
     renderGraph.addEdge("GB.viewW", "Lit.viewW");
     renderGraph.markOutput("Lit.color");

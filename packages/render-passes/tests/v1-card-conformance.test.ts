@@ -412,7 +412,10 @@ describe("v1 graph-reader CSM edge migration (A345)", () => {
             GBuffer: make("GBufferRaster").reflect(compileData),
             CSM: make("CascadedShadowMap").reflect(compileData),
         };
-        const pass = make("DeferredLighting", card.example.passes[0].params);
+        // The frozen example still carries `brdf: "Material"` (removed in A211 phase 4): the engine rejects it, the v1 reader drops it.
+        expect(card.example.passes[0].params.brdf).toBe("Material");
+        expect(() => make("DeferredLighting", card.example.passes[0].params)).toThrow(/removed property 'brdf'/);
+        const pass = make("DeferredLighting", readReplayPassProperties("DeferredLighting", card.example.passes[0].params, "v1"));
 
         const fullSpec = {
             passes: [
@@ -435,14 +438,15 @@ describe("v1 graph-reader CSM edge migration (A345)", () => {
             unvLog.mockRestore();
         }
 
-        // Versioned v1 copy: real buildGraph + readReplayGraph emits exactly one named log and compiles.
+        // Versioned v1 copy: real buildGraph + readReplayGraph emits the named logs (A211 brdf drop, A345 edge) and compiles.
         const v1Spec = { recipeVersion: kV1RecipeVersion as "v1", ...fullSpec, edges: [...fullSpec.edges] };
         const origEdges = [...v1Spec.edges];
         const infoLog = vi.spyOn(console, "info").mockImplementation(() => {});
         try {
             const built = buildGraph(kStubDevice, v1Spec, "v1-csm-card", 64, 64);
             expect(built.getPass("P")).toBeDefined();
-            expect(infoLog).toHaveBeenCalledTimes(1);
+            expect(infoLog).toHaveBeenCalledTimes(2);
+            expect(infoLog).toHaveBeenCalledWith('A211 v1-brdf-removed: pass "P" drops brdf "Material" (the unified material BSDF is the only model).');
             expect(infoLog).toHaveBeenCalledWith(`A345 ${kV1CsmCascadeDataMigrationId}: "CSM" -> "P"`);
             expect(v1Spec.edges).toEqual(origEdges);
             expect(card.example.edges.some((e: string) => e.includes(kCascadeDataField))).toBe(false);
@@ -471,7 +475,7 @@ describe("v1 graph-reader CSM edge migration (A345)", () => {
 
     it("composes A227 pass-param and A345 CSM-edge migrations in one v1 reader and rejects unsupported versions", () => {
         const ptParams = Object.freeze({ colorFormat: "LogLuvHDR", samplesPerPixel: 2 });
-        const dlParams = Object.freeze({ brdf: "Material", shadowMode: "ShadowMap" });
+        const dlParams = Object.freeze({ shadowMode: "ShadowMap" });
         const combined = {
             recipeVersion: "v1" as const,
             passes: [

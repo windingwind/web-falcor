@@ -651,10 +651,10 @@ struct MaterialSystem : IBsdfLut
         return weight > 0.f ? 1.f : spec.b;
     }
 
-    /** WebFalcor: the plain diffuse albedo of a standard material for DeferredLighting's LambertGGX model (render-fix):
+    /** WebFalcor: the plain diffuse albedo of a standard material for DeferredLighting's model (render-fix):
         base colour x (1 - metallic) (SpecGloss: the diffuse colour) x (1 - specular transmission weight), without the
         layers that BSDFProperties.diffuseReflectionAlbedo already folds in (the clearcoat's 1 - c Fc and the Charlie
-        sheen), because the LambertGGX model layers coat and sheen itself. False for non-standard materials. */
+        sheen), because DeferredLighting's model layers coat and sheen itself. False for non-standard materials. */
     bool getPrincipledDiffuseAlbedo<L:ITextureSampler>(const uint materialID, const float2 uv, const float2 uv1, L lod, out float3 albedo)
     {
         albedo = float3(0.f);
@@ -687,7 +687,7 @@ struct MaterialSystem : IBsdfLut
     /** WebFalcor: the Principled lobes a standard material builds (as StandardMaterial.setupBSDF does): metallic, base
         colour (the metallic lobe's F0) and the dielectric lobe's F0 = saturate(F0(ior) * KHR specular weight * colour),
         0 for weight 0 (no dielectric lobe, as Cycles). SpecGloss materials: metallic 0, F0 = their specular colour.
-        DeferredLighting's LambertGGX energy terms (BsdfEnergyLut.slangh) use them. False for non-standard materials. */
+        DeferredLighting's energy terms (BsdfEnergyLut.slangh) use them. False for non-standard materials. */
     bool getPrincipledLobes<L:ITextureSampler>(const uint materialID, const float2 uv, const float2 uv1, L lod, out float metallic, out float3 baseColor, out float3 dielectricF0)
     {
         metallic = 0.f;

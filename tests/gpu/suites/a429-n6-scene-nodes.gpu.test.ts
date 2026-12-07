@@ -62,7 +62,7 @@ function buildRasterGraph(device: Device, scene: Scene, w: number, h: number): R
     const g = new RenderGraph(device, "RasterBase");
     g.onResize(w, h);
     g.addPass(createPass(device, "GBufferRaster", {}), "GBuf");
-    g.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", envLighting: false, shadowMode: "None" }), "Light");
+    g.addPass(createPass(device, "DeferredLighting", { envLighting: false, shadowMode: "None" }), "Light");
     g.addEdge("GBuf.vbuffer", "Light.vbuffer");
     g.markOutput("Light.color");
     g.setScene(scene);

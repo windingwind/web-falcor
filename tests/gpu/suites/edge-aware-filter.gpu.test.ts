@@ -7,7 +7,7 @@ import { createPass } from "@web-falcor/falcor";
 import { gpuTest, expectEq } from "../harness/registry.js";
 import { bitwiseEqual, kSize, log, makeScene, readAll, runGraph, type PassDecl, type V3 } from "./stylize-helpers.js";
 
-const kLit: PassDecl[] = [["SkyVisibility", "Sky", { brdf: "Material" }], ["DeferredLighting", "L", { shadowMode: "RayTraced" }], ["ToneMapper", "TM", { operator: "Aces", autoExposure: false, exposureCompensation: 0, clamp: true, outputFormat: "RGBA32Float" }]];
+const kLit: PassDecl[] = [["SkyVisibility", "Sky", {}], ["DeferredLighting", "L", { shadowMode: "RayTraced" }], ["ToneMapper", "TM", { operator: "Aces", autoExposure: false, exposureCompensation: 0, clamp: true, outputFormat: "RGBA32Float" }]];
 const kLitEdges: [string, string][] = [["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"], ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["L.color", "TM.src"]];
 const SKY: V3 = [0.3, 0.35, 0.45];
 const W = kSize, H = kSize;

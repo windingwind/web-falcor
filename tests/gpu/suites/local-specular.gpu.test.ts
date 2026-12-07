@@ -76,7 +76,6 @@ async function runUpstream(
         g.addEdge("Sky.skyBounce", "Loc.skyBounce");
     }
     g.addPass(createPass(device, "DeferredLighting", {
-        brdf: "LambertGGX",
         shadowMode: "None",
         envSpecularOcclusion: "On",
         indirectSpecular: localSpecProps !== null,
@@ -194,7 +193,7 @@ gpuTest("LocalSpecular.composesConfidenceBlendedWithSSR", async ({ device }) => 
     g.onResize(size, size);
     g.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GB");
     g.addPass(createPass(device, "SkyVisibility", { gridSize: 8, analyticLights: false }), "Sky");
-    g.addPass(createPass(device, "DeferredLighting", { brdf: "LambertGGX", shadowMode: "None", envSpecularOcclusion: "On" }), "L");
+    g.addPass(createPass(device, "DeferredLighting", { shadowMode: "None", envSpecularOcclusion: "On" }), "L");
     g.addPass(createPass(device, "HiZBuild", {}), "Z");
     g.addPass(createPass(device, "SSR", { maxRoughness: 0.6, temporal: false }), "S");
     g.addPass(createPass(device, "LocalSpecular", { raysPerPixel: 4, minRoughness: 0.1, maxRoughness: 1.0, resolve: true, bounceShading: true }), "Loc");

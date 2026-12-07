@@ -89,8 +89,9 @@ import {
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 
-/** Shading model of traced hits, as DeferredLighting's brdf property (render-fix step 8). */
-const kGlassBrdf = { Material: 0, LambertGGX: 1 } as const;
+const kRemovedProperties: Record<string, string> = {
+    brdf: "A211 phase 4: the unified material BSDF is the only model (the 'Material' / 'LambertGGX' choice and the BRDF_MODEL permutation are removed); remove this property.",
+};
 
 const kPassName = "GlassRefraction";
 const kShaderFile = "RenderPasses/Glass/GlassTransport.cs.slang";
@@ -179,8 +180,6 @@ abstract class GlassSettings extends RenderPass {
     protected mShadowsThroughGlass = false;
     /** Traced hits scale their SH sky light by the share of four rays that escape (false = unshadowed, as DeferredLighting). */
     protected mSkyVisibility = true;
-    /** Shading model of traced hits (render-fix step 8): DeferredLighting's brdf; "Material" = the scene BSDF. */
-    protected mBrdf: "Material" | "LambertGGX" = "Material";
     /** Scales every material's transmission weight; 0 bypasses the pass (dst = color bit for bit). */
     protected mStrength = 1;
 
@@ -198,6 +197,9 @@ abstract class GlassSettings extends RenderPass {
 
     /** Validates the whole update before applying any of it; an invalid value throws and keeps the previous state. */
     override setProperties(properties: Properties): void {
+        for (const [key, hint] of Object.entries(kRemovedProperties)) {
+            if (properties.has(key)) throw new Error(`${kPassName}: removed property '${key}' (${hint})`);
+        }
         const reader = new PropertyReader(kPassName, properties);
         const backgroundSource = reader.enumeration("backgroundSource", this.mBackgroundSource, GlassBackgroundSource);
         const reflectionSource = reader.enumeration("reflectionSource", this.mReflectionSource, GlassReflectionSource);
@@ -218,7 +220,6 @@ abstract class GlassSettings extends RenderPass {
         const strength = reader.number("strength", this.mStrength, 0, 1);
         reader.number("envSpecularOcclusionMaxRoughness", 1, 0, 1);
         reader.boolean("envSpecularOcclusionFade", false);
-        const brdf = reader.enumeration("brdf", kGlassBrdf[this.mBrdf], kGlassBrdf) === kGlassBrdf.LambertGGX ? "LambertGGX" : "Material";
         const importedDirection = reader.enumeration("directionalOcclusion", DirectionalOcclusion.BentNormal, DirectionalOcclusion);
         const legacyDiffuseDirections = reader.boolean("legacyDiffuseDirections",
             properties.has("directionalOcclusion") ? importedDirection === DirectionalOcclusion.Legacy : this.legacyDiffuseDirections);
@@ -253,7 +254,7 @@ abstract class GlassSettings extends RenderPass {
         this.mShadowsThroughGlass = shadowsThroughGlass;
         this.mSkyVisibility = skyVisibility;
         this.mStrength = strength;
-        this.mBrdf = brdf;
+
     }
 
     /** Every property, enums by name; feeding it back to setProperties is a no-op. */
@@ -276,7 +277,7 @@ abstract class GlassSettings extends RenderPass {
             shadowsThroughGlass: this.mShadowsThroughGlass,
             skyVisibility: this.mSkyVisibility,
             strength: this.mStrength,
-            brdf: this.mBrdf,
+
         });
     }
 
@@ -330,7 +331,7 @@ abstract class GlassSettings extends RenderPass {
 
 }
 
-const receiverKeys = new Set(["skyVisibility","shadowsThroughGlass","brdf","legacyDiffuseDirections",
+const receiverKeys = new Set(["skyVisibility","shadowsThroughGlass","legacyDiffuseDirections",
     "directionalOcclusion","skyGridSize","skySpecularSamples","skySpecularSeed","envSpecularOcclusion",
     "envSpecularOcclusionMaxRoughness","envSpecularOcclusionFade"]);
 function memberSettings(p: Properties, receiver: boolean): Properties {
@@ -804,7 +805,7 @@ class GlassReceiverShading extends GlassSettings {
             ...(clip && {INSTANCE_CLIP:1}), SAMPLED_SKY_GGX:useEnv ? 1 : 0,
             SKY_HIT_GRID:this.skyGridSize,
             SKY_VISIBILITY:this.mSkyVisibility ? 1 : 0, USE_ANALYTIC_LIGHTS:scene.useAnalyticLights ? 1 : 0,
-            BRDF_MODEL:this.mBrdf === "LambertGGX" ? 1 : 0, USE_EMISSIVE:1,
+            USE_EMISSIVE:1,
             HAS_FINITE_EMITTERS:scene.hasFiniteEmitters ? 1 : 0,
         }) : new DefineList().add("GLASS_EMPTY",1);
         if (!this.mPass || this.mPassKey !== defines.key()) {
@@ -879,7 +880,7 @@ class GlassSharpHitLighting extends RenderPass {
         const defines = scene.getSceneDefines().addAll(this.generator.getDefines()).addAll({
             USE_ENV_LIGHT:1, USE_ANALYTIC_LIGHTS:scene.useAnalyticLights ? 1 : 0, USE_EMISSIVE:1,
             HAS_FINITE_EMITTERS:scene.hasFiniteEmitters ? 1 : 0,
-            BRDF_MODEL:0, SKY_UNIT_VISIBILITY:0,
+            SKY_UNIT_VISIBILITY:0,
             ...(clip && {INSTANCE_CLIP:1}), ...(env && {ENV_PREFILTERED_INPUT:1}),
         });
         if (!this.pass || this.key !== defines.key()) {

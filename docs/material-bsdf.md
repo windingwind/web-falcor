@@ -68,16 +68,24 @@ All table reads happen once in `StandardMaterial.setupMaterialInstance` (`evalEn
 `IBsdfLut`); the instance carries a `StandardEnergyTerms` value and reads no table. `sample()` picks among sheen, coat,
 specular, diffuse, diffuse transmission and specular transmission by their layered albedos, and its weight equals
 `eval / evalPdf` for every non-delta lobe. Multiscatter is always on: there is no single-scatter switch. The
-differentiable path (`evalAD`) keeps upstream's analytic StandardBSDF because the table lookups are not differentiable.
+differentiable path (`evalAD`, A211 phase 4) is the same layered function as `eval` (`evalLayered`): the analytic lobes are
+`[Differentiable]`; the table energy terms (multiscatter, diffuse layer weight, metallic mix, dielectric F0) enter through
+`DiffMaterialData` slots 14..19 as first-order expansions about the primal point, with central finite differences of the
+table lookups as their derivative (`StandardMaterial.energyJacobian`), so `evalAD` equals `eval` bit for bit and its gradients
+match finite differences of the loss to 2e-3 (`BSDFOptimizer.gradientsMatchFiniteDifferencesAndConverge`,
+`BSDFOptimizer.evalADPrimalEqualsForwardEval`). Coat, sheen and anisotropy are constants there.
+
+The four integral tables regenerate from their definitions with `scripts/gen-bsdf-lut.mjs` (`packages/falcor/tests/bsdf-lut-regen.test.ts`);
+`sheen_ltc` (Zeltner 2022 LTC fit) is shipped data only.
 
 Node contract: no node, property, edge or permutation is added or changed. Every material evaluator (MinimalPathTracer,
-PathTracer, the BSDF integrator/viewer, DeferredLighting `brdf: "Material"`) now evaluates this BSDF through
+PathTracer, the BSDF integrator/viewer, DeferredLighting) now evaluates this BSDF through
 `gScene.materials`. Every term follows Cycles 4.4.3's Principled closure term by term (no fitted factor); offline, these terms reproduce Cycles' 16-cell multiscatter white furnace to 0.0018 (`.scratch/A211/lutgen/cycles_terms.py`). Evidence: `BsdfFurnace.whiteOpaqueConservesEnergy` (white metals and dielectrics, roughness 0..1,
-within 2%) and `DeferredLighting.lambertGgxMatchesPathTracerBsdf` (the raster LambertGGX model equals the path
+within 2%) and `DeferredLighting.lambertGgxMatchesPathTracerBsdf` (the raster model equals the path
 tracer's BSDF for direct light). Native-Falcor oracle images diverge on purpose (the target is Cycles); they are
 re-baselined through `check_tolerance` with the old values kept.
 
-Raster consequence: `evalPrincipledEnergy` is shared, so DeferredLighting / ForwardAlphaBlend / StyleShade's LambertGGX
+Raster consequence: `evalPrincipledEnergy` is shared, so DeferredLighting / ForwardAlphaBlend / StyleShade's
 direct dielectric specular now carries the same Kulla-Conty compensation and diffuse layering; metals are unchanged. Their direct
 dielectric Fresnel is still Schlick until phase 3 moves the raster passes onto the material BSDF
 (`DeferredLighting.lambertGgxMatchesPathTracerBsdf` is strict for metals, logged for dielectrics).
@@ -91,6 +99,6 @@ makes the WGSL backend emit nothing for every material-dispatching program witho
 | Phase | Content | Status |
 |---|---|---|
 | 1 | Tables and lookups moved into the material system; the raster passes' five private copies removed | done |
-| 2 | Unified BSDF in `StandardMaterialInstance` (path tracers and every other material evaluator) | in review |
-| 3 | The five raster passes call the material BSDF instead of their own Lambert + GGX | pending |
-| 4 | `brdf: "LambertGGX"` and the `BRDF_MODEL` permutation are removed | pending |
+| 2 | Unified BSDF in `StandardMaterialInstance` (path tracers and every other material evaluator) | done |
+| 3 | The five raster passes call the material BSDF instead of their own Lambert + GGX | done |
+| 4 | `evalAD` on the unified BSDF; table regeneration script; the `brdf` property and the `BRDF_MODEL` permutation are removed (DeferredLighting, SkyVisibility, GlassRefraction reject `brdf`; the v1 reader drops it: `A211 v1-brdf-removed`) | in review |

@@ -134,7 +134,7 @@ function rainGraph(device: Device, scene: Scene, props: Record<string, unknown>,
     const passes: PassDecl[] = [["RainLayer", "R", props]];
     const edges: [string, string][] = [["G.posW", "R.posW"]];
     if (dc) {
-        passes.unshift(["SkyVisibility", "Sky", { brdf: "LambertGGX" }], ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }]);
+        passes.unshift(["SkyVisibility", "Sky", {}], ["DeferredLighting", "L", { shadowMode: "None" }]);
         passes.push(["DepthComposite", "D", { alphaMode: "premultiplied" }]);
         edges.push(["G.vbuffer", "Sky.vbuffer"], ["G.viewW", "Sky.viewW"], ["Sky.skyIndirect", "L.skyIndirect"], ["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["L.color", "D.src"], ["G.posW", "D.posW"], ["R.color", "D.layer"], ["R.depth", "D.layerDepth"]);
     }
@@ -206,9 +206,9 @@ gpuTest("RainLayer.statelessTimeDrivenAndIdentity", async ({ device }) => {
 
 function rainyNight(device: Device, scene: Scene, ssrTemporal: boolean, outputs: string[]): RenderGraph {
     const passes: PassDecl[] = [
-        ["SkyVisibility", "Sky", { brdf: "LambertGGX" }],
+        ["SkyVisibility", "Sky", {}],
         ["SurfaceWetness", "W", kWet],
-        ["DeferredLighting", "L", { brdf: "LambertGGX", shadowMode: "None" }],
+        ["DeferredLighting", "L", { shadowMode: "None" }],
         ["HiZBuild", "Z", {}],
         ["SSR", "S", { maxRoughness: 0.95, temporal: ssrTemporal }],
         ["RainLayer", "R", { ...kRain, count: 2000 }],

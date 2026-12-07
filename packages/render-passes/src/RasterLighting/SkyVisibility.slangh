@@ -145,7 +145,6 @@ float3 evalHit2DiffuseSky(const TriangleHit hit, const float3 incoming, out floa
         : (isNormalizable(v.faceNormalW) ? normalize(v.faceNormalW) : kDegenerateFaceNormal);
     if (dot(N2, -incoming) < 0.f) N2 = -N2;
     float dw2 = 1.f;
-#if BRDF_MODEL != 0
     float metallic2 = 0.f;
     float3 base2 = float3(0.f), f0d2 = float3(0.04f);
     if (gScene.materials.getPrincipledLobes(matID, v.texC, v.getTexC1(), lod, metallic2, base2, f0d2))
@@ -156,7 +155,6 @@ float3 evalHit2DiffuseSky(const TriangleHit hit, const float3 incoming, out floa
         const float rough2 = md2.getShadingModel() == ShadingModel::MetalRough ? spec2.g : (1.f - spec2.a);
         dw2 = gScene.materials.bsdfEnergy(metallic2, base2, f0d2, rough2, saturate(dot(N2, -incoming))).diffuseWeight;
     }
-#endif
     rhoOut = isFiniteSceneFloat(dw2) ? saturate(diffAlbedo * dw2) : saturate(diffAlbedo);
     const float3 L2 = rhoOut * shIrradiance(N2) * M_1_PI;
     return isAllFinite(L2) ? max(L2, float3(0.f)) : float3(0.f);
@@ -191,12 +189,10 @@ void shadeSecondaryHitTraced(const TriangleHit hit, const float3 rayDir, const u
     let lod = ExplicitLodTextureSampler(0.f);
     let mi = gScene.materials.getMaterialInstance(sh, lod);
     BSDFProperties p = mi.getProperties(sh);
-#if BRDF_MODEL != 0
     {
         float3 plainAlbedo;
         if (gScene.materials.getPrincipledDiffuseAlbedo(materialID, sh.uv, sh.uv1, lod, plainAlbedo)) p.diffuseReflectionAlbedo = plainAlbedo;
     }
-#endif
 #if USE_EMISSIVE
     if (isAllFinite(p.emission)) emissiveOut += max(p.emission, float3(0.f));
 #endif
@@ -275,7 +271,7 @@ void shadeSecondaryHitTraced(const TriangleHit hit, const float3 rayDir, const u
 
 /**
  * render-fix P2: radiance leaving a secondary hit towards the receiver (direction -rayDir), shaded as the primary
- * LambertGGX model (Principled energy terms when BRDF_MODEL != 0). Back faces are shaded with the reversed normal, as
+ * unified material model (the BSDF for direct light, the Principled energy terms for env light). Back faces are shaded with the reversed normal, as
  * Cycles does for every back-facing hit. directOut: lights + emission; skyOut: the hit's unshadowed sky light, which the
  * caller scales by its visibility estimate.
  */
@@ -289,29 +285,22 @@ void shadeSecondaryHit(const TriangleHit hit, const float3 rayDir, const uint se
     let lod = ExplicitLodTextureSampler(0.f);
     let mi = gScene.materials.getMaterialInstance(sh, lod);
     BSDFProperties p = mi.getProperties(sh);
-#if BRDF_MODEL != 0
     {
         float3 plainAlbedo;
         if (gScene.materials.getPrincipledDiffuseAlbedo(materialID, sh.uv, sh.uv1, lod, plainAlbedo)) p.diffuseReflectionAlbedo = plainAlbedo;
     }
-#endif
 #if USE_EMISSIVE
     directOut += p.emission;
 #endif
     if (sh.mtl.getActiveLobes() == 0) return;
     const float3 N = dot(sh.frame.N, sh.V) < 0.f ? -sh.frame.N : sh.frame.N;
     const float3 faceN = sh.getOrientedFaceNormal();
-#if BRDF_MODEL != 0
     float metallic = 0.f;
     float3 base = float3(0.f), f0d = p.specularReflectance;
     gScene.materials.getPrincipledLobes(materialID, sh.uv, sh.uv1, lod, metallic, base, f0d);
     const PrincipledEnergy e = gScene.materials.bsdfEnergy(metallic, base, f0d, p.roughness, dot(N, sh.V));
     const float diffuseWeight = e.diffuseWeight;
     const float3 specularAlbedo = e.specularAlbedo;
-#else
-    const float diffuseWeight = 1.f;
-    const float3 specularAlbedo = p.specularReflectionAlbedo;
-#endif
 #if USE_ANALYTIC_LIGHTS
     const float3 positionError = trianglePositionError(HitInfo(hit));
     // A211 phase 3: direct light at the hit is the material BSDF (the path tracer's; IMaterialInstance::eval is its total),

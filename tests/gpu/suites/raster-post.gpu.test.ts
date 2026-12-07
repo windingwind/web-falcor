@@ -153,7 +153,7 @@ gpuTest("SSAO.bentNormalAndDeferredLightingAoEdge", async ({ device }) => {
 
     const R = 1.0, size = 128;
     const ssaoProps = { radius: R, falloff: 0.02, sliceCount: 16, stepsPerSlice: 24, maxPixelRadius: 256, noise: false, blur: true };
-    const dlProps = { brdf: "LambertGGX", shadowMode: "None", envLighting: true, analyticLights: false, envSpecularOcclusion: "Off" };
+    const dlProps = { shadowMode: "None", envLighting: true, analyticLights: false, envSpecularOcclusion: "Off" };
 
     const gNoBent = graphOf(device, scene, size,
         [["GBufferRaster", "G"], ["SSAO", "AO", ssaoProps], ["DeferredLighting", "L", dlProps]],
@@ -506,7 +506,7 @@ gpuTest("MotionBlur.g44ViewDepthAndC4SkyRotation", async ({ device }) => {
     skyScene.setEnvMap(new EnvMap(device, { width: ew, height: eh, data: envData } as never));
 
     const mbProps = { shutter: 1.0, tileSize: 20, sampleCount: 31, noise: false };
-    const dlProps = { brdf: "LambertGGX", shadowMode: "None", envLighting: true, envBackground: true, analyticLights: false };
+    const dlProps = { shadowMode: "None", envLighting: true, envBackground: true, analyticLights: false };
     const gSky = graphOf(device, skyScene, size,
         [["GBufferRaster", "G"], ["DeferredLighting", "L", dlProps], ["MotionBlur", "MB", mbProps]],
         [["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"], ["L.color", "MB.color"], ["G.mvec", "MB.mvec"], ["G.posW", "MB.posW"], ["G.viewDepth", "MB.viewDepth"]],

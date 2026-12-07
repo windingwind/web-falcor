@@ -410,7 +410,7 @@ gpuTest("A217.ForwardTranslucency.hollowSingleSidedShellOverConcaveMirrorPreserv
     graph.onResize(size, size);
     graph.addPass(createPass(device, "GBufferRaster", { alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" }), "G");
     graph.addPass(createPass(device, "EnvPrefilterPass", { resolution: 32, mipLevels: 6, sampleCount: 64 }), "Env");
-    graph.addPass(createPass(device, "SkyVisibility", { requirePrefiltered: true, brdf: "Material" }), "S");
+    graph.addPass(createPass(device, "SkyVisibility", { requirePrefiltered: true }), "S");
     graph.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "L");
     graph.addPass(createPass(device, "SceneColorPyramid", {}), "P");
     graph.addPass(createPass(device, "ForwardTranslucency", { requirePrefiltered: true, shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "T");
@@ -545,7 +545,7 @@ gpuTest("A217.ForwardTranslucency.deltaMirrorContinuationRespectsA387ThresholdAn
         graph.onResize(size, size);
         graph.addPass(createPass(device, "GBufferRaster", { alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" }), "G");
         graph.addPass(createPass(device, "EnvPrefilterPass", { resolution: 32, mipLevels: 6, sampleCount: 64 }), "Env");
-        graph.addPass(createPass(device, "SkyVisibility", { requirePrefiltered: true, brdf: "Material" }), "S");
+        graph.addPass(createPass(device, "SkyVisibility", { requirePrefiltered: true }), "S");
         graph.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "L");
         for (const id of ["S", "L"]) {
             graph.addEdge("Env.envPrefiltered", `${id}.envPrefiltered`);

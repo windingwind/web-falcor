@@ -33,7 +33,7 @@ function clipBuffer(device: Device, entries: ClipEntry[]): Buffer {
 const onB = (e: ClipEntry): ClipEntry[] => Array.from({ length: kInstances }, (_, i) => (kBoxB.includes(i) ? e : [0, 0, 0, 0]));
 
 function graph(device: Device, scene: Scene, mode: ShadowMode): RenderGraph {
-    const passes: PassDecl[] = [["DeferredLighting", "L", { brdf: "LambertGGX", skyLighting: "Off", shadowMode: mode }]];
+    const passes: PassDecl[] = [["DeferredLighting", "L", { skyLighting: "Off", shadowMode: mode }]];
     const edges: [string, string][] = [["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.viewW"]];
     const outs = ["L.color", "L.visibility"];
     if (mode === "ShadowMap") {

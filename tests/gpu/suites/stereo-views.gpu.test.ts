@@ -321,7 +321,7 @@ function monoLitGraph(device: Device, scene: Scene): RenderGraph {
     graph.onResize(kEyeWidth, kEyeHeight);
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "GBuffer");
     graph.addPass(createPass(device, "EnvPrefilterPass", { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" }), "Env");
-    graph.addPass(createPass(device, "SkyVisibility", { directionalOcclusion: "BentNormal", brdf: "Material", rngMode: "WorldSpace" }), "Sky");
+    graph.addPass(createPass(device, "SkyVisibility", { directionalOcclusion: "BentNormal", rngMode: "WorldSpace" }), "Sky");
     graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Lighting");
     graph.addEdge("Env.envPrefiltered", "Sky.envPrefiltered");
     graph.addEdge("Env.envIrradianceSH", "Sky.envIrradianceSH");

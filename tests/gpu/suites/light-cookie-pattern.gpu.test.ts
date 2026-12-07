@@ -179,7 +179,7 @@ async function lit(device: Device, scene: Scene, cookie: Partial<LightCookiePatt
     g.addEdge("G.vbuffer", "L.vbuffer");
     g.addEdge("G.viewW", "L.viewW");
     if (lightProps["envLighting"] !== false) {
-        g.addPass(createPass(device, "SkyVisibility", { brdf: lightProps["brdf"] }), "Sky");
+        g.addPass(createPass(device, "SkyVisibility", {}), "Sky");
         g.addEdge("G.vbuffer", "Sky.vbuffer");
         g.addEdge("G.viewW", "Sky.viewW");
         g.addEdge("Sky.skyIndirect", "L.skyIndirect");
@@ -212,7 +212,7 @@ function basis(n: V3): [V3, V3] {
 
 gpuTest("LightCookiePattern.drivesDeferredLighting", async ({ device }) => {
     const scene = makeScene(device, kSky);
-    const lightProps = { brdf: "LambertGGX", shadowMode: "None", envLighting: false, emissive: false, cookieWorldSize: 3.1, cookieOffset: [0.13, 0.4] };
+    const lightProps = { shadowMode: "None", envLighting: false, emissive: false, cookieWorldSize: 3.1, cookieOffset: [0.13, 0.4] };
     const d = scene.getLight(0).dirW!;
     const len = Math.hypot(d.x, d.y, d.z);
     const [T, B] = basis([d.x / len, d.y / len, d.z / len]);
@@ -254,12 +254,12 @@ gpuTest("LightCookiePattern.identity", async ({ device }) => {
     log(`LightCookiePattern identity: strength 0 -> all texels exactly 1: ${allOne}`);
     expectEq(allOne, true, "white cookie");
     const scene = makeScene(device, kSky);
-    for (const props of [{ brdf: "LambertGGX", shadowMode: "RayTraced" }, { brdf: "Material", shadowMode: "RayTraced" }]) {
+    for (const props of [{ shadowMode: "RayTraced" }]) {
         const a = await lit(device, scene, null, props);
         for (const mode of ["clouds", "window", "leaves"]) {
             const b = await lit(device, scene, { mode, size: 64, strength: 0 }, { ...props, cookieWorldSize: 2.3 });
             const same = bitwiseEqual(a.color, b.color);
-            log(`LightCookiePattern identity [${props.brdf}, ${mode}, strength 0]: DeferredLighting bitwise = no cookie ${same}`);
+            log(`LightCookiePattern identity [${props.shadowMode}, ${mode}, strength 0]: DeferredLighting bitwise = no cookie ${same}`);
             expectEq(same, true, `identity ${mode}`);
         }
     }

@@ -43,7 +43,7 @@ function openingRequest(time: number, previousTime: number): ItemDeformation {
 function cityGraph(device: Device, scene: Scene): RenderGraph {
     const passes: PassDecl[] = [
         ["CascadedShadowMap", "CSM", { mapSize: 1024 }],
-        ["DeferredLighting", "L", { brdf: "LambertGGX", skyLighting: "Off", shadowMode: "ShadowMap" }],
+        ["DeferredLighting", "L", { skyLighting: "Off", shadowMode: "ShadowMap" }],
     ];
     const edges: [string, string][] = [
         ["G.vbuffer", "L.vbuffer"],

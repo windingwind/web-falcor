@@ -21,7 +21,7 @@
  * DeferredLighting.visibility or a visibility pass) to `visibility`; it is applied to the light given by `shadowLight`
  * (-1 = the CascadedShadowMap light from the graph dictionary if present, else the first directional light).
  *
- * Identity: styleMix = 0 gives DeferredLighting's LambertGGX colour (same terms, same visibility; equal up to fp32 rounding
+ * Identity: styleMix = 0 gives DeferredLighting's colour (same terms, same visibility; equal up to fp32 rounding
  * differences of the separately compiled shaders); so does the
  * default record (lambert, hemiMix 0, flatMix 0, ggx, specScale 1) at any styleMix in {0, 1}.
  *
@@ -378,7 +378,6 @@ export class StyleShade extends RenderPass {
             HAS_FINITE_EMITTERS: scene.hasFiniteEmitters ? 1 : 0,
             ADJUST_VBUFFER_SHADING_NORMALS: getVBufferNormalPolicy(rd, vbuffer) ? 1 : 0,
             SAMPLE_GENERATOR_TYPE: SAMPLE_GENERATOR_UNIFORM,
-            BRDF_MODEL: 1, // the reference model is DeferredLighting's LambertGGX (also for the sky rays' secondary hits)
             is_valid_gViewW: viewW ? 1 : 0,
             is_valid_gVisibility: vis ? 1 : 0,
             is_valid_gMaterialId: mat ? 1 : 0,

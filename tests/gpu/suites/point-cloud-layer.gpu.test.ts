@@ -598,7 +598,7 @@ gpuTest("PointCloudLayer.shadedMatchesDeferredLighting", async ({ device }) => {
     const pass = createPass(device, "PointCloudLayer", { density: 4000, pixelSize: 1, colorSource: "Shaded" }) as PointCloudLayer;
     graph.addPass(pass, "P");
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
-    graph.addPass(createPass(device, "DeferredLighting", { brdf: "Material", shadowMode: "None", envLighting: false }), "L");
+    graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "None", envLighting: false }), "L");
     graph.addEdge("G.vbuffer", "L.vbuffer");
     for (const output of ["P.color", "P.pointId", "L.color", "G.posW"]) graph.markOutput(output);
     graph.setScene(scene);

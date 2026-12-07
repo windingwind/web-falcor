@@ -39,7 +39,7 @@ async function renderPanel(
     device: any,
     material: GltfMaterialInput,
     textures: Awaited<ReturnType<typeof pngTexture>>[],
-    opts: { env?: number; dirLight?: number; withUv1?: boolean; withSkyVisibility?: boolean; brdf?: "LambertGGX" | "Material" } = {},
+    opts: { env?: number; dirLight?: number; withUv1?: boolean; withSkyVisibility?: boolean } = {},
 ) {
     const manager = new TextureManager();
     const materials = await buildGltfMaterials([material], textures, manager);
@@ -56,10 +56,10 @@ async function renderPanel(
     scene.camera.setAspectRatio(1);
     const passes: [string, string, Record<string, unknown>][] = opts.withSkyVisibility
         ? [
-              ["SkyVisibility", "Sky", { brdf: opts.brdf ?? "LambertGGX" }],
-              ["DeferredLighting", "Light", { brdf: opts.brdf ?? "LambertGGX", shadowMode: "None" }],
+              ["SkyVisibility", "Sky", {}],
+              ["DeferredLighting", "Light", { shadowMode: "None" }],
           ]
-        : [["DeferredLighting", "Light", { brdf: opts.brdf ?? "LambertGGX", shadowMode: "None" }]];
+        : [["DeferredLighting", "Light", { shadowMode: "None" }]];
     const edges: [string, string][] = opts.withSkyVisibility
         ? [
               ["G.vbuffer", "Sky.vbuffer"],
@@ -231,7 +231,7 @@ for (const [name, model, committed] of [
         const graph = buildGraph(
             device,
             scene,
-            [["DeferredLighting", "Light", { brdf: "LambertGGX", shadowMode: "None" }]],
+            [["DeferredLighting", "Light", { shadowMode: "None" }]],
             [["G.vbuffer", "Light.vbuffer"], ["G.viewW", "Light.viewW"]],
             ["Light.color"],
             sz,

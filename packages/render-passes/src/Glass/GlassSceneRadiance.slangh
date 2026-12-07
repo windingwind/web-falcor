@@ -19,7 +19,7 @@ float3 envIrradiance(float3 n) { return selectedSkyIrradiance(n); }
 #endif
 #if USE_ENV_LIGHT && SKY_VISIBILITY
 // render-fix step 8: traced hits are shaded with DeferredLighting's sky model (SkyVisibility.slangh: traced sky with
-// one-bounce hits, roughness-blended specular occlusion, P1 energy terms for BRDF_MODEL != 0).
+// one-bounce hits, roughness-blended specular occlusion, P1 energy terms).
 float3 shIrradiance(float3 n) { return envIrradiance(n); }
 #define SKY_ENV_LOD_SCALE gEnvLodScale
 // Skip tertiary shadeSecondaryHit bounce inside GlassRefraction's already-secondary ray shading so
@@ -81,12 +81,10 @@ GlassReceiverLight lightGlassReceiver(TriangleHit hit, ShadingData sd, IMaterial
     receiver.normal = p.guideNormal;
     receiver.baseAlbedo = p.specularReflectionAlbedo;
 #if USE_ENV_LIGHT && SKY_VISIBILITY
-#if BRDF_MODEL != 0
     {
         float3 plainAlbedo;
         if (gScene.materials.getPrincipledDiffuseAlbedo(materialID, sd.uv, sd.uv1, lod, plainAlbedo)) p.diffuseReflectionAlbedo = plainAlbedo;
     }
-#endif
     float3 diffuse = float3(0.f), specular = float3(0.f), other = float3(0.f);
 #if USE_EMISSIVE
     other += p.emission;
@@ -96,12 +94,10 @@ GlassReceiverLight lightGlassReceiver(TriangleHit hit, ShadingData sd, IMaterial
 #else
     const float3 N = (!sd.frontFacing && (sd.mtl.isDoubleSided() || sd.mtl.isTwoSidedShading())) ? -sd.frame.N : sd.frame.N; // A1c + A371
 #endif
-#if BRDF_MODEL != 0
     float metallic = 0.f;
     float3 base = float3(0.f), f0d = p.specularReflectance;
     gScene.materials.getPrincipledLobes(materialID, sd.uv, sd.uv1, lod, metallic, base, f0d);
     const PrincipledEnergy e = gScene.materials.bsdfEnergy(metallic, base, f0d, p.roughness, dot(N, sd.V));
-#endif
 #if USE_ANALYTIC_LIGHTS
     SampleGenerator sg = SampleGenerator(settings.pixel, 0);
     const uint lobeTypes = mi.getLobeTypes(sd);
@@ -116,11 +112,7 @@ GlassReceiverLight lightGlassReceiver(TriangleHit hit, ShadingData sd, IMaterial
         const float cosLight = dot(faceN, ls.dir);
         if ((cosLight <= kMinCosTheta && !hasTransmission) || (cosLight >= -kMinCosTheta && !hasReflection)) continue;
         if (gScene.getLight(i).shadowDisabled == 0u && !isPathOpen(sd.posW, sd.faceN, ls.dir, ls.distance, settings.shadowsThroughGlass)) continue;
-#if BRDF_MODEL == 0
-        diffuse += mi.eval(sd, ls.dir, sg) * ls.Li;
-#else
         other += mi.eval(sd, ls.dir, sg) * ls.Li; // A211 phase 3: the material BSDF (total), layered apart from the env terms
-#endif
     }
 #endif
 
@@ -131,10 +123,8 @@ GlassReceiverLight lightGlassReceiver(TriangleHit hit, ShadingData sd, IMaterial
     receiver.diffuse = diffuse;
     receiver.specular = specular;
     receiver.additive = other;
-#if BRDF_MODEL != 0
     receiver.baseAlbedo = e.specularAlbedo;
     receiver.diffuseWeight = e.diffuseWeight;
-#endif
 #else
     float3 radiance = p.emission;
 
@@ -198,11 +188,7 @@ void traceGlassLobes(ShadingData sd, BSDFProperties p, float3 N, float3 baseAlbe
             const SkyLobeFrame frame = skyBaseFrame(sd, N, roughness, lod);
             float3 R;
             const float3 open = skyOpenLobe(frame, sd.V, roughness, settings.envLodScale, R);
-#if BRDF_MODEL != 0
             const float3 baseMs = energy.multiscatter;
-#else
-            const float3 baseMs = float3(1.f);
-#endif
             SkyLobeTrace trace = traceSkyLobe(sd, frame, R, roughness, metallic, p.specularReflectance, f0d, F90,
                                               baseAlbedo, baseMs, open,
                                               settings.pixel, lobe, 2u, hit.instanceID.index, hit.primitiveIndex);
@@ -254,7 +240,7 @@ float3 shadeOpaqueHit(TriangleHit hit, float3 rayDirection, GlassTraceSettings s
 #if SAMPLED_SKY_GGX
     SkyLobeTrace lobes[2];
     traceGlassLobes(sd, p, receiver.normal, receiver.baseAlbedo, hit, settings, coatShare, lobes);
-    kind = (SKY_VISIBILITY && BRDF_MODEL != 0) ? 3u : 2u;
+    kind = SKY_VISIBILITY ? 3u : 2u;
     for (uint lobe = 0u; lobe < 2u; ++lobe)
     {
         const uint addr = lobeAddress(rec, lobe);

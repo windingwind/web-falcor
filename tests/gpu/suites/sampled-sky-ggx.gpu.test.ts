@@ -53,7 +53,7 @@ async function checkFurnace(device: Device, roof: typeof sharedDiagonalRoof): Pr
     });
     for (const coverage of ["open","half","closed"] as const) {
         const scene = roof(device,coverage);
-        const defines = scene.getSceneDefines().addAll({ENV_PREFILTERED_INPUT:1,BRDF_MODEL:0});
+        const defines = scene.getSceneDefines().addAll({ENV_PREFILTERED_INPUT:1});
         const pass = ComputePass.create(device,{path:"WebFalcor/SampledSkyGGXTest.cs.slang",defines});
         const buffer = device.createStructuredBuffer(16, 2*4096, ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource);
         const root = pass.getRootVar();

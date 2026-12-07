@@ -123,7 +123,7 @@ const kBase: [string, string][] = [["G.vbuffer", "L.vbuffer"], ["G.viewW", "L.vi
 const kSsgi: [string, string][] = [["G.depth", "S.depth"], ["G.normW", "S.normW"], ["G.diffuseOpacity", "S.diffuseOpacity"], ["G.mvec", "S.mvec"]];
 
 function ssgiGraph(device: Device, scene: Scene, props: Record<string, unknown>, outputs: string[], opts: { radiance?: string; hiz?: boolean; inputs?: Record<string, Texture>; color?: boolean } = {}): RenderGraph {
-    const passes: [string, string, Record<string, unknown>][] = [["DeferredLighting", "L", { brdf: "LambertGGX", skyLighting: "Off", shadowMode: "None" }]];
+    const passes: [string, string, Record<string, unknown>][] = [["DeferredLighting", "L", { skyLighting: "Off", shadowMode: "None" }]];
     const edges = [...kBase, ...kSsgi];
     if (opts.color !== false) edges.push(["L.color", "S.color"]);
     if (opts.radiance) edges.push([opts.radiance, "S.radiance"]);

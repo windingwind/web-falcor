@@ -91,7 +91,7 @@ async function render(device: Device, scene: Scene, renderer: Renderer): Promise
     }
     graph.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
     const mode = renderer === "DeferredRayTraced" ? "RayTraced" : "ShadowMap";
-    graph.addPass(createPass(device, "DeferredLighting", { brdf: "Material", shadowMode: mode, envLighting: false }), "DL");
+    graph.addPass(createPass(device, "DeferredLighting", { shadowMode: mode, envLighting: false }), "DL");
     graph.addEdge("G.vbuffer", "DL.vbuffer");
     if (mode === "ShadowMap") {
         graph.addPass(createPass(device, "CascadedShadowMap", { cascadeCount: 1, mapSize: 1024 }), "CSM");

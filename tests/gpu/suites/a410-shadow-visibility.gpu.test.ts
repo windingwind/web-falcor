@@ -99,7 +99,6 @@ gpuTest("A410.connectedMatchesUnconnectedMultiLight", async ({ device }) => {
         gUnconn.onResize(W, H);
         gUnconn.addPass(createPass(device, "GBufferRaster", {}), "GBuf");
         gUnconn.addPass(createPass(device, "DeferredLighting", {
-            brdf: "LambertGGX",
             shadowMode: mode,
             envLighting: false,
             areaLightGrid: 2,
@@ -124,7 +123,6 @@ gpuTest("A410.connectedMatchesUnconnectedMultiLight", async ({ device }) => {
             areaLightGrid: 2,
         }), "ShadowVis");
         gConn.addPass(createPass(device, "DeferredLighting", {
-            brdf: "LambertGGX",
             shadowMode: mode,
             envLighting: false,
             areaLightGrid: 2,
