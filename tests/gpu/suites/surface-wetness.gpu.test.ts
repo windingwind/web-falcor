@@ -120,9 +120,10 @@ gpuTest("SurfaceWetness.darkensDiffuseAndSharpensHighlightInRasterAndPT", async 
     const ptDry = await renderPT(device, scene, null);
     const ptWet = await renderPT(device, scene, wetProps);
 
-    // Center floor pixel: diffuse darkens by ~50% in raster, overall luminance darkens in both raster and PT,
-    // while peak specular highlight increases from sharpened roughness.
-    let diffDry = 0, diffWet = 0, maxSpecDry = 0, maxSpecWet = 0, ptSumDry = 0, ptSumWet = 0, n = 0;
+    // Raster: diffuse darkens by ~50%, direct specular peak sharpens.
+    // PathTracer: off-highlight floor darkens by ~50%, on-highlight peak sharpens.
+    let diffDry = 0, diffWet = 0, maxSpecDry = 0, maxSpecWet = 0;
+    let ptOffDry = 0, ptOffWet = 0, ptMaxDry = 0, ptMaxWet = 0;
     for (let y = size / 2; y < size - 8; y++) {
         for (let x = 16; x < size - 16; x++) {
             const j = (y * size + x) * 4;
@@ -130,17 +131,22 @@ gpuTest("SurfaceWetness.darkensDiffuseAndSharpensHighlightInRasterAndPT", async 
             diffWet += rWet.diffuse[j]!;
             maxSpecDry = Math.max(maxSpecDry, rDry.specular[j]!);
             maxSpecWet = Math.max(maxSpecWet, rWet.specular[j]!);
-            ptSumDry += ptDry[j]!;
-            ptSumWet += ptWet[j]!;
-            n++;
+            ptMaxDry = Math.max(ptMaxDry, ptDry[j]!);
+            ptMaxWet = Math.max(ptMaxWet, ptWet[j]!);
+        }
+        for (let x = 4; x < 14; x++) {
+            const j = (y * size + x) * 4;
+            ptOffDry += ptDry[j]!;
+            ptOffWet += ptWet[j]!;
         }
     }
     const diffRatio = diffWet / Math.max(diffDry, 1e-6);
-    const ptRatio = ptSumWet / Math.max(ptSumDry, 1e-6);
-    console.error(`# a405-wet: diffRatio=${diffRatio.toFixed(3)} maxSpec=${maxSpecDry.toFixed(3)}->${maxSpecWet.toFixed(3)} ptRatio=${ptRatio.toFixed(3)} n=${n}`);
+    const ptOffRatio = ptOffWet / Math.max(ptOffDry, 1e-6);
+    console.error(`# a405-wet: diffRatio=${diffRatio.toFixed(3)} maxSpec=${maxSpecDry.toFixed(3)}->${maxSpecWet.toFixed(3)} ptOffRatio=${ptOffRatio.toFixed(3)} ptMax=${ptMaxDry.toFixed(3)}->${ptMaxWet.toFixed(3)}`);
     expectEq(diffRatio > 0.45 && diffRatio < 0.55, true, `raster diffuse darkened by ~50% (${diffRatio})`);
     expectEq(maxSpecWet > maxSpecDry * 1.5, true, `raster direct highlight sharpened (${maxSpecWet} > ${maxSpecDry * 1.5})`);
-    expectEq(ptRatio > 0.45 && ptRatio < 0.85, true, `PathTracer floor darkened by pre-lighting wetness (${ptRatio})`);
+    expectEq(ptOffRatio > 0.4 && ptOffRatio < 0.7, true, `PathTracer off-highlight floor darkened (${ptOffRatio})`);
+    expectEq(ptMaxWet > ptMaxDry * 1.5, true, `PathTracer direct highlight sharpened (${ptMaxWet} > ${ptMaxDry * 1.5})`);
 });
 
 gpuTest("SurfaceWetness.puddlesAndRipplesAnimateInRasterAndPT", async ({ device }) => {
