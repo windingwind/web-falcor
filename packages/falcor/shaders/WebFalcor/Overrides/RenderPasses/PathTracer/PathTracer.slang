@@ -76,6 +76,7 @@ struct WorldRngData
 };
 #endif
 #if USE_SURFACE_WETNESS
+import Rendering.Materials.StandardMaterialInstance;
 #include "RenderPasses/Weather/SurfaceWetness.slangh"
 #endif
 
