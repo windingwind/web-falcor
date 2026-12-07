@@ -631,7 +631,7 @@ gpuTest("GltfKhrMaterials.anisotropyMatchesCyclesAlphasAndBentEnv", async ({ dev
     const dR = envAcross[0] - envIso[0], dBacross = envAcross[2] - envIso[2], dBalong = envAlong[2] - envIso[2];
     expectEq(Math.abs(dR - CYCLES_ACROSS_DR) <= ANISO_BAND * CYCLES_ACROSS_DR, true, `across dR ${dR} vs Cycles ${CYCLES_ACROSS_DR}`);
     expectEq(Math.abs(dBacross) < 5e-3, true, `across dB ${dBacross} (Cycles ${CYCLES_ACROSS_DB})`);
-    // Upper bound dBalong <= (1 + ANISO_BAND) * CYCLES_ALONG_DB pending SampledSkyGGX traceSkyLobe anisotropic r < 0.3 skyOpenLobe blend fix (filed per A397 uni-review ruling).
+    // Upper bound dBalong <= (1 + ANISO_BAND) * CYCLES_ALONG_DB pending A398 (SampledSkyGGX traceSkyLobe anisotropic r < 0.3 skyOpenLobe blend fix; A397 uni-review ruling).
     expectEq(dBalong >= (1 - ANISO_BAND) * CYCLES_ALONG_DB, true, `along dB ${dBalong} vs Cycles ${CYCLES_ALONG_DB}`);
 });
 
