@@ -25,7 +25,8 @@ import { float4x4, mulMat, matrixFromTranslation, matrixFromScaling, transformPo
 import { matrixFromQuat, quatf } from "../../Utils/Math/Quaternion.js";
 import { RuntimeError } from "../../Core/Error.js";
 import { Logger } from "../../Utils/Logger.js";
-import { LightType, SpotFalloff, checkLightSize, createPackedVertices, kPackedVertexFloats, type AnalyticLight, type StaticVertex } from "../SceneData.js";
+import { checkAngularDiameterDeg, checkLightRadius } from "../LightSize.js";
+import { LightType, SpotFalloff, createPackedVertices, kPackedVertexFloats, type AnalyticLight, type StaticVertex } from "../SceneData.js";
 import { decomposeTRS, type SceneNode, type AnimationChannel, type AnimationPath, type SkinDesc, type MorphDesc, type WeightTrack } from "../Animation/SceneAnimation.js";
 import { validateLightPropertyTrack, type LightPropertyAnimation, type LightPropertyTrack } from "../Animation/LightAnimation.js";
 import {
@@ -50,9 +51,9 @@ interface GltfLight {
     spot?: { innerConeAngle?: number; outerConeAngle?: number };
     /**
      * A401: light size recorded by the scene (KHR_lights_punctual has none, so the importer does not guess one). `radius` (scene
-     * units) for point and spot lights, `angularDiameter` (radians, Blender's sun angle) for directional lights; absent = 0.
+     * units) for point and spot lights, `angularDiameterDeg` (degrees, full angle, Blender's sun angle) for directional lights; absent = 0 (see LightSize.ts).
      */
-    extras?: { radius?: number; angularDiameter?: number };
+    extras?: { radius?: number; angularDiameterDeg?: number };
 }
 
 interface GltfJson {
@@ -646,11 +647,11 @@ export class GltfImporter {
                 const dirW = normalize3(transformVector(world, new float3(0, 0, -1)));
                 const propertyAnimation = lightPropertyAnimation(L, lightTracks.get(lightRef));
                 if (L.type === "directional") {
-                    const angularDiameter = checkLightSize("extras.angularDiameter", L.extras?.angularDiameter);
-                    lights.push({ type: LightType.Directional, name: L.name, dirW, intensity, nodeID: nodeIndex, propertyAnimation, ...(angularDiameter ? { angle: angularDiameter / 2 } : {}) });
+                    const angularDiameterDeg = checkAngularDiameterDeg(L.extras?.angularDiameterDeg, "extras.angularDiameterDeg");
+                    lights.push({ type: LightType.Directional, name: L.name, dirW, intensity, nodeID: nodeIndex, propertyAnimation, ...(angularDiameterDeg ? { angularDiameterDeg } : {}) });
                 } else {
                     // point and spot are both Falcor PointLight (spot = cone cutoff).
-                    const radius = checkLightSize("extras.radius", L.extras?.radius);
+                    const radius = checkLightRadius(L.extras?.radius, "extras.radius");
                     const light: AnalyticLight = { type: LightType.Point, name: L.name, range: L.range, posW: transformPoint(world, new float3(0, 0, 0)), dirW, intensity, nodeID: nodeIndex, propertyAnimation, ...(radius ? { radius } : {}) };
                     if (L.type === "spot") {
                         const openingAngle = L.spot?.outerConeAngle ?? Math.PI / 4;

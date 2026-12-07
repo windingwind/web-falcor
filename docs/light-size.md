@@ -1,34 +1,43 @@
-# Light size: point/spot radius and sun angle (A401)
+# Light size: point/spot radius and sun angular diameter (A401)
 
 glTF punctual lights are zero-size, and so are Blender's imported point and spot lights (`bpy.data.lights.new` defaults to radius 0; the
 importer never sets `shadow_soft_size`). Blender's imported suns are the exception: their default angle is 0.526 deg. Light size is a
 capability the scene or the graph sets, not an importer guess: radius and angle are **parameters, default 0** (glTF), and an oracle
 graph that must match a Blender import sets the sun to 0.526 deg.
 
+## One definition
+
+`packages/falcor/src/Scene/LightSize.ts` is the only place that defines light size: `kDefaultLightRadius` (0), `kDefaultSunAngularDiameterDeg`
+(0), `kCompatSunAngularDiameterDeg` (0.526), `kDistantDefaultAngularDiameterDeg` (0.53), `kMaxAngularDiameterDeg` (180),
+`checkLightRadius`, `checkAngularDiameterDeg` (both throw `RangeError`), `angularDiameterDegToHalfAngleRad`,
+`halfAngleRadToAngularDiameterDeg`. `SceneLight`, the importers, the pyscene bridge and any light-edit node import it.
+
+* point/spot: `radius`, scene units (metres), finite and >= 0, default 0.
+* sun: `angularDiameterDeg`, degrees, the FULL angle (Blender's sun angle), finite and in [0, 180), default 0 (Distant lights: 0.53).
+
 ## Properties
 
 | Where | Property | Meaning | Default |
 |---|---|---|---|
 | `AnalyticLight` / `SceneLight` | `radius` | Point/spot light: radius of the emitting sphere, scene units | 0 (delta light) |
-| `AnalyticLight` / `SceneLight` | `angle` | Sun half-angle, radians. Directional light: delta while 0 or unset | 0 (Directional), the sun 0.265 deg (Distant) |
-| `SceneLight` | `angularDiameter` | Full angular diameter, radians = `2 * angle`; Blender's sun `angle` | |
-| pyscene `PointLight` / `DirectionalLight` / `DistantLight` | `radius`, `angle`, `angularDiameter` | same | |
-| glTF light `extras` | `radius`, `angularDiameter` | the scene records its own size | absent = 0 |
-| scene script, imported lights | `sceneBuilder.getLight(name).radius = r` (also `angle`, `angularDiameter`; `sceneBuilder.lights` for all) | applied after the import resolves | |
+| `AnalyticLight` / `SceneLight` | `angularDiameterDeg` | Sun full angular diameter, degrees. Directional light: delta while 0 or unset | 0 (Directional), 0.53 (Distant) |
+| pyscene `PointLight` / `DirectionalLight` / `DistantLight` | `radius`, `angularDiameterDeg` | same | |
+| pyscene `DistantLight.angle` | half-angle in radians | Falcor's own name, a converting alias of `angularDiameterDeg` (no storage) | |
+| glTF light `extras` | `radius`, `angularDiameterDeg` | the scene records its own size | absent = 0 |
+| USD `DistantLight` / `SphereLight` | `inputs:angle` (degrees), `inputs:radius` | taken as `angularDiameterDeg` / the sphere light | |
+| scene script, imported lights | `sceneBuilder.getLight(name).radius = r` (also `angularDiameterDeg`; `sceneBuilder.lights` for all) | applied after the import resolves | |
 
 A glTF scene may record a size on the light itself, in the standard `extras` slot of the KHR_lights_punctual light:
-`"extras": {"radius": 0.1}` (scene units) for point and spot lights, `"extras": {"angularDiameter": 0.00918}` (radians, Blender's
-sun angle) for directional lights. Absent means 0; the importer never guesses one. A negative or non-finite value is an error.
-
-Values must be finite and >= 0: a negative, NaN or infinite radius or angle throws `RangeError`; the pyscene guard rejects unknown
-light properties. Importers take the radius when the source format carries it: USD `SphereLight` radius and `DistantLight` angle (already
-mapped), nothing for glTF (`KHR_lights_punctual` has no size), pbrt and Mitsuba point lights (delta). There is no Blender importer.
+`"extras": {"radius": 0.1}` (scene units) for point and spot lights, `"extras": {"angularDiameterDeg": 0.526}` for directional lights.
+Absent means 0; the importer never guesses one. An out-of-range or non-finite value is a `RangeError`; the pyscene guard rejects unknown
+light properties. Importers take the size when the source format carries it (USD, glTF extras); `KHR_lights_punctual` itself has none,
+and pbrt and Mitsuba point lights are delta. There is no Blender importer.
 
 An oracle graph that must match a Blender (COMPAT) import sets the sun angle explicitly:
 
 ```python
 sceneBuilder.importScene("scene.gltf")
-sceneBuilder.lights.angularDiameter = 0.00918   # Blender's default sun angle, 0.526 deg
+sceneBuilder.lights.angularDiameterDeg = 0.526   # Blender's default sun angle (kCompatSunAngularDiameterDeg)
 ```
 
 ## Packing
@@ -39,7 +48,7 @@ sceneBuilder.lights.angularDiameter = 0.00918   # Blender's default sun angle, 0
   intensity stays `intensity` (Cycles' sphere light: `invarea = 1 / (4 pi r^2)`, `eval_fac = invarea / pi`). The spot cone, penumbra,
   falloff model and `range` are kept and evaluated at the sphere centre (Cycles' `spot_attenuation`). `tangent.x == 0` marks the sphere
   as a sized point light (`isSizedPointLight`); an analytic `SphereLight` has tangent (1, 0, 0).
-* **Directional with `angle` > 0** is a `Distant` sun with `cosSubtendedAngle = cos(angle)`.
+* **Directional with `angularDiameterDeg` > 0** is a `Distant` sun with `cosSubtendedAngle = cos(angularDiameterDeg / 2)`.
 * A size of 0 or unset packs the old light, bit for bit.
 
 ## Which passes see the size
