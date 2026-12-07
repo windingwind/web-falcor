@@ -1,0 +1,6 @@
+{
+  "test": "falcortest/scene-envmap-merl.gpu.test.ts::RGLMaterial.cachedAlbedoLUT",
+  "render": {},
+  "graph": {},
+  "testAllowMulti": true
+}

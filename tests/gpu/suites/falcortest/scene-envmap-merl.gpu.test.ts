@@ -5,7 +5,7 @@
  */
 
 import { EnvMap, EnvMapSampler, MaterialType, Scene, kMERLAlbedoLUTSize, kMERLSampleCount, loadMERLBinary, loadRGLFile } from "@web-falcor/falcor";
-import { gpuTest, expectEq, SkipError } from "../../harness/registry.js";
+import { gpuTest, expectEq } from "../../harness/registry.js";
 
 gpuTest("FalcorTest.EnvMap", async ({ device }) => {
     const envMap = await EnvMap.createFromUrl(device, "/Falcor/media/test_scenes/envmaps/20050806-03_hd.hdr");
@@ -40,8 +40,7 @@ gpuTest("FalcorTest.MERLFile", async ({ device }) => {
 
 // RGLMaterial::prepareAlbedoLUT: a cached table (here set directly) replaces the integration.
 gpuTest("RGLMaterial.cachedAlbedoLUT", async ({ device }) => {
-    const url = "/Falcor/media/rgl/acrylic_felt_green_rgb.bsdf";
-    if (!(await fetch(url, { method: "HEAD" })).ok) throw new SkipError("RGL measurements missing (npm run download:assets -- rgl)");
+    const url = "/tests/gpu/assets/rgl/acrylic_felt_green_rgb.bsdf";
     const rgl = await loadRGLFile(url);
     rgl.albedoLUT = Float32Array.from({ length: kMERLAlbedoLUTSize * 4 }, (_, i) => (i % 4 === 3 ? 1 : 0.25 + i / 8192));
     const scene = new Scene(device, [], [{ name: rgl.name, basic: {}, rgl, header: { materialType: MaterialType.RGL } }]);
