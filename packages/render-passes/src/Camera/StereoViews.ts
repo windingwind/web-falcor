@@ -109,6 +109,7 @@ function buildPresetEyeGraph(
     pipeline: StereoEyePipeline,
     rngMode: StereoRngMode,
     quantizeScale: number,
+    initialOrigin: [number, number, number],
     worldRngPasses: RenderPass[],
 ): RenderGraph {
     const modeName = rngMode === StereoRngMode.WorldSpace ? "WorldSpace" : "ScreenSpace";
@@ -120,6 +121,7 @@ function buildPresetEyeGraph(
             fixedSeed: 1,
             rngMode: modeName,
             worldRngQuantizeScale: quantizeScale,
+            worldRngOrigin: initialOrigin,
         });
         worldRngPasses.push(pt);
         graph.addPass(pt, "PT");
@@ -137,6 +139,7 @@ function buildPresetEyeGraph(
         ...(full ? { bounces: 3 } : {}),
         rngMode: modeName,
         worldRngQuantizeScale: quantizeScale,
+        worldRngOrigin: initialOrigin,
     });
     worldRngPasses.push(sky);
     graph.addPass(sky, "Sky");
@@ -322,10 +325,10 @@ export class StereoViews extends RenderPass {
         const eyeWidth = sideBySide.width / 2;
         const eyeHeight = sideBySide.height;
         const views = createStereoEyeViews(this.mRig, stereoLensOf(scene.camera));
-        const eyes = this.prepareEyes(context, eyeWidth, eyeHeight, views);
+        const pos = scene.camera.getPosition();
+        const origin: [number, number, number] = [pos.x, pos.y, pos.z];
+        const eyes = this.prepareEyes(context, eyeWidth, eyeHeight, views, origin);
         if (this.mRngMode === StereoRngMode.WorldSpace && this.mWorldRngPasses.length > 0) {
-            const pos = scene.camera.getPosition();
-            const origin: [number, number, number] = [pos.x, pos.y, pos.z];
             for (const pass of this.mWorldRngPasses) {
                 pass.setProperties(new Properties({ worldRngOrigin: origin }));
             }
@@ -335,7 +338,13 @@ export class StereoViews extends RenderPass {
     }
 
     /** The eye renderer for the eye resolution, budget and eye graph, with this frame's views; rebuilt when one changed. */
-    private prepareEyes(context: RenderContext, width: number, height: number, views: readonly DerivedView[]): MultiViewSubgraph {
+    private prepareEyes(
+        context: RenderContext,
+        width: number,
+        height: number,
+        views: readonly DerivedView[],
+        initialOrigin: [number, number, number],
+    ): MultiViewSubgraph {
         const key = `${width}x${height}:${this.mViewBudgetMiB}:${this.mEyeGraphGeneration}`;
         if (this.mEyes && key === this.mEyesKey) {
             this.mEyes.setViews(views);
@@ -347,7 +356,7 @@ export class StereoViews extends RenderPass {
         const buildGraph: ViewGraphBuilder = custom
             ? custom.build
             : (device, view) =>
-                buildPresetEyeGraph(device, view, this.mEyePipeline, this.mRngMode, this.mWorldRngQuantizeScale, this.mWorldRngPasses);
+                buildPresetEyeGraph(device, view, this.mEyePipeline, this.mRngMode, this.mWorldRngQuantizeScale, initialOrigin, this.mWorldRngPasses);
         const eyeOutput = custom ? custom.output : presetEyeOutput(this.mEyePipeline);
         this.mEyes = new MultiViewSubgraph(this.device, {
             views,
