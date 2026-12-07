@@ -86,20 +86,28 @@ export class EdgeAwareFilter extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
+        this.setProperties(props);
+    }
+
+    override setProperties(props: Properties): void {
         for (const [k] of props.entries()) {
             if (!(k in kDefaults)) throw new Error(`EdgeAwareFilter: unknown property '${k}' (known: ${Object.keys(kDefaults).join(", ")})`);
         }
-        this.p.method = String(props.get("method", kDefaults.method));
-        if (!(kEdgeAwareMethods as readonly string[]).includes(this.p.method)) {
-            throw new Error(`EdgeAwareFilter: method must be one of ${kEdgeAwareMethods.join("|")} (got ${this.p.method})`);
+        const next: Params = { ...this.p };
+        if (props.has("method")) next.method = String(props.get("method", this.p.method));
+        if (!(kEdgeAwareMethods as readonly string[]).includes(next.method)) {
+            throw new Error(`EdgeAwareFilter: method must be one of ${kEdgeAwareMethods.join("|")} (got ${next.method})`);
         }
         for (const [k, [lo, hi, int]] of Object.entries(kRanges) as [keyof typeof kRanges, [number, number, boolean]][]) {
-            const v = Number(props.get(k, kDefaults[k]));
+            if (!props.has(k)) continue;
+            const raw = props.get(k, this.p[k]);
+            const v = Number(raw);
             if (!(v >= lo && v <= hi) || (int && !Number.isInteger(v))) {
-                throw new Error(`EdgeAwareFilter: ${k} must be ${int ? "an integer " : ""}in [${lo}, ${hi}] (got ${String(props.get(k, kDefaults[k]))})`);
+                throw new Error(`EdgeAwareFilter: ${k} must be ${int ? "an integer " : ""}in [${lo}, ${hi}] (got ${String(raw)})`);
             }
-            this.p[k] = v;
+            next[k] = v;
         }
+        this.p = next;
     }
 
     override getProperties(): Properties {

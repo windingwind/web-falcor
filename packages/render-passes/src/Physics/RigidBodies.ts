@@ -133,17 +133,67 @@ type RigidAction = { kind: "impulse"; body: number; momentum: Vector3; arm: Vect
 type JointBuffers = { parameters: Buffer; masks: Buffer; impulses: Buffer; observations: Buffer };
 type HullBuffers = { vertices: Buffer; faces: Buffer; edges: Buffer };
 
+function buildRigidState(settings: ReturnType<typeof readSettings>) {
+    const { bodies, joints, staticTriangles } = settings;
+    const mStaticTriangles = new Float32Array(staticTriangles.flatMap((triangle) =>
+        triangle.flatMap((vertex) => [...vertex, 0])));
+    const mInitialJoints = packRigidJoints(joints, bodies);
+    const mActiveJoints = mInitialJoints.slice(0);
+    const mJointMasks = rigidJointCollisionMasks(joints, bodies.length);
+    const mInitial = new Float32Array(
+        bodies.flatMap(({ center, velocity, mass, angularVelocity, orientation }) => {
+            const linear = [...center, 1, ...center, 1, ...(mass > 0 ? velocity : [0, 0, 0]), 0];
+            if (!settings.rotation) return linear;
+            return [...linear, ...orientation, ...orientation, ...(mass > 0 ? angularVelocity : [0, 0, 0]), 0];
+        }),
+    );
+    const vertices: number[] = [];
+    const faces: number[] = [];
+    const edges: number[] = [];
+    const hullsEnabled = bodies.some((body) => body.hull);
+    const mShapes = new Float32Array(bodies.flatMap((body) => {
+        const invMass = body.mass === 0 ? 0 : 1 / body.mass;
+        const [x, y, z] = body.extent;
+        const sphere = body.shape === "sphere";
+        const rotational = sphere
+            ? Array<number>(3).fill((2.5 * invMass) / (x * x))
+            : [y * y + z * z, x * x + z * z, x * x + y * y].map((sum) => (3 * invMass) / sum);
+        if (!body.hull)
+            return [x, y, z, Number(sphere), invMass, ...rotational,
+                ...(hullsEnabled ? Array<number>(32).fill(0) : [])];
+
+        const hull = prepareConvexHull(body.hull, body.mass);
+        const firstVertex = vertices.length / 4;
+        const firstFace = faces.length / 4;
+        const firstEdge = edges.length / 2;
+        for (const vertex of hull.vertices) vertices.push(...vertex, 0);
+        for (const face of hull.faces) faces.push(...face.map((v) => v + firstVertex), 0);
+        for (const edge of hull.edges) edges.push(...edge.map((v) => v + firstVertex));
+        return [
+            ...hull.extent, 2, invMass, 0, 0, 0,
+            firstVertex, hull.vertices.length, firstFace, hull.faces.length,
+            firstEdge, hull.edges.length, 0, 0,
+            ...hull.inverseInertia.flatMap((row) => [...row, 0]),
+            ...hull.inertia.flatMap((row) => [...row, 0]),
+        ];
+    }));
+    const mHullGeometry = hullsEnabled
+        ? { vertices: new Float32Array(vertices), faces: new Uint32Array(faces), edges: new Uint32Array(edges) }
+        : undefined;
+    return { mStaticTriangles, mInitialJoints, mActiveJoints, mJointMasks, mInitial, mShapes, mHullGeometry };
+}
+
 /** Ordered contacts in one GPU invocation, with an optional oriented-body solver. */
 export class RigidBodies extends RenderPass implements PhysicsStepPass {
-    private readonly mSettings: ReturnType<typeof readSettings>;
+    private mSettings: ReturnType<typeof readSettings>;
     private readonly mTimeline = new FixedStepTimeline();
     private readonly mActions = new PhysicsActions<RigidAction>(this.mTimeline);
-    private readonly mShapes: Float32Array;
-    private readonly mStaticTriangles: Float32Array;
-    private readonly mHullGeometry?: { vertices: Float32Array; faces: Uint32Array; edges: Uint32Array };
-    private readonly mInitial: Float32Array;
-    private readonly mInitialJoints: ArrayBuffer;
-    private readonly mJointMasks: Uint32Array;
+    private mShapes: Float32Array;
+    private mStaticTriangles: Float32Array;
+    private mHullGeometry?: { vertices: Float32Array; faces: Uint32Array; edges: Uint32Array };
+    private mInitial: Float32Array;
+    private mInitialJoints: ArrayBuffer;
+    private mJointMasks: Uint32Array;
     private mActiveJoints: ArrayBuffer;
     private mJointPublish?: ComputePass;
     private mState: Buffer | undefined;
@@ -153,52 +203,14 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
     constructor(device: Device, properties: Properties) {
         super(device);
         this.mSettings = readSettings(properties);
-        const { bodies, joints, staticTriangles } = this.mSettings;
-        this.mStaticTriangles = new Float32Array(staticTriangles.flatMap((triangle) =>
-            triangle.flatMap((vertex) => [...vertex, 0])));
-        this.mInitialJoints = packRigidJoints(joints, bodies);
-        this.mActiveJoints = this.mInitialJoints.slice(0);
-        this.mJointMasks = rigidJointCollisionMasks(joints, bodies.length);
-        this.mInitial = new Float32Array(
-            bodies.flatMap(({ center, velocity, mass, angularVelocity, orientation }) => {
-                const linear = [...center, 1, ...center, 1, ...(mass > 0 ? velocity : [0, 0, 0]), 0];
-                if (!this.mSettings.rotation) return linear;
-                return [...linear, ...orientation, ...orientation, ...(mass > 0 ? angularVelocity : [0, 0, 0]), 0];
-            }),
-        );
-        const vertices: number[] = [];
-        const faces: number[] = [];
-        const edges: number[] = [];
-        const hullsEnabled = bodies.some((body) => body.hull);
-        this.mShapes = new Float32Array(bodies.flatMap((body) => {
-            const invMass = body.mass === 0 ? 0 : 1 / body.mass;
-            const [x, y, z] = body.extent;
-            const sphere = body.shape === "sphere";
-            const rotational = sphere
-                ? Array<number>(3).fill((2.5 * invMass) / (x * x))
-                : [y * y + z * z, x * x + z * z, x * x + y * y].map((sum) => (3 * invMass) / sum);
-            if (!body.hull)
-                return [x, y, z, Number(sphere), invMass, ...rotational,
-                    ...(hullsEnabled ? Array<number>(32).fill(0) : [])];
-
-            const hull = prepareConvexHull(body.hull, body.mass);
-            const firstVertex = vertices.length / 4;
-            const firstFace = faces.length / 4;
-            const firstEdge = edges.length / 2;
-            for (const vertex of hull.vertices) vertices.push(...vertex, 0);
-            for (const face of hull.faces) faces.push(...face.map((v) => v + firstVertex), 0);
-            for (const edge of hull.edges) edges.push(...edge.map((v) => v + firstVertex));
-            return [
-                ...hull.extent, 2, invMass, 0, 0, 0,
-                firstVertex, hull.vertices.length, firstFace, hull.faces.length,
-                firstEdge, hull.edges.length, 0, 0,
-                ...hull.inverseInertia.flatMap((row) => [...row, 0]),
-                ...hull.inertia.flatMap((row) => [...row, 0]),
-            ];
-        }));
-        if (hullsEnabled) this.mHullGeometry = {
-            vertices: new Float32Array(vertices), faces: new Uint32Array(faces), edges: new Uint32Array(edges),
-        };
+        const state = buildRigidState(this.mSettings);
+        this.mStaticTriangles = state.mStaticTriangles;
+        this.mInitialJoints = state.mInitialJoints;
+        this.mActiveJoints = state.mActiveJoints;
+        this.mJointMasks = state.mJointMasks;
+        this.mInitial = state.mInitial;
+        this.mShapes = state.mShapes;
+        this.mHullGeometry = state.mHullGeometry;
     }
 
     override getProperties(): Properties {
@@ -207,6 +219,24 @@ export class RigidBodies extends RenderPass implements PhysicsStepPass {
         return new Properties(structuredClone({
             ...settings, ...(joints.length > 0 && { joints }), ...(staticTriangles.length > 0 && { staticTriangles }),
         }));
+    }
+
+    override setProperties(properties: Properties): void {
+        const next = readSettings(new Properties({ ...this.getProperties().toJSON(), ...properties.toJSON() }));
+        const state = buildRigidState(next);
+        this.mSettings = next;
+        this.mStaticTriangles = state.mStaticTriangles;
+        this.mInitialJoints = state.mInitialJoints;
+        this.mActiveJoints = state.mActiveJoints;
+        this.mJointMasks = state.mJointMasks;
+        this.mInitial = state.mInitial;
+        this.mShapes = state.mShapes;
+        this.mHullGeometry = state.mHullGeometry;
+        this.mState = undefined;
+        this.mIntegrate = undefined;
+        this.mJointPublish = undefined;
+        this.mTimeline.invalidate();
+        this.requestRecompile();
     }
 
     schedulePhysicsAction(step: number, value: unknown): void {

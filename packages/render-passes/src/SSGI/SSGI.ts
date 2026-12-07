@@ -119,22 +119,30 @@ export class SSGI extends RenderPass {
 
     constructor(device: Device, props: Properties) {
         super(device);
+        this.setProperties(props);
+        this.pp = new PingPongTextures(device, ResourceFormat.RGBA32Float, "SSGI::history");
+    }
+
+    override setProperties(props: Properties): void {
         // Every parameter is continuous: there is no band, ramp, level or quantisation control, and unknown properties
         // (e.g. bands/levels/rampTexture/quantize) are rejected instead of being ignored.
         for (const [k] of props.entries()) {
             if (!(k in kDefaults)) {
                 const q = /^(band|ramp|level|quantiz|quantis|posteri|toon|cel)/i.test(k) ? " (SSGI has no banded, ramped or quantised mode)" : "";
-                throw new Error(`SSGI: unknown property ${k}${q}`);
+                throw new Error(`SSGI: unknown property '${k}'${q}`);
             }
         }
-        for (const k of Object.keys(kDefaults) as (keyof typeof kDefaults)[]) (this.p as Record<string, unknown>)[k] = props.get(k, kDefaults[k]);
-        if (!(kModes as readonly string[]).includes(this.p.mode)) throw new Error(`SSGI: mode must be one of ${kModes.join("|")} (got ${this.p.mode})`);
-        if (!(kResolutions as readonly string[]).includes(this.p.resolution)) throw new Error(`SSGI: resolution must be one of ${kResolutions.join("|")} (got ${this.p.resolution})`);
-        for (const k of ["tint", "skyColor", "groundColor", "upVector"] as const) this.p[k] = vec3(this.p[k], k);
-        const up = this.p.upVector, l = Math.hypot(...up);
+        const next = { ...this.p };
+        for (const k of Object.keys(kDefaults) as (keyof typeof kDefaults)[]) {
+            if (props.has(k)) (next as Record<string, unknown>)[k] = props.get(k, this.p[k]);
+        }
+        if (!(kModes as readonly string[]).includes(next.mode)) throw new Error(`SSGI: mode must be one of ${kModes.join("|")} (got ${next.mode})`);
+        if (!(kResolutions as readonly string[]).includes(next.resolution)) throw new Error(`SSGI: resolution must be one of ${kResolutions.join("|")} (got ${next.resolution})`);
+        for (const k of ["tint", "skyColor", "groundColor", "upVector"] as const) next[k] = vec3(next[k], k);
+        const up = next.upVector, l = Math.hypot(...up);
         if (!(l > 0)) throw new Error("SSGI: upVector must not be zero");
-        this.p.upVector = up.map((x) => x / l) as V3;
-        this.pp = new PingPongTextures(device, ResourceFormat.RGBA32Float, "SSGI::history");
+        next.upVector = up.map((x) => x / l) as V3;
+        this.p = next;
     }
 
     override getProperties(): Properties {

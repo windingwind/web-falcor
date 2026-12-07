@@ -73,10 +73,10 @@ type ClothAction = { kind: "pins"; mask: number } | { kind: "wind"; acceleration
 
 /** One GPU workgroup solves one bounded sheet. The state stores the explicit preceding step for motion vectors. */
 export class XPBDCloth extends RenderPass implements PhysicsStepPass {
-    private readonly mSettings: ReturnType<typeof readSettings>;
+    private mSettings: ReturnType<typeof readSettings>;
     private readonly mTimeline = new FixedStepTimeline();
     private readonly mActions = new PhysicsActions<ClothAction>(this.mTimeline);
-    private readonly mHinges?: Uint32Array;
+    private mHinges?: Uint32Array;
     private mStep = 0;
     private mWind: Vector3;
     private mSphereCenter: Vector3;
@@ -100,6 +100,20 @@ export class XPBDCloth extends RenderPass implements PhysicsStepPass {
         return new Properties(structuredClone(newton ? {
             ...legacy, newton, arealDensity, stretchDamping, bendDamping, contactFriction,
         } : legacy));
+    }
+
+    override setProperties(properties: Properties): void {
+        const next = readSettings(new Properties({ ...this.getProperties().toJSON(), ...properties.toJSON() }));
+        this.mSettings = next;
+        this.mHinges = next.bending ? clothHinges(next.columns, next.rows) : undefined;
+        this.mWind = next.wind;
+        this.mSphereCenter = next.sphereCenter;
+        this.mPinMask = next.pinMask;
+        this.mState = undefined;
+        this.mInit = undefined;
+        this.mIntegrate = undefined;
+        this.mTimeline.invalidate();
+        this.requestRecompile();
     }
 
     schedulePhysicsAction(step: number, value: unknown): void {

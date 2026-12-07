@@ -59,7 +59,7 @@ function readSettings(properties: Properties) {
 
 /** Fixed-slot liquid meshes with matching current and previous poses wherever the topology persists. */
 export class LiquidSurface extends RenderPass {
-    private readonly mSettings: ReturnType<typeof readSettings>;
+    private mSettings: ReturnType<typeof readSettings>;
     private mBinSlabs: ComputePass | undefined;
     private mSample: ComputePass | undefined;
     private mExtract: ComputePass | undefined;
@@ -74,6 +74,17 @@ export class LiquidSurface extends RenderPass {
     override getProperties(): Properties {
         const { fluidDensity, ...settings } = this.mSettings;
         return new Properties(structuredClone({ ...settings, ...(fluidDensity && { fluidDensity }) }));
+    }
+
+    override setProperties(properties: Properties): void {
+        const next = readSettings(new Properties({ ...this.getProperties().toJSON(), ...properties.toJSON() }));
+        this.mSettings = next;
+        this.mBinSlabs = undefined;
+        this.mSample = undefined;
+        this.mExtract = undefined;
+        this.mMeshPasses.clear();
+        this.mUploadedCases = undefined;
+        this.requestRecompile();
     }
 
     override reflect(data: CompileData): RenderPassReflection {

@@ -99,11 +99,11 @@ const kCgThreads = 128;
 
 /** A bounded 3D fixed-step Stable Fluids solver with closed walls and a timed smoke/heat/fuel source. */
 export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
-    private readonly settings: ReturnType<typeof readSettings>;
+    private settings: ReturnType<typeof readSettings>;
     private readonly timeline = new FixedStepTimeline();
     private readonly actions = new PhysicsActions<SmokeAction>(this.timeline);
     private readonly passes = new Map<Kernel, ComputePass>();
-    private readonly count: number;
+    private count: number;
     private requestedStep = 0;
     private cells?: Buffer;
     private domain?: Buffer;
@@ -130,6 +130,23 @@ export class SmokeFireGrid extends RenderPass implements PhysicsStepPass {
             ...(detailStrength > 0 && { detailStrength }),
             ...((detailStrength > 0 || detailSeed !== 839) && { detailSeed }),
         }));
+    }
+
+    override setProperties(properties: Properties): void {
+        const next = readSettings(new Properties({ ...this.getProperties().toJSON(), ...properties.toJSON() }));
+        this.settings = next;
+        const { dims, enabled, wind } = next;
+        this.count = dims[0] * dims[1] * dims[2];
+        this.enabled = enabled;
+        this.wind = wind;
+        this.cells = undefined;
+        this.domain = undefined;
+        this.source = undefined;
+        this.fine = undefined;
+        this.publishedDetailStep = undefined;
+        this.passes.clear();
+        this.timeline.invalidate();
+        this.requestRecompile();
     }
 
     setTime(time: number): void {

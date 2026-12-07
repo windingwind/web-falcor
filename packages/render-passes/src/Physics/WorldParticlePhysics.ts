@@ -79,7 +79,7 @@ function clipStep(step: number): number {
 
 /** ParticleRecord writer. The box is moved before the scheduled step; camera state is never read. */
 export class WorldParticlePhysics extends RenderPass implements PhysicsStepPass {
-    private readonly mSettings: Settings;
+    private mSettings: Settings;
     private readonly mTimeline = new FixedStepTimeline();
     private readonly mBaffleMoves = new Map<number, Vector3>();
     private mActiveCenter: Vector3;
@@ -97,6 +97,17 @@ export class WorldParticlePhysics extends RenderPass implements PhysicsStepPass 
     override getProperties(): Properties {
         const { xpbdContact, friction, ...legacy } = this.mSettings;
         return new Properties(structuredClone(xpbdContact ? { ...legacy, xpbdContact, friction } : legacy));
+    }
+
+    override setProperties(properties: Properties): void {
+        const next = readSettings(new Properties({ ...this.getProperties().toJSON(), ...properties.toJSON() }));
+        this.mSettings = next;
+        this.mActiveCenter = next.baffleCenter;
+        this.mRecords = null;
+        this.mInit = null;
+        this.mIntegrate = null;
+        this.mTimeline.invalidate();
+        this.requestRecompile();
     }
 
     /** Sample the last completed simulation step at the supplied scene time. */

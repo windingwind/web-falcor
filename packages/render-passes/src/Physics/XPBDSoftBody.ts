@@ -14,7 +14,9 @@ const kStorage = ResourceBindFlags.ShaderResource | ResourceBindFlags.UnorderedA
 
 function settings(properties: Properties) {
     const reader = new PropertyReader(kName, properties);
-    const vertices = reader.structured<Vector3[]>("vertices", [[0, 1, 0], [0.2, 1, 0], [0, 1.2, 0], [0, 1, 0.2]], readSoftVertices);
+    const vertices = reader.structured<Vector3[]>(
+        "vertices", readSoftVertices([[0, 1, 0], [0.2, 1, 0], [0, 1.2, 0], [0, 1, 0.2]]), readSoftVertices,
+    );
     const tetrahedra = reader.structured<ReturnType<typeof readTetrahedra>>(
         "tetrahedra", [[0, 1, 2, 3]], (value) => readTetrahedra(value, vertices.length),
     );
@@ -38,8 +40,8 @@ function settings(properties: Properties) {
 }
 
 export class XPBDSoftBody extends RenderPass implements PhysicsStepPass {
-    private readonly mSettings: ReturnType<typeof settings>;
-    private readonly mMesh: ReturnType<typeof packSoftBodyMesh>;
+    private mSettings: ReturnType<typeof settings>;
+    private mMesh: ReturnType<typeof packSoftBodyMesh>;
     private readonly mTimeline = new FixedStepTimeline();
     private readonly mActions = new PhysicsActions<number>(this.mTimeline);
     private mState?: Buffer;
@@ -59,6 +61,17 @@ export class XPBDSoftBody extends RenderPass implements PhysicsStepPass {
 
     override getProperties(): Properties {
         return new Properties(structuredClone(this.mSettings));
+    }
+
+    override setProperties(properties: Properties): void {
+        const next = settings(new Properties({ ...this.getProperties().toJSON(), ...properties.toJSON() }));
+        const mesh = packSoftBodyMesh(next.vertices, next.tetrahedra, next.density);
+        this.mSettings = next;
+        this.mMesh = mesh;
+        this.mPlaten = this.mPreviousPlaten = next.platen;
+        this.mState = undefined;
+        this.mTimeline.invalidate();
+        this.requestRecompile();
     }
 
     get physicsStepSeconds(): number {

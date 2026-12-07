@@ -913,7 +913,10 @@ class GlassRoughBlur extends RenderPass {
     private pass?: ComputePass;
     constructor(device: Device, properties: Properties) {
         super(device);
-        new PropertyReader("GlassRoughBlur",properties).rejectUnknown();
+        this.setProperties(properties);
+    }
+    override setProperties(properties: Properties): void {
+        new PropertyReader("GlassRoughBlur", properties).rejectUnknown();
     }
     override reflect(data: CompileData): RenderPassReflection {
         const r = new RenderPassReflection();

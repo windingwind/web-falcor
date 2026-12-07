@@ -19,11 +19,19 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import ts from "typescript";
-import { Properties, RenderGraph, RenderPassReflection, ResourceFormat, createPass, initScripting, runGraphScript, type CompileData, type Device, type PropertyValue, type RenderContext } from "@web-falcor/falcor";
+import { Properties, RenderGraph, RenderPass, RenderPassReflection, ResourceFormat, createPass, getRegisteredRenderPasses, initScripting, runGraphScript, type CompileData, type Device, type PropertyValue, type RenderContext } from "@web-falcor/falcor";
 import "../src/index.js";
 
 const kStubDevice = {
     createSampler: () => ({}),
+    programManager: {
+        createProgram: () => ({
+            addDefine: () => {},
+            removeDefine: () => {},
+            setDefines: () => {},
+            getDefines: () => new Map(),
+        }),
+    },
 } as unknown as Device;
 
 interface PassContractCase {
@@ -401,6 +409,124 @@ const kContractCases: readonly PassContractCase[] = [
             useImportanceSampling: false,
         },
     },
+    {
+        type: "SSGI",
+        nonDefault: {
+            rays: 4,
+            steps: 16,
+            maxRadius: 4.5,
+            thickness: 0.25,
+            intensity: 1.5,
+            temporalAlpha: 0.2,
+            clampHistory: false,
+            halfRes: false,
+        },
+    },
+    {
+        type: "EdgeAwareFilter",
+        nonDefault: {
+            iterations: 4,
+            depthSigma: 0.15,
+            normalPower: 48,
+            albedoSigma: 0.25,
+            colorSigma: 2.5,
+            modulateAlbedo: true,
+        },
+    },
+    {
+        type: "GlassRoughBlur",
+        nonDefault: {
+            roughnessBlur: 0.35,
+            offscreen: "Clamp",
+        },
+    },
+    {
+        type: "RigidBodies",
+        nonDefault: {
+            rotation: true,
+            contactManifold: true,
+            solver: "xpbd",
+            substeps: 6,
+            iterations: 12,
+            restitution: 0.5,
+            friction: 0.6,
+            floor: -1,
+        },
+    },
+    {
+        type: "XPBDCloth",
+        nonDefault: {
+            columns: 16,
+            rows: 16,
+            spacing: 0.08,
+            substeps: 2,
+            iterations: 12,
+            bending: true,
+            damping: 0.95,
+            wind: [0.5, 0, 2.0],
+        },
+    },
+    {
+        type: "XPBDSoftBody",
+        nonDefault: {
+            density: 250,
+            shearStiffness: 2000,
+            volumeStiffness: 6000,
+            damping: 10,
+            substeps: 6,
+            iterations: 16,
+            floor: -0.5,
+            platen: 5,
+        },
+    },
+    {
+        type: "SPHLiquid",
+        nonDefault: {
+            width: 4,
+            height: 6,
+            depth: 4,
+            viscosity: 8,
+            gateOpen: true,
+            substeps: 2,
+            dfsph: true,
+            cubicKernel: true,
+        },
+    },
+    {
+        type: "SmokeFireGrid",
+        nonDefault: {
+            width: 16,
+            height: 20,
+            depth: 16,
+            pressureIterations: 32,
+            enabled: false,
+            smokeRate: 3.5,
+            wind: [0.5, 0, -0.25],
+            vorticity: 2.5,
+        },
+    },
+    {
+        type: "WorldParticlePhysics",
+        nonDefault: {
+            count: 2048,
+            seed: 42,
+            restitution: 0.5,
+            xpbdContact: true,
+            friction: 0.4,
+        },
+    },
+    {
+        type: "LiquidSurface",
+        nonDefault: {
+            x: 12,
+            y: 6,
+            z: 6,
+            splashsurf: true,
+            meshReconstruction: true,
+            fluidDensity: true,
+            iso: 0.75,
+        },
+    },
 ];
 
 function propertiesToObject(props: Properties): Record<string, PropertyValue> {
@@ -544,6 +670,77 @@ describe("ForwardAlphaBlend sky and shadow dependency (A189 B1)", () => {
         expect(() => pass.setProperties(new Properties({ skyLighting: "Off", useEnvLight: false }))).toThrow(
             /specify 'skyLighting' or the legacy 'useEnvLight' boolean, not both/i,
         );
+    });
+});
+
+describe("ArchConformance CPU: registry-wide pass property contract (A419 / V3 / R3)", () => {
+    // Passes that require GPU device calls in constructor (documented exception, matching v1-card-conformance.test.ts).
+    const kUnconstructableOnStub = new Set<string>(["SDFEditor"]);
+
+    it("enforces unknown-key rejection, setProperties override, atomic failure, and getProperties round-trip on EVERY registered node", () => {
+        const types = [...getRegisteredRenderPasses()].sort();
+        expect(types.length).toBeGreaterThan(50);
+
+        const offenders: string[] = [];
+        for (const type of types) {
+            if (kUnconstructableOnStub.has(type)) continue;
+
+            // 1. Construction with default properties.
+            let pass: RenderPass;
+            try {
+                pass = createPass(kStubDevice, type, new Properties());
+            } catch (e) {
+                offenders.push(`${type}: construct-default failed (${(e as Error).message})`);
+                continue;
+            }
+
+            // 2. Unknown key rejected on createPass.
+            let ctorThrew = false;
+            try {
+                createPass(kStubDevice, type, new Properties({ __bogusOption__: 1 }));
+            } catch {
+                ctorThrew = true;
+            }
+            if (!ctorThrew) offenders.push(`${type}: createPass did not reject unknown property '__bogusOption__'`);
+
+            // 3. Unknown key rejected on setProperties (catches missing setProperties override / silent no-op).
+            const before = propertiesToObject(pass.getProperties());
+            let setterThrew = false;
+            try {
+                pass.setProperties(new Properties({ __bogusOption__: 1 }));
+            } catch {
+                setterThrew = true;
+            }
+            if (!setterThrew) offenders.push(`${type}: setProperties did not reject unknown property '__bogusOption__'`);
+
+            // 4. Atomic failure: state unchanged after failed setProperties.
+            const afterFail = propertiesToObject(pass.getProperties());
+            if (JSON.stringify(afterFail) !== JSON.stringify(before)) {
+                offenders.push(`${type}: setProperties mutated state before throwing`);
+            }
+
+            // 5. getProperties() round-trip via createPass and setProperties.
+            try {
+                const props = pass.getProperties();
+                const rtCtor = createPass(kStubDevice, type, props);
+                const rtCtorObj = propertiesToObject(rtCtor.getProperties());
+                if (JSON.stringify(rtCtorObj) !== JSON.stringify(before)) {
+                    offenders.push(`${type}: createPass(getProperties()) round-trip mismatch`);
+                }
+                const rtSet = createPass(kStubDevice, type, new Properties());
+                rtSet.setProperties(props);
+                const rtSetObj = propertiesToObject(rtSet.getProperties());
+                if (JSON.stringify(rtSetObj) !== JSON.stringify(before)) {
+                    offenders.push(`${type}: setProperties(getProperties()) round-trip mismatch`);
+                }
+            } catch (e) {
+                offenders.push(`${type}: getProperties() round-trip threw (${(e as Error).message})`);
+            }
+        }
+
+        if (offenders.length > 0) {
+            throw new Error(`Registry-wide pass contract failed for ${offenders.length} issue(s):\n  - ${offenders.join("\n  - ")}`);
+        }
     });
 });
 

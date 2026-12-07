@@ -98,11 +98,11 @@ function world(value: number): number {
 
 /** Fixed-step SPH using a stable particle index order, with a once-opened dam gate. */
 export class SPHLiquid extends RenderPass implements PhysicsStepPass {
-    private readonly mSettings: ReturnType<typeof readSettings>;
+    private mSettings: ReturnType<typeof readSettings>;
     private readonly mTimeline = new FixedStepTimeline();
     private readonly mActions = new PhysicsActions<LiquidAction>(this.mTimeline);
     private readonly mKernels = new Map<Kernel, ComputePass>();
-    private readonly mCount: number;
+    private mCount: number;
     private mStep = 0;
     private mGateOpen: boolean;
     private mPreviousGateOpen: boolean;
@@ -122,6 +122,19 @@ export class SPHLiquid extends RenderPass implements PhysicsStepPass {
     override getProperties(): Properties {
         const { cubicKernel, ...legacy } = this.mSettings;
         return new Properties(structuredClone(cubicKernel ? { ...legacy, cubicKernel } : legacy));
+    }
+
+    override setProperties(properties: Properties): void {
+        const next = readSettings(new Properties({ ...this.getProperties().toJSON(), ...properties.toJSON() }));
+        this.mSettings = next;
+        this.mCount = next.width * next.height * next.depth;
+        this.mGateOpen = next.gateOpen;
+        this.mPreviousGateOpen = next.gateOpen;
+        this.mViscosity = next.viscosity;
+        this.mState = undefined;
+        this.mKernels.clear();
+        this.mTimeline.invalidate();
+        this.requestRecompile();
     }
 
     schedulePhysicsAction(step: number, value: unknown): void {
