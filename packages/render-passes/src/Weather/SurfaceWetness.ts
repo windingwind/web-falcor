@@ -127,9 +127,7 @@ export class SurfaceWetness extends RenderPass {
     }
 
     override compile(_ctx: RenderContext, compileData: CompileData): void {
-        if (this.p.skyOcclusion === "OcclusionMap") {
-            validateRainOcclusionInputs("SurfaceWetness", compileData);
-        }
+        validateRainOcclusionInputs("SurfaceWetness", this.p.skyOcclusion === "OcclusionMap", compileData);
     }
 
     override reflect(compileData: CompileData): RenderPassReflection {
@@ -168,6 +166,7 @@ export class SurfaceWetness extends RenderPass {
         const defines = scene.getSceneDefines().addAll({
             ADJUST_VBUFFER_SHADING_NORMALS: getVBufferNormalPolicy(renderData, vbuffer) ? 1 : 0,
             WET_SKY_OCCLUSION: this.p.skyOcclusion === "RayTraced" ? 1 : 0,
+            ...(this.p.skyOcclusion === "RayTraced" ? { VIS_MODE: 2 } : {}),
             RAIN_USE_OCCLUSION_MAP: useOccMap ? 1 : 0,
             is_valid_gViewW: viewW ? 1 : 0,
         });
@@ -202,8 +201,8 @@ export class SurfaceWetness extends RenderPass {
         root["gVBuffer"] = vbuffer;
         if (viewW) root["gViewW"] = viewW;
         if (occ) {
-            root["gRainOcclusionMap"] = occ.map;
-            root["RainOcclusionCB"]["gRainOccData"] = occ.data;
+            root["gRainOcclusionDepth"] = occ.depth;
+            root["gRainOcclusionMatrix"] = occ.matrix;
         }
         root["gWetnessMap"] = wetnessMap;
         root["gWetNormal"] = wetNormal;
