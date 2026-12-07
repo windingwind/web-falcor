@@ -579,12 +579,12 @@ gpuTest("DeferredLighting.respectsGBufferNormalAdjustment", async ({ device }) =
 
 gpuTest("DeferredLighting.ensureValidReflectionLiftsGrazingMirrorLobe", async ({ device }) => {
     // Grazing smooth surface where dot(V, N) > 0.1 (Falcor adjustShadingNormal is a no-op) yet reflect(-V, N) dips
-    // below Ng. Cycles ensure_valid_reflection lifts N toward Ng just enough for the reflection to clear the horizon.
+    // below Ng. Cycles ensure_valid_specular_reflection lifts the glossy normal toward Ng while leaving diffuse invariant.
     const mesh = { ...quad(0, 0, 0, 2), materialID: 0 };
     const nLen = Math.hypot(0.975, -0.222);
     for (const vertex of mesh.vertices) vertex.normal = new float3(0, 0.975 / nLen, -0.222 / nLen);
     const scene = new Scene(device, [mesh], [
-        { basic: { baseColor: new float4(0.1, 0.1, 0.1, 1), specular: new float4(0, 0.05, 0, 0) } },
+        { basic: { baseColor: new float4(0.5, 0.5, 0.5, 1), specular: new float4(0, 0.05, 0, 0) } },
     ]);
     const eye = [0, 0.35, 0.9367] as const;
     scene.camera.setPosition(new float3(...eye));
@@ -594,15 +594,49 @@ gpuTest("DeferredLighting.ensureValidReflectionLiftsGrazingMirrorLobe", async ({
     const center = (size / 2) * size + size / 2;
     for (const connectSky of [true, false]) {
         const mode = connectSky ? "wired" : "SH-only";
-        const raw = await renderLighting(device, scene, { envSpecularOcclusion: "On" }, ["specular"], connectSky, false);
-        const adj = await renderLighting(device, scene, { envSpecularOcclusion: "On" }, ["specular"], connectSky, true);
+        const raw = await renderLighting(device, scene, { envSpecularOcclusion: "On" }, ["diffuse", "specular"], connectSky, false);
+        const adj = await renderLighting(device, scene, { envSpecularOcclusion: "On" }, ["diffuse", "specular"], connectSky, true);
         expectEq(raw["mask"]![center], 1, `${mode}: center ray hits grazing plane`);
         const sRaw = raw["specular"]![center * 4]!;
         const sAdj = adj["specular"]![center * 4]!;
-        console.error(`# a333-ensure-valid-reflection (${mode}): raw=${sRaw.toFixed(5)} adj=${sAdj.toFixed(5)}`);
+        const dRaw = raw["diffuse"]![center * 4]!;
+        const dAdj = adj["diffuse"]![center * 4]!;
+        console.error(`# a333-ensure-valid-reflection (${mode}): spec raw=${sRaw.toFixed(5)} adj=${sAdj.toFixed(5)} diff raw=${dRaw.toFixed(5)} adj=${dAdj.toFixed(5)}`);
         expectEq(sRaw < 1e-5, true, `${mode}: unadjusted grazing normal drops mirror reflection below horizon (${sRaw})`);
-        expectEq(sAdj > 0.01, true, `${mode}: ensureValidReflection lifts grazing mirror reflection above horizon (${sAdj})`);
+        expectEq(sAdj > 0.01, true, `${mode}: ensureValidSpecularReflection lifts grazing mirror reflection above horizon (${sAdj})`);
+        expectEq(dRaw > 0.05, true, `${mode}: diffuse control is nonzero (${dRaw})`);
+        expectEq(dAdj, dRaw, `${mode}: ensureValidSpecularReflection leaves diffuse bitwise invariant (${dAdj} == ${dRaw})`);
     }
+});
+
+gpuTest("PathTracer.ensureValidSpecularReflectionLiftsGrazingGlossy", async ({ device }) => {
+    // Grazing smooth metal where dot(V, N) > 0.1 yet reflect(-V, N) dips below Ng: Cycles ensure_valid_specular_reflection
+    // rotates the glossy normal toward Ng so the specular lobe clears the geometric horizon in PathTracer.
+    const mesh = { ...quad(0, 0, 0, 2), materialID: 0 };
+    const nLen = Math.hypot(0.975, -0.222);
+    for (const vertex of mesh.vertices) vertex.normal = new float3(0, 0.975 / nLen, -0.222 / nLen);
+    const scene = new Scene(device, [mesh], [
+        { basic: { baseColor: new float4(0.9, 0.9, 0.9, 1), specular: new float4(0, 0.02, 1, 0) } },
+    ]);
+    scene.camera.setPosition(new float3(0, 0.35, 0.9367));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]) }));
+    const g = new RenderGraph(device, "A333PtGrazing");
+    g.onResize(size, size);
+    g.addPass(createPass(device, "VBufferRT", { samplePattern: "Center" }), "V");
+    g.addPass(createPass(device, "PathTracer", { samplesPerPixel: 4, maxSurfaceBounces: 2, fixedSeed: 1 }), "PT");
+    g.addEdge("V.vbuffer", "PT.vbuffer");
+    g.markOutput("PT.color");
+    g.setScene(scene);
+    await g.init();
+    g.compile(device.renderContext);
+    g.execute(device.renderContext);
+    const color = new Float32Array((await device.renderContext.readTextureSubresource(g.getOutput("PT.color")!)).buffer);
+    const center = (size / 2) * size + size / 2;
+    const lum = color[center * 4]!;
+    console.error(`# a333-pt-grazing-glossy: center=${lum.toFixed(5)}`);
+    expectEq(Number.isFinite(lum) && lum > 0.2, true, `PathTracer grazing metal reflection lifted above horizon (${lum})`);
 });
 
 gpuTest("SkyVisibility.bentNormalSeparatesSharpHitFromDistantSky", async ({ device }) => {

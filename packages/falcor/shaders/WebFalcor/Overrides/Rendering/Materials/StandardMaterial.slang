@@ -225,6 +225,7 @@ struct StandardMaterial : MaterialBase, IMaterial
         if (!hasSheen) { sheenColor = float3(0.f); sheenRoughness = 0.f; }
         ShadingFrame coatFrame = coatHasNormal ? computeShadingFrameFromNormalMap(sd, NormalMapType::RGB, coatEncodedNormal) : sd.frame;
         flipStandardShadingNormal(sd, coatFrame);
+        coatFrame.N = ensureValidSpecularReflection(sd.getOrientedFaceNormal(), sd.V, coatFrame.N);
         const StandardEnergyTerms energy = evalEnergyTerms(ms, sd, sf, coatFrame, lobeMetallic, lobeBase, lobeDielectricF0, d.roughness, coatWeight, coatRoughness, sheenColor, sheenRoughness);
         return StandardMaterialInstance(sf, d, emission, specularScale, coatWeight, coatRoughness, coatFrame, sheenColor, sheenRoughness, anisotropyStrength, anisotropyDirection, energy);
     }
@@ -236,12 +237,14 @@ struct StandardMaterial : MaterialBase, IMaterial
         StandardEnergyTerms e = StandardEnergyTerms();
         // Roughness as the BSDF uses it: alpha below kDeltaGGXAlpha is a delta lobe (BSDFProperties.roughness 0).
         const float r = roughness * roughness < kDeltaGGXAlpha ? 0.f : roughness;
-        const PrincipledEnergy base = evalPrincipledEnergy(ms, metallic, baseColor, dielectricF0, r, dot(sf.N, sd.V));
+        const float3 specN = ensureValidSpecularReflection(sd.getOrientedFaceNormal(), sd.V, sf.N);
+        const PrincipledEnergy baseSpec = evalPrincipledEnergy(ms, metallic, baseColor, dielectricF0, r, dot(specN, sd.V));
+        const PrincipledEnergy baseDiff = evalPrincipledEnergy(ms, metallic, baseColor, dielectricF0, r, dot(sf.N, sd.V));
         e.specularMetallic = metallic;
         e.specularDielectricF0 = dielectricF0;
-        e.specularMultiscatter = base.multiscatter;
-        e.specularAlbedo = base.specularAlbedo;
-        e.diffuseLayerWeight = base.diffuseWeight;
+        e.specularMultiscatter = baseSpec.multiscatter;
+        e.specularAlbedo = baseSpec.specularAlbedo;
+        e.diffuseLayerWeight = baseDiff.diffuseWeight;
         if (coatWeight > 0.f)
         {
             const float coatNoV = dot(coatFrame.N, sd.V);

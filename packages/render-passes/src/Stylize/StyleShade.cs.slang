@@ -230,10 +230,11 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             if (m.a > 0.f) materialID = uint(m.g + 0.5f);
         }
         const StyleRecord st = loadRecord(findRecord(materialID));
-#if ADJUST_VBUFFER_SHADING_NORMALS
-        const float3 N = ensureValidReflection(sd.getOrientedFaceNormal(), sd.V, props.guideNormal);
-#else
         const float3 N = props.guideNormal;
+#if ADJUST_VBUFFER_SHADING_NORMALS
+        const float3 specN = ensureValidSpecularReflection(sd.getOrientedFaceNormal(), sd.V, N);
+#else
+        const float3 specN = N;
 #endif
         const float NoVs = dot(N, sd.V);
         const float3 albedo = props.diffuseReflectionAlbedo;
@@ -242,6 +243,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         float3 lobeBase = float3(0.f), lobeDielectricF0 = props.specularReflectance;
         const bool hasPrincipledLobes = gScene.materials.getPrincipledLobes(sd.materialID, sd.uv, sd.uv1, lod, lobeMetallic, lobeBase, lobeDielectricF0);
         const PrincipledEnergy energy = gScene.materials.bsdfEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, NoVs);
+        const PrincipledEnergy specEnergy = gScene.materials.bsdfEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, dot(specN, sd.V));
         float3 sDirect = float3(0.f);
 
 #if USE_EMISSIVE
@@ -290,7 +292,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             const float NoL = dot(N, ls.dir);
             if (st.diffuseModel == 0) sDirect += fd * ls.Li * vis;
             else if (NoVs > kMinCosTheta && hasReflection) sDirect += albedo * (M_1_PI * styledDiffuseFactor(st, NoL, NoVs)) * ls.Li * vis;
-            if (!culled) sSpecular += styledSpecular(st, props, N, sd.V, ls.dir, fs) * ls.Li * vis;
+            if (!culled) sSpecular += styledSpecular(st, props, specN, sd.V, ls.dir, fs) * ls.Li * vis;
         }
 #endif
         float3 ambient = float3(0.f);
@@ -304,23 +306,23 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #endif
         diffuse += ambient;
         float3 envSpec = float3(0.f);
-        if (dot(N, sd.V) > kMinCosTheta)
+        if (dot(specN, sd.V) > kMinCosTheta)
         {
-            float3 R = reflect(-sd.V, N);
-            float3 Lspec = sampleSkyReflection(N, R, props.roughness, gEnvSpecLodScale);
+            float3 R = reflect(-sd.V, specN);
+            float3 Lspec = sampleSkyReflection(specN, R, props.roughness, gEnvSpecLodScale);
 #if SAMPLED_SKY_GGX
             const float F90 = gScene.materials.getSpecularF90(sd.materialID, sd.uv, sd.uv1, ExplicitLodTextureSampler(0.f));
-            const SkyLobeFrame frame = skyBaseFrame(sd, N, props.roughness, lod);
+            const SkyLobeFrame frame = skyBaseFrame(sd, specN, props.roughness, lod);
             Lspec = skyOpenLobe(frame, sd.V, props.roughness, gEnvSpecLodScale, R);
             const SkyLobeTrace baseTrace = traceSkyLobe(sd, frame, R, props.roughness,
                                                         hasPrincipledLobes ? lobeMetallic : 1.f, props.specularReflectance,
                                                         hasPrincipledLobes ? lobeDielectricF0 : float3(0.f), F90,
-                                                        energy.specularAlbedo, hasPrincipledLobes ? energy.multiscatter : float3(1.f),
+                                                        specEnergy.specularAlbedo, hasPrincipledLobes ? specEnergy.multiscatter : float3(1.f),
                                                         Lspec, pixel, 0u, 0u, 0u, 0u);
             const float3 local = baseTrace.found ? baseTrace.throughput * reflectedHitRadiance(baseTrace.hit, R, pixel) : float3(0.f);
-            envSpec = (baseTrace.broad + local + baseTrace.distant) * energy.specularAlbedo;
+            envSpec = (baseTrace.broad + local + baseTrace.distant) * specEnergy.specularAlbedo;
 #else
-            envSpec = Lspec * energy.specularAlbedo;
+            envSpec = Lspec * specEnergy.specularAlbedo;
 #endif
         }
 #if SAMPLED_SKY_GGX

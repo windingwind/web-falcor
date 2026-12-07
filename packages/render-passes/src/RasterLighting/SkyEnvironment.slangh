@@ -34,12 +34,13 @@ float3 sampleSkyReflection(const float3 N, const float3 R, const float roughness
 }
 
 /**
- * Cycles ensure_valid_reflection (kernel/closure/bsdf_util.h, Blender 4.4.3, Apache-2.0):
- * Rotates a normal-mapped shading normal N toward the oriented geometric normal Ng just enough
- * to guarantee dot(reflect(-I, N), Ng) >= min(0.9 * dot(Ng, I), 0.01). Returns N unchanged when
- * the reflection vector already clears the geometric horizon.
+ * Blender Cycles 4.4.3 ensure_valid_specular_reflection (intern/cycles/kernel/closure/bsdf_util.h, Apache-2.0):
+ * Rotates a perturbed shading normal N toward the oriented geometric normal Ng just enough to guarantee
+ * dot(reflect(-I, N), Ng) >= min(0.9 * dot(Ng, I), 0.01) using sign-selected single-root logic.
+ * Returns N unchanged when the reflection vector already clears the geometric horizon.
+ * Apply only to glossy/coat closures; diffuse closures keep the unbent shading normal.
  */
-float3 ensureValidReflection(const float3 Ng, const float3 I, const float3 N)
+float3 ensureValidSpecularReflection(const float3 Ng, const float3 I, const float3 N)
 {
     const float3 R = 2.f * dot(N, I) * N - I;
     const float threshold = min(0.9f * dot(Ng, I), 0.01f);
@@ -58,30 +59,9 @@ float3 ensureValidReflection(const float3 Ng, const float3 I, const float3 N)
     const float b = sqrt(max(0.f, Ix2 * (a - threshold * threshold)));
     const float c = Iz * threshold + a;
     const float fac = 0.5f / a;
-    const float N1_z2 = fac * (b + c);
-    const float N2_z2 = fac * (-b + c);
-    bool valid1 = (N1_z2 > 1e-5f) && (N1_z2 <= (1.f + 1e-5f));
-    bool valid2 = (N2_z2 > 1e-5f) && (N2_z2 <= (1.f + 1e-5f));
-    float2 N_new;
-    if (valid1 && valid2)
-    {
-        const float2 N1 = float2(sqrt(max(0.f, 1.f - N1_z2)), sqrt(max(0.f, N1_z2)));
-        const float2 N2 = float2(sqrt(max(0.f, 1.f - N2_z2)), sqrt(max(0.f, N2_z2)));
-        const float R1 = 2.f * (N1.x * Ix + N1.y * Iz) * N1.y - Iz;
-        const float R2 = 2.f * (N2.x * Ix + N2.y * Iz) * N2.y - Iz;
-        valid1 = abs(threshold - R1) < 1e-3f;
-        valid2 = abs(threshold - R2) < 1e-3f;
-        if (valid1 && valid2) N_new = (R1 < R2) ? N1 : N2;
-        else N_new = valid1 ? N1 : N2;
-    }
-    else if (valid1 || valid2)
-    {
-        const float Nz2 = valid1 ? N1_z2 : N2_z2;
-        N_new = float2(sqrt(max(0.f, 1.f - Nz2)), sqrt(max(0.f, Nz2)));
-    }
-    else
-    {
-        return Ng;
-    }
-    return normalize(N_new.x * X + N_new.y * Ng);
+    const float Nz2 = Ix < 0.f ? fac * (c + b) : fac * (c - b);
+    if (!(Nz2 > 1e-5f && Nz2 <= 1.f + 1e-5f)) return Ng;
+    const float Nz = sqrt(saturate(Nz2));
+    const float Nx = sqrt(max(0.f, 1.f - Nz * Nz));
+    return normalize(Nx * X + Nz * Ng);
 }

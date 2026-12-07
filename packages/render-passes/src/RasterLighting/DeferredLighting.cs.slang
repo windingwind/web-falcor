@@ -575,11 +575,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         // that flipped normal without the normal map: the clearcoat's normal when it has no clearcoatNormalTexture (glTF:
         // the coat ignores the base map).
         const float3 geometricN = (!sd.frontFacing && (sd.mtl.isDoubleSided() || sd.mtl.isTwoSidedShading())) ? -sd.frame.N : sd.frame.N;
-#if ADJUST_VBUFFER_SHADING_NORMALS
-        const float3 shadingN = ensureValidReflection(sd.getOrientedFaceNormal(), sd.V, props.guideNormal);
-#else
         const float3 shadingN = props.guideNormal;
-#endif
 #else
         // A1c (always on since render-fix step 5; the backFaceShadingNormal switch is gone). glTF and the material's own
         // flipShadingNormal reverse the normal on back faces of double-sided materials, as Cycles reverses N and Ng on
@@ -597,7 +593,13 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             lobeMetallic = 1.f;
             lobeDielectricF0 = float3(0.f);
         }
+#if ADJUST_VBUFFER_SHADING_NORMALS
+        const float3 specularN = ensureValidSpecularReflection(sd.getOrientedFaceNormal(), sd.V, shadingN);
+#else
+        const float3 specularN = shadingN;
+#endif
         const PrincipledEnergy energy = gScene.materials.bsdfEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, dot(shadingN, sd.V));
+        const PrincipledEnergy specEnergy = gScene.materials.bsdfEnergy(lobeMetallic, lobeBase, lobeDielectricF0, props.roughness, dot(specularN, sd.V));
         const float specularF90 = gScene.materials.getSpecularF90(sd.materialID, sd.uv, sd.uv1, lod);
 #if BRDF_MODEL != 0
         // WebFalcor: glTF KHR_materials_specular F90 and KHR_materials_clearcoat for the LambertGGX model (the material
@@ -625,6 +627,9 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             }
 #endif
         }
+#if ADJUST_VBUFFER_SHADING_NORMALS
+        coatN = ensureValidSpecularReflection(sd.getOrientedFaceNormal(), sd.V, coatN);
+#endif
         // KHR_materials_sheen as Cycles' Principled sheen (render-fix step 9, BsdfEnergyLut.slangh): Zeltner LTC lobe,
         // tint = sheenColor, layered on top of coat and base by 1 - max_c(tint * albedo).
         float3 sheenTint = float3(0.f);
@@ -652,9 +657,9 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         }
 #endif
         const float3 rawAnisoT = anisotropyDirection.x * sd.frame.T + anisotropyDirection.y * sd.frame.B;
-        const float3 projAnisoT = rawAnisoT - shadingN * dot(shadingN, rawAnisoT);
+        const float3 projAnisoT = rawAnisoT - specularN * dot(specularN, rawAnisoT);
         const float3 anisotropyT = dot(projAnisoT, projAnisoT) > 1e-8f ? normalize(projAnisoT) : sd.frame.T;
-        const float3 anisotropyB = normalize(cross(shadingN, anisotropyT));
+        const float3 anisotropyB = normalize(cross(specularN, anisotropyT));
 #endif
 
 #if USE_ANALYTIC_LIGHTS
@@ -759,7 +764,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         const float diffuseAO = materialAO;
         const float3 aoDiffuseN = N;
 #endif
-        const float materialSpecAO = gScene.materials.computeMaterialSpecularAO(NoV, diffuseAO, props.roughness);
+        const float materialSpecAO = gScene.materials.computeMaterialSpecularAO(saturate(dot(specularN, sd.V)), diffuseAO, props.roughness);
         diffuse += props.diffuseReflectionAlbedo * shIrradiance(aoDiffuseN) * M_1_PI * diffuseAO;
 #if BRDF_MODEL != 0
         if (hasSheen) sheenLight += sheenWeight * shIrradiance(aoDiffuseN) * M_1_PI * diffuseAO;
@@ -767,7 +772,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #endif
         // Bent-normal env reflection for KHR_materials_anisotropy (three.js / Khronos glTF-Sample-Renderer): bend N
         // towards V in the rougher T-N plane (orthogonal to the smoother bitangent B), leaving the B-N plane sharp.
-        float3 envSpecN = N;
+        float3 envSpecN = specularN;
 #if BRDF_MODEL != 0
         if (hasAnisotropy)
         {
@@ -776,18 +781,18 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             const float anisoLen2 = dot(anisoNormal, anisoNormal);
             const float bendFactor = 1.f - anisotropyStrength * (1.f - props.roughness);
             const float bendFactor4 = (bendFactor * bendFactor) * (bendFactor * bendFactor);
-            if (anisoLen2 > 1e-8f) envSpecN = normalize(lerp(anisoNormal * rsqrt(anisoLen2), N, bendFactor4));
+            if (anisoLen2 > 1e-8f) envSpecN = normalize(lerp(anisoNormal * rsqrt(anisoLen2), specularN, bendFactor4));
         }
 #endif
         float3 R = reflect(-sd.V, envSpecN);
 #if BRDF_MODEL == 0
         const float3 envAlbedo = props.specularReflectionAlbedo;
 #else
-        const float3 envAlbedo = energy.specularAlbedo;
+        const float3 envAlbedo = specEnergy.specularAlbedo;
 #endif
         float3 envSpecular = float3(0.f);
         // Keep the environment lobe on the visible shading hemisphere, as for direct GGX.
-        const bool frontEnvLobe = dot(N, sd.V) > kMinCosTheta;
+        const bool frontEnvLobe = dot(specularN, sd.V) > kMinCosTheta;
 #if BRDF_MODEL != 0
         const bool anisoEnvLobe = hasAnisotropy;
 #else
@@ -799,9 +804,9 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             float3 radiance = sampleEnvSpecularRadiance(envSpecN, R, props.roughness, anisoEnvLobe);
 #if SAMPLED_SKY_GGX
 #if BRDF_MODEL != 0
-            const SkyLobeFrame baseFrame = skyLobeFrame(sd, N, props.roughness, anisotropyDirection, anisotropyStrength);
+            const SkyLobeFrame baseFrame = skyLobeFrame(sd, specularN, props.roughness, anisotropyDirection, anisotropyStrength);
 #else
-            const SkyLobeFrame baseFrame = skyBaseFrame(sd, N, props.roughness, lod);
+            const SkyLobeFrame baseFrame = skyBaseFrame(sd, specularN, props.roughness, lod);
             radiance = skyOpenLobe(baseFrame, sd.V, props.roughness,
 #ifdef ENV_PREFILTERED_INPUT
                 gEnvPrefilteredMaxLod,
@@ -811,7 +816,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
                 R);
 #endif
 #if BRDF_MODEL != 0
-            const float3 lobeMultiscatter = energy.multiscatter;
+            const float3 lobeMultiscatter = specEnergy.multiscatter;
 #else
             const float3 lobeMultiscatter = float3(1.f);
 #endif
@@ -856,7 +861,7 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
             float3 coatEnv = float3(0.f);
 #if USE_ENV_LIGHT
             const float3 coatR = reflect(-sd.V, coatN);
-            if (dot(shadingN, sd.V) > kMinCosTheta)
+            if (dot(coatN, sd.V) > kMinCosTheta)
             {
                 float3 coatRadiance = sampleEnvSpecularRadiance(coatN, coatR, coatRoughness, false);
 #if SAMPLED_SKY_GGX

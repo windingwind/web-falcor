@@ -74,6 +74,39 @@ static const float kDeltaGGXAlpha = 1e-4f;
 /// WebFalcor (A211): the energy terms of the standard BSDF at the view direction, from the BSDF energy tables.
 // A211: the base specular Fresnel. It lives in this module (not BsdfEnergyLut.slangh, which only MaterialSystem
 // includes) because this module cannot import MaterialSystem.
+/**
+ * Blender Cycles 4.4.3 ensure_valid_specular_reflection (intern/cycles/kernel/closure/bsdf_util.h, Apache-2.0):
+ * Rotates a perturbed shading normal N toward the oriented geometric normal Ng just enough to guarantee
+ * dot(reflect(-I, N), Ng) >= min(0.9 * dot(Ng, I), 0.01) using sign-selected single-root logic.
+ * Returns N unchanged when the reflection vector already clears the geometric horizon.
+ * Apply only to glossy/coat closures; diffuse closures keep the unbent shading normal.
+ */
+float3 ensureValidSpecularReflection(const float3 Ng, const float3 I, const float3 N)
+{
+    const float3 R = 2.f * dot(N, I) * N - I;
+    const float threshold = min(0.9f * dot(Ng, I), 0.01f);
+    if (dot(Ng, R) >= threshold) return N;
+    const float NdotNg = dot(N, Ng);
+    const float3 ortho = N - NdotNg * Ng;
+    const float orthoLen2 = dot(ortho, ortho);
+    if (orthoLen2 <= 1e-12f) return Ng;
+    const float3 X = ortho * rsqrt(orthoLen2);
+    const float Ix = dot(I, X);
+    const float Iz = dot(I, Ng);
+    const float Ix2 = Ix * Ix;
+    const float Iz2 = Iz * Iz;
+    const float a = Ix2 + Iz2;
+    if (a <= 1e-12f) return Ng;
+    const float b = sqrt(max(0.f, Ix2 * (a - threshold * threshold)));
+    const float c = Iz * threshold + a;
+    const float fac = 0.5f / a;
+    const float Nz2 = Ix < 0.f ? fac * (c + b) : fac * (c - b);
+    if (!(Nz2 > 1e-5f && Nz2 <= 1.f + 1e-5f)) return Ng;
+    const float Nz = sqrt(saturate(Nz2));
+    const float Nx = sqrt(max(0.f, 1.f - Nz * Nz));
+    return normalize(Nx * X + Nz * Ng);
+}
+
 /** Unpolarised Fresnel reflectance of a dielectric interface with relative IoR eta (> 1) at cos(theta) (Walter 2007). */
 float principledFresnelDielectric(const float cosTheta, const float eta)
 {
@@ -424,33 +457,59 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
     float diffuseTransmissionWeight() { return (1.f - data.specularTransmission) * data.diffuseTransmission * energy.diffuseLayerWeight; }
     float specularTransmissionWeight() { return data.specularTransmission; }
 
-    /// The full BSDF, split into diffuse and specular parts, for local directions (both in the base frame).
-    BSDFComponents evalLocal<S : ISampleGenerator>(const ShadingData sd, const float3 wi, const float3 wo, const float3 woWorld, inout S sg)
+    /// Glossy shading frame: applies Cycles 4.4.3 ensure_valid_specular_reflection to sf.N while preserving sf.T
+    /// (for anisotropy) and leaving the diffuse shading frame sf untouched.
+    ShadingFrame specularFrame(const ShadingData sd)
+    {
+        const float3 validN = ensureValidSpecularReflection(sd.getOrientedFaceNormal(), sd.V, sf.N);
+        if (all(validN == sf.N)) return sf;
+        ShadingFrame f;
+        f.N = validN;
+        const float3 projT = sf.T - validN * dot(validN, sf.T);
+        const float projLen2 = dot(projT, projT);
+        if (projLen2 > 1e-8f)
+        {
+            f.T = projT * rsqrt(projLen2);
+            const float handedness = dot(cross(sf.N, sf.T), sf.B) < 0.f ? -1.f : 1.f;
+            f.B = cross(f.N, f.T) * handedness;
+            return f;
+        }
+        const float sgn = validN.z >= 0.f ? 1.f : -1.f;
+        const float a = -1.f / (sgn + validN.z);
+        const float b = validN.x * validN.y * a;
+        f.T = float3(1.f + sgn * validN.x * validN.x * a, sgn * b, -sgn * validN.x);
+        f.B = float3(b, sgn + validN.y * validN.y * a, -validN.y);
+        return f;
+    }
+
+    /// The full BSDF, split into diffuse and specular parts, using sf for diffuse/sheen/transmission and specSf for glossy.
+    BSDFComponents evalLocal<S : ISampleGenerator>(const ShadingData sd, const float3 wi, const float3 wo, const float3 wiSpec, const float3 woSpec, const float3 woWorld, const bool sameGeomHemi, const bool oppGeomHemi, inout S sg)
     {
         BSDFComponents c;
         c.diffuse = float3(0.f);
         c.specular = float3(0.f);
         const uint active = sd.mtl.getActiveLobes();
 
-        // Base: metallic + dielectric specular (multiscatter), diffuse under the dielectric layer, specular transmission.
+        // Base: metallic + dielectric specular (multiscatter, in specSf), diffuse under the dielectric layer (in sf), specular transmission.
         const float wSpecular = specularReflectionWeight();
-        if (wSpecular > 0.f) c.specular += wSpecular * energy.specularMultiscatter * evalSpecularLobe(sd, wi, wo, sg);
+        if (sameGeomHemi && wSpecular > 0.f && wiSpec.z >= kMinCosTheta && woSpec.z >= kMinCosTheta)
+            c.specular += wSpecular * energy.specularMultiscatter * evalSpecularLobe(sd, wiSpec, woSpec, sg);
         const float wDiffuse = diffuseReflectionWeight();
-        if (wDiffuse > 0.f && (active & (uint)LobeType::DiffuseReflection) != 0)
+        // Cycles bsdf_diffuse_eval: evaluate Lambertian diffuse whenever dot(N, wo) > 0 on the geometric reflection hemisphere,
+        // without bending the diffuse normal or rejecting grazing/inverted view-normal dots.
+        if (sameGeomHemi && wDiffuse > 0.f && wo.z >= kMinCosTheta && (active & (uint)LobeType::DiffuseReflection) != 0)
         {
-            LambertDiffuseBRDF lobe;
-            lobe.albedo = data.diffuse;
-            c.diffuse += wDiffuse * lobe.eval(wi, wo, sg, BSDFContext());
+            c.diffuse += wDiffuse * data.diffuse * (wo.z * M_1_PI);
         }
         const float wDiffuseTransmission = diffuseTransmissionWeight();
-        if (wDiffuseTransmission > 0.f && (active & (uint)LobeType::DiffuseTransmission) != 0)
+        if (oppGeomHemi && wDiffuseTransmission > 0.f && wi.z >= kMinCosTheta && wo.z <= -kMinCosTheta && (active & (uint)LobeType::DiffuseTransmission) != 0)
         {
             LambertDiffuseBTDF lobe;
             lobe.albedo = transmissionAlbedo(sd);
             c.diffuse += wDiffuseTransmission * lobe.eval(wi, wo, sg, BSDFContext());
         }
         const float wSpecularTransmission = specularTransmissionWeight();
-        if (wSpecularTransmission > 0.f && (active & kSpecularTransmissionLobes) != 0)
+        if (((sameGeomHemi && wi.z > 0.f && wo.z > 0.f) || (oppGeomHemi && wi.z * wo.z < 0.f)) && wSpecularTransmission > 0.f && (active & kSpecularTransmissionLobes) != 0)
             c.specular += wSpecularTransmission * specularTransmissionLobe(sd).eval(wi, wo, sg, BSDFContext());
 
         // Clearcoat over the base.
@@ -458,13 +517,15 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         {
             const float t = coatLayerWeight(sd);
             c.diffuse *= t;
-            c.specular = c.specular * t + coatWeight * evalCoatLobe(coatFrame().toLocal(sd.V), coatFrame().toLocal(woWorld));
+            c.specular *= t;
+            if (sameGeomHemi) c.specular += coatWeight * evalCoatLobe(coatFrame().toLocal(sd.V), coatFrame().toLocal(woWorld));
         }
         // Sheen over coat and base.
         if (hasSheen(sd))
         {
             const float t = sheenLayerWeight(sd);
-            c.diffuse = c.diffuse * t + sheenWeight(sd) * evalSheenLobe(wi, wo);
+            c.diffuse *= t;
+            if (sameGeomHemi) c.diffuse += sheenWeight(sd) * evalSheenLobe(wi, wo);
             c.specular *= t;
         }
         return c;
@@ -473,16 +534,22 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
     /// WebFalcor (A211): the BSDF split into diffuse and specular parts; eval() returns their sum.
     BSDFComponents evalComponents<S : ISampleGenerator>(const ShadingData sd, const float3 wo, inout S sg)
     {
-        const float3 wiLocal = sf.toLocal(sd.V);
-        const float3 woLocal = sf.toLocal(wo);
-        if (!isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, wo))
+        const float geomSign = dot(sd.V, sd.faceN) * dot(wo, sd.faceN);
+        const bool sameGeomHemi = geomSign > 0.f;
+        const bool oppGeomHemi = geomSign < 0.f;
+        if (!sameGeomHemi && !oppGeomHemi)
         {
             BSDFComponents zero;
             zero.diffuse = float3(0.f);
             zero.specular = float3(0.f);
             return zero;
         }
-        return evalLocal(sd, wiLocal, woLocal, wo, sg);
+        const float3 wiLocal = sf.toLocal(sd.V);
+        const float3 woLocal = sf.toLocal(wo);
+        const ShadingFrame specSf = specularFrame(sd);
+        const float3 wiSpec = specSf.toLocal(sd.V);
+        const float3 woSpec = specSf.toLocal(wo);
+        return evalLocal(sd, wiLocal, woLocal, wiSpec, woSpec, wo, sameGeomHemi, oppGeomHemi, sg);
     }
 
     float3 eval<S : ISampleGenerator>(const ShadingData sd, const float3 wo, inout S sg)
@@ -530,15 +597,15 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
     }
 
     /// Mixture pdf of the non-delta lobes for a local / world direction pair.
-    float evalMixturePdf(const ShadingData sd, const float3 wi, const float3 wo, const float3 woWorld, const float p[6])
+    float evalMixturePdf(const ShadingData sd, const float3 wi, const float3 wo, const float3 wiSpec, const float3 woSpec, const float3 woWorld, const bool sameGeomHemi, const bool oppGeomHemi, const float p[6])
     {
         float pdf = 0.f;
-        if (p[0] > 0.f) pdf += p[0] * evalSheenLobe(wi, wo);
-        if (p[1] > 0.f) pdf += p[1] * evalCoatPdf(coatFrame().toLocal(sd.V), coatFrame().toLocal(woWorld));
-        if (p[2] > 0.f) pdf += p[2] * evalSpecularLobePdf(sd, wi, wo);
-        if (p[3] > 0.f && wo.z > 0.f) pdf += p[3] * wo.z * M_1_PI;
-        if (p[4] > 0.f && wo.z < 0.f) pdf += p[4] * -wo.z * M_1_PI;
-        if (p[5] > 0.f) pdf += p[5] * specularTransmissionLobe(sd).evalPdf(wi, wo, BSDFContext());
+        if (sameGeomHemi && p[0] > 0.f) pdf += p[0] * evalSheenLobe(wi, wo);
+        if (sameGeomHemi && p[1] > 0.f) pdf += p[1] * evalCoatPdf(coatFrame().toLocal(sd.V), coatFrame().toLocal(woWorld));
+        if (sameGeomHemi && p[2] > 0.f) pdf += p[2] * evalSpecularLobePdf(sd, wiSpec, woSpec);
+        if (sameGeomHemi && p[3] > 0.f && wo.z > 0.f) pdf += p[3] * wo.z * M_1_PI;
+        if (oppGeomHemi && p[4] > 0.f && wi.z > 0.f && wo.z < 0.f) pdf += p[4] * -wo.z * M_1_PI;
+        if (((sameGeomHemi && wi.z > 0.f && wo.z > 0.f) || (oppGeomHemi && wi.z * wo.z < 0.f)) && p[5] > 0.f) pdf += p[5] * specularTransmissionLobe(sd).evalPdf(wi, wo, BSDFContext());
         return pdf;
     }
 
@@ -555,6 +622,9 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
             return isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, result.wo);
         }
 
+        const ShadingFrame specSf = specularFrame(sd);
+        const float3 wiSpec = specSf.toLocal(sd.V);
+
         float p[6];
         selectionProbabilities(sd, wiLocal, p);
         const float u = sampleNext1D(sg);
@@ -565,6 +635,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
             // Sheen (LTC).
             if (wiLocal.z < kMinCosTheta) return false;
             woLocal = sampleSheenLobe(wiLocal, sampleNext2D(sg));
+            result.wo = sf.fromLocal(woLocal);
             result.lobeType = (uint)LobeType::DiffuseReflection;
         }
         else if (u < p[0] + p[1])
@@ -577,18 +648,20 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
             const float3 h = sampleGGX_VNDF(coatAlpha, wiC, sampleNext2D(sg), pdfH);
             const float3 woC = reflect(-wiC, h);
             if (woC.z < kMinCosTheta) return false;
-            woLocal = sf.toLocal(cf.fromLocal(woC));
+            result.wo = cf.fromLocal(woC);
             result.lobeType = (uint)LobeType::SpecularReflection;
         }
         else if (u < p[0] + p[1] + p[2])
         {
-            // Base specular reflection (metal + dielectric).
+            // Base specular reflection (metal + dielectric, in specSf).
+            float3 woSpec = {};
             if (hasAnisotropy())
             {
-                if (wiLocal.z < kMinCosTheta) return false;
+                if (wiSpec.z < kMinCosTheta) return false;
                 const AnisotropicGGX ndf = AnisotropicGGX(anisotropicAlpha());
-                const float3 h = fromAnisotropyFrame(ndf.sample(toAnisotropyFrame(wiLocal), sg));
-                woLocal = reflect(-wiLocal, h);
+                const float3 h = fromAnisotropyFrame(ndf.sample(toAnisotropyFrame(wiSpec), sg));
+                woSpec = reflect(-wiSpec, h);
+                result.wo = specSf.fromLocal(woSpec);
                 result.lobeType = (uint)LobeType::SpecularReflection;
             }
             else
@@ -596,14 +669,14 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
                 float lobePdf;
                 float3 lobeWeight;
                 uint lobeType;
-                if (!specularReflectionLobe(sd).sample(wiLocal, woLocal, lobePdf, lobeWeight, lobeType, sg, BSDFContext())) return false;
+                if (!specularReflectionLobe(sd).sample(wiSpec, woSpec, lobePdf, lobeWeight, lobeType, sg, BSDFContext())) return false;
+                result.wo = specSf.fromLocal(woSpec);
                 result.lobeType = lobeType;
                 if ((lobeType & (uint)LobeType::Delta) != 0)
                 {
-                    result.wo = sf.fromLocal(woLocal);
                     result.pdf = 0.f;
-                    result.weight = layers * specularReflectionWeight() * energy.specularMultiscatter * lobeWeight * specularFresnel(wiLocal.z) / p[2];
-                    return isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, result.wo);
+                    result.weight = layers * specularReflectionWeight() * energy.specularMultiscatter * lobeWeight * specularFresnel(wiSpec.z) / p[2];
+                    return (dot(sd.V, sd.faceN) * dot(result.wo, sd.faceN) > 0.f) && (wiSpec.z > 0.f && woSpec.z > 0.f);
                 }
             }
         }
@@ -612,14 +685,17 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
             // Base diffuse reflection (cosine).
             float pdfCosine;
             woLocal = sample_cosine_hemisphere_concentric(sampleNext2D(sg), pdfCosine);
+            result.wo = sf.fromLocal(woLocal);
             result.lobeType = (uint)LobeType::DiffuseReflection;
         }
         else if (u < p[0] + p[1] + p[2] + p[3] + p[4])
         {
             // Base diffuse transmission (cosine, lower hemisphere).
+            if (wiLocal.z < kMinCosTheta) return false;
             float pdfCosine;
             woLocal = sample_cosine_hemisphere_concentric(sampleNext2D(sg), pdfCosine);
             woLocal.z = -woLocal.z;
+            result.wo = sf.fromLocal(woLocal);
             result.lobeType = (uint)LobeType::DiffuseTransmission;
         }
         else if (p[5] > 0.f)
@@ -629,10 +705,10 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
             float3 lobeWeight;
             uint lobeType;
             if (!sampleSpecularTransmission(sd, wiLocal, woLocal, lobePdf, lobeWeight, lobeType, sg)) return false;
+            result.wo = sf.fromLocal(woLocal);
             result.lobeType = lobeType;
             if ((lobeType & (uint)LobeType::Delta) != 0)
             {
-                result.wo = sf.fromLocal(woLocal);
                 result.pdf = 0.f;
                 result.weight = layers * specularTransmissionWeight() * lobeWeight / p[5];
                 return isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, result.wo);
@@ -643,26 +719,41 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
             return false;
         }
 
-        result.wo = sf.fromLocal(woLocal);
-        if (!isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, result.wo)) return false;
-        result.pdf = evalMixturePdf(sd, wiLocal, woLocal, result.wo, p);
+        const float geomSign = dot(sd.V, sd.faceN) * dot(result.wo, sd.faceN);
+        const bool sameGeomHemi = geomSign > 0.f;
+        const bool oppGeomHemi = geomSign < 0.f;
+        const bool isTransmission = (result.lobeType & (uint)LobeType::Transmission) != 0;
+        if (isTransmission ? !oppGeomHemi : !sameGeomHemi) return false;
+        woLocal = sf.toLocal(result.wo);
+        const float3 woSpec = specSf.toLocal(result.wo);
+        result.pdf = evalMixturePdf(sd, wiLocal, woLocal, wiSpec, woSpec, result.wo, sameGeomHemi, oppGeomHemi, p);
         if (!(result.pdf > 0.f)) return false;
-        const BSDFComponents c = evalLocal(sd, wiLocal, woLocal, result.wo, sg);
+        const BSDFComponents c = evalLocal(sd, wiLocal, woLocal, wiSpec, woSpec, result.wo, sameGeomHemi, oppGeomHemi, sg);
         result.weight = (c.diffuse + c.specular) / result.pdf;
         return true;
     }
 
     float evalPdf(const ShadingData sd, const float3 wo, bool useImportanceSampling = true)
     {
+        const float geomSign = dot(sd.V, sd.faceN) * dot(wo, sd.faceN);
+        const bool sameGeomHemi = geomSign > 0.f;
+        const bool oppGeomHemi = geomSign < 0.f;
+        if (!sameGeomHemi && !oppGeomHemi) return 0.f;
+
         float3 wiLocal = sf.toLocal(sd.V);
         float3 woLocal = sf.toLocal(wo);
 
-        if (!isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, wo)) return 0.f;
-
-        if (!useImportanceSampling) return evalPdfReference(sd, wiLocal, woLocal);
+        if (!useImportanceSampling)
+        {
+            if (!isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, wo)) return 0.f;
+            return evalPdfReference(sd, wiLocal, woLocal);
+        }
+        const ShadingFrame specSf = specularFrame(sd);
+        const float3 wiSpec = specSf.toLocal(sd.V);
+        const float3 woSpec = specSf.toLocal(wo);
         float p[6];
         selectionProbabilities(sd, wiLocal, p);
-        return evalMixturePdf(sd, wiLocal, woLocal, wo, p);
+        return evalMixturePdf(sd, wiLocal, woLocal, wiSpec, woSpec, wo, sameGeomHemi, oppGeomHemi, p);
     }
 
     BSDFProperties getProperties(const ShadingData sd)
@@ -775,7 +866,9 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
             if (min(wi.z, wo.z) < kMinCosTheta || pdf == 0.f) return false;
         }
 
-        const BSDFComponents c = evalLocal(sd, wi, wo, sf.fromLocal(wo), sg);
+        const float3 woWorld = sf.fromLocal(wo);
+        const ShadingFrame specSf = specularFrame(sd);
+        const BSDFComponents c = evalLocal(sd, wi, wo, specSf.toLocal(sd.V), specSf.toLocal(woWorld), woWorld, wo.z > 0.f, wo.z < 0.f, sg);
         weight = (c.diffuse + c.specular) / pdf;
         lobeType = (uint)(wo.z > 0.f ? LobeType::DiffuseReflection : LobeType::DiffuseTransmission);
 
