@@ -291,6 +291,45 @@ struct StandardMaterial : MaterialBase, IMaterial
         return e;
     }
 
+    /** A211 phase 4: central finite differences of the energy terms' multiscatter and diffuse layer weight with respect to
+        roughness [0], metallic [1], base colour [2..4] and IoR [5] (the dielectric F0 follows the IoR, as in the
+        differentiable setup), and of the dielectric F0's largest channel with respect to the IoR. */
+    void energyJacobian(const MaterialSystem ms, const ShadingData sd, const ShadingFrame sf, const float metallic, const float3 baseColor, const float roughness, const float IoR, const bool hasSpecExt, const float specFactor, const float3 specColor, out float3 dMs[6], out float dDw[6], out float dF0[1])
+    {
+        [ForceUnroll]
+        for (uint k = 0; k < 6; k++) { dMs[k] = float3(0.f); dDw[k] = 0.f; }
+        dF0[0] = 0.f;
+        const float h = 1e-2f;
+        for (uint k = 0; k < 6; k++)
+        {
+            float m0 = metallic, m1 = metallic, r0 = roughness, r1 = roughness, i0 = IoR, i1 = IoR;
+            float3 b0 = baseColor, b1 = baseColor;
+            if (k == 0) { r0 = max(roughness - h, 0.f); r1 = min(roughness + h, 1.f); }
+            else if (k == 1) { m0 = max(metallic - h, 0.f); m1 = min(metallic + h, 1.f); }
+            else if (k < 5) { b0[k - 2] -= h; b1[k - 2] += h; }
+            else { i0 = IoR * (1.f - h); i1 = IoR * (1.f + h); }
+            const float3 f0a = dielectricF0Of(i0, hasSpecExt, specFactor, specColor);
+            const float3 f0b = dielectricF0Of(i1, hasSpecExt, specFactor, specColor);
+            const StandardEnergyTerms ea = evalEnergyTerms(ms, sd, sf, sf, m0, b0, f0a, r0, 0.f, 0.f, float3(0.f), 0.f);
+            const StandardEnergyTerms eb = evalEnergyTerms(ms, sd, sf, sf, m1, b1, f0b, r1, 0.f, 0.f, float3(0.f), 0.f);
+            const float span = k == 0 ? r1 - r0 : (k == 1 ? m1 - m0 : (k < 5 ? 2.f * h : i1 - i0));
+            if (span > 0.f)
+            {
+                dMs[k] = (eb.specularMultiscatter - ea.specularMultiscatter) / span;
+                dDw[k] = (eb.diffuseLayerWeight - ea.diffuseLayerWeight) / span;
+                if (k == 5) dF0[0] = (max(f0b.r, max(f0b.g, f0b.b)) - max(f0a.r, max(f0a.g, f0a.b))) / span;
+            }
+        }
+    }
+
+    /// Dielectric F0 from the IoR (Disney BSDF), scaled by the KHR_materials_specular extension if present.
+    float3 dielectricF0Of(const float IoR, const bool hasSpecExt, const float specFactor, const float3 specColor)
+    {
+        const float f = (IoR - 1.f) / (IoR + 1.f);
+        const float3 F0 = float3(f * f);
+        return hasSpecExt ? saturate(F0 * specFactor * specColor) : F0;
+    }
+
     [Differentiable]
     StandardMaterialInstance setupDiffMaterialInstance(out DiffMaterialData diffData, const MaterialSystem ms, const ShadingData sd, const ITextureSampler lod, const uint hints)
     {
@@ -330,6 +369,15 @@ struct StandardMaterial : MaterialBase, IMaterial
         float lobeMetallic = 0.f;
         float3 lobeBase = float3(0.f);
         float3 lobeDielectricF0 = float3(0.f);
+        // A211 phase 4: the differentiable parameters the table energy terms depend on (MetalRough only; see the
+        // linearisation below), and the KHR_materials_specular scale of the dielectric F0.
+        bool linearizeEnergy = false;
+        float adRoughness = 0.f;
+        float adMetallic = 0.f;
+        float3 adBase = float3(0.f);
+        float specExtFactor = 1.f;
+        float3 specExtColor = float3(1.f);
+        bool hasSpecExt = false;
 
 #if MATERIAL_SYSTEM_HAS_SPEC_GLOSS_MATERIALS
         if (data.getShadingModel() == ShadingModel::MetalRough)
@@ -338,6 +386,10 @@ struct StandardMaterial : MaterialBase, IMaterial
             // G - Roughness; B - Metallic
             float roughness = gradIO.getFloat(_spec.g, StandardMaterialParamLayout.roughness);
             float metallic = gradIO.getFloat(_spec.b, StandardMaterialParamLayout.metallic);
+            linearizeEnergy = true;
+            adRoughness = roughness;
+            adMetallic = metallic;
+            adBase = baseColor;
             d.diffuse = lerp(baseColor, float3(0), metallic);
             // A186: match primal setupMaterialInstance — glTF/Principled transmission applies only to the dielectric share.
             d.specularTransmission *= (1.f - metallic);
@@ -348,7 +400,12 @@ struct StandardMaterial : MaterialBase, IMaterial
             float specularFactor;
             float3 specularColor;
             if (no_diff ms.getSpecularExtension(data, s, sd.uv, sd.uv1, lod, specularFactor, specularColor))
+            {
                 dielectric = saturate(dielectric * specularFactor * specularColor);
+                hasSpecExt = true;
+                specExtFactor = specularFactor;
+                specExtColor = specularColor;
+            }
             d.specular = lerp(dielectric, baseColor, metallic);
             d.roughness = roughness;
             d.metallic = metallic;
@@ -422,6 +479,35 @@ struct StandardMaterial : MaterialBase, IMaterial
         // A211: the same unified BSDF as the primal path, without the KHR coat/sheen/anisotropy extensions
         // (the differentiable path never read them).
         const StandardEnergyTerms energy = no_diff evalEnergyTerms(ms, sd, sf, sf, lobeMetallic, lobeBase, lobeDielectricF0, detach(d.roughness), 0.f, 0.f, float3(0.f), 0.f);
+
+        // A211 phase 4: the energy terms the BSDF multiplies the base lobes with (multiscatter, diffuse layer weight,
+        // metallic mix, dielectric F0) come from the BSDF tables, which Slang cannot differentiate. They are passed to
+        // evalAD through diffData as first-order expansions about the primal point: value = the table value (so evalAD
+        // equals eval exactly), derivative = central finite differences of the table lookups with respect to
+        // roughness, metallic, base colour and IoR.
+        float3 multiscatterAD = energy.specularMultiscatter;
+        float diffuseWeightAD = energy.diffuseLayerWeight;
+        float metallicAD = energy.specularMetallic;
+        float dielectricF0AD = max(energy.specularDielectricF0.r, max(energy.specularDielectricF0.g, energy.specularDielectricF0.b));
+        if (linearizeEnergy)
+        {
+            const float rP = detach(adRoughness);
+            const float mP = detach(adMetallic);
+            const float3 bP = detach(adBase);
+            const float iorP = detach(IoR);
+            const float dRough = adRoughness - rP;
+            const float dMetal = adMetallic - mP;
+            const float3 dBase = adBase - bP;
+            const float dIoR = IoR - iorP;
+            float3 dMs[6];
+            float dDw[6];
+            float dF0[1];
+            no_diff energyJacobian(ms, sd, sf, mP, bP, rP, iorP, hasSpecExt, specExtFactor, specExtColor, dMs, dDw, dF0);
+            multiscatterAD += dMs[0] * dRough + dMs[1] * dMetal + dMs[2] * dBase.x + dMs[3] * dBase.y + dMs[4] * dBase.z + dMs[5] * dIoR;
+            diffuseWeightAD += dDw[0] * dRough + dDw[1] * dMetal + dDw[2] * dBase.x + dDw[3] * dBase.y + dDw[4] * dBase.z + dDw[5] * dIoR;
+            metallicAD = adMetallic;
+            dielectricF0AD += dF0[0] * dIoR;
+        }
         StandardMaterialInstance mi = StandardMaterialInstance(sf, d, emission, 1.f, 0.f, 0.f, sf, float3(0.f), 0.f, 0.f, float2(1.f, 0.f), energy);
         diffData.sf = sf;
 
@@ -441,8 +527,12 @@ struct StandardMaterial : MaterialBase, IMaterial
         diffData.write(d.diffuseTransmission, offset);
         // 13: specular transmission
         diffData.write(d.specularTransmission, offset);
-        // 14--17: emission
-        diffData.write(emission, offset);
+        // 14--17: multiscatter, 17: diffuse layer weight, 18: metallic mix, 19: dielectric F0 (the differentiable energy
+        // terms of the unified BSDF; emission has no gradient path in evalAD, so it needs no slots here).
+        diffData.write(multiscatterAD, offset);
+        diffData.write(diffuseWeightAD, offset);
+        diffData.write(metallicAD, offset);
+        diffData.write(dielectricF0AD, offset);
 
         return mi;
     }

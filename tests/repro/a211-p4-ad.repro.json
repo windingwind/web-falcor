@@ -1,0 +1,1 @@
+{"render": {}, "graph": {}, "testSet": ["BSDFOptimizer.gradientsMatchFiniteDifferencesAndConverge","BSDFOptimizer.standardMaterialDifferentiatesWithoutE41022","BSDFOptimizer.evalADPrimalEqualsForwardEval","WARDiffPathTracer.diffModesMatchNative"]}

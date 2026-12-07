@@ -108,6 +108,7 @@ float3 ensureValidSpecularReflection(const float3 Ng, const float3 I, const floa
 }
 
 /** Unpolarised Fresnel reflectance of a dielectric interface with relative IoR eta (> 1) at cos(theta) (Walter 2007). */
+[Differentiable]
 float principledFresnelDielectric(const float cosTheta, const float eta)
 {
     const float c = abs(cosTheta);
@@ -127,6 +128,7 @@ float principledFresnelDielectric(const float cosTheta, const float eta)
  * specular = lerp(dielectricF0, baseColor, metallic) (StandardBSDFData.specular), so the metal share m * baseColor is
  * specular - (1 - m) * dielectricF0: the instance need not store baseColor.
  */
+[Differentiable]
 float3 principledSpecularFresnel(const float metallic, const float3 specular, const float3 dielectricF0, const float cosThetaH)
 {
     const float c = saturate(cosThetaH);
@@ -257,7 +259,7 @@ struct StandardEnergyTerms
 };
 
 /// WebFalcor (A211): the BSDF split into the parts raster AOVs report; eval() is their sum by construction.
-struct BSDFComponents
+struct BSDFComponents : IDifferentiable
 {
     float3 diffuse;  ///< Diffuse reflection and transmission, and the sheen.
     float3 specular; ///< Base specular reflection, specular transmission and the clearcoat.
@@ -631,68 +633,124 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         return f;
     }
 
-    /// The full BSDF, split into diffuse and specular parts, using sf for diffuse/sheen/transmission and specSf for glossy.
-    BSDFComponents evalLocal<S : ISampleGenerator>(const ShadingData sd, const float3 wi, const float3 wo, const float3 wiSpec, const float3 woSpec, const float3 woWorld, const bool sameGeomHemi, const bool oppGeomHemi, inout S sg)
+    /// The clearcoat and sheen contributions (constants for the differentiable evaluation, see evalLayered).
+    float coatTerm(const ShadingData sd, const float3 woWorld) { return coatWeight * evalCoatLobe(coatFrame().toLocal(sd.V), coatFrame().toLocal(woWorld)); }
+    float3 sheenTerm(const ShadingData sd, const float3 wi, const float3 wo) { return sheenWeight(sd) * evalSheenLobe(wi, wo); }
+
+    /// The full BSDF for base parameters d, split into diffuse and specular parts, for local directions (both in the base
+    /// frame). A211 phase 4: this one function is both the forward evaluation (d = the instance's data) and the
+    /// differentiable one (evalAD passes the differentiable parameters): the analytic base lobes are differentiated; the
+    /// table-derived terms (energy: multiscatter, layer weights, Fresnel F0 / metallic, coat and sheen albedos) and the
+    /// clearcoat / sheen / anisotropic lobes are constants (no_diff), so they carry no gradient.
+    [Differentiable]
+    static BSDFComponents evalLayered<S : ISampleGenerator>(const StandardMaterialInstance mi, const StandardBSDFData d, const float3 multiscatter, const float diffuseLayerWeight, const float specularMetallic, const float3 dielectricF0, const ShadingData sd, const float3 wi, const float3 wo, const float3 wiSpec, const float3 woSpec, const float3 woWorld, const bool sameGeomHemi, const bool oppGeomHemi, inout S sg)
     {
         BSDFComponents c;
         c.diffuse = float3(0.f);
         c.specular = float3(0.f);
-        const uint active = sd.mtl.getActiveLobes();
+        const uint active = no_diff sd.mtl.getActiveLobes();
+        const float specTrans = d.specularTransmission;
+        const float diffTrans = d.diffuseTransmission;
+        const float alphaSq = d.roughness * d.roughness;
+        const float alpha = alphaSq < kDeltaGGXAlpha ? 0.f : alphaSq;
+        const float3 tAlbedo = (no_diff sd.mtl.isThinSurface()) ? d.transmission : sqrt(d.transmission);
 
-        // Base: metallic + dielectric specular (multiscatter, in specSf), diffuse under the dielectric layer (in sf), specular transmission.
-        const float wSpecular = specularReflectionWeight();
-        if (sameGeomHemi && wSpecular > 0.f && wiSpec.z >= kMinCosTheta && woSpec.z >= kMinCosTheta)
-            c.specular += wSpecular * energy.specularMultiscatter * evalSpecularLobe(sd, wiSpec, woSpec, sg);
-        const float wDiffuse = diffuseReflectionWeight();
-        // Cycles bsdf_diffuse_eval: evaluate Lambertian diffuse whenever dot(N, wo) > 0 on the geometric reflection hemisphere,
-        // without bending the diffuse normal or rejecting grazing/inverted view-normal dots.
+        // Base: metallic + dielectric specular (multiscatter, in the glossy frame), diffuse under the dielectric layer (in the
+        // diffuse frame), specular transmission. Cycles 4.4.3 conventions as in main: glossy lobes use the
+        // ensure_valid_specular_reflection frame (wiSpec / woSpec), diffuse is evaluated on the geometric hemisphere.
+        const float wSpecular = (1.f - specTrans) * mi.specularScale;
+        if (sameGeomHemi && wSpecular > 0.f && wiSpec.z >= kMinCosTheta && woSpec.z >= kMinCosTheta && (active & (uint)LobeType::SpecularReflection) != 0)
+        {
+            float3 spec;
+            if (no_diff mi.hasAnisotropy())
+            {
+                spec = no_diff mi.evalAnisotropicLobe(wiSpec, woSpec);
+            }
+            else
+            {
+                SpecularMicrofacetBRDF lobe;
+                lobe.albedo = float3(1.f);
+                lobe.alpha = alpha;
+                lobe.activeLobes = active;
+                const float3 h = normalize(wiSpec + woSpec);
+#if defined(SCENE_HAS_IRIDESCENCE)
+                // Thin-film Fresnel is a constant of the differentiable evaluation.
+                const float3 F = mi.iridescenceFactor > 0.f ? no_diff mi.specularFresnel(dot(wiSpec, h)) : principledSpecularFresnel(specularMetallic, d.specular, dielectricF0, dot(wiSpec, h));
+#else
+                const float3 F = principledSpecularFresnel(specularMetallic, d.specular, dielectricF0, dot(wiSpec, h));
+#endif
+                spec = lobe.eval(wiSpec, woSpec, sg, BSDFContext()) * F;
+            }
+            c.specular += wSpecular * multiscatter * spec;
+        }
+        const float wDiffuse = (1.f - specTrans) * (1.f - diffTrans) * diffuseLayerWeight;
         if (sameGeomHemi && wDiffuse > 0.f && wo.z >= kMinCosTheta && (active & (uint)LobeType::DiffuseReflection) != 0)
         {
-            c.diffuse += wDiffuse * data.diffuse * (wo.z * M_1_PI);
+            c.diffuse += wDiffuse * d.diffuse * (wo.z * M_1_PI);
         }
-        const float wDiffuseTransmission = diffuseTransmissionWeight();
+        const float wDiffuseTransmission = (1.f - specTrans) * diffTrans * diffuseLayerWeight;
         if (oppGeomHemi && wDiffuseTransmission > 0.f && wi.z >= kMinCosTheta && wo.z <= -kMinCosTheta && (active & (uint)LobeType::DiffuseTransmission) != 0)
         {
             LambertDiffuseBTDF lobe;
-            lobe.albedo = transmissionAlbedo(sd);
+            lobe.albedo = tAlbedo;
             c.diffuse += wDiffuseTransmission * lobe.eval(wi, wo, sg, BSDFContext());
         }
-        const float wSpecularTransmission = specularTransmissionWeight();
-        if (((sameGeomHemi && wi.z > 0.f && wo.z > 0.f) || (oppGeomHemi && wi.z * wo.z < 0.f)) && wSpecularTransmission > 0.f && (active & kSpecularTransmissionLobes) != 0)
+        if (((sameGeomHemi && wi.z > 0.f && wo.z > 0.f) || (oppGeomHemi && wi.z * wo.z < 0.f)) && specTrans > 0.f && (active & kSpecularTransmissionLobes) != 0)
         {
 #ifdef SCENE_HAS_DISPERSION
-            if (hasDispersion(sd))
+            if (no_diff mi.hasDispersion(sd))
             {
-                const float3 etas = dispersionEtas(sd);
-                const float3 fDisp = float3(
-                    specularTransmissionLobeWithEta(sd, etas.x).eval(wi, wo, sg, BSDFContext()).x,
-                    specularTransmissionLobeWithEta(sd, etas.y).eval(wi, wo, sg, BSDFContext()).y,
-                    specularTransmissionLobeWithEta(sd, etas.z).eval(wi, wo, sg, BSDFContext()).z
-                );
-                c.specular += wSpecularTransmission * fDisp;
+                // Dispersive transmission: per-channel IoR, a constant of the differentiable evaluation.
+                c.specular += specTrans * no_diff mi.evalDispersionTransmission(sd, wi, wo, sg);
             }
             else
 #endif
-            c.specular += wSpecularTransmission * specularTransmissionLobe(sd).eval(wi, wo, sg, BSDFContext());
+            {
+                SpecularMicrofacetBSDF lobe;
+                lobe.transmissionAlbedo = tAlbedo;
+                lobe.alpha = d.eta == 1.f ? 0.f : alpha;
+                lobe.eta = d.eta;
+                lobe.activeLobes = active;
+                c.specular += specTrans * lobe.eval(wi, wo, sg, BSDFContext());
+            }
         }
 
-        // Clearcoat over the base.
-        if (hasCoat(sd))
+        // Clearcoat over the base (constants: the coat parameters are not differentiable).
+        if (no_diff mi.hasCoat(sd))
         {
-            const float t = coatLayerWeight(sd);
+            const float t = no_diff mi.coatLayerWeight(sd);
+            const float coat = no_diff mi.coatTerm(sd, woWorld);
             c.diffuse *= t;
-            c.specular *= t;
-            if (sameGeomHemi) c.specular += coatWeight * evalCoatLobe(coatFrame().toLocal(sd.V), coatFrame().toLocal(woWorld));
+            c.specular = c.specular * t + (sameGeomHemi ? coat : 0.f);
         }
         // Sheen over coat and base.
-        if (hasSheen(sd))
+        if (no_diff mi.hasSheen(sd))
         {
-            const float t = sheenLayerWeight(sd);
-            c.diffuse *= t;
-            if (sameGeomHemi) c.diffuse += sheenWeight(sd) * evalSheenLobe(wi, wo);
+            const float t = no_diff mi.sheenLayerWeight(sd);
+            const float3 sheen = no_diff mi.sheenTerm(sd, wi, wo);
+            c.diffuse = c.diffuse * t + (sameGeomHemi ? sheen : float3(0.f));
             c.specular *= t;
         }
         return c;
+    }
+
+#ifdef SCENE_HAS_DISPERSION
+    /// The dispersive specular transmission f * cos (per-channel IoR, see hasDispersion).
+    float3 evalDispersionTransmission<S : ISampleGenerator>(const ShadingData sd, const float3 wi, const float3 wo, inout S sg)
+    {
+        const float3 etas = dispersionEtas(sd);
+        return float3(
+            specularTransmissionLobeWithEta(sd, etas.x).eval(wi, wo, sg, BSDFContext()).x,
+            specularTransmissionLobeWithEta(sd, etas.y).eval(wi, wo, sg, BSDFContext()).y,
+            specularTransmissionLobeWithEta(sd, etas.z).eval(wi, wo, sg, BSDFContext()).z
+        );
+    }
+#endif
+
+    /// The full BSDF of the instance's own parameters (the forward evaluation).
+    BSDFComponents evalLocal<S : ISampleGenerator>(const ShadingData sd, const float3 wi, const float3 wo, const float3 wiSpec, const float3 woSpec, const float3 woWorld, const bool sameGeomHemi, const bool oppGeomHemi, inout S sg)
+    {
+        return evalLayered(this, data, energy.specularMultiscatter, energy.diffuseLayerWeight, energy.specularMetallic, energy.specularDielectricF0, sd, wi, wo, wiSpec, woSpec, woWorld, sameGeomHemi, oppGeomHemi, sg);
     }
 
     /// WebFalcor (A211): the BSDF split into diffuse and specular parts; eval() returns their sum.
@@ -722,19 +780,35 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         return c.diffuse + c.specular;
     }
 
+    /// A211 phase 4: the same layered Principled v2 BSDF as eval() (evalLayered), differentiated with respect to the
+    /// material parameters in diffData (base colour, metallic, roughness, specular, IoR, transmissions). The table
+    /// energy terms and the coat / sheen / anisotropy lobes are constants. The primal value equals eval().
     [Differentiable]
     float3 evalAD<S : ISampleGenerator>(const DiffMaterialData diffData, const ShadingData sd, const float3 wo, inout S sg)
     {
-        // Differentiable path: upstream's analytic base BSDF (no table lookups, which are not differentiable).
-        float3 wiLocal = diffData.sf.toLocal(sd.V);
-        float3 woLocal = diffData.sf.toLocal(wo);
+        const float3 wiLocal = diffData.sf.toLocal(sd.V);
+        const float3 woLocal = diffData.sf.toLocal(wo);
 
-        if (!isValidHemisphereReflectionOrTransmission(sd, sf, wiLocal, woLocal, wo)) return float3(0.f);
+        // The same geometric-hemisphere split and glossy frame as evalComponents, so the primal equals eval().
+        const float geomSign = dot(sd.V, sd.faceN) * dot(wo, sd.faceN);
+        const bool sameGeomHemi = geomSign > 0.f;
+        const bool oppGeomHemi = geomSign < 0.f;
+        if (!sameGeomHemi && !oppGeomHemi) return float3(0.f);
+        const ShadingFrame specSf = no_diff specularFrame(sd);
+        const float3 wiSpec = specSf.toLocal(sd.V);
+        const float3 woSpec = specSf.toLocal(wo);
 
-        StandardBSDFData dataAD = StandardBSDFData(diffData);
-        StandardBSDF bsdfAD = StandardBSDF(wiLocal, sd.mtl, dataAD);
-
-        return bsdfAD.eval(wiLocal, woLocal, sg, BSDFContext());
+        const StandardBSDFData dataAD = StandardBSDFData(diffData);
+        uint offset = 14;
+        const float3 multiscatter = diffData.read<3>(offset);
+        const float diffuseLayerWeight = diffData.read(offset);
+        const float specularMetallic = diffData.read(offset);
+        const float f0AD = diffData.read(offset);
+        // The dielectric F0 (colour from KHR_materials_specular) scaled to the differentiable IoR-derived value.
+        const float f0Max = max(energy.specularDielectricF0.r, max(energy.specularDielectricF0.g, energy.specularDielectricF0.b));
+        const float3 dielectricF0 = f0Max > 0.f ? (energy.specularDielectricF0 / f0Max) * f0AD : energy.specularDielectricF0;
+        const BSDFComponents c = evalLayered(this, dataAD, multiscatter, diffuseLayerWeight, specularMetallic, dielectricF0, sd, wiLocal, woLocal, wiSpec, woSpec, wo, sameGeomHemi, oppGeomHemi, sg);
+        return c.diffuse + c.specular;
     }
 
     // ---- Sampling: one-sample mixture over the lobes, weighted by their albedo estimates ----

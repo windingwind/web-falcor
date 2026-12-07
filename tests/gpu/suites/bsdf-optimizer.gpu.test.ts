@@ -149,7 +149,7 @@ gpuTest("BSDFOptimizer.standardMaterialDifferentiatesWithoutE41022", async ({ de
 
     const grads = new Float32Array((await ctx.readBuffer(pass.compute_bsdf_grads())).buffer.slice(0, 80));
     let worst = 0;
-    for (const i of [0, 1, 2, 3, 4] as const) {
+    for (const i of [0, 1, 2, 3, 4, 5] as const) {
         const step = 4e-3;
         const plus = base.slice();
         plus[i] += step;
@@ -165,4 +165,64 @@ gpuTest("BSDFOptimizer.standardMaterialDifferentiatesWithoutE41022", async ({ de
     }
     setParams(base);
     expectEq(worst < 0.05, true, `A292 StandardMaterial autodiff vs finite differences, worst relative error ${worst}`);
+});
+
+// A211 phase 4: the differentiable evaluation (evalAD) is the unified BSDF itself with the table energy terms entering as
+// first-order expansions. Its primal equals the forward eval(): with identical init and reference materials, the viewer's
+// |f_init - f_ref| (evalAD vs eval) must vanish. The materials cover the layered cases: a rough dielectric, a smooth
+// metal, a rough metal with a non-default IoR, and a diffuse-transmitting one.
+const kEqualScene = `
+mats = []
+for (name, base, rough, metal, ior) in [('a', float4(0.8, 0.3, 0.2, 1.0), 0.6, 0.0, 1.5), ('b', float4(0.9, 0.7, 0.3, 1.0), 0.12, 1.0, 1.5), ('c', float4(0.4, 0.5, 0.9, 1.0), 0.35, 0.5, 1.9), ('d', float4(0.5, 0.8, 0.4, 1.0), 0.8, 0.25, 1.2)]:
+    for k in ('i', 'r'):
+        m = StandardMaterial(name + k)
+        m.baseColor = base
+        m.roughness = rough
+        m.metallic = metal
+        m.indexOfRefraction = ior
+        # The scene merges identical materials: the reference differs by emission, which the BSDF slice does not show.
+        if k == 'r':
+            m.emissiveColor = float3(0.01, 0.0, 0.0)
+        mats.append(m)
+quad = TriangleMesh.createQuad(float2(1.0, 1.0))
+for i, m in enumerate(mats):
+    mesh = sceneBuilder.addTriangleMesh(quad, m)
+    node = sceneBuilder.addNode('q%d' % i, Transform())
+    sceneBuilder.addMeshInstance(node, mesh)
+`;
+
+gpuTest("BSDFOptimizer.evalADPrimalEqualsForwardEval", async ({ device }) => {
+    await initScripting("/node_modules/pyodide");
+    const ctx = device.renderContext;
+    const scene = await runSceneScript(device, kEqualScene, "");
+    let worst = 0;
+    let scale = 0;
+    for (const pair of [0, 1, 2, 3]) {
+        const graph = new RenderGraph(device, `BSDFOptimizerEq${pair}`);
+        graph.addPass(createPass(device, "BSDFOptimizer", { initMaterialID: 2 * pair, refMaterialID: 2 * pair + 1 }), "BSDFOptimizer");
+        graph.markOutput("BSDFOptimizer.output");
+        graph.onResize(w, h);
+        graph.setScene(scene);
+        await graph.init();
+        graph.execute(ctx);
+        const pass = graph.getPass("BSDFOptimizer") as BSDFOptimizer;
+        const extent = pass.bsdf_slice_resolution;
+        const px = new Float32Array((await ctx.readTextureSubresource(graph.getOutput("BSDFOptimizer.output")!)).buffer);
+        const x0 = Math.floor((w - extent * 3) / 2);
+        const yOffset = Math.floor((h - extent) / 2);
+        // Viewports: f_init (evalAD), |difference|, f_ref (eval).
+        let diff = 0;
+        let mag = 0;
+        for (let y = 0; y < extent; y++)
+            for (let x = 0; x < extent; x++)
+                for (let c = 0; c < 3; c++) {
+                    diff = Math.max(diff, Math.abs(px[((y + yOffset) * w + x + x0 + extent) * 4 + c]!));
+                    mag = Math.max(mag, Math.abs(px[((y + yOffset) * w + x + x0 + 2 * extent) * 4 + c]!));
+                }
+        console.error(`# bsdfopt-eq pair ${pair}: max |evalAD - eval| ${diff.toExponential(2)} over max |eval| ${mag.toExponential(2)}`);
+        worst = Math.max(worst, diff);
+        scale = Math.max(scale, mag);
+    }
+    expectEq(scale > 0.1, true, `the BSDF slices are not empty (max ${scale})`);
+    expectEq(worst <= 1e-5 * scale, true, `evalAD primal equals eval (max difference ${worst}, scale ${scale})`);
 });
