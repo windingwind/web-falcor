@@ -43,7 +43,7 @@ function makeScene(device: Device, sky: number[] | null, occluder: boolean, grou
     const meshes = [{ ...quad(0, 0, 0, 2), materialID: 0 }];
     if (occluder) meshes.push({ ...quad(0.2, occ.y, 0.1, 0.4), materialID: 1 });
     const occMat = blackOccluder
-        ? { basic: { baseColor: new float4(0, 0, 0, 1), specular: new float4(0, 1, 1, 0) } }
+        ? { basic: { baseColor: new float4(0, 0, 0, 1), specular: new float4(0, 1, 0, 0) }, header: { ior: 1.0 } }
         : { basic: { baseColor: new float4(0.7, 0.3, 0.2, 1), specular: new float4(0, 0.3, 0, 0), ...(luminousRoof && { emissive: new float3(2, 2, 2) }) }, ...(luminousRoof && { header: { emissive: true, doubleSided: true, twoSidedEmission: true } }) };
     const scene = new Scene(
         device,
