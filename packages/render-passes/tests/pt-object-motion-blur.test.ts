@@ -217,4 +217,61 @@ describe("A409 PT object motion blur: Cycles shutter math, TRS slerp, and PathTr
         expect(revWin.closeTime).toBeCloseTo(1.0 - 0.25 / 24, 9);
         expect(revWin.openTime).toBeGreaterThan(revWin.closeTime);
     });
+
+    it("non-affine sourceTimeKeys: preserves turnaround (0->1->0) and monotone slope changes via sampleShutterSourceTime", () => {
+        const ctx = {} as RenderContext;
+        const passDict = new Map<string, unknown>();
+        const execDict = new Map<string, unknown>();
+        const tMcs = Object.create(Texture.prototype) as Texture;
+        const makeRD = (map: Record<string, Texture>) => new RenderData(new Map(Object.entries(map)), [64, 64], passDict, execDict);
+
+        // Turnaround 0 -> 1 -> 0 across a 360-deg shutter centered at frame 1 (frameRate = 1 -> shutter [0.5, 1.5]):
+        // open=0.5 -> source=0, mid=1.0 -> source=1, close=1.5 -> source=0.
+        const mcsTurn = createPass(mockDevice, "MultiClockShutter", {
+            frameRate: 1,
+            frameIndex: 1,
+            shutterAngleDegrees: 360,
+            subSampleCount: 1,
+            subSampleIndex: 0,
+            sourceTimeKeys: [
+                { presentation: 0.5, source: 0 },
+                { presentation: 1.0, source: 1 },
+                { presentation: 1.5, source: 0 },
+            ],
+        });
+        mcsTurn.execute(ctx, makeRD({ clock: tMcs }));
+        const turnState = readFrameClockState(makeRD({ clock: tMcs }), "clock", "Test")!;
+        const turnWin = resolveMotionBlurShutterWindow(turnState, 1.0, "Center");
+        // Endpoints are equal (0 and 0), yet sampleSourceTime preserves the interior peak 1 at u = 0.5!
+        expect(turnWin.openTime).toBeCloseTo(0, 9);
+        expect(turnWin.closeTime).toBeCloseTo(0, 9);
+        expect(turnWin.sampleSourceTime).toBeDefined();
+        expect(turnWin.sampleSourceTime!(0)).toBeCloseTo(0, 9);
+        expect(turnWin.sampleSourceTime!(0.5)).toBeCloseTo(1, 9);
+        expect(turnWin.sampleSourceTime!(1)).toBeCloseTo(0, 9);
+
+        // Monotone slope change 0 -> 0.1 -> 1.0 across [0.5, 1.5]: midpoint u=0.5 must evaluate to 0.1, NOT 0.5!
+        const mcsRamp = createPass(mockDevice, "MultiClockShutter", {
+            frameRate: 1,
+            frameIndex: 1,
+            shutterAngleDegrees: 360,
+            subSampleCount: 1,
+            subSampleIndex: 0,
+            sourceTimeKeys: [
+                { presentation: 0.5, source: 0 },
+                { presentation: 1.0, source: 0.1 },
+                { presentation: 1.5, source: 1.0 },
+            ],
+        });
+        const execDict2 = new Map<string, unknown>();
+        const tMcs2 = Object.create(Texture.prototype) as Texture;
+        const makeRD2 = (map: Record<string, Texture>) => new RenderData(new Map(Object.entries(map)), [64, 64], passDict, execDict2);
+        mcsRamp.execute(ctx, makeRD2({ clock: tMcs2 }));
+        const rampState = readFrameClockState(makeRD2({ clock: tMcs2 }), "clock", "Test")!;
+        const rampWin = resolveMotionBlurShutterWindow(rampState, 1.0, "Center");
+        expect(rampWin.sampleSourceTime).toBeDefined();
+        expect(rampWin.sampleSourceTime!(0)).toBeCloseTo(0, 9);
+        expect(rampWin.sampleSourceTime!(0.5)).toBeCloseTo(0.1, 9);
+        expect(rampWin.sampleSourceTime!(1)).toBeCloseTo(1.0, 9);
+    });
 });

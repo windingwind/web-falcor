@@ -3336,9 +3336,18 @@ export class Scene {
         frameTimeNormalized = 0.5,
         frameTime?: number,
         frameDuration?: number,
+        sampleSourceTime?: (u: number) => number,
     ): boolean {
         validateMotionSteps(motionSteps);
-        if (!Number.isFinite(openTime) || !Number.isFinite(closeTime) || Math.abs(closeTime - openTime) < 1e-9) {
+        if (!Number.isFinite(openTime) || !Number.isFinite(closeTime)) {
+            this.clearMotionBlur();
+            return false;
+        }
+        const stepTimes = sampleSourceTime
+            ? Array.from({ length: motionSteps }, (_, s) => sampleSourceTime(s / (motionSteps - 1)))
+            : sampleShutterStepTimes(openTime, closeTime, motionSteps);
+        const hasTimeSpan = stepTimes.some((t) => Math.abs(t - stepTimes[0]!) >= 1e-9);
+        if (!hasTimeSpan) {
             this.clearMotionBlur();
             return false;
         }
@@ -3351,10 +3360,10 @@ export class Scene {
         }
         const effectiveFrameTime = frameTime ?? (openTime + (closeTime - openTime) * frameTimeNormalized);
         const effectiveFrameDuration = frameDuration ?? (closeTime - openTime);
-        const key = `${openTime.toFixed(6)}|${closeTime.toFixed(6)}|${motionSteps}|${frameTimeNormalized.toFixed(4)}|${effectiveFrameTime.toFixed(6)}|${effectiveFrameDuration.toFixed(6)}|${this.updateVersion}`;
+        const stepSig = sampleSourceTime ? stepTimes.map((t) => t.toFixed(6)).join(",") : `${openTime.toFixed(6)}|${closeTime.toFixed(6)}`;
+        const key = `${stepSig}|${motionSteps}|${frameTimeNormalized.toFixed(4)}|${effectiveFrameTime.toFixed(6)}|${effectiveFrameDuration.toFixed(6)}|${this.updateVersion}`;
         if (this.motionBlurActive && this.lastMotionKey === key) return true;
 
-        const stepTimes = sampleShutterStepTimes(openTime, closeTime, motionSteps);
         const frameKeyIdx = Math.min(motionSteps - 1, Math.max(0, Math.round(frameTimeNormalized * (motionSteps - 1))));
         const anim = this.animData;
         const wrapTime = (t: number): number => {

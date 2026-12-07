@@ -37,6 +37,12 @@ export interface FrameClockState {
     /** Optional source-time shutter endpoints mapped by `MultiClockShutter` (rate-aware, including zero/reverse). */
     readonly shutterOpenSourceTime?: number;
     readonly shutterCloseSourceTime?: number;
+    /**
+     * Optional presentation-to-source sampler across the open shutter `u in [0, 1]`
+     * (`u = 0` at `shutterOpenTime`, `u = 1` at `shutterCloseTime`), preserving non-affine
+     * piecewise `sourceTimeKeys` (speed ramps, turnarounds) for multi-step motion blur.
+     */
+    readonly sampleShutterSourceTime?: (u: number) => number;
     readonly shutterSubSampleIndex?: number;
     readonly shutterSubSampleCount?: number;
     readonly shutterWeight?: number;

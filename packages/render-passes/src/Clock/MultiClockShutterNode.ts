@@ -201,6 +201,9 @@ export class MultiClockShutterNode extends RenderPass {
                 : sourceCurve
                     ? sourceCurve.sample(frame.shutterCloseTime)
                     : frame.shutterCloseTime;
+            const sampleShutterSourceTime = !resetMotion && sourceCurve
+                ? (u: number) => sourceCurve.sample(frame.shutterOpenTime + u * (frame.shutterCloseTime - frame.shutterOpenTime))
+                : undefined;
             const state: FrameClockState = {
                 presentationTime: sub.clocks.camera.time,
                 sourceTime: sub.clocks.scene.time,
@@ -214,6 +217,7 @@ export class MultiClockShutterNode extends RenderPass {
                 shutterCloseTime: frame.shutterCloseTime,
                 shutterOpenSourceTime,
                 shutterCloseSourceTime,
+                ...(sampleShutterSourceTime ? { sampleShutterSourceTime } : {}),
                 shutterSubSampleIndex: sub.index,
                 shutterSubSampleCount: frame.subSamples.length,
                 shutterWeight: sub.weight,
@@ -252,11 +256,16 @@ export class MultiClockShutterNode extends RenderPass {
         let previousSourceTime: number;
         let shutterOpenSourceTime: number;
         let shutterCloseSourceTime: number;
+        let sampleShutterSourceTime: ((u: number) => number) | undefined;
         if (sourceCurve) {
             sourceTime = sourceCurve.sample(presentationTime);
             previousSourceTime = resetMotion ? sourceTime : sourceCurve.sample(previousPresentationTime);
             shutterOpenSourceTime = resetMotion ? sourceTime : sourceCurve.sample(shutterOpenTime);
             shutterCloseSourceTime = resetMotion ? sourceTime : sourceCurve.sample(shutterCloseTime);
+            if (!resetMotion) {
+                sampleShutterSourceTime = (u: number) =>
+                    sourceCurve.sample(shutterOpenTime + u * (shutterCloseTime - shutterOpenTime));
+            }
         } else if (this.mParams.shutterAngleDegrees === 0) {
             sourceTime = upstream.sourceTime;
             previousSourceTime = resetMotion ? sourceTime : upstream.previousSourceTime;
@@ -293,6 +302,7 @@ export class MultiClockShutterNode extends RenderPass {
             shutterCloseTime,
             shutterOpenSourceTime,
             shutterCloseSourceTime,
+            ...(sampleShutterSourceTime ? { sampleShutterSourceTime } : {}),
             shutterSubSampleIndex: sub.index,
             shutterSubSampleCount: frame.subSamples.length,
             shutterWeight: sub.weight,

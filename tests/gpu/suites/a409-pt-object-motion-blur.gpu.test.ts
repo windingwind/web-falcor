@@ -868,3 +868,66 @@ gpuTest("A409.offPathByteIdenticalToDefault", async ({ device }) => {
         }
     }
 });
+
+gpuTest("A409.nonAffineTurnaroundSourceCurvePreservesBlur", async ({ device }) => {
+    const size = 64;
+    const whiteMat: SceneMaterialDesc = {
+        name: "TurnQuad",
+        header: { materialType: MaterialType.Standard, alphaMode: AlphaMode.Opaque, emissive: true, twoSidedEmission: true },
+        basic: { baseColor: new float4(0, 0, 0, 1), emissive: new float3(1, 1, 1), emissiveFactor: 1 },
+    };
+    // Quad translates from x = -0.8 at t=0 to x = +0.8 at t=1.
+    const channels: AnimationChannel[] = [
+        {
+            nodeID: 0,
+            path: "translation",
+            times: new Float32Array([0, 1]),
+            values: new Float32Array([-0.8, 0, 0, 0.8, 0, 0]),
+            interp: "LINEAR",
+        },
+    ];
+    const scene = makeAnimatedScene(device, [makeQuadMesh(-0.25, 0.25, -0.25, 0.25, 0, 0, 0)], [whiteMat], [], [makeNode("TurnNode")], channels, 0);
+    scene.animate(0);
+
+    // MultiClockShutter with turnaround sourceTimeKeys 0 -> 1 -> 0 across shutter [0.5, 1.5]:
+    // endpoints are both source=0 (x=-0.8), while midpoint is source=1 (x=+0.8)!
+    const g = new RenderGraph(device, "A409-turnaround");
+    g.onResize(size, size);
+    const mcs = createPass(device, "MultiClockShutter", {
+        frameRate: 1,
+        frameIndex: 1,
+        shutterAngleDegrees: 360,
+        subSampleCount: 1,
+        subSampleIndex: 0,
+        sourceTimeKeys: [
+            { presentation: 0.5, source: 0 },
+            { presentation: 1.0, source: 1 },
+            { presentation: 1.5, source: 0 },
+        ],
+    });
+    const pt = createPass(device, "PathTracer", {
+        objectMotionBlur: true,
+        shutterTime: 1.0,
+        shutterPosition: "Center",
+        motionSteps: 5,
+        samplesPerPixel: 16,
+        maxSurfaceBounces: 0,
+        useNEE: false,
+    });
+    g.addPass(mcs, "MCS");
+    g.addPass(pt, "PT");
+    g.addEdge("MCS.clock", "PT.clock");
+    g.markOutput("PT.color");
+    g.setScene(scene);
+
+    const buf = await execAndRead(device, g, "PT.color", size, size, 4);
+    if (!scene.isMotionBlurActive()) {
+        throw new Error("Expected turnaround 0->1->0 sourceTimeKeys to keep motionBlurActive=true despite equal endpoints");
+    }
+    const midY = size >> 1;
+    // Center pixel (x=0) is never touched at static t=0 (x=-0.8), ONLY when the quad sweeps across x=0 toward t=1!
+    const centerLuma = pixelLuma(buf, size, size >> 1, midY);
+    if (!(centerLuma > 0.15)) {
+        throw new Error(`Expected turnaround 0->1->0 curve to blur across center pixel (centerLuma=${centerLuma.toFixed(4)})`);
+    }
+});

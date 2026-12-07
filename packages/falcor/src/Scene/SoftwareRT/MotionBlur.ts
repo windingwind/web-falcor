@@ -81,6 +81,8 @@ export interface ResolvedMotionShutterWindow {
     readonly frameTime: number;
     readonly frameTimeNormalized: number;
     readonly frameDuration: number;
+    /** Optional non-affine presentation-to-source sampler for `u in [0, 1]` across the shutter. */
+    readonly sampleSourceTime?: (u: number) => number;
 }
 
 /**
@@ -117,11 +119,28 @@ export function resolveMotionBlurShutterWindow(
     if (clock.shutterOpenSourceTime !== undefined && clock.shutterCloseSourceTime !== undefined) {
         const openTime = clock.shutterOpenSourceTime;
         const closeTime = clock.shutterCloseSourceTime;
-        const span = closeTime - openTime;
-        const frameTimeNormalized = Math.abs(span) > 1e-12
-            ? Math.min(1, Math.max(0, (clock.sourceTime - openTime) / span))
-            : 0.5;
-        return { openTime, closeTime, frameTime: clock.sourceTime, frameTimeNormalized, frameDuration };
+        const sampleSourceTime = clock.sampleShutterSourceTime;
+        let frameTimeNormalized = 0.5;
+        if (sampleSourceTime && clock.shutterOpenTime !== undefined && clock.shutterCloseTime !== undefined) {
+            // For non-affine curves (e.g. 0 -> 1 -> 0 turnaround), anchor frameTimeNormalized in presentation space.
+            const presSpan = clock.shutterCloseTime - clock.shutterOpenTime;
+            frameTimeNormalized = Math.abs(presSpan) > 1e-12
+                ? Math.min(1, Math.max(0, (clock.presentationTime - clock.shutterOpenTime) / presSpan))
+                : 0.5;
+        } else {
+            const span = closeTime - openTime;
+            frameTimeNormalized = Math.abs(span) > 1e-12
+                ? Math.min(1, Math.max(0, (clock.sourceTime - openTime) / span))
+                : 0.5;
+        }
+        return {
+            openTime,
+            closeTime,
+            frameTime: clock.sourceTime,
+            frameTimeNormalized,
+            frameDuration,
+            ...(sampleSourceTime ? { sampleSourceTime } : {}),
+        };
     }
     if (clock.shutterOpenTime !== undefined && clock.shutterCloseTime !== undefined) {
         const openTime = clock.sourceTime + (clock.shutterOpenTime - clock.presentationTime) * rate;

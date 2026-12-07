@@ -1019,6 +1019,7 @@ export class PathTracer extends RenderPass {
                 w.frameTimeNormalized,
                 w.frameTime,
                 w.frameDuration,
+                w.sampleSourceTime,
             );
         } else if (this.scene.isMotionBlurActive()) {
             this.scene.clearMotionBlur();
