@@ -9,17 +9,14 @@
 
 import { RenderGraph, createPass, initScripting, runSceneScript } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
-import { gpuTest, expectEq, expectClose, SkipError } from "../harness/registry.js";
+import { gpuTest, expectEq, expectClose } from "../harness/registry.js";
 
 const size = 128;
 
 gpuTest("SDFFromFile.loadedGridRendersTheAnalyticSphere", async ({ device }) => {
-    if (!(await fetch("/Falcor/media/sdf/sdf-sphere-64.sdfg", { method: "HEAD" })).ok) {
-        throw new SkipError("Falcor/media/sdf/sdf-sphere-64.sdfg missing (node scripts/gen-assets.mjs sdf)");
-    }
     await initScripting("/node_modules/pyodide");
     const sceneSource = await (await fetch("/tests/oracle/assets/sdf-from-file.pyscene")).text();
-    const scene = await runSceneScript(device, sceneSource, "/Falcor/media");
+    const scene = await runSceneScript(device, sceneSource, "/tests/gpu/assets");
     scene.camera.setAspectRatio(1.0);
     expectEq(scene.sdfGrids.length, 1, "one SDF grid");
 

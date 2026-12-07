@@ -16,7 +16,7 @@
 
 import { RenderGraph, createPass, evalSDFPrimitive, initScripting, loadSDFPrimitives, runSceneScript, SDF3DShapeType, SDFOperationType, type SDF3DPrimitive } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
-import { gpuTest, expectEq, expectClose, SkipError } from "../harness/registry.js";
+import { gpuTest, expectEq, expectClose } from "../harness/registry.js";
 
 const size = 128;
 /** Largest float32: what EvaluateSDFPrimitives.cs.slang starts each sample from. */
@@ -30,15 +30,12 @@ function evalCSG(primitives: SDF3DPrimitive[], p: [number, number, number]): num
 }
 
 gpuTest("SDFFromPrimitives.csgSurfaceMatchesThePrimitiveList", async ({ device }) => {
-    if (!(await fetch("/Falcor/media/sdf/sdf-primitives.sdf", { method: "HEAD" })).ok) {
-        throw new SkipError("Falcor/media/sdf/sdf-primitives.sdf missing (node scripts/gen-assets.mjs sdf)");
-    }
-    const primitives = await loadSDFPrimitives("/Falcor/media/sdf/sdf-primitives.sdf");
+    const primitives = await loadSDFPrimitives("/tests/gpu/assets/sdf/sdf-primitives.sdf");
     expectEq(primitives.length, 3, "primitives in the file");
 
     await initScripting("/node_modules/pyodide");
     const sceneSource = await (await fetch("/tests/oracle/assets/sdf-from-primitives.pyscene")).text();
-    const scene = await runSceneScript(device, sceneSource, "/Falcor/media");
+    const scene = await runSceneScript(device, sceneSource, "/tests/gpu/assets");
     scene.camera.setAspectRatio(1.0);
     expectEq(scene.sdfGrids.length, 1, "one SDF grid");
 
@@ -87,12 +84,9 @@ gpuTest("SDFFromPrimitives.csgSurfaceMatchesThePrimitiveList", async ({ device }
 });
 
 gpuTest("SDFFromPrimitives.runtimeEditsRebakeTheGrid", async ({ device }) => {
-    if (!(await fetch("/Falcor/media/sdf/sdf-primitives.sdf", { method: "HEAD" })).ok) {
-        throw new SkipError("Falcor/media/sdf/sdf-primitives.sdf missing (node scripts/gen-assets.mjs sdf)");
-    }
     await initScripting("/node_modules/pyodide");
     const sceneSource = await (await fetch("/tests/oracle/assets/sdf-from-primitives.pyscene")).text();
-    const scene = await runSceneScript(device, sceneSource, "/Falcor/media");
+    const scene = await runSceneScript(device, sceneSource, "/tests/gpu/assets");
     scene.camera.setAspectRatio(1.0);
 
     const editor = scene.sdfGrids[0]!.grid.primitives!;
@@ -140,7 +134,7 @@ gpuTest("SDFFromPrimitives.runtimeEditsRebakeTheGrid", async ({ device }) => {
     expectEq(scene.updateSDFGrids(), false, "a clean grid does not re-bake again");
 
     const added = await readHits();
-    const withBlob = [...(await loadSDFPrimitives("/Falcor/media/sdf/sdf-primitives.sdf")), blob];
+    const withBlob = [...(await loadSDFPrimitives("/tests/gpu/assets/sdf/sdf-primitives.sdf")), blob];
     let worst = 0;
     for (const p of added.hits) worst = Math.max(worst, Math.abs(evalCSG(withBlob, p)));
     console.error(`# SDF runtime edit: ${before.hits.length} -> ${added.hits.length} hits, ${added.corner} on the new blob, worst |CSG| ${worst.toExponential(2)}`);

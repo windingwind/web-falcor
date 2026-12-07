@@ -1,0 +1,5 @@
+{
+  "test": "sdf-file.gpu.test.ts::SDFFromFile.loadedGridRendersTheAnalyticSphere",
+  "render": {},
+  "graph": {}
+}

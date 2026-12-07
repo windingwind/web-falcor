@@ -1,0 +1,83 @@
+[
+    {
+        "shape_type": "sphere",
+        "shape_data": [
+            0.28,
+            0,
+            0
+        ],
+        "shape_blobbing": 0,
+        "operation_type": "union",
+        "operation_smoothing": 0,
+        "translation": [
+            0,
+            0,
+            0
+        ],
+        "inv_rot_scale": [
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+        ]
+    },
+    {
+        "shape_type": "box",
+        "shape_data": [
+            0.42,
+            0.08,
+            0.08
+        ],
+        "shape_blobbing": 0,
+        "operation_type": "union",
+        "operation_smoothing": 0,
+        "translation": [
+            0,
+            0,
+            0
+        ],
+        "inv_rot_scale": [
+            0.7071067811865476,
+            -0.7071067811865476,
+            0,
+            0.7071067811865476,
+            0.7071067811865476,
+            0,
+            0,
+            0,
+            1
+        ]
+    },
+    {
+        "shape_type": "sphere",
+        "shape_data": [
+            0.12,
+            0,
+            0
+        ],
+        "shape_blobbing": 0,
+        "operation_type": "subtraction",
+        "operation_smoothing": 0,
+        "translation": [
+            0,
+            0,
+            0.22
+        ],
+        "inv_rot_scale": [
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+        ]
+    }
+]
