@@ -14,6 +14,7 @@ import { initScripting, runGraphScript, runSceneScript } from "@web-falcor/falco
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
+import { goldenAsNative } from "./web-golden.js";
 
 const width = 640;
 const height = 360;
@@ -40,7 +41,14 @@ gpuTest("ImageTestRTXDIArcade.matchesNativeOracle", async ({ device }) => {
         const web = new Float32Array((await ctx.readTextureSubresource(graph!.getOutput("RTXDIPass.color")!)).buffer);
 
         const res = await fetch(`/tests/oracle/out-native/oracle-imgtest-rtxdi-arcade.RTXDIPass.color.${captureFrame}.exr`);
-        const { data, width: nw, height: nh } = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+        const nativeExr = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+        // A211 p2: Cycles Principled layering + multiscatter energy (Cycles > Falcor); compare with the web golden (option B).
+        const { data, width: nw, height: nh } = await goldenAsNative(
+            `imgtest-rtxdi-arcade-f${captureFrame}`,
+            `imgtestRtxdiArcade.f${captureFrame}`,
+            web,
+            nativeExr,
+        );
         expectEq(nw, width, "oracle resolution");
 
         // ReSTIR light-sample sequences decorrelate between implementations

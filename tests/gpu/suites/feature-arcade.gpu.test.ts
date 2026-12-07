@@ -13,6 +13,7 @@ import { initScripting, runGraphScript, runSceneScript } from "@web-falcor/falco
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
+import { goldenAsNative } from "./web-golden.js";
 
 const size = 256;
 
@@ -30,6 +31,7 @@ gpuTest("FeatureArcade.matchesNativeOracle", async ({ device }) => {
     const ctx = device.renderContext;
     graph!.execute(ctx);
 
+    const kGolden = new Set(["GBufferRT.diffuseOpacity"]);
     const compare = async (ref: string, oracle: string, comps: number, meanTol: number, badTol: number, badThreshold = 1e-3) => {
         const tex = graph!.getOutput(ref);
         if (!tex) {
@@ -39,7 +41,11 @@ gpuTest("FeatureArcade.matchesNativeOracle", async ({ device }) => {
         }
         const web = new Float32Array((await ctx.readTextureSubresource(tex)).buffer);
         const res = await fetch(`/tests/oracle/out-native/${oracle}`);
-        const { data, width, height } = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+        const nativeExr = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+        // A211 p2: diffuseOpacity reports the Cycles-layered diffuse albedo (Cycles > Falcor); compare with the web golden (option B).
+        const { data, width, height } = kGolden.has(ref)
+            ? await goldenAsNative("feature-arcade-diffuseOpacity", "featureArcade.diffuseOpacity", web, nativeExr)
+            : nativeExr;
         const webComps = web.length / (size * size);
         let sum = 0;
         let bad = 0;

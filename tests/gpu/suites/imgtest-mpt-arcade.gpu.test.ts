@@ -18,6 +18,7 @@ import { initScripting, runGraphScript, runSceneScript } from "@web-falcor/falco
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
+import { goldenAsNative } from "./web-golden.js";
 
 const width = 640;
 const height = 360;
@@ -39,7 +40,9 @@ gpuTest("ImageTestMptArcade.matchesNativeOracle", async ({ device }) => {
     const web = new Float32Array((await ctx.readTextureSubresource(graph!.getOutput("ToneMapper.dst")!)).buffer);
 
     const res = await fetch("/tests/oracle/out-native/oracle-imgtest-mpt-arcade.ToneMapper.dst.128.exr");
-    const { data, width: nw, height: nh } = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    const nativeExr = parseExr(await res.arrayBuffer(), 1015) as { data: Float32Array; width: number; height: number };
+    // A211 p2: Cycles Principled layering + multiscatter energy (Cycles > Falcor); compare with the web golden (option B).
+    const { data, width: nw, height: nh } = await goldenAsNative("imgtest-mpt-arcade-tonemapped", "imgtestMptArcade", web, nativeExr);
     expectEq(nw, width, "oracle resolution");
 
     // Stochastic 1-spp content, 128 accumulated frames of high-variance

@@ -11,6 +11,7 @@ import { SAMPLE_GENERATOR_TINY_UNIFORM, RenderGraph, createPass, initScripting, 
 import "@web-falcor/render-passes";
 import parseExr from "parse-exr";
 import { gpuTest, expectEq } from "../harness/registry.js";
+import { goldenAsNative } from "./web-golden.js";
 
 const [w, h] = [320, 180];
 const frames = 64;
@@ -84,13 +85,29 @@ gpuTest("PathTracerNRD.outputsMatchNative", async ({ device }) => {
         return c < img.channels ? img.data[(row * w + x) * img.channels + c]! : 0;
     };
 
+    // A211 p2 (Cycles Principled layering/energy) and A387 (Cycles kDeltaGGXAlpha) deliberately move these 5 NRD channels;
+    // all other 13 channels (including nrdResidualRadianceHitDist) stay directly on the native Falcor oracle (option B).
+    const kGolden = new Set([
+        "nrdDiffuseRadianceHitDist",
+        "nrdSpecularRadianceHitDist",
+        "nrdDeltaReflectionRadianceHitDist",
+        "nrdDiffuseReflectance",
+        "nrdSpecularReflectance",
+    ]);
+    const readOracle = async (name: string, file: string, web: { data: Float32Array; channels: number }) => {
+        const nat = await readNative(file);
+        if (!kGolden.has(name)) return nat;
+        const g = await goldenAsNative(`pathtracer-nrd-${name}`, `pathTracerNRD.${name}`, web.data, { data: nat.data, width: w, height: h });
+        return { data: g.data, channels: 4, flipped: true };
+    };
+
     const lines: string[] = [];
     let failures = 0;
     // Radiance: 8x8-block relative L1 over rgb; hit distance (.a) only where both are finite
     // (invalid paths carry NRD's infinite hit distance).
     for (const name of radiance) {
         const web = await readWeb(`Acc_${name}.output`);
-        const nat = await readNative(`ptnrd.Acc_${name}.output.${frames}.RGBA.exr`);
+        const nat = await readOracle(name, `ptnrd.Acc_${name}.output.${frames}.RGBA.exr`, web);
         const block = 8;
         const absC = [0, 0, 0, 0], refC = [0, 0, 0, 0];
         for (let by = 0; by < h / block; by++)
@@ -127,7 +144,11 @@ gpuTest("PathTracerNRD.outputsMatchNative", async ({ device }) => {
         const web = await readWeb(`PathTracer.${name}`);
         // Native's RGB10A2Unorm normals are blitted to RGBA32Float before capture.
         const packed = name.endsWith("NormWRoughMaterialID");
-        const nat = await readNative(packed ? `ptnrd.Blit_${name}.dst.${frames}.RGBA.exr` : `ptnrd.PathTracer.${name}.${frames}.RGBA.exr`);
+        const nat = await readOracle(
+            name,
+            packed ? `ptnrd.Blit_${name}.dst.${frames}.RGBA.exr` : `ptnrd.PathTracer.${name}.${frames}.RGBA.exr`,
+            web,
+        );
         const channels = web.channels;
         let bad = 0, nonzero = 0;
         for (let y = 0; y < h; y++)

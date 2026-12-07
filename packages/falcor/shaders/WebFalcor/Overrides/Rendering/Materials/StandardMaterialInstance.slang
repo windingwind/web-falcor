@@ -883,16 +883,18 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
 
         if (u < p[0])
         {
-            // Sheen (LTC).
+            // Sheen (LTC). Set lobeType before early returns so NRD primary-hit classification
+            // (PathTracer.slang:547 "Ignore valid on purpose") keeps rejected rays out of Residual.
+            result.lobeType = (uint)LobeType::DiffuseReflection;
             if (wiLocal.z < kMinCosTheta) return false;
             woLocal = sampleSheenLobe(wiLocal, sampleNext2D(sg));
             if (woLocal.z <= 0.f) return false;
             result.wo = sf.fromLocal(woLocal);
-            result.lobeType = (uint)LobeType::DiffuseReflection;
         }
         else if (u < p[0] + p[1])
         {
             // Clearcoat (VNDF in the coat frame).
+            result.lobeType = (uint)LobeType::SpecularReflection;
             const ShadingFrame cf = coatFrame();
             const float3 wiC = cf.toLocal(sd.V);
             if (wiC.z < kMinCosTheta) return false;
@@ -901,11 +903,11 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
             const float3 woC = reflect(-wiC, h);
             if (woC.z < kMinCosTheta) return false;
             result.wo = cf.fromLocal(woC);
-            result.lobeType = (uint)LobeType::SpecularReflection;
         }
         else if (u < p[0] + p[1] + p[2])
         {
             // Base specular reflection (metal + dielectric, in specSf).
+            result.lobeType = (uint)LobeType::SpecularReflection;
             float3 woSpec = {};
             if (hasAnisotropy())
             {
@@ -915,7 +917,6 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
                 woSpec = reflect(-wiSpec, h);
                 if (woSpec.z < kMinCosTheta) return false;
                 result.wo = specSf.fromLocal(woSpec);
-                result.lobeType = (uint)LobeType::SpecularReflection;
             }
             else
             {
@@ -936,24 +937,25 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         else if (u < p[0] + p[1] + p[2] + p[3])
         {
             // Base diffuse reflection (cosine).
+            result.lobeType = (uint)LobeType::DiffuseReflection;
             float pdfCosine;
             woLocal = sample_cosine_hemisphere_concentric(sampleNext2D(sg), pdfCosine);
             result.wo = sf.fromLocal(woLocal);
-            result.lobeType = (uint)LobeType::DiffuseReflection;
         }
         else if (u < p[0] + p[1] + p[2] + p[3] + p[4])
         {
             // Base diffuse transmission (cosine, lower hemisphere).
+            result.lobeType = (uint)LobeType::DiffuseTransmission;
             if (wiLocal.z < kMinCosTheta) return false;
             float pdfCosine;
             woLocal = sample_cosine_hemisphere_concentric(sampleNext2D(sg), pdfCosine);
             woLocal.z = -woLocal.z;
             result.wo = sf.fromLocal(woLocal);
-            result.lobeType = (uint)LobeType::DiffuseTransmission;
         }
         else if (p[5] > 0.f)
         {
             // A186: upstream's specular transmission lobe (Fresnel-coupled reflection/refraction, delta lobes).
+            result.lobeType = (uint)LobeType::SpecularTransmission;
             float lobePdf;
             float3 lobeWeight;
             uint lobeType;
