@@ -334,6 +334,8 @@ export class SceneLight implements AnalyticLight {
     get intensity(): float3 { return this._intensity; }
     set intensity(v: float3) { this._intensity = vec3(v); this.changed(); }
     get angularDiameterDeg(): number | undefined { return this._angularDiameterDeg; }
+    /** Falcor's own name for the sun size, half-angle in radians: a read-only view of `angularDiameterDeg` (native scene-parity oracle), not a second definition. */
+    get angle(): number | undefined { return this._angularDiameterDeg === undefined ? undefined : angularDiameterDegToHalfAngleRad(this._angularDiameterDeg); }
     set angularDiameterDeg(v: number | undefined) { this._angularDiameterDeg = checkAngularDiameterDeg(v); this.changed(); }
     get radius(): number | undefined { return this._radius; }
     set radius(v: number | undefined) { this._radius = checkLightRadius(v); this.changed(); }
@@ -373,9 +375,12 @@ export function effectiveLightType(light: Pick<AnalyticLight, "type" | "radius" 
     return light.type;
 }
 
-/** A sun with an angular size: a Distant light with a positive (or default) angle, or a Directional light with a positive angle. */
+/**
+ * A sun with an explicit angular size (> 0): a Distant or Directional light given `angularDiameterDeg` > 0. A Distant light without one keeps its
+ * default cone but its old hard-shadow behaviour (cascaded shadow map, one visibility ray), so zero/unset size changes nothing (A401).
+ */
 export function isSoftSun(light: Pick<AnalyticLight, "type" | "radius" | "angularDiameterDeg">): boolean {
-    return effectiveLightType(light) === LightType.Distant && (light.angularDiameterDeg === undefined || light.angularDiameterDeg > 0);
+    return effectiveLightType(light) === LightType.Distant && (light.angularDiameterDeg ?? 0) > 0;
 }
 
 /** Local-to-world matrix of the sphere a sized point/spot light is packed as: uniform scale `radius`, translation `posW`. */
@@ -488,6 +493,9 @@ export function packLights(lights: AnalyticLight[]): ArrayBuffer {
             dv.setFloat32(base + 84, 1, true);
             dv.setFloat32(base + 88, 0, true);
         }
+
+        // A sun with an explicit size is marked by tangent.x = 1 (the deferred pass cone-samples only those; isSoftSun).
+        if (type === LightType.Distant && (light.angularDiameterDeg ?? 0) > 0) dv.setFloat32(base + 64, 1, true);
 
         // transMat/transMatIT at 96/160. Area lights use the shape's local->world
         // matrix; distant lights orient the sampling disk (DistantLight::update):
