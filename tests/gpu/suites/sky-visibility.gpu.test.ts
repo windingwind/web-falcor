@@ -39,15 +39,18 @@ function quad(cx: number, y: number, cz: number, half: number): { vertices: Stat
     return { vertices, indices };
 }
 
-function makeScene(device: Device, sky: number[] | null, occluder: boolean, groundRoughness = 0.5, luminousRoof = false): Scene {
+function makeScene(device: Device, sky: number[] | null, occluder: boolean, groundRoughness = 0.5, luminousRoof = false, blackOccluder = false): Scene {
     const meshes = [{ ...quad(0, 0, 0, 2), materialID: 0 }];
     if (occluder) meshes.push({ ...quad(0.2, occ.y, 0.1, 0.4), materialID: 1 });
+    const occMat = blackOccluder
+        ? { basic: { baseColor: new float4(0, 0, 0, 1), specular: new float4(0, 1, 1, 0) } }
+        : { basic: { baseColor: new float4(0.7, 0.3, 0.2, 1), specular: new float4(0, 0.3, 0, 0), ...(luminousRoof && { emissive: new float3(2, 2, 2) }) }, ...(luminousRoof && { header: { emissive: true, doubleSided: true, twoSidedEmission: true } }) };
     const scene = new Scene(
         device,
         meshes,
         [
             { basic: { baseColor: new float4(0.8, 0.8, 0.8, 1), specular: new float4(0, groundRoughness, 0, 0) } },
-            { basic: { baseColor: new float4(0.7, 0.3, 0.2, 1), specular: new float4(0, 0.3, 0, 0), ...(luminousRoof && { emissive: new float3(2, 2, 2) }) }, ...(luminousRoof && { header: { emissive: true, doubleSided: true, twoSidedEmission: true } }) },
+            occMat,
         ],
         [{ type: LightType.Directional, dirW: new float3(0.3, -1, 0.2), intensity: new float3(3, 3, 3) }],
     );
@@ -77,6 +80,7 @@ async function renderLighting(device: Device, scene: Scene, lightingProps: Recor
     graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
     graph.addEdge("GBuffer.viewW", "Lighting.viewW");
     if (connectSky) graph.addEdge("SkyVis.skyIndirect", "Lighting.skyIndirect");
+    if (connectSky && lightingProps["indirectSpecular"]) graph.addEdge("SkyVis.skyBounce", "Lighting.skyBounce");
     if (connectSky && bent) graph.addEdge("SkyVis.bentNormal", "Lighting.bentNormal");
     if (lightingProps["requirePrefiltered"]) {
         graph.addPass(createPass(device, "EnvPrefilterPass", { resolution: 64, mipLevels: 6, sampleCount: 128 }), "Env");
@@ -734,7 +738,23 @@ gpuTest("SkyVisibility.indirectSpecularFillsOccludedBroadLobe", async ({ device 
     const openOn = await renderLighting(device, openScene, { envSpecularOcclusion: "On", indirectSpecular: true }, ["specular"]);
     expectEq(bitwiseDiff(openOff["specular"]!, openOn["specular"]!), 0, "open sky: indirectSpecular=true == false bitwise");
 
-    // Under occluder: occluded broad VNDF rays are filled with SkyVisibility indirect radiance, staying <= unoccluded sky.
+    // Partially open bright sky + non-emissive zero-albedo black blocker: irradianceVisible > 0, but bounced radiance
+    // from the blocker is 0, so indirectSpecular=true must add zero fill (bitwise identical to indirectSpecular=false).
+    const blackScene = makeScene(device, sky, true, rough, false, true);
+    const blackOff = await renderLighting(device, blackScene, { envSpecularOcclusion: "On", indirectSpecular: false }, ["diffuse", "specular"]);
+    const blackOn = await renderLighting(device, blackScene, { envSpecularOcclusion: "On", indirectSpecular: true }, ["diffuse", "specular"]);
+    const blackPx = groundPixels(blackOn);
+    let blackShaded = 0, blackDiffSum = 0;
+    for (const i of blackPx) {
+        const p = [blackOn["posW"]![i * 4]!, 0, blackOn["posW"]![i * 4 + 2]!];
+        if (groundVisibility(p) >= 0.75) continue;
+        blackShaded++;
+        blackDiffSum += blackOn["diffuse"]![i * 4 + 1]!;
+    }
+    expectEq(blackShaded > 200 && blackDiffSum / blackShaded > 0.1, true, `partially open black blocker still sees bright sky (meanDiffuse=${(blackDiffSum / blackShaded).toFixed(4)})`);
+    expectEq(bitwiseDiff(blackOff["specular"]!, blackOn["specular"]!), 0, "partially open black blocker: indirectSpecular=true adds zero fill (bitwise)");
+
+    // Under reflective occluder: occluded broad VNDF rays are filled with bounced radiance, staying <= unoccluded sky.
     const occScene = makeScene(device, sky, true, rough);
     const unocc = await renderLighting(device, occScene, { envSpecularOcclusion: "Off" }, ["specular"]);
     const specOff = await renderLighting(device, occScene, { envSpecularOcclusion: "On", indirectSpecular: false }, ["specular"]);
@@ -754,8 +774,8 @@ gpuTest("SkyVisibility.indirectSpecularFillsOccludedBroadLobe", async ({ device 
         sumOn += vOn;
         sumUnocc += vUnocc;
     }
-    console.error(`# a382-indspec: shaded=${shaded} lifted=${lifted} exceeded=${exceeded} off=${(sumOff / shaded).toFixed(4)} on=${(sumOn / shaded).toFixed(4)} unocc=${(sumUnocc / shaded).toFixed(4)}`);
-    expectEq(shaded > 200 && lifted === shaded, true, `occluded broad VNDF specular is filled with indirect radiance (${lifted}/${shaded})`);
+    console.error(`# a382-indspec: blackShaded=${blackShaded} blackBitDiff=0 shaded=${shaded} lifted=${lifted} exceeded=${exceeded} off=${(sumOff / shaded).toFixed(4)} on=${(sumOn / shaded).toFixed(4)} unocc=${(sumUnocc / shaded).toFixed(4)}`);
+    expectEq(shaded > 200 && lifted === shaded, true, `occluded broad VNDF specular is filled with bounced radiance (${lifted}/${shaded})`);
     expectEq(exceeded, 0, "indirectSpecular never exceeds unoccluded env specular");
     expectEq(sumOn > sumOff * 1.1, true, `occluded broad specular mean lifted (${(sumOn / sumOff).toFixed(3)}x)`);
 });

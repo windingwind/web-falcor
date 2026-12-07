@@ -46,19 +46,29 @@ describe("A382 SkyVisibility.bounces and DeferredLighting.indirectSpecular contr
         pass.setProperties(new Properties({ indirectSpecular: true }));
         expect(pass.getProperties().get("indirectSpecular")).toBe(true);
 
-        // Missing skyIndirect edge -> fail closed at compile().
-        expect(() => pass.compile(stubCtx, makeCompileData(["vbuffer"]))).toThrow(/skyIndirect/);
+        // Missing skyBounce edge (even when skyIndirect is connected) -> fail closed at compile().
+        expect(() => pass.compile(stubCtx, makeCompileData(["vbuffer"]))).toThrow(/skyBounce/);
+        expect(() => pass.compile(stubCtx, makeCompileData(["vbuffer", "skyIndirect"]))).toThrow(/skyBounce/);
 
-        // skyLighting Off -> fail closed even when skyIndirect is connected.
+        // skyLighting Off -> fail closed even when skyBounce is connected.
         pass.setProperties(new Properties({ skyLighting: "Off", indirectSpecular: true }));
-        expect(() => pass.compile(stubCtx, makeCompileData(["vbuffer", "skyIndirect"]))).toThrow(/sky lighting/i);
+        expect(() => pass.compile(stubCtx, makeCompileData(["vbuffer", "skyIndirect", "skyBounce"]))).toThrow(/sky lighting/i);
 
         // envSpecularOcclusion Off -> fail closed by name (occluded VNDF rays are not traced).
         pass.setProperties(new Properties({ skyLighting: "SkyVisibility", envSpecularOcclusion: "Off", indirectSpecular: true }));
-        expect(() => pass.compile(stubCtx, makeCompileData(["vbuffer", "skyIndirect"]))).toThrow(/envSpecularOcclusion 'Off'/);
+        expect(() => pass.compile(stubCtx, makeCompileData(["vbuffer", "skyIndirect", "skyBounce"]))).toThrow(/envSpecularOcclusion 'Off'/);
 
-        // Valid configuration compiles cleanly.
+        // Valid configuration with explicit skyBounce edge compiles cleanly.
         pass.setProperties(new Properties({ skyLighting: "SkyVisibility", envSpecularOcclusion: "On", indirectSpecular: true }));
-        expect(() => pass.compile(stubCtx, makeCompileData(["vbuffer", "skyIndirect"]))).not.toThrow();
+        expect(() => pass.compile(stubCtx, makeCompileData(["vbuffer", "skyIndirect", "skyBounce"]))).not.toThrow();
+    });
+
+    it("reflects SkyVisibility.skyBounce as an optional output while keeping skyIndirect unchanged", () => {
+        const pass = new SkyVisibility(stubDevice);
+        const refl = pass.reflect(makeCompileData(["vbuffer"]));
+        expect(refl.getField("skyIndirect")).toBeDefined();
+        const bounce = refl.getField("skyBounce");
+        expect(bounce).toBeDefined();
+        expect(bounce?.format_).toBe(ResourceFormat.RGBA32Float);
     });
 });

@@ -296,6 +296,10 @@ export class DeferredLighting extends RenderPass {
             .format(ResourceFormat.RGBA32Float)
             .bindFlags(ResourceBindFlags.ShaderResource)
             .flags(this.requirePrefiltered && this.skyLighting === "SkyVisibility" ? FieldFlags.None : FieldFlags.Optional);
+        r.addInput("skyBounce", "SkyVisibility.skyBounce (.rgb = bounced radiance from occluded directions, .a = occluded fraction)")
+            .format(ResourceFormat.RGBA32Float)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         r.addInput("bentNormal", "SSAO.bentNormal (.xyz = unit world-space bent normal for SH sky AO)")
             .format(bentFmt)
             .bindFlags(ResourceBindFlags.ShaderResource)
@@ -366,6 +370,7 @@ export class DeferredLighting extends RenderPass {
             }
         }
         this.validateFloat4Tex2DField("skyIndirect", compileData.connectedResources?.getField("skyIndirect"));
+        this.validateFloat4Tex2DField("skyBounce", compileData.connectedResources?.getField("skyBounce"));
         this.validateFloat4Tex2DField("bentNormal", compileData.connectedResources?.getField("bentNormal"));
         if (connected?.getField("bentNormal") && !connected.getField("ao")) {
             throw new RuntimeError(
@@ -374,8 +379,8 @@ export class DeferredLighting extends RenderPass {
         }
         validateSkyReceiver("DeferredLighting", compileData, this.scene);
         if (this.indirectSpecular) {
-            if (!connected?.getField("skyIndirect")) {
-                throw new RuntimeError("DeferredLighting: 'indirectSpecular' requires a connected 'skyIndirect' edge (from SkyVisibility).");
+            if (!connected?.getField("skyBounce")) {
+                throw new RuntimeError("DeferredLighting: 'indirectSpecular' requires a connected 'skyBounce' edge (from SkyVisibility).");
             }
             if (this.skyLighting === "Off") {
                 throw new RuntimeError("DeferredLighting: 'indirectSpecular' requires sky lighting to be enabled.");
@@ -508,6 +513,17 @@ export class DeferredLighting extends RenderPass {
             );
         }
         const useSkyIndirect = useEnv && skyIndirect !== undefined;
+        const skyBounce = renderData.getTexture("skyBounce");
+        if (skyBounce && (skyBounce.type !== ResourceType.Texture2D || (skyBounce.format !== ResourceFormat.RGBA32Float && skyBounce.format !== ResourceFormat.RGBA16Float))) {
+            throw new RuntimeError(`DeferredLighting: input 'skyBounce' requires a Texture2D with RGBA32Float or RGBA16Float format.`);
+        }
+        const skyBounceSource = skyBounce ? skyEnvironmentSources(renderData).get(skyBounce) : undefined;
+        if (skyBounce && (skyBounceSource ? skyBounceSource.cube !== envPrefiltered || skyBounceSource.sh !== envIrradianceSH : isEnvOverride)) {
+            throw new RuntimeError(
+                "DeferredLighting: cannot combine 'skyBounce' (from another environment) with the selected environment input on 'envPrefiltered'/'envIrradianceSH'; set Scene.envMap so all passes share one environment or disconnect 'skyBounce'.",
+            );
+        }
+        const useSkyBounce = useEnv && this.indirectSpecular && this.envSpecularOcclusion !== "Off" && skyBounce !== undefined;
         const bentNormalTex = renderData.getTexture("bentNormal");
         if (bentNormalTex && (bentNormalTex.type !== ResourceType.Texture2D || (bentNormalTex.format !== ResourceFormat.RGBA32Float && bentNormalTex.format !== ResourceFormat.RGBA16Float))) {
             throw new RuntimeError(`DeferredLighting: input 'bentNormal' requires a Texture2D with RGBA32Float or RGBA16Float format.`);
@@ -562,7 +578,7 @@ export class DeferredLighting extends RenderPass {
         if (useAoBentNormal) defines.add("AO_BENT_NORMAL_INPUT", 1);
         if (sampled) {
             defines.add("SAMPLED_SKY_GGX", 1);
-            if (useSkyIndirect && this.indirectSpecular && this.envSpecularOcclusion !== "Off") {
+            if (useSkyBounce) {
                 defines.add("SKY_INDIRECT_SPECULAR", 1);
             }
         }
@@ -606,6 +622,7 @@ export class DeferredLighting extends RenderPass {
             cb["gCascadeCount"] = 0;
         }
         if (useSkyIndirect) root["gSkyIndirect"] = skyIndirect!;
+        if (useSkyBounce) root["gSkyBounce"] = skyBounce!;
         if (useAoBentNormal) root["gBentNormal"] = bentNormalTex!;
         if (useEnvPrefiltered) {
             this.envCubeSampler ??= new Sampler(this.device, {

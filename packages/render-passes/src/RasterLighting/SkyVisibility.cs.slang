@@ -35,6 +35,9 @@ cbuffer CB
 Texture2D<uint4> gVBuffer;
 Texture2D<float4> gViewW;
 RWTexture2D<float4> gSkyIndirect;
+#if WRITE_SKY_BOUNCE
+RWTexture2D<float4> gSkyBounce;
+#endif
 #if WRITE_BENT_NORMAL
 RWTexture2D<float4> gBentNormal;
 #endif
@@ -106,6 +109,9 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #if WRITE_BENT_NORMAL
         gBentNormal[pixel] = float4(0.f);
 #endif
+#if WRITE_SKY_BOUNCE
+        gSkyBounce[pixel] = float4(0.f);
+#endif
         gSkyIndirect[pixel] = float4(0.f, 0.f, 0.f, 1.f);
         return;
     }
@@ -127,8 +133,18 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
 #if WRITE_BENT_NORMAL
     gBentNormal[pixel] = float4(sky.bentNormal, 0.f);
 #endif
+#if WRITE_SKY_BOUNCE
+    // Mean bounced radiance arriving from occluded directions (irradianceBounce = pi * (1 - V) * L_blocked).
+    // Zero for open sky (occluded == 0) and for non-emissive black blockers (irradianceBounce == 0).
+    const float occluded = max(1.f - sky.visibility, 0.f);
+    const float3 bounceRadiance = occluded > 1e-4f ? sky.irradianceBounce / (M_PI * occluded) : float3(0.f);
+    gSkyBounce[pixel] = float4(bounceRadiance, occluded);
+#endif
     gSkyIndirect[pixel] = float4(sky.irradianceVisible + sky.irradianceBounce, sky.visibility);
 #else
+#if WRITE_SKY_BOUNCE
+    gSkyBounce[pixel] = float4(0.f);
+#endif
     gSkyIndirect[pixel] = float4(0.f, 0.f, 0.f, 1.f);
 #endif
 }

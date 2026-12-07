@@ -133,6 +133,9 @@ StructuredBuffer<float4> gCascadeData; // 20 x float4 packed by CascadedShadowMa
 #ifdef SKY_INDIRECT_INPUT
 Texture2D<float4> gSkyIndirect;    // SkyVisibility.skyIndirect (.rgb = irradianceVisible + bounce, .a = visibility)
 #endif
+#if SKY_INDIRECT_SPECULAR
+Texture2D<float4> gSkyBounce;      // SkyVisibility.skyBounce (.rgb = bounced radiance from occluded directions, .a = occluded fraction)
+#endif
 #ifdef ENV_BACKGROUND_MAP_INPUT
 Texture2D<float4> gEnvBackgroundMap;
 SamplerState gEnvBackgroundSampler;
@@ -719,13 +722,16 @@ void main(uint3 dispatchThreadId: SV_DispatchThreadID, uint groupIndex: SV_Group
         const float3 positionError = trianglePositionError(hit);
         const float3 N = shadingN;
         const float NoV = saturate(dot(N, sd.V));
-        float3 skyIndirectRadiance = float3(0.f);
+#if SKY_INDIRECT_SPECULAR
+        const float3 skyIndirectRadiance = max(gSkyBounce[pixel].rgb, float3(0.f));
+#else
+        const float3 skyIndirectRadiance = float3(0.f);
+#endif
 #ifdef SKY_INDIRECT_INPUT
         // Traced SkyVisibility already computes geometric sky occlusion; do not double-occlude with baked material AO (A199 B1).
         const float materialSpecAO = 1.f;
         const float4 skyIn = gSkyIndirect[pixel];
         const float3 indirectIrradiance = skyIn.rgb;
-        skyIndirectRadiance = indirectIrradiance * M_1_PI;
         diffuse += props.diffuseReflectionAlbedo * indirectIrradiance * M_1_PI;
 #if BRDF_MODEL != 0
         // The sheen lobe is broad (normalised LTC): its env light is its albedo times the same irradiance / pi.

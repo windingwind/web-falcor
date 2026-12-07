@@ -112,6 +112,11 @@ export class SkyVisibility extends RenderPass {
             .texture2D(w, h)
             .format(ResourceFormat.RGBA32Float)
             .bindFlags(ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource);
+        r.addOutput("skyBounce", "Primary-hit bounced radiance from occluded directions (.rgb) and occluded fraction (.a)")
+            .texture2D(w, h)
+            .format(ResourceFormat.RGBA32Float)
+            .bindFlags(ResourceBindFlags.UnorderedAccess | ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         if (this.directionalOcclusion === DirectionalOcclusion.BentNormal) {
             r.addOutput("bentNormal", "World-space unit direction of the transmitted cosine-weighted sky")
                 .texture2D(w, h).format(ResourceFormat.RGBA32Float)
@@ -128,13 +133,19 @@ export class SkyVisibility extends RenderPass {
 
     override execute(ctx: RenderContext, renderData: RenderData): void {
         const dst = renderData.getTexture("skyIndirect")!;
+        const skyBounce = renderData.getTexture("skyBounce");
         const bent = this.directionalOcclusion === DirectionalOcclusion.BentNormal ? renderData.getTexture("bentNormal") : undefined;
         const envPair = readEnvironment("SkyVisibility", renderData, this.device, this.requirePrefiltered);
-        if (envPair) skyEnvironmentSources(renderData).set(dst, envPair);
+        if (envPair) {
+            const sources = skyEnvironmentSources(renderData);
+            sources.set(dst, envPair);
+            if (skyBounce) sources.set(skyBounce, envPair);
+        }
         const scene = this.scene;
         const useEnv = !!scene && this.envLighting && (envPair?.active ?? scene.useEnvLight) && scene.worldBounds !== null;
         if (!scene || !useEnv) {
             if (bent) ctx.clearTexture(bent, [0, 0, 0, 0]);
+            if (skyBounce) ctx.clearTexture(skyBounce, [0, 0, 0, 0]);
             ctx.clearTexture(dst, [0, 0, 0, 1]);
             return;
         }
@@ -153,6 +164,7 @@ export class SkyVisibility extends RenderPass {
             USE_EMISSIVE: this.emissive ? 1 : 0,
             DIRECTIONAL_SKY: this.directionalOcclusion === DirectionalOcclusion.BentNormal ? 1 : 0,
             WRITE_BENT_NORMAL: bent ? 1 : 0,
+            WRITE_SKY_BOUNCE: skyBounce ? 1 : 0,
             SKY_VISIBILITY_GRID: this.gridSize,
             is_valid_gViewW: renderData.getTexture("viewW") ? 1 : 0,
         });
@@ -183,6 +195,7 @@ export class SkyVisibility extends RenderPass {
             root["gInstanceClip"] = clipBuffer!;
         }
         if (bent) root["gBentNormal"] = bent;
+        if (skyBounce) root["gSkyBounce"] = skyBounce;
         root["gSkyIndirect"] = dst;
         this.pass.execute(ctx, dst.width, dst.height);
     }
