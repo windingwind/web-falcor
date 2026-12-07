@@ -191,6 +191,16 @@ export class MultiClockShutterNode extends RenderPass {
 
         if (!upstream) {
             const resetMotion = frame.shot.isCut;
+            const shutterOpenSourceTime = resetMotion
+                ? sub.clocks.scene.time
+                : sourceCurve
+                    ? sourceCurve.sample(frame.shutterOpenTime)
+                    : frame.shutterOpenTime;
+            const shutterCloseSourceTime = resetMotion
+                ? sub.clocks.scene.time
+                : sourceCurve
+                    ? sourceCurve.sample(frame.shutterCloseTime)
+                    : frame.shutterCloseTime;
             const state: FrameClockState = {
                 presentationTime: sub.clocks.camera.time,
                 sourceTime: sub.clocks.scene.time,
@@ -202,6 +212,8 @@ export class MultiClockShutterNode extends RenderPass {
                 shutterAngleDegrees: this.mParams.shutterAngleDegrees,
                 shutterOpenTime: frame.shutterOpenTime,
                 shutterCloseTime: frame.shutterCloseTime,
+                shutterOpenSourceTime,
+                shutterCloseSourceTime,
                 shutterSubSampleIndex: sub.index,
                 shutterSubSampleCount: frame.subSamples.length,
                 shutterWeight: sub.weight,
@@ -238,12 +250,18 @@ export class MultiClockShutterNode extends RenderPass {
         //    scaling sub-sample offsets by the upstream clock's local source/presentation rate (0 during HitStop holds).
         let sourceTime: number;
         let previousSourceTime: number;
+        let shutterOpenSourceTime: number;
+        let shutterCloseSourceTime: number;
         if (sourceCurve) {
             sourceTime = sourceCurve.sample(presentationTime);
             previousSourceTime = resetMotion ? sourceTime : sourceCurve.sample(previousPresentationTime);
+            shutterOpenSourceTime = resetMotion ? sourceTime : sourceCurve.sample(shutterOpenTime);
+            shutterCloseSourceTime = resetMotion ? sourceTime : sourceCurve.sample(shutterCloseTime);
         } else if (this.mParams.shutterAngleDegrees === 0) {
             sourceTime = upstream.sourceTime;
             previousSourceTime = resetMotion ? sourceTime : upstream.previousSourceTime;
+            shutterOpenSourceTime = sourceTime;
+            shutterCloseSourceTime = sourceTime;
         } else {
             const dPresFrame = upstream.presentationTime - upstream.previousPresentationTime;
             const dSrcFrame = upstream.sourceTime - upstream.previousSourceTime;
@@ -254,6 +272,12 @@ export class MultiClockShutterNode extends RenderPass {
                 : sub.index > 0
                     ? upstream.sourceTime + (previousPresentationTime - upstream.presentationTime) * rate
                     : upstream.previousSourceTime + (previousPresentationTime - upstream.previousPresentationTime) * rate;
+            shutterOpenSourceTime = resetMotion
+                ? sourceTime
+                : upstream.sourceTime + (shutterOpenTime - upstream.presentationTime) * rate;
+            shutterCloseSourceTime = resetMotion
+                ? sourceTime
+                : upstream.sourceTime + (shutterCloseTime - upstream.presentationTime) * rate;
         }
 
         const state: FrameClockState = {
@@ -267,6 +291,8 @@ export class MultiClockShutterNode extends RenderPass {
             shutterAngleDegrees: this.mParams.shutterAngleDegrees,
             shutterOpenTime,
             shutterCloseTime,
+            shutterOpenSourceTime,
+            shutterCloseSourceTime,
             shutterSubSampleIndex: sub.index,
             shutterSubSampleCount: frame.subSamples.length,
             shutterWeight: sub.weight,

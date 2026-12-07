@@ -10,6 +10,8 @@
  *  - Rigid swept bounds sampled at 128 steps across [0, 1] (Cycles `Object::compute_bounds`).
  */
 
+import type { FrameClockState } from "../../RenderGraph/FrameClockState.js";
+
 export type MotionBlurShutterPosition = "Center" | "Start" | "End";
 
 export const kMotionBlurShutterPositions = ["Center", "Start", "End"] as const;
@@ -73,45 +75,136 @@ export function sampleShutterStepTimes(open: number, close: number, motionSteps:
     return out;
 }
 
-/** Decomposed rigid+scale transform (row-major 4x4 with translation in column 3). */
+export interface ResolvedMotionShutterWindow {
+    readonly openTime: number;
+    readonly closeTime: number;
+    readonly frameTime: number;
+    readonly frameTimeNormalized: number;
+    readonly frameDuration: number;
+}
+
+/**
+ * Resolves the source-time shutter window `[openTime, closeTime]`, frame time, normalized frame key position,
+ * and source frame duration from an optional wired `FrameClockState` (`FrameClock`, `HitStopClock`,
+ * `MultiClockShutter`). Uses explicit rate-aware conversion (including zero rate during HitStop holds
+ * and negative rate during reverse playback) so a frozen source collapses to `[sourceTime, sourceTime]`.
+ */
+export function resolveMotionBlurShutterWindow(
+    clock: FrameClockState | undefined,
+    shutterTime: number = kDefaultShutterTime,
+    shutterPosition: MotionBlurShutterPosition = kDefaultShutterPosition,
+): ResolvedMotionShutterWindow {
+    const defaultNorm = shutterPosition === "Center" ? 0.5 : shutterPosition === "Start" ? 0.0 : 1.0;
+    if (!clock) {
+        const frameDuration = 1 / 24;
+        const w = computeCyclesShutterWindow(0, frameDuration, shutterTime, shutterPosition);
+        return { openTime: w.open, closeTime: w.close, frameTime: 0, frameTimeNormalized: defaultNorm, frameDuration };
+    }
+    if (clock.resetMotion) {
+        return {
+            openTime: clock.sourceTime,
+            closeTime: clock.sourceTime,
+            frameTime: clock.sourceTime,
+            frameTimeNormalized: 0.5,
+            frameDuration: 0,
+        };
+    }
+    const dPres = clock.presentationTime - clock.previousPresentationTime;
+    const dSrc = clock.sourceTime - clock.previousSourceTime;
+    const rate = Math.abs(dPres) > 1e-12 ? dSrc / dPres : (clock.frameIndex > 0 ? 0 : 1);
+    const frameDuration = rate / clock.frameRate;
+
+    if (clock.shutterOpenSourceTime !== undefined && clock.shutterCloseSourceTime !== undefined) {
+        const openTime = clock.shutterOpenSourceTime;
+        const closeTime = clock.shutterCloseSourceTime;
+        const span = closeTime - openTime;
+        const frameTimeNormalized = Math.abs(span) > 1e-12
+            ? Math.min(1, Math.max(0, (clock.sourceTime - openTime) / span))
+            : 0.5;
+        return { openTime, closeTime, frameTime: clock.sourceTime, frameTimeNormalized, frameDuration };
+    }
+    if (clock.shutterOpenTime !== undefined && clock.shutterCloseTime !== undefined) {
+        const openTime = clock.sourceTime + (clock.shutterOpenTime - clock.presentationTime) * rate;
+        const closeTime = clock.sourceTime + (clock.shutterCloseTime - clock.presentationTime) * rate;
+        const span = closeTime - openTime;
+        const frameTimeNormalized = Math.abs(span) > 1e-12
+            ? Math.min(1, Math.max(0, (clock.sourceTime - openTime) / span))
+            : 0.5;
+        return { openTime, closeTime, frameTime: clock.sourceTime, frameTimeNormalized, frameDuration };
+    }
+    if (Math.abs(frameDuration) <= 1e-12) {
+        return {
+            openTime: clock.sourceTime,
+            closeTime: clock.sourceTime,
+            frameTime: clock.sourceTime,
+            frameTimeNormalized: 0.5,
+            frameDuration: 0,
+        };
+    }
+    const span = shutterTime * frameDuration;
+    let openTime: number;
+    let closeTime: number;
+    switch (shutterPosition) {
+        case "Center":
+            openTime = clock.sourceTime - 0.5 * span;
+            closeTime = clock.sourceTime + 0.5 * span;
+            break;
+        case "Start":
+            openTime = clock.sourceTime;
+            closeTime = clock.sourceTime + span;
+            break;
+        case "End":
+            openTime = clock.sourceTime - span;
+            closeTime = clock.sourceTime;
+            break;
+    }
+    return { openTime, closeTime, frameTime: clock.sourceTime, frameTimeNormalized: defaultNorm, frameDuration };
+}
+
+/** Row-major 3x3 scale/shear matrix [s00, s01, s02, s10, s11, s12, s20, s21, s22]. */
+export type ScaleShearMatrix3x3 = readonly [
+    number, number, number,
+    number, number, number,
+    number, number, number,
+];
+
+/**
+ * Cycles-aligned DecomposedTransform (row-major 4x4 with translation in column 3):
+ * Polar decomposition A = R * S where R is a unit quaternion rotation (det = +1) and
+ * S is a full 3x3 scale/shear matrix (preserving non-uniform parent scale x child rotation shear
+ * and reflections, matching Cycles `transform_motion_decompose`).
+ */
 export interface DecomposedTRS {
     readonly translation: readonly [number, number, number];
     /** Unit quaternion [x, y, z, w]. */
     readonly rotation: readonly [number, number, number, number];
+    /** Diagonal entries [s00, s11, s22] of `scaleMatrix`. */
     readonly scale: readonly [number, number, number];
+    /** Full 3x3 row-major scale/shear matrix S such that M_3x3 = R(rotation) * S. */
+    readonly scaleMatrix?: ScaleShearMatrix3x3;
 }
 
-/**
- * Decomposes a row-major 4x4 affine transform matrix (Falcor convention: translation at m[3], m[7], m[11])
- * into translation, unit quaternion rotation, and signed scale.
- */
-export function decomposeRowMajorMatrixTRS(m: ArrayLike<number>): DecomposedTRS {
-    const tx = m[3]!;
-    const ty = m[7]!;
-    const tz = m[11]!;
+function quatToRotMat3(q: readonly [number, number, number, number]): [
+    number, number, number,
+    number, number, number,
+    number, number, number,
+] {
+    const [qx, qy, qz, qw] = q;
+    const xx = qx * qx, yy = qy * qy, zz = qz * qz;
+    const xy = qx * qy, xz = qx * qz, yz = qy * qz;
+    const wx = qw * qx, wy = qw * qy, wz = qw * qz;
+    return [
+        1 - 2 * (yy + zz), 2 * (xy - wz),     2 * (xz + wy),
+        2 * (xy + wz),     1 - 2 * (xx + zz), 2 * (yz - wx),
+        2 * (xz - wy),     2 * (yz + wx),     1 - 2 * (xx + yy),
+    ];
+}
 
-    const c0x = m[0]!, c0y = m[4]!, c0z = m[8]!;
-    const c1x = m[1]!, c1y = m[5]!, c1z = m[9]!;
-    const c2x = m[2]!, c2y = m[6]!, c2z = m[10]!;
-
-    let sx = Math.hypot(c0x, c0y, c0z);
-    const sy = Math.hypot(c1x, c1y, c1z);
-    const sz = Math.hypot(c2x, c2y, c2z);
-
-    const det =
-        c0x * (c1y * c2z - c1z * c2y) -
-        c1x * (c0y * c2z - c0z * c2y) +
-        c2x * (c0y * c1z - c0z * c1y);
-    if (det < 0) sx = -sx;
-
-    const invSx = Math.abs(sx) > 1e-12 ? 1 / sx : 0;
-    const invSy = Math.abs(sy) > 1e-12 ? 1 / sy : 0;
-    const invSz = Math.abs(sz) > 1e-12 ? 1 / sz : 0;
-
-    const r00 = c0x * invSx, r01 = c1x * invSy, r02 = c2x * invSz;
-    const r10 = c0y * invSx, r11 = c1y * invSy, r12 = c2y * invSz;
-    const r20 = c0z * invSx, r21 = c1z * invSy, r22 = c2z * invSz;
-
+function rotMat3ToQuat(
+    r00: number, r01: number, r02: number,
+    r10: number, r11: number, r12: number,
+    r20: number, r21: number, r22: number,
+): readonly [number, number, number, number] {
     const trace = r00 + r11 + r22;
     let qx: number, qy: number, qz: number, qw: number;
     if (trace > 0) {
@@ -140,32 +233,120 @@ export function decomposeRowMajorMatrixTRS(m: ArrayLike<number>): DecomposedTRS 
         qz = 0.25 * s;
     }
     const qLen = Math.hypot(qx, qy, qz, qw) || 1;
+    return [qx / qLen, qy / qLen, qz / qLen, qw / qLen];
+}
+
+function getScaleMatrix(trs: DecomposedTRS): ScaleShearMatrix3x3 {
+    if (trs.scaleMatrix) return trs.scaleMatrix;
+    const [sx, sy, sz] = trs.scale;
+    return [sx, 0, 0, 0, sy, 0, 0, 0, sz];
+}
+
+/**
+ * Decomposes a row-major 4x4 affine transform matrix (Falcor convention: translation at m[3], m[7], m[11])
+ * via polar decomposition A = R * S (Cycles `transform_motion_decompose`), preserving full 3x3 scale/shear.
+ */
+export function decomposeRowMajorMatrixTRS(m: ArrayLike<number>): DecomposedTRS {
+    const tx = m[3]!;
+    const ty = m[7]!;
+    const tz = m[11]!;
+
+    const a00 = m[0]!, a01 = m[1]!, a02 = m[2]!;
+    const a10 = m[4]!, a11 = m[5]!, a12 = m[6]!;
+    const a20 = m[8]!, a21 = m[9]!, a22 = m[10]!;
+
+    const detA =
+        a00 * (a11 * a22 - a12 * a21) -
+        a01 * (a10 * a22 - a12 * a20) +
+        a02 * (a10 * a21 - a11 * a20);
+
+    if (Math.abs(detA) < 1e-12) {
+        const scaleMatrix: ScaleShearMatrix3x3 = [a00, a01, a02, a10, a11, a12, a20, a21, a22];
+        return {
+            translation: [tx, ty, tz],
+            rotation: [0, 0, 0, 1],
+            scale: [a00, a11, a22],
+            scaleMatrix,
+        };
+    }
+
+    // Polar decomposition via Higham's iteration: R_{k+1} = 0.5 * (R_k + R_k^{-T}).
+    // Flip sign when det(A) < 0 so R converges to a proper rotation (det(R) = +1) and S carries the reflection.
+    const sign = detA < 0 ? -1 : 1;
+    let r00 = a00 * sign, r01 = a01 * sign, r02 = a02 * sign;
+    let r10 = a10 * sign, r11 = a11 * sign, r12 = a12 * sign;
+    let r20 = a20 * sign, r21 = a21 * sign, r22 = a22 * sign;
+
+    for (let iter = 0; iter < 16; iter++) {
+        // Cofactors of R = adj(R)^T = det(R) * R^{-T}.
+        const c00 = r11 * r22 - r12 * r21;
+        const c01 = -(r10 * r22 - r12 * r20);
+        const c02 = r10 * r21 - r11 * r20;
+        const c10 = -(r01 * r22 - r02 * r21);
+        const c11 = r00 * r22 - r02 * r20;
+        const c12 = -(r00 * r21 - r01 * r20);
+        const c20 = r01 * r12 - r02 * r11;
+        const c21 = -(r00 * r12 - r02 * r10);
+        const c22 = r00 * r11 - r01 * r10;
+        const detR = r00 * c00 + r01 * c01 + r02 * c02;
+        if (Math.abs(detR) < 1e-18) break;
+        const invDet = 1 / detR;
+
+        const n00 = 0.5 * (r00 + c00 * invDet), n01 = 0.5 * (r01 + c01 * invDet), n02 = 0.5 * (r02 + c02 * invDet);
+        const n10 = 0.5 * (r10 + c10 * invDet), n11 = 0.5 * (r11 + c11 * invDet), n12 = 0.5 * (r12 + c12 * invDet);
+        const n20 = 0.5 * (r20 + c20 * invDet), n21 = 0.5 * (r21 + c21 * invDet), n22 = 0.5 * (r22 + c22 * invDet);
+
+        const diff =
+            Math.abs(n00 - r00) + Math.abs(n01 - r01) + Math.abs(n02 - r02) +
+            Math.abs(n10 - r10) + Math.abs(n11 - r11) + Math.abs(n12 - r12) +
+            Math.abs(n20 - r20) + Math.abs(n21 - r21) + Math.abs(n22 - r22);
+        r00 = n00; r01 = n01; r02 = n02;
+        r10 = n10; r11 = n11; r12 = n12;
+        r20 = n20; r21 = n21; r22 = n22;
+        if (diff < 1e-7) break;
+    }
+
+    const rotation = rotMat3ToQuat(r00, r01, r02, r10, r11, r12, r20, r21, r22);
+    // Reconstruct exact orthonormal R from unit quaternion and compute S = R^T * A.
+    const rq = quatToRotMat3(rotation);
+    const s00 = rq[0] * a00 + rq[3] * a10 + rq[6] * a20;
+    const s01 = rq[0] * a01 + rq[3] * a11 + rq[6] * a21;
+    const s02 = rq[0] * a02 + rq[3] * a12 + rq[6] * a22;
+    const s10 = rq[1] * a00 + rq[4] * a10 + rq[7] * a20;
+    const s11 = rq[1] * a01 + rq[4] * a11 + rq[7] * a21;
+    const s12 = rq[1] * a02 + rq[4] * a12 + rq[7] * a22;
+    const s20 = rq[2] * a00 + rq[5] * a10 + rq[8] * a20;
+    const s21 = rq[2] * a01 + rq[5] * a11 + rq[8] * a21;
+    const s22 = rq[2] * a02 + rq[5] * a12 + rq[8] * a22;
+
     return {
         translation: [tx, ty, tz],
-        rotation: [qx / qLen, qy / qLen, qz / qLen, qw / qLen],
-        scale: [sx, sy, sz],
+        rotation,
+        scale: [s00, s11, s22],
+        scaleMatrix: [s00, s01, s02, s10, s11, s12, s20, s21, s22],
     };
 }
 
-/** Reconstructs a row-major 4x4 affine matrix from TRS. */
+/** Reconstructs a row-major 4x4 affine matrix M = T * R * S from DecomposedTRS (preserving full 3x3 shear). */
 export function composeRowMajorMatrixTRS(trs: DecomposedTRS): Float32Array {
     const [tx, ty, tz] = trs.translation;
-    const [qx, qy, qz, qw] = trs.rotation;
-    const [sx, sy, sz] = trs.scale;
-
-    const xx = qx * qx, yy = qy * qy, zz = qz * qz;
-    const xy = qx * qy, xz = qx * qz, yz = qy * qz;
-    const wx = qw * qx, wy = qw * qy, wz = qw * qz;
-
-    const r00 = 1 - 2 * (yy + zz), r01 = 2 * (xy - wz),     r02 = 2 * (xz + wy);
-    const r10 = 2 * (xy + wz),     r11 = 1 - 2 * (xx + zz), r12 = 2 * (yz - wx);
-    const r20 = 2 * (xz - wy),     r21 = 2 * (yz + wx),     r22 = 1 - 2 * (xx + yy);
+    const r = quatToRotMat3(trs.rotation);
+    const s = getScaleMatrix(trs);
 
     return new Float32Array([
-        r00 * sx, r01 * sy, r02 * sz, tx,
-        r10 * sx, r11 * sy, r12 * sz, ty,
-        r20 * sx, r21 * sy, r22 * sz, tz,
-        0,        0,        0,        1,
+        r[0] * s[0] + r[1] * s[3] + r[2] * s[6],
+        r[0] * s[1] + r[1] * s[4] + r[2] * s[7],
+        r[0] * s[2] + r[1] * s[5] + r[2] * s[8],
+        tx,
+        r[3] * s[0] + r[4] * s[3] + r[5] * s[6],
+        r[3] * s[1] + r[4] * s[4] + r[5] * s[7],
+        r[3] * s[2] + r[4] * s[5] + r[5] * s[8],
+        ty,
+        r[6] * s[0] + r[7] * s[3] + r[8] * s[6],
+        r[6] * s[1] + r[7] * s[4] + r[8] * s[7],
+        r[6] * s[2] + r[7] * s[5] + r[8] * s[8],
+        tz,
+        0, 0, 0, 1,
     ]);
 }
 
@@ -212,6 +393,13 @@ export function interpolateTRSArray(steps: readonly DecomposedTRS[], t: number):
     const frac = scaled - seg;
     const a = steps[seg]!;
     const b = steps[seg + 1]!;
+    const sa = getScaleMatrix(a);
+    const sb = getScaleMatrix(b);
+    const sm: ScaleShearMatrix3x3 = [
+        sa[0] + (sb[0] - sa[0]) * frac, sa[1] + (sb[1] - sa[1]) * frac, sa[2] + (sb[2] - sa[2]) * frac,
+        sa[3] + (sb[3] - sa[3]) * frac, sa[4] + (sb[4] - sa[4]) * frac, sa[5] + (sb[5] - sa[5]) * frac,
+        sa[6] + (sb[6] - sa[6]) * frac, sa[7] + (sb[7] - sa[7]) * frac, sa[8] + (sb[8] - sa[8]) * frac,
+    ];
     return {
         translation: [
             a.translation[0] + (b.translation[0] - a.translation[0]) * frac,
@@ -219,11 +407,8 @@ export function interpolateTRSArray(steps: readonly DecomposedTRS[], t: number):
             a.translation[2] + (b.translation[2] - a.translation[2]) * frac,
         ],
         rotation: slerpQuat(a.rotation, b.rotation, frac),
-        scale: [
-            a.scale[0] + (b.scale[0] - a.scale[0]) * frac,
-            a.scale[1] + (b.scale[1] - a.scale[1]) * frac,
-            a.scale[2] + (b.scale[2] - a.scale[2]) * frac,
-        ],
+        scale: [sm[0], sm[4], sm[8]],
+        scaleMatrix: sm,
     };
 }
 
@@ -257,21 +442,7 @@ export function computeSweptRigidBounds(
     return { min, max };
 }
 
-/** Interpolates two row-major 4x4 matrices via TRS decomposition (T lerp, R slerp, S lerp). */
+/** Interpolates two row-major 4x4 matrices via Cycles polar decomposition (T lerp, R slerp, 3x3 S lerp). */
 export function interpolateRowMajorMatrixTRS(a: ArrayLike<number>, b: ArrayLike<number>, t: number): Float32Array {
-    const da = decomposeRowMajorMatrixTRS(a);
-    const db = decomposeRowMajorMatrixTRS(b);
-    return composeRowMajorMatrixTRS({
-        translation: [
-            da.translation[0] + (db.translation[0] - da.translation[0]) * t,
-            da.translation[1] + (db.translation[1] - da.translation[1]) * t,
-            da.translation[2] + (db.translation[2] - da.translation[2]) * t,
-        ],
-        rotation: slerpQuat(da.rotation, db.rotation, t),
-        scale: [
-            da.scale[0] + (db.scale[0] - da.scale[0]) * t,
-            da.scale[1] + (db.scale[1] - da.scale[1]) * t,
-            da.scale[2] + (db.scale[2] - da.scale[2]) * t,
-        ],
-    });
+    return composeRowMajorMatrixTRS(interpolateTRSArray([decomposeRowMajorMatrixTRS(a), decomposeRowMajorMatrixTRS(b)], t));
 }

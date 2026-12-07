@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { Properties, createPass, type Device } from "@web-falcor/falcor";
+import {
+    Properties,
+    RenderData,
+    createPass,
+    readFrameClockState,
+    type Device,
+    type FrameClockState,
+    type RenderContext,
+    type Texture,
+} from "@web-falcor/falcor";
 import {
     composeRowMajorMatrixTRS,
     computeCyclesShutterWindow,
@@ -7,6 +16,7 @@ import {
     decomposeRowMajorMatrixTRS,
     interpolateRowMajorMatrixTRS,
     interpolateTRSArray,
+    resolveMotionBlurShutterWindow,
     sampleShutterStepTimes,
     validateMotionSteps,
 } from "../src/index.js";
@@ -123,5 +133,87 @@ describe("A409 PT object motion blur: Cycles shutter math, TRS slerp, and PathTr
         // Arc at 45 deg reaches (sqrt(2), sqrt(2)) > 1.41; max X and Y must both be >= 2.0.
         expect(bounds.max[0]).toBeGreaterThanOrEqual(2.0 - 1e-5);
         expect(bounds.max[1]).toBeGreaterThanOrEqual(2.0 - 1e-5);
+    });
+
+    it("B2: polar decomposition preserves non-uniform parent scale x child rotation shear", () => {
+        // Parent non-uniform scale diag(2, 0.5, 1) * child 35-deg Z rotation -> sheared affine matrix!
+        const a = (35 * Math.PI) / 180;
+        const c = Math.cos(a), s = Math.sin(a);
+        const sheared = new Float32Array([
+            2 * c, -2 * s, 0, 1.5,
+            0.5 * s, 0.5 * c, 0, -0.75,
+            0, 0, 1, 0.25,
+            0, 0, 0, 1,
+        ]);
+        const dec = decomposeRowMajorMatrixTRS(sheared);
+        const rec = composeRowMajorMatrixTRS(dec);
+        for (let i = 0; i < 16; i++) {
+            expect(rec[i]).toBeCloseTo(sheared[i]!, 5);
+        }
+        // Also verify reflection (det < 0) + shear round-trips cleanly.
+        const reflected = new Float32Array([
+            -2 * c, -2 * s, 0, 0,
+            0.5 * s, -0.5 * c, 0, 0,
+            0, 0, 1, 0,
+            0, 0, 0, 1,
+        ]);
+        const recRef = composeRowMajorMatrixTRS(decomposeRowMajorMatrixTRS(reflected));
+        for (let i = 0; i < 16; i++) {
+            expect(recRef[i]).toBeCloseTo(reflected[i]!, 5);
+        }
+    });
+
+    it("clock mapping: HitStopClock (plain and via MultiClockShutter) collapses shutter span to zero during hold, and handles reverse rate", () => {
+        const ctx = {} as RenderContext;
+        const fc = createPass(mockDevice, "FrameClock", { frameRate: 24, frameIndex: 3, presentationTime: 3 / 24, previousPresentationTime: 2 / 24, sourceTime: 3 / 24, previousSourceTime: 2 / 24 });
+        const hs = createPass(mockDevice, "HitStopClock", { frameRate: 24, frameCount: 24, events: [{ frame: 2, holdFrames: 3 }] });
+        const mcs = createPass(mockDevice, "MultiClockShutter", { frameRate: 24, shutterAngleDegrees: 180, subSampleCount: 4, subSampleIndex: 1 });
+
+        const execDict = new Map<string, unknown>();
+        const tFc = {} as Texture;
+        const tHs = {} as Texture;
+        const tMcs = {} as Texture;
+        const makeRD = (map: Record<string, Texture>) => new RenderData(new Map(Object.entries(map)), new Map(), execDict);
+
+        fc.execute(ctx, makeRD({ clock: tFc }));
+        hs.execute(ctx, makeRD({ inClock: tFc, clock: tHs }));
+        mcs.execute(ctx, makeRD({ inClock: tHs, clock: tMcs }));
+
+        const hsState = readFrameClockState(makeRD({ clock: tHs }), "clock", "Test")!;
+        const mcsState = readFrameClockState(makeRD({ clock: tMcs }), "clock", "Test")!;
+
+        // During hold (frame 3 is inside hold [2, 4]): sourceTime is frozen (previousSourceTime === sourceTime).
+        expect(hsState.sourceTime).toBeCloseTo(hsState.previousSourceTime, 9);
+        expect(hsState.presentationTime).toBeGreaterThan(hsState.previousPresentationTime);
+
+        // Plain HitStopClock -> resolveMotionBlurShutterWindow must collapse to [sourceTime, sourceTime].
+        const plainWin = resolveMotionBlurShutterWindow(hsState, 0.5, "Center");
+        expect(plainWin.openTime).toBeCloseTo(hsState.sourceTime, 9);
+        expect(plainWin.closeTime).toBeCloseTo(hsState.sourceTime, 9);
+        expect(plainWin.frameDuration).toBe(0);
+
+        // FrameClock -> HitStopClock -> MultiClockShutter -> resolveMotionBlurShutterWindow must also collapse!
+        expect(mcsState.shutterOpenSourceTime).toBeCloseTo(hsState.sourceTime, 9);
+        expect(mcsState.shutterCloseSourceTime).toBeCloseTo(hsState.sourceTime, 9);
+        const mcsWin = resolveMotionBlurShutterWindow(mcsState, 0.5, "Center");
+        expect(mcsWin.openTime).toBeCloseTo(hsState.sourceTime, 9);
+        expect(mcsWin.closeTime).toBeCloseTo(hsState.sourceTime, 9);
+
+        // Reverse playback rate (-1x): openTime > closeTime with exact reversed span.
+        const revClock: FrameClockState = {
+            presentationTime: 2 / 24,
+            previousPresentationTime: 1 / 24,
+            sourceTime: 1.0,
+            previousSourceTime: 1.0 + 1 / 24,
+            frameIndex: 2,
+            frameRate: 24,
+            resetMotion: false,
+            producerPass: "Test",
+        };
+        const revWin = resolveMotionBlurShutterWindow(revClock, 0.5, "Center");
+        expect(revWin.frameDuration).toBeCloseTo(-1 / 24, 9);
+        expect(revWin.openTime).toBeCloseTo(1.0 + 0.25 / 24, 9);
+        expect(revWin.closeTime).toBeCloseTo(1.0 - 0.25 / 24, 9);
+        expect(revWin.openTime).toBeGreaterThan(revWin.closeTime);
     });
 });

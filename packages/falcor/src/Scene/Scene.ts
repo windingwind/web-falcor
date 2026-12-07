@@ -3329,7 +3329,14 @@ export class Scene {
      * Returns true when at least one mesh moves across the shutter (`SCENE_HAS_MOTION_BLUR = 1`); returns false
      * when nothing moves (`SCENE_HAS_MOTION_BLUR = 0`, zero extra work, off-path byte-identical to main).
      */
-    prepareMotionBlur(openTime: number, closeTime: number, motionSteps: number, frameTimeNormalized = 0.5): boolean {
+    prepareMotionBlur(
+        openTime: number,
+        closeTime: number,
+        motionSteps: number,
+        frameTimeNormalized = 0.5,
+        frameTime?: number,
+        frameDuration?: number,
+    ): boolean {
         validateMotionSteps(motionSteps);
         if (!Number.isFinite(openTime) || !Number.isFinite(closeTime) || Math.abs(closeTime - openTime) < 1e-9) {
             this.clearMotionBlur();
@@ -3342,7 +3349,9 @@ export class Scene {
             this.clearMotionBlur();
             return false;
         }
-        const key = `${openTime.toFixed(6)}|${closeTime.toFixed(6)}|${motionSteps}|${frameTimeNormalized.toFixed(4)}|${this.updateVersion}`;
+        const effectiveFrameTime = frameTime ?? (openTime + (closeTime - openTime) * frameTimeNormalized);
+        const effectiveFrameDuration = frameDuration ?? (closeTime - openTime);
+        const key = `${openTime.toFixed(6)}|${closeTime.toFixed(6)}|${motionSteps}|${frameTimeNormalized.toFixed(4)}|${effectiveFrameTime.toFixed(6)}|${effectiveFrameDuration.toFixed(6)}|${this.updateVersion}`;
         if (this.motionBlurActive && this.lastMotionKey === key) return true;
 
         const stepTimes = sampleShutterStepTimes(openTime, closeTime, motionSteps);
@@ -3400,17 +3409,47 @@ export class Scene {
             } else {
                 frameMats.push(identity);
                 const pose = this.vertexPoses.get(meshID);
+                const lerpVertexPair = (pv: StaticVertex, cv: StaticVertex, alpha: number): StaticVertex => {
+                    const nx = pv.normal.x + (cv.normal.x - pv.normal.x) * alpha;
+                    const ny = pv.normal.y + (cv.normal.y - pv.normal.y) * alpha;
+                    const nz = pv.normal.z + (cv.normal.z - pv.normal.z) * alpha;
+                    const nLen = Math.hypot(nx, ny, nz) || 1;
+                    const nnx = nx / nLen, nny = ny / nLen, nnz = nz / nLen;
+                    const tx = pv.tangent.x + (cv.tangent.x - pv.tangent.x) * alpha;
+                    const ty = pv.tangent.y + (cv.tangent.y - pv.tangent.y) * alpha;
+                    const tz = pv.tangent.z + (cv.tangent.z - pv.tangent.z) * alpha;
+                    const dotTN = tx * nnx + ty * nny + tz * nnz;
+                    const ox = tx - nnx * dotTN, oy = ty - nny * dotTN, oz = tz - nnz * dotTN;
+                    const tLen = Math.hypot(ox, oy, oz);
+                    const tangent = tLen > 1e-6
+                        ? new float4(ox / tLen, oy / tLen, oz / tLen, cv.tangent.w)
+                        : cv.tangent;
+                    return {
+                        ...cv,
+                        position: new float3(
+                            pv.position.x + (cv.position.x - pv.position.x) * alpha,
+                            pv.position.y + (cv.position.y - pv.position.y) * alpha,
+                            pv.position.z + (cv.position.z - pv.position.z) * alpha,
+                        ),
+                        normal: new float3(nnx, nny, nnz),
+                        tangent,
+                    };
+                };
                 const perStep: StaticVertex[][] = stepTimes.map((t, s) => {
-                    const u = s / (motionSteps - 1);
+                    // B4: previous/current poses are one frame apart, so alpha(t) = 1 + (t - frameTime)/frameDuration
+                    // guarantees alpha(frameTime) === 1 (exact current pose at frameKeyIdx) and scales blur with shutterTime.
+                    const alpha = Math.abs(effectiveFrameDuration) > 1e-12
+                        ? 1 + (t - effectiveFrameTime) / effectiveFrameDuration
+                        : 1;
                     if (pose) {
                         return pose.current.map((curV, vi) => {
                             const prevP = pose.previous[vi]!.position;
                             return {
                                 ...curV,
                                 position: new float3(
-                                    prevP.x + (curV.position.x - prevP.x) * u,
-                                    prevP.y + (curV.position.y - prevP.y) * u,
-                                    prevP.z + (curV.position.z - prevP.z) * u,
+                                    prevP.x + (curV.position.x - prevP.x) * alpha,
+                                    prevP.y + (curV.position.y - prevP.y) * alpha,
+                                    prevP.z + (curV.position.z - prevP.z) * alpha,
                                 ),
                             };
                         });
@@ -3428,22 +3467,7 @@ export class Scene {
                     if (this.deformationStage) {
                         const prevDef = worldVerts.map((v) => deformVertex(this.deformationStage!.previous, v));
                         const curDef = worldVerts.map((v) => deformVertex(this.deformationStage!.current, v));
-                        return curDef.map((cv, vi) => {
-                            const pv = prevDef[vi]!;
-                            const nx = pv.normal.x + (cv.normal.x - pv.normal.x) * u;
-                            const ny = pv.normal.y + (cv.normal.y - pv.normal.y) * u;
-                            const nz = pv.normal.z + (cv.normal.z - pv.normal.z) * u;
-                            const nLen = Math.hypot(nx, ny, nz) || 1;
-                            return {
-                                ...cv,
-                                position: new float3(
-                                    pv.position.x + (cv.position.x - pv.position.x) * u,
-                                    pv.position.y + (cv.position.y - pv.position.y) * u,
-                                    pv.position.z + (cv.position.z - pv.position.z) * u,
-                                ),
-                                normal: new float3(nx / nLen, ny / nLen, nz / nLen),
-                            };
-                        });
+                        return curDef.map((cv, vi) => lerpVertexPair(prevDef[vi]!, cv, alpha));
                     }
                     return worldVerts;
                 });
@@ -3549,12 +3573,14 @@ export class Scene {
             const kind = motionKind[meshID]!;
             if (kind === 1) {
                 instDataOffset[meshID] = payloadFloat4s;
-                payloadFloat4s += motionSteps * 3;
+                // B2: Cycles DecomposedTransform = 4 float4s per step (quat + 3x3 scale/shear + translation).
+                payloadFloat4s += motionSteps * 4;
             } else if (kind === 2) {
                 instDataOffset[meshID] = payloadFloat4s;
                 const vCount = meshes[meshID]!.vertices.length;
                 instTriOrVertCount[meshID] = vCount;
-                payloadFloat4s += Math.ceil((vCount * motionSteps * 6) / 4);
+                // B3: 10 floats/vertex/step = pos.xyz (3) + normal.xyz (3) + tangent.xyzw (4).
+                payloadFloat4s += Math.ceil((vCount * motionSteps * 10) / 4);
             }
         }
 
@@ -3599,18 +3625,27 @@ export class Scene {
             if (kind === 1 && rigidTrsSteps[meshID]) {
                 let f = (payloadStartFloat4 + instDataOffset[meshID]!) * 4;
                 for (const trs of rigidTrsSteps[meshID]!) {
-                    bvhMerged[f++] = trs.translation[0];
-                    bvhMerged[f++] = trs.translation[1];
-                    bvhMerged[f++] = trs.translation[2];
-                    bvhMerged[f++] = 0;
+                    const sm = trs.scaleMatrix ?? [
+                        trs.scale[0], 0, 0,
+                        0, trs.scale[1], 0,
+                        0, 0, trs.scale[2],
+                    ];
                     bvhMerged[f++] = trs.rotation[0];
                     bvhMerged[f++] = trs.rotation[1];
                     bvhMerged[f++] = trs.rotation[2];
                     bvhMerged[f++] = trs.rotation[3];
-                    bvhMerged[f++] = trs.scale[0];
-                    bvhMerged[f++] = trs.scale[1];
-                    bvhMerged[f++] = trs.scale[2];
-                    bvhMerged[f++] = 0;
+                    bvhMerged[f++] = sm[0];
+                    bvhMerged[f++] = sm[1];
+                    bvhMerged[f++] = sm[2];
+                    bvhMerged[f++] = trs.translation[0];
+                    bvhMerged[f++] = sm[3];
+                    bvhMerged[f++] = sm[4];
+                    bvhMerged[f++] = sm[5];
+                    bvhMerged[f++] = trs.translation[1];
+                    bvhMerged[f++] = sm[6];
+                    bvhMerged[f++] = sm[7];
+                    bvhMerged[f++] = sm[8];
+                    bvhMerged[f++] = trs.translation[2];
                 }
             } else if (kind === 2 && deformStepVerts[meshID]) {
                 let f = (payloadStartFloat4 + instDataOffset[meshID]!) * 4;
@@ -3622,6 +3657,10 @@ export class Scene {
                         bvhMerged[f++] = v.normal.x;
                         bvhMerged[f++] = v.normal.y;
                         bvhMerged[f++] = v.normal.z;
+                        bvhMerged[f++] = v.tangent.x;
+                        bvhMerged[f++] = v.tangent.y;
+                        bvhMerged[f++] = v.tangent.z;
+                        bvhMerged[f++] = v.tangent.w;
                     }
                 }
             }
@@ -4631,13 +4670,11 @@ export class Scene {
         } catch {
             /* curve-less kernel variant */
         }
-        try {
+        if (this.motionBlurActive) {
             scene["webfalcorMotionSteps"] = this.motionSteps;
             scene["webfalcorMotionInstanceOffset"] = this.motionInstanceOffset;
             scene["webfalcorMotionEmissiveOffset"] = this.motionEmissiveOffset;
             scene["webfalcorMotionFrameTime"] = this.motionFrameTimeNormalized;
-        } catch {
-            /* motion-blur-less kernel variant */
         }
         if (sdfAabbs) {
             if (!this.sdfBvhBuffers) this.sdfBvhBuffers = this.buildSdfBvhBuffer(sbsGrid ? this.getPackedSBS() : null, sdfAabbs);

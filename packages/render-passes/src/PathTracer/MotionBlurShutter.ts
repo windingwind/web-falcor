@@ -12,10 +12,13 @@ export {
     kMaxMotionSteps,
     kMinMotionSteps,
     kMotionBlurShutterPositions,
+    resolveMotionBlurShutterWindow,
     sampleShutterStepTimes,
     slerpQuat,
     validateMotionSteps,
     type DecomposedTRS,
     type MotionBlurShutterPosition,
+    type ResolvedMotionShutterWindow,
+    type ScaleShearMatrix3x3,
     type ShutterWindow,
 } from "@web-falcor/falcor";

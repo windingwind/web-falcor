@@ -175,7 +175,7 @@ struct VisibilityQuery : IVisibilityQuery
     }
 };
 
-VisibilityQuery createVisibilityQuery(inout PathState path, const float rayTime = 0.5f)
+VisibilityQuery createVisibilityQuery(inout PathState path, const float rayTime)
 {
     VisibilityQuery vq;
     vq.transparentBudget = MAX_TRANSPARENT_BOUNCES - path.getBounces(kTransparentBounceType);
@@ -210,7 +210,7 @@ struct Scheduler
         \param[in] hit Hit info.
         \param[in] hitT Hit distance.
     */
-    void handleHit(inout PathPayload payload, const HitInfo hit, const float hitT, inout float3 lightSamplePos, const float rayTime = 0.5f)
+    void handleHit(inout PathPayload payload, const HitInfo hit, const float hitT, inout float3 lightSamplePos, const float rayTime)
     {
         PathState path = PathPayload::unpack(payload);
         path.setHit(hit);
@@ -248,7 +248,7 @@ struct Scheduler
 #endif
     }
 
-    bool traceGridVolumeSegment(inout PathState path, const float tMin, const float tMax,
+    bool traceGridVolumeSegment(inout PathState path, const float tMin, const float tMax, const float rayTime,
                                 const float3 lightSamplePos = float3(0.f), const bool hasPreviousScatter = false)
     {
         const GridVolumeSegment segment = PathTracedGridVolume::trackSegment(path.origin, path.dir, tMin, tMax, path.sg, currentHeightFog());
@@ -264,7 +264,7 @@ struct Scheduler
         if (!segment.scattered) return false;
 
         path.clearHit();
-        handleVolumeScatter(path, path.origin + segment.distance * path.dir, segment.albedo, segment.anisotropy);
+        handleVolumeScatter(path, path.origin + segment.distance * path.dir, segment.albedo, segment.anisotropy, rayTime);
         return true;
     }
 
@@ -274,8 +274,9 @@ struct Scheduler
         \param[in] position World-space collision position.
         \param[in] albedo Throughput weight of the collision.
         \param[in] anisotropy Henyey-Greenstein g of the colliding medium.
+        \param[in] rayTime Explicit shutter ray time in [0, 1] (A6 / A7 / B1).
     */
-    void handleVolumeScatter(inout PathState path, const float3 position, const float3 albedo, const float anisotropy)
+    void handleVolumeScatter(inout PathState path, const float3 position, const float3 albedo, const float anisotropy, const float rayTime)
     {
         gPathTracer.updatePathThroughput(path, albedo);
 
@@ -296,7 +297,7 @@ struct Scheduler
             // A medium vertex has no surface: zero face normal, so both hemispheres are sampled and no offset is applied.
             const PathTracer::PathVertex vertex = PathTracer::PathVertex(path.getVertexIndex(), position);
             PathTracer::LightSample ls;
-            if (gPathTracer.generateLightSample(vertex, true, true, path.sg, ls))
+            if (gPathTracer.generateLightSample(vertex, true, true, path.sg, ls, rayTime))
             {
                 if (kUseMIS && ls.lightType != (uint)PathTracer::LightType::Analytic)
                 {
@@ -309,7 +310,11 @@ struct Scheduler
                     logTraceRay(PixelStatsRayType::Visibility);
                     SceneRayQuery<kUseAlphaTest> sceneRayQuery;
                     const uint remaining = MAX_TRANSPARENT_BOUNCES - path.getBounces(kTransparentBounceType);
+#if defined(SCENE_HAS_MOTION_BLUR) && SCENE_HAS_MOTION_BLUR
+                    const float surfaceT = sceneRayQuery.traceAlphaTransmittanceAtTime(ray, rayTime, remaining, ls.emissiveEndpoint);
+#else
                     const float surfaceT = sceneRayQuery.traceAlphaTransmittance(ray, remaining, ls.emissiveEndpoint);
+#endif
                     if (surfaceT > 0.f)
                     {
                         const float transmittance = PathTracedGridVolume::evalTransmittance(ray.origin, ray.dir, ray.tMin, ray.tMax, path.sg, currentHeightFog());
@@ -344,20 +349,20 @@ struct Scheduler
         GeneratePaths left such pixels to this pass even without a surface hit.
         \param[in,out] path Path state from generatePath.
     */
-    void traceCameraSegmentThroughVolume(inout PathState path, inout float3 lightSamplePos)
+    void traceCameraSegmentThroughVolume(inout PathState path, inout float3 lightSamplePos, const float rayTime)
     {
         if (path.isHit())
         {
             const float hitDistance = length(loadShadingData(path.hit, path.origin, path.dir).posW - path.origin);
-            if (traceGridVolumeSegment(path, 0.f, hitDistance)) return;
-            VisibilityQuery vq = createVisibilityQuery(path);
-            gPathTracer.handleHit(path, vq, lightSamplePos);
+            if (traceGridVolumeSegment(path, 0.f, hitDistance, rayTime)) return;
+            VisibilityQuery vq = createVisibilityQuery(path, rayTime);
+            gPathTracer.handleHit(path, vq, lightSamplePos, rayTime);
         }
         else
         {
             // The camera segment is the first traced segment: its end (scatter vertex or miss) is vertex 1.
             path.incrementVertexIndex();
-            if (traceGridVolumeSegment(path, 0.f, kRayTMax)) return;
+            if (traceGridVolumeSegment(path, 0.f, kRayTMax, rayTime)) return;
             path.sceneLength = float16_t(kNRDInvalidPathLength);
             gPathTracer.handleMiss(path);
         }
@@ -368,8 +373,8 @@ struct Scheduler
         \param[in,out] path Path state.
         \param[in,out] lightSamplePos Preserved un-offset receiver position (sd.posW) for reverse area-light MIS.
     */
-    void nextHit(inout PathState path, inout float3 lightSamplePos,
-                 float tMin = 0.f, bool advanceVertex = true, float tMax = kRayTMax, float rayTime = 0.5f)
+    void nextHit(inout PathState path, inout float3 lightSamplePos, const float rayTime,
+                 float tMin = 0.f, bool advanceVertex = true, float tMax = kRayTMax)
     {
         if (advanceVertex) path.incrementVertexIndex();
 
@@ -400,7 +405,7 @@ struct Scheduler
 #else
             hit = sceneRayQuery.traceRay(ray, hitT);
 #endif
-            if (traceGridVolumeSegment(path, segmentStart, hit.isValid() ? hitT : ray.tMax,
+            if (traceGridVolumeSegment(path, segmentStart, hit.isValid() ? hitT : ray.tMax, rayTime,
                                        lightSamplePos, hasPreviousScatter)) return;
             if (!hit.isValid() || !sampleAlphaBlendPassThrough(hit, path.sg, cameraSegment)) break;
             if (path.getBounces(kTransparentBounceType) >= limit)
@@ -422,7 +427,7 @@ struct Scheduler
         const float segmentMaxT = hit.isValid() ? hitT : ray.tMax;
 #if TRACE_GRID_VOLUMES
         const float segmentMinT = advanceVertex ? ray.tMin : 0.f;
-        if (traceGridVolumeSegment(path, segmentMinT, segmentMaxT, lightSamplePos, hasPreviousScatter)) return;
+        if (traceGridVolumeSegment(path, segmentMinT, segmentMaxT, rayTime, lightSamplePos, hasPreviousScatter)) return;
 #elif !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)
         if (hasPreviousScatter) gPathTracer.accumulateAnalyticAreaLights(path, lightSamplePos, ray.origin, ray.dir, ray.tMin, segmentMaxT);
 #endif
@@ -457,13 +462,13 @@ struct Scheduler
         path.origin = primaryRay.origin;
         path.dir = primaryRay.dir;
         // The primary segment uses the sampled camera's near/far clipping.
-        nextHit(path, lightSamplePos, primaryRay.tMin, true, primaryRay.tMax, rayTime);
+        nextHit(path, lightSamplePos, rayTime, primaryRay.tMin, true, primaryRay.tMax);
 #else
 #if TRACE_GRID_VOLUMES && defined(SCENE_HAS_ALPHA_BLEND)
         if (PathTracedGridVolume::meetsVolume(path.origin, path.dir, 0.f, kRayTMax))
         {
-            nextHit(path, lightSamplePos, 0.f, !path.isHit());
-            while (path.isActive()) nextHit(path, lightSamplePos);
+            nextHit(path, lightSamplePos, rayTime, 0.f, !path.isHit());
+            while (path.isActive()) nextHit(path, lightSamplePos, rayTime);
             gPathTracer.writeOutput(path);
             return;
         }
@@ -477,8 +482,8 @@ struct Scheduler
                 const ShadingData sd = loadShadingData(path.hit, path.origin, path.dir);
                 const float3 normal = dot(sd.faceN, path.dir) >= 0.f ? sd.faceN : -sd.faceN;
                 const float3 afterHit = computeRayOrigin(sd.posW, normal);
-                nextHit(path, lightSamplePos, afterAlphaBlendHit(dot(afterHit - path.origin, path.dir)), false);
-                while (path.isActive()) nextHit(path, lightSamplePos);
+                nextHit(path, lightSamplePos, rayTime, afterAlphaBlendHit(dot(afterHit - path.origin, path.dir)), false);
+                while (path.isActive()) nextHit(path, lightSamplePos, rayTime);
             }
 #if !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)
             gPathTracer.writeOutput(path);
@@ -491,10 +496,10 @@ struct Scheduler
         // Camera rays through the medium (with or without a surface behind it) take the volume-aware camera segment.
         if (PathTracedGridVolume::meetsVolume(path.origin, path.dir, 0.f, kRayTMax))
         {
-            traceCameraSegmentThroughVolume(path, lightSamplePos);
+            traceCameraSegmentThroughVolume(path, lightSamplePos, rayTime);
             while (path.isActive())
             {
-                nextHit(path, lightSamplePos);
+                nextHit(path, lightSamplePos, rayTime);
             }
             gPathTracer.writeOutput(path);
             return;
@@ -509,8 +514,8 @@ struct Scheduler
 #elif defined(DELTA_TRANSMISSION_PASS)
             gPathTracer.handleDeltaTransmissionHit(path);
 #else
-            VisibilityQuery vq = createVisibilityQuery(path);
-            gPathTracer.handleHit(path, vq, lightSamplePos);
+            VisibilityQuery vq = createVisibilityQuery(path, rayTime);
+            gPathTracer.handleHit(path, vq, lightSamplePos, rayTime);
 #endif
         }
         else
@@ -524,7 +529,7 @@ struct Scheduler
         // Trace path.
         while (path.isActive())
         {
-            nextHit(path, lightSamplePos, 0.f, true, kRayTMax, rayTime);
+            nextHit(path, lightSamplePos, rayTime, 0.f, true, kRayTMax);
         }
 
 #if !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)

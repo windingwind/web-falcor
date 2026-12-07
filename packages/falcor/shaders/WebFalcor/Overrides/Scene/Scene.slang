@@ -770,45 +770,53 @@ struct Scene
         return normalize(a * w0 + b * w1);
     }
 
-    void evalMotionTRS(const uint dataOffset, const float rayTime, out float3 tr, out float4 q, out float3 sc)
+    void evalMotionTRS(const uint dataOffset, const float rayTime, out float4 q, out float4 y, out float4 z, out float4 w)
     {
         const uint steps = max(webfalcorMotionSteps, 2u);
         const float clamped = clamp(rayTime, 0.f, 1.f);
         const float scaled = clamped * float(steps - 1u);
         const uint seg = min(uint(floor(scaled)), steps - 2u);
         const float frac = scaled - float(seg);
-        const uint o0 = dataOffset + seg * 3u;
-        const uint o1 = o0 + 3u;
-        tr = lerp(webfalcorBvhNodes[o0].xyz, webfalcorBvhNodes[o1].xyz, frac);
-        q = motionSlerpQuat(webfalcorBvhNodes[o0 + 1u], webfalcorBvhNodes[o1 + 1u], frac);
-        sc = lerp(webfalcorBvhNodes[o0 + 2u].xyz, webfalcorBvhNodes[o1 + 2u].xyz, frac);
+        const uint o0 = dataOffset + seg * 4u;
+        const uint o1 = o0 + 4u;
+        q = motionSlerpQuat(webfalcorBvhNodes[o0], webfalcorBvhNodes[o1], frac);
+        y = lerp(webfalcorBvhNodes[o0 + 1u], webfalcorBvhNodes[o1 + 1u], frac);
+        z = lerp(webfalcorBvhNodes[o0 + 2u], webfalcorBvhNodes[o1 + 2u], frac);
+        w = lerp(webfalcorBvhNodes[o0 + 3u], webfalcorBvhNodes[o1 + 3u], frac);
     }
 
-    static void composeMotionMatrices(const float3 tr, const float4 q, const float3 sc,
+    static void composeMotionMatrices(const float4 q, const float4 y, const float4 z, const float4 w,
                                       out float4x4 worldMat, out float3x3 invTransposeMat)
     {
         const float xx = q.x * q.x, yy = q.y * q.y, zz = q.z * q.z;
         const float xy = q.x * q.y, xz = q.x * q.z, yz = q.y * q.z;
         const float wx = q.w * q.x, wy = q.w * q.y, wz = q.w * q.z;
-        const float3 r0 = float3(1.f - 2.f * (yy + zz), 2.f * (xy - wz), 2.f * (xz + wy));
-        const float3 r1 = float3(2.f * (xy + wz), 1.f - 2.f * (xx + zz), 2.f * (yz - wx));
-        const float3 r2 = float3(2.f * (xz - wy), 2.f * (yz + wx), 1.f - 2.f * (xx + yy));
+        const float3x3 R = float3x3(
+            1.f - 2.f * (yy + zz), 2.f * (xy - wz),       2.f * (xz + wy),
+            2.f * (xy + wz),       1.f - 2.f * (xx + zz), 2.f * (yz - wx),
+            2.f * (xz - wy),       2.f * (yz + wx),       1.f - 2.f * (xx + yy)
+        );
+        const float3x3 S = float3x3(y.xyz, z.xyz, w.xyz);
+        const float3x3 M = mul(R, S);
         worldMat = float4x4(
-            r0.x * sc.x, r0.y * sc.y, r0.z * sc.z, tr.x,
-            r1.x * sc.x, r1.y * sc.y, r1.z * sc.z, tr.y,
-            r2.x * sc.x, r2.y * sc.y, r2.z * sc.z, tr.z,
-            0.f,         0.f,         0.f,         1.f
+            M[0].x, M[0].y, M[0].z, y.w,
+            M[1].x, M[1].y, M[1].z, z.w,
+            M[2].x, M[2].y, M[2].z, w.w,
+            0.f,    0.f,    0.f,    1.f
         );
-        const float3 invS = float3(
-            abs(sc.x) > 1e-12f ? 1.f / sc.x : 0.f,
-            abs(sc.y) > 1e-12f ? 1.f / sc.y : 0.f,
-            abs(sc.z) > 1e-12f ? 1.f / sc.z : 0.f
-        );
-        invTransposeMat = float3x3(
-            r0.x * invS.x, r0.y * invS.y, r0.z * invS.z,
-            r1.x * invS.x, r1.y * invS.y, r1.z * invS.z,
-            r2.x * invS.x, r2.y * invS.y, r2.z * invS.z
-        );
+        const float3 c0 = cross(M[1], M[2]);
+        const float3 c1 = cross(M[2], M[0]);
+        const float3 c2 = cross(M[0], M[1]);
+        const float det = dot(M[0], c0);
+        if (abs(det) > 1e-12f)
+        {
+            const float invDet = 1.f / det;
+            invTransposeMat = float3x3(c0 * invDet, c1 * invDet, c2 * invDet);
+        }
+        else
+        {
+            invTransposeMat = R;
+        }
     }
 
     /** Evaluates triangle world positions at `rayTime` for moving instances (A2). Returns false if static. */
@@ -826,18 +834,17 @@ struct Scene
         const uint3 idx = getIndices(instID, primitive);
         if (kind == 1u)
         {
-            float3 tr, sc;
-            float4 q;
-            evalMotionTRS(dataOffset, rayTime, tr, q, sc);
+            float4 q, y, z, w;
+            evalMotionTRS(dataOffset, rayTime, q, y, z, w);
             float4x4 wm;
             float3x3 itm;
-            composeMotionMatrices(tr, q, sc, wm, itm);
+            composeMotionMatrices(q, y, z, w, wm, itm);
             v0 = mul(wm, float4(getVertex(idx[0]).position, 1.f)).xyz;
             v1 = mul(wm, float4(getVertex(idx[1]).position, 1.f)).xyz;
             v2 = mul(wm, float4(getVertex(idx[2]).position, 1.f)).xyz;
             return true;
         }
-        // kind == 2u: deforming mesh (per-step world positions + smooth normals packed as 6 floats/vertex).
+        // kind == 2u: deforming mesh (per-step world pos.xyz + normal.xyz + tangent.xyzw packed as 10 floats/vertex).
         const uint vCount = asuint(hdr.z);
         const uint vbOffset = geometryInstances[instance].vbOffset;
         const uint3 localIdx = idx - uint3(vbOffset);
@@ -845,16 +852,16 @@ struct Scene
         const float scaled = clamp(rayTime, 0.f, 1.f) * float(steps - 1u);
         const uint seg = min(uint(floor(scaled)), steps - 2u);
         const float frac = scaled - float(seg);
-        const uint stride = vCount * 6u;
+        const uint stride = vCount * 10u;
         const uint base0 = seg * stride;
         const uint base1 = base0 + stride;
-        v0 = lerp(readPackedMotionFloat3(dataOffset, base0 + localIdx[0] * 6u), readPackedMotionFloat3(dataOffset, base1 + localIdx[0] * 6u), frac);
-        v1 = lerp(readPackedMotionFloat3(dataOffset, base0 + localIdx[1] * 6u), readPackedMotionFloat3(dataOffset, base1 + localIdx[1] * 6u), frac);
-        v2 = lerp(readPackedMotionFloat3(dataOffset, base0 + localIdx[2] * 6u), readPackedMotionFloat3(dataOffset, base1 + localIdx[2] * 6u), frac);
+        v0 = lerp(readPackedMotionFloat3(dataOffset, base0 + localIdx[0] * 10u), readPackedMotionFloat3(dataOffset, base1 + localIdx[0] * 10u), frac);
+        v1 = lerp(readPackedMotionFloat3(dataOffset, base0 + localIdx[1] * 10u), readPackedMotionFloat3(dataOffset, base1 + localIdx[1] * 10u), frac);
+        v2 = lerp(readPackedMotionFloat3(dataOffset, base0 + localIdx[2] * 10u), readPackedMotionFloat3(dataOffset, base1 + localIdx[2] * 10u), frac);
         return true;
     }
 
-    /** Evaluates full VertexData (posW, faceNormalW, normalW, tangentW) at `rayTime` (A4). */
+    /** Evaluates full VertexData (posW, faceNormalW, normalW, tangentW) at `rayTime` (A4 / B3). */
     VertexData getMotionVertexData(const TriangleHit hit, const float rayTime, out StaticVertexData vertices[3])
     {
         if (webfalcorMotionSteps < 2u) return getVertexData(hit, vertices);
@@ -868,17 +875,16 @@ struct Scene
         const bool isFrontFaceCW = isObjectFrontFaceCW(hit.instanceID);
         if (kind == 1u)
         {
-            float3 tr, sc;
-            float4 q;
-            evalMotionTRS(dataOffset, rayTime, tr, q, sc);
+            float4 q, y, z, w;
+            evalMotionTRS(dataOffset, rayTime, q, y, z, w);
             float4x4 wm;
             float3x3 itm;
-            composeMotionMatrices(tr, q, sc, wm, itm);
+            composeMotionMatrices(q, y, z, w, wm, itm);
             VertexData v = computeVertexData(vertices, wm, itm, isFrontFaceCW, barycentrics);
             interpolateTexCrd1(v, vtxIndices, barycentrics);
             return v;
         }
-        // kind == 2u: deforming mesh (world positions + smooth normals interpolated at rayTime).
+        // kind == 2u: deforming mesh (world positions + smooth normals + tangents interpolated & re-orthonormalized at rayTime).
         const uint vCount = asuint(hdr.z);
         const uint vbOffset = geometryInstances[hit.instanceID.index].vbOffset;
         const uint3 localIdx = vtxIndices - uint3(vbOffset);
@@ -886,16 +892,23 @@ struct Scene
         const float scaled = clamp(rayTime, 0.f, 1.f) * float(steps - 1u);
         const uint seg = min(uint(floor(scaled)), steps - 2u);
         const float frac = scaled - float(seg);
-        const uint stride = vCount * 6u;
+        const uint stride = vCount * 10u;
         const uint base0 = seg * stride;
         const uint base1 = base0 + stride;
         [unroll]
         for (uint k = 0; k < 3u; ++k)
         {
-            const uint f0 = base0 + localIdx[k] * 6u;
-            const uint f1 = base1 + localIdx[k] * 6u;
+            const uint f0 = base0 + localIdx[k] * 10u;
+            const uint f1 = base1 + localIdx[k] * 10u;
             vertices[k].position = lerp(readPackedMotionFloat3(dataOffset, f0), readPackedMotionFloat3(dataOffset, f1), frac);
-            vertices[k].normal = normalize(lerp(readPackedMotionFloat3(dataOffset, f0 + 3u), readPackedMotionFloat3(dataOffset, f1 + 3u), frac));
+            const float3 n = normalize(lerp(readPackedMotionFloat3(dataOffset, f0 + 3u), readPackedMotionFloat3(dataOffset, f1 + 3u), frac));
+            vertices[k].normal = n;
+            const float3 tRaw = lerp(readPackedMotionFloat3(dataOffset, f0 + 6u), readPackedMotionFloat3(dataOffset, f1 + 6u), frac);
+            const float3 tOrtho = tRaw - n * dot(tRaw, n);
+            const float tLen = length(tOrtho);
+            const float3 tDir = tLen > 1e-6f ? (tOrtho / tLen) : perp_stark(n);
+            const float tSign = readPackedMotionFloat(dataOffset, f0 + 9u);
+            vertices[k].tangent = float4(tDir, tSign);
         }
         const float4x4 id4 = float4x4(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1);
         const float3x3 id3 = float3x3(1,0,0, 0,1,0, 0,0,1);

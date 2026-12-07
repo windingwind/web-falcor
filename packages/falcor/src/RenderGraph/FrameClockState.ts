@@ -34,6 +34,9 @@ export interface FrameClockState {
     readonly shutterAngleDegrees?: number;
     readonly shutterOpenTime?: number;
     readonly shutterCloseTime?: number;
+    /** Optional source-time shutter endpoints mapped by `MultiClockShutter` (rate-aware, including zero/reverse). */
+    readonly shutterOpenSourceTime?: number;
+    readonly shutterCloseSourceTime?: number;
     readonly shutterSubSampleIndex?: number;
     readonly shutterSubSampleCount?: number;
     readonly shutterWeight?: number;

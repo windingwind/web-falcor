@@ -68,13 +68,13 @@ import {
 } from "@web-falcor/falcor";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 import {
-    computeCyclesShutterWindow,
     kDefaultMotionSteps,
     kDefaultShutterPosition,
     kDefaultShutterTime,
     kMaxMotionSteps,
     kMinMotionSteps,
     kMotionBlurShutterPositions,
+    resolveMotionBlurShutterWindow,
     validateMotionSteps,
     type MotionBlurShutterPosition,
 } from "./MotionBlurShutter.js";
@@ -1011,30 +1011,15 @@ export class PathTracer extends RenderPass {
         // A409: prepare or clear object motion-blur BVH before compiling programs so SCENE_HAS_MOTION_BLUR matches.
         const clock = readFrameClockState(renderData, "clock", "PathTracer");
         if (this.objectMotionBlur) {
-            let openTime: number;
-            let closeTime: number;
-            let frameTimeNormalized = this.shutterPosition === "Center" ? 0.5 : this.shutterPosition === "Start" ? 0.0 : 1.0;
-            if (clock) {
-                if (clock.resetMotion) {
-                    openTime = clock.sourceTime;
-                    closeTime = clock.sourceTime;
-                } else if (clock.shutterOpenTime !== undefined && clock.shutterCloseTime !== undefined) {
-                    const srcOffset = clock.sourceTime - clock.presentationTime;
-                    openTime = clock.shutterOpenTime + srcOffset;
-                    closeTime = clock.shutterCloseTime + srcOffset;
-                    const span = closeTime - openTime;
-                    frameTimeNormalized = span > 1e-9 ? Math.min(1, Math.max(0, (clock.sourceTime - openTime) / span)) : 0.5;
-                } else {
-                    const w = computeCyclesShutterWindow(clock.sourceTime, 1 / clock.frameRate, this.shutterTime, this.shutterPosition);
-                    openTime = w.open;
-                    closeTime = w.close;
-                }
-            } else {
-                const w = computeCyclesShutterWindow(0, 1 / 24, this.shutterTime, this.shutterPosition);
-                openTime = w.open;
-                closeTime = w.close;
-            }
-            this.scene.prepareMotionBlur(openTime, closeTime, this.motionSteps, frameTimeNormalized);
+            const w = resolveMotionBlurShutterWindow(clock, this.shutterTime, this.shutterPosition);
+            this.scene.prepareMotionBlur(
+                w.openTime,
+                w.closeTime,
+                this.motionSteps,
+                w.frameTimeNormalized,
+                w.frameTime,
+                w.frameDuration,
+            );
         } else if (this.scene.isMotionBlurActive()) {
             this.scene.clearMotionBlur();
         }

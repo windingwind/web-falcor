@@ -738,7 +738,7 @@ struct PathTracer
         \param[out] ls Struct describing valid samples.
         \return True if the sample is valid and has nonzero contribution, false otherwise.
     */
-    bool generateEmissiveSample(const PathVertex vertex, const bool upperHemisphere, inout SampleGenerator sg, out LightSample ls, const float rayTime = 0.5f)
+    bool generateEmissiveSample(const PathVertex vertex, const bool upperHemisphere, inout SampleGenerator sg, out LightSample ls, const float rayTime)
     {
         LightSample _emptyLs; ls = _emptyLs; // Default initialization to avoid divergence at returns.
         if (!kUseEmissiveLights) return false;
@@ -885,7 +885,7 @@ struct PathTracer
         \param[out] ls Struct describing valid samples.
         \return True if the sample is valid and has nonzero contribution, false otherwise.
     */
-    bool generateLightSample(const PathVertex vertex, const bool sampleUpperHemisphere, const bool sampleLowerHemisphere, inout SampleGenerator sg, out LightSample ls, const float rayTime = 0.5f)
+    bool generateLightSample(const PathVertex vertex, const bool sampleUpperHemisphere, const bool sampleLowerHemisphere, inout SampleGenerator sg, out LightSample ls, const float rayTime)
     {
         LightSample _emptyLs; ls = _emptyLs;
 
@@ -1105,7 +1105,7 @@ struct PathTracer
         \param[in,out] vq Visibility query.
         \param[in,out] lightSamplePos Preserved un-offset receiver position (sd.posW) for reverse area-light MIS.
     */
-    void handleHit<VisibilityQuery : IVisibilityQuery>(inout PathState path, inout VisibilityQuery vq, inout float3 lightSamplePos, const float rayTime = 0.5f)
+    void handleHit<VisibilityQuery : IVisibilityQuery>(inout PathState path, inout VisibilityQuery vq, inout float3 lightSamplePos, const float rayTime)
     {
         // Upon hit:
         // - Load vertex/material data
