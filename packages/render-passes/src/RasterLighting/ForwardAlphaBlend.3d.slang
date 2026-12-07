@@ -69,6 +69,8 @@ Texture2D<float> gShadowMap;
 StructuredBuffer<float4> gCascadeData;
 #endif
 
+#include "RenderPasses/RasterLighting/SkyEnvironment.slangh"
+
 #ifdef FORWARD_TRANSMISSION
 Texture2D<float4> gOpaqueRadiance;
 
@@ -150,7 +152,7 @@ float3 evalForwardTransmission<L : ITextureSampler>(
             const float4 clipC = mul(gScene.camera.getViewProj(), float4(exitC, 1.f));
             float3 radC = float3(0.f);
 #if FORWARD_HAS_ENV
-            radC = gScene.envMap.eval(dirC, props.roughness * gEnvSpecLodScale);
+            radC = sampleSkyGlossy(dirC, props.roughness, gEnvSpecLodScale);
 #endif
             if (clipC.w > 0.f)
             {
@@ -203,7 +205,7 @@ float3 evalForwardTransmission<L : ITextureSampler>(
     const float4 clip = mul(gScene.camera.getViewProj(), float4(exit, 1.f));
     float3 radiance = float3(0.f);
 #if FORWARD_HAS_ENV
-    radiance = gScene.envMap.eval(direction, props.roughness * gEnvSpecLodScale);
+    radiance = sampleSkyGlossy(direction, props.roughness, gEnvSpecLodScale);
 #endif
     if (clip.w > 0.f)
     {
@@ -372,7 +374,7 @@ float traceBlendShadow(const float3 origin, const float3 dir, const float distan
         float2 barycentrics;
         float hitT;
         if (!traverseBvhFiltered(Ray(rayOrigin, dir, 0.f, remaining), false, filter,
-                                 instance, primitive, barycentrics, hitT)) return transmittance;
+                                 instance, primitive, barycentrics, hitT, defaultFrameMotionTime())) return transmittance;
         TriangleHit hit;
         hit.instanceID.index = instance;
         hit.primitiveIndex = primitive;
@@ -419,8 +421,6 @@ float evalVisibility(const ShadingData sd, const AnalyticLightSample ls, uint li
     return 1.f;
 #endif
 }
-
-#include "RenderPasses/RasterLighting/SkyEnvironment.slangh"
 
 #if SAMPLED_SKY_GGX
 #include "RenderPasses/RasterLighting/SampledSkyGGX.slangh"
@@ -522,6 +522,7 @@ float4 shadeAlphaBlend(const PullVSOut pIn, const float2 texCdx, const float2 te
 
     let lod = ExplicitGradientTextureSampler(texCdx, texCdy);
 #ifdef FORWARD_TRANSMISSION
+    if (!sd.mtl.isAlphaBlend() && !sd.mtl.isDoubleSided() && !sd.frontFacing) discard;
     if (!sd.mtl.isAlphaBlend() && gScene.materials.alphaTest(v, pIn.materialID, lod)) discard;
     const float alpha = sd.mtl.isAlphaBlend() ? saturate(gScene.materials.getBaseColorAlpha(v, pIn.materialID, lod)) : 1.f;
 #else

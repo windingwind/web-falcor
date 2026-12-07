@@ -373,8 +373,12 @@ describe("EnvPrefilterPass CPU contract (A191 / AUDIT P0-1)", () => {
             const src = fs.readFileSync(path.resolve(repoRoot, rel), "utf8");
             expect(src).toContain('"EnvPrefilterPass"');
             expect(src).toMatch(/resolution:\s*256,\s*mipLevels:\s*6,\s*sampleCount:\s*256,\s*updatePolicy:\s*"OnChange"/);
+            expect(src).toContain('"ForwardTranslucency"');
+            expect(src).not.toContain('"GlassRefraction"');
             expect(src).toContain('addEdge("Env.envPrefiltered", "Lighting.envPrefiltered")');
             expect(src).toContain('addEdge("Env.envIrradianceSH", "Lighting.envIrradianceSH")');
+            expect(src).toContain('addEdge("Env.envPrefiltered", "Translucency.envPrefiltered")');
+            expect(src).toContain('addEdge("Env.envIrradianceSH", "Translucency.envIrradianceSH")');
         }
 
         // Check exported physicsRenderGraph() directly.
@@ -388,6 +392,8 @@ describe("EnvPrefilterPass CPU contract (A191 / AUDIT P0-1)", () => {
         });
         expect(physIr.edges).toContain("Env.envPrefiltered -> Light.envPrefiltered");
         expect(physIr.edges).toContain("Env.envIrradianceSH -> Light.envIrradianceSH");
+        expect(physIr.edges).toContain("Env.envPrefiltered -> Translucency.envPrefiltered");
+        expect(physIr.edges).toContain("Env.envIrradianceSH -> Translucency.envIrradianceSH");
 
         // Check all V2R example and validation raster graph definitions.
         const v2rFactories = [
@@ -402,13 +408,19 @@ describe("EnvPrefilterPass CPU contract (A191 / AUDIT P0-1)", () => {
             const src = fs.readFileSync(path.resolve(repoRoot, rel), "utf8");
             expect(src, rel).toContain('type: "EnvPrefilterPass"');
             expect(src, rel).toMatch(/resolution:\s*256,\s*mipLevels:\s*6,\s*sampleCount:\s*256,\s*updatePolicy:\s*"OnChange"/);
+            expect(src, rel).toContain('type: "ForwardTranslucency"');
+            expect(src, rel).not.toContain('type: "GlassRefraction"');
             expect(src, rel).toContain("Env.envPrefiltered -> Light.envPrefiltered");
             expect(src, rel).toContain("Env.envIrradianceSH -> Light.envIrradianceSH");
+            expect(src, rel).toContain("Env.envPrefiltered -> Translucency.envPrefiltered");
+            expect(src, rel).toContain("Env.envIrradianceSH -> Translucency.envIrradianceSH");
         }
         // imported-renderer-controls.mjs has both main graph and lensGraph edge arrays.
         const impControls = fs.readFileSync(path.resolve(repoRoot, "v2r/validation/imported-renderer-controls.mjs"), "utf8");
         expect((impControls.match(/Env\.envPrefiltered -> Light\.envPrefiltered/g) ?? []).length).toBe(2);
         expect((impControls.match(/Env\.envIrradianceSH -> Light\.envIrradianceSH/g) ?? []).length).toBe(2);
+        expect((impControls.match(/Env\.envPrefiltered -> Translucency\.envPrefiltered/g) ?? []).length).toBe(2);
+        expect((impControls.match(/Env\.envIrradianceSH -> Translucency\.envIrradianceSH/g) ?? []).length).toBe(2);
 
         // Ensure EnvPrefilterSpecular.cs.slang has no tuned horizonMaxLod constant (r2 non-blocking 1).
         const specSrc = fs.readFileSync(
@@ -416,5 +428,47 @@ describe("EnvPrefilterPass CPU contract (A191 / AUDIT P0-1)", () => {
             "utf8",
         );
         expect(specSrc).not.toContain("horizonMaxLod");
+
+        // A357 (D141 A): GlassRefraction stays registered as an explicit optional named node with EnvSH via EnvPrefilterPass,
+        // and ForwardTranslucency supports skyLighting 'SH' only when paired EnvPrefilterPass edges are connected.
+        const stubDev = {
+            limits: { maxBufferSize: 1e9, maxStorageBufferBindingSize: 1e9 },
+            gpuDevice: { features: new Set<string>(["float32-filterable"]) },
+        } as unknown as Device;
+        const glass = createPass(stubDev, "GlassRefraction", { requirePrefiltered: true });
+        const glassExpansion = glass.expandGraph!("Glass", () => {});
+        glassExpansion.configure!(new Set(["vbuffer", "color", "envPrefiltered", "envIrradianceSH"]));
+        expect(glassExpansion.inputs.envIrradianceSH).toEqual([
+            "Glass.envIrradianceSH",
+            "Glass__ReceiverShading.envIrradianceSH",
+            "Glass__SharpHitLighting.envIrradianceSH",
+        ]);
+        const glassTs = fs.readFileSync(path.resolve(repoRoot, "packages/render-passes/src/Glass/GlassRefraction.ts"), "utf8");
+        expect(glassTs).not.toContain("EnvSH.cs.slang");
+
+        const dummyCtx = {} as Parameters<EnvPrefilterPass["compile"]>[0];
+        const pyramid = createPass(stubDev, "SceneColorPyramid", {}).reflect({ defaultTexDims: [8, 8] });
+        const opaque = createPass(stubDev, "GBufferRaster", { alphaBlendPolicy: "Exclude", transmissionPolicy: "Exclude" })
+            .reflect({ defaultTexDims: [8, 8] });
+        const fwdUnwired = createPass(stubDev, "ForwardTranslucency", { skyLighting: "SH" });
+        const baseConn = new RenderPassReflection();
+        baseConn.addConnectedField("color", pyramid.getField("pyramid")!);
+        baseConn.addConnectedField("depth", opaque.getField("depth")!);
+        expect(() => fwdUnwired.compile(dummyCtx, { defaultTexDims: [8, 8], connectedResources: baseConn })).toThrow(/envIrradianceSH/);
+
+        const fwdWired = createPass(stubDev, "ForwardTranslucency", { requirePrefiltered: true, skyLighting: "SH" });
+        const shConn = new RenderPassReflection();
+        shConn.addConnectedField("color", pyramid.getField("pyramid")!);
+        shConn.addConnectedField("depth", opaque.getField("depth")!);
+        shConn.addOutput("envPrefiltered", "cube").textureCube(32, 32, 6).format(ResourceFormat.RGBA16Float);
+        shConn.addOutput("envIrradianceSH", "sh").rawBuffer(kEnvIrradianceSHBytes);
+        expect(() => fwdWired.compile(dummyCtx, {
+            defaultTexDims: [8, 8],
+            connectedResources: shConn,
+            inputSource: (port) =>
+                port === "envPrefiltered" ? { owner: "Env", type: "EnvPrefilterPass", field: "envPrefiltered" }
+                : port === "envIrradianceSH" ? { owner: "Env", type: "EnvPrefilterPass", field: "envIrradianceSH" }
+                : undefined,
+        })).not.toThrow();
     });
 });

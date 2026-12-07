@@ -46,7 +46,6 @@ import "../RasterLighting/EnvPrefilterPass.js";
 import "../RasterLighting/SkyVisibility.js";
 import "../RasterLighting/ForwardAlphaBlend.js";
 import "../RasterLighting/SceneColorPyramid.js";
-import "../Glass/GlassRefraction.js";
 import { PropertyReader } from "../Utils/PropertyReader.js";
 import { StereoEye, StereoProjection, createStereoEyeViews, stereoLensOf, type StereoRigSettings } from "./StereoRig.js";
 
@@ -152,12 +151,14 @@ function buildPresetEyeGraph(
         ...(full ? { indirectSpecular: true } : {}),
     }), "Lighting");
     graph.addPass(createPass(device, "SceneColorPyramid", {}), "Opaque");
-    graph.addPass(createPass(device, "ForwardTranslucency", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Translucency");
+    graph.addPass(createPass(device, "ForwardTranslucency", { requirePrefiltered: true, shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Translucency");
     graph.addEdge("GBuffer.vbuffer", "Sky.vbuffer");
     graph.addEdge("Env.envPrefiltered", "Sky.envPrefiltered");
     graph.addEdge("Env.envIrradianceSH", "Sky.envIrradianceSH");
     graph.addEdge("Env.envPrefiltered", "Lighting.envPrefiltered");
     graph.addEdge("Env.envIrradianceSH", "Lighting.envIrradianceSH");
+    graph.addEdge("Env.envPrefiltered", "Translucency.envPrefiltered");
+    graph.addEdge("Env.envIrradianceSH", "Translucency.envIrradianceSH");
     graph.addEdge("Sky.skyIndirect", "Lighting.skyIndirect");
     if (full) graph.addEdge("Sky.skyBounce", "Lighting.skyBounce");
     graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");

@@ -6,7 +6,12 @@ const kNoCull = RasterizerState.create(new RasterizerStateDesc().setCullMode(Cul
 const kFrontCull = RasterizerState.create(new RasterizerStateDesc().setCullMode(CullMode.Front));
 const kBackCull = RasterizerState.create(new RasterizerStateDesc().setCullMode(CullMode.Back));
 
-/** Keep the hardware winding rule, except for draws whose material keeps both faces. */
+/**
+ * Keep the hardware winding rule, except for draws whose material keeps both faces.
+ * When `cullMode` is `CullMode.None` (unforced default), front faces and double-sided instances draw first,
+ * followed by single-sided back faces (`bindSingleSidedBackFaces`) so quantized equal-depth `D32Float` ties
+ * under `ComparisonFunc.Less` deterministically retain front faces while preserving back-face coverage.
+ */
 export function bindGBufferCullMode(
     pass: GPURenderPassEncoder,
     state: GraphicsState,
@@ -14,11 +19,11 @@ export function bindGBufferCullMode(
     scene: Scene,
     cullMode: CullMode,
 ): ((instanceID: number) => void) | undefined {
-    const forcedState = cullMode === CullMode.Front ? kFrontCull : kBackCull;
-    state.setRasterizerState(cullMode === CullMode.None ? kNoCull : forcedState);
+    const effective = cullMode === CullMode.None ? CullMode.Back : cullMode;
+    const forcedState = effective === CullMode.Front ? kFrontCull : kBackCull;
+    state.setRasterizerState(forcedState);
     const forcedPipeline = state.getGSO(layout).gpuPipeline;
     pass.setPipeline(forcedPipeline);
-    if (cullMode === CullMode.None) return undefined;
 
     let currentPipeline = forcedPipeline;
     let doubleSidedPipeline: GPURenderPipeline | undefined;
@@ -33,4 +38,12 @@ export function bindGBufferCullMode(
             currentPipeline = pipeline;
         }
     };
+}
+
+export function bindSingleSidedBackFaces(
+    pass: GPURenderPassEncoder,
+    state: GraphicsState,
+    layout: GPUPipelineLayout,
+): void {
+    pass.setPipeline(state.setRasterizerState(kFrontCull).getGSO(layout).gpuPipeline);
 }

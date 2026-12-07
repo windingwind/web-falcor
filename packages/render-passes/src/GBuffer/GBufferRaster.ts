@@ -19,7 +19,7 @@
  * and `clipEdge` (if connected) is cleared to 0. Clipping keeps no history.
  */
 
-import { bindGBufferCullMode } from "./GBufferRasterCull.js";
+import { bindGBufferCullMode, bindSingleSidedBackFaces } from "./GBufferRasterCull.js";
 import { setVBufferNormalPolicy } from "./GBufferNormalPolicy.js";
 import {
     DepthStencilState,
@@ -480,17 +480,35 @@ export class GBufferRaster extends RenderPass {
             pass.setViewport(0, 0, fbo.width, fbo.height, 0, 1);
             for (const { index, group } of bindGroups) pass.setBindGroup(index, group);
             vao.vertexBuffers.forEach((vb, i) => pass.setVertexBuffer(i, vb.gpuBuffer));
+            const draws = this.getDraws();
+            const hasSingleSided = !this.forceCullMode && draws.some((draw) => !this.scene!.isDoubleSidedInstance(draw.firstInstance));
             if (pulling) {
                 // Non-indexed: vertexID counts 0..3*triCount per draw (vertex pulling).
-                for (const draw of this.getDraws()) {
+                for (const draw of draws) {
                     bindDrawCull?.(draw.firstInstance);
                     pass.draw(draw.indexCount, 1, 0, draw.firstInstance);
                 }
+                if (hasSingleSided) {
+                    bindSingleSidedBackFaces(pass, state, variant.pipelineLayout);
+                    for (const draw of draws) {
+                        if (!this.scene.isDoubleSidedInstance(draw.firstInstance)) {
+                            pass.draw(draw.indexCount, 1, 0, draw.firstInstance);
+                        }
+                    }
+                }
             } else {
                 pass.setIndexBuffer(vao.indexBuffer!.gpuBuffer, vao.getGpuIndexFormat());
-                for (const draw of this.getDraws()) {
+                for (const draw of draws) {
                     bindDrawCull?.(draw.firstInstance);
                     pass.drawIndexed(draw.indexCount, 1, draw.firstIndex, draw.baseVertex, draw.firstInstance);
+                }
+                if (hasSingleSided) {
+                    bindSingleSidedBackFaces(pass, state, variant.pipelineLayout);
+                    for (const draw of draws) {
+                        if (!this.scene.isDoubleSidedInstance(draw.firstInstance)) {
+                            pass.drawIndexed(draw.indexCount, 1, draw.firstIndex, draw.baseVertex, draw.firstInstance);
+                        }
+                    }
                 }
             }
             pass.end();

@@ -203,6 +203,126 @@ float3 skyOpenLobe(SkyLobeFrame frame, float3 viewW, float roughness, float maxL
 }
 
 #include "RenderPasses/RasterLighting/SkyLightSample.slangh"
+import Scene.Material.ShadingUtils;
+
+ShadingData prepareReflectedHit(TriangleHit hit, float3 incoming)
+{
+    const uint materialID = gScene.getMaterialID(hit.instanceID);
+    ShadingData sd = gScene.materials.prepareShadingData(gScene.getVertexData(hit), materialID, -incoming);
+    // Cycles faces the hit BSDF toward the incident ray. Preserve the actual
+    // geometric side for IOR and emission. Glass sharp hits use this same entry.
+    if (sd.mtl.getActiveLobes() != 0u)
+    {
+        const bool flip = dot(sd.frame.N, sd.V) < 0.f;
+        if (!sd.frontFacing) sd.mtl.setDoubleSided(flip);
+        else if (flip) sd.frame.N = -sd.frame.N;
+    }
+    return sd;
+}
+
+#ifdef SAMPLED_SKY_MULTI_BOUNCE
+// Match StandardMaterialInstance::getLobeTypes (A387, StandardMaterialInstance.slang:72,791): only singular
+// delta lobes (alpha = roughness^2 < 1e-4, roughness < 0.01) continue as perfect mirrors.
+static const float kContinuationDeltaGGXAlpha = 1e-4f;
+
+// Continue a pure delta specular reflection chain up to Cycles' 4 glossy bounces without a second polymorphic
+// getMaterialInstance, while preserving covered-ray BLEND opacity and transmissive Fresnel/tint via skyPathTransmittance.
+float3 traceDeltaSpecularContinuation(TriangleHit firstBlocker, float3 firstIncoming, float3 firstWeight)
+{
+    float3 total = float3(0.f);
+    float3 pathWeight = firstWeight;
+    TriangleHit currentHit = firstBlocker;
+    float3 currentIncoming = firstIncoming;
+    let lod = ExplicitLodTextureSampler(0.f);
+    const uint maxDeltaBounce = gSkySpecularSamples > 0u ? 4u : 2u;
+    for (uint bounce = 2u; bounce < maxDeltaBounce && any(pathWeight > float3(1e-5f)); ++bounce)
+    {
+        ShadingData nextSd = prepareReflectedHit(currentHit, currentIncoming);
+        const uint matID = nextSd.materialID;
+        if (!gScene.materials.isBasicMaterial(matID) || nextSd.mtl.getMaterialType() != MaterialType::Standard) break;
+        const BasicMaterialData md = gScene.materials.getBasicMaterialData(matID);
+        SamplerState s = gScene.materials.getDefaultTextureSampler(matID);
+#if USE_EMISSIVE
+        if (nextSd.frontFacing || nextSd.mtl.isTwoSidedEmission() || (nextSd.mtl.isDoubleSided() && nextSd.mtl.getActiveLobes() == 0u))
+        {
+            const float3 emTex = md.usesEmissiveFactor()
+                ? gScene.materials.sampleTextureSlot(md, 3u, md.texEmissive, s, nextSd.uv, nextSd.uv1, float4(1.f), lod).rgb * md.emissive
+                : gScene.materials.sampleTextureSlot(md, 3u, md.texEmissive, s, nextSd.uv, nextSd.uv1, float4(md.emissive, 1.f), lod).rgb;
+            total += pathWeight * (emTex * md.emissiveFactor);
+        }
+#endif
+        if (nextSd.mtl.getActiveLobes() == 0u) break;
+        float4 specSample = gScene.materials.sampleTextureSlot(md, 1u, md.texSpecular, s, nextSd.uv, nextSd.uv1,
+            md.usesMetalRoughFactors() ? float4(1.f) : float4(md.specular), lod);
+        if (md.usesMetalRoughFactors()) specSample.gb *= md.specular.gb;
+        const float roughness = md.getShadingModel() == ShadingModel::MetalRough ? specSample.g : (1.f - specSample.a);
+        if (roughness * roughness >= kContinuationDeltaGGXAlpha) break;
+        float metallic;
+        float3 baseColor, dielectricF0;
+        if (!gScene.materials.getPrincipledLobes(matID, nextSd.uv, nextSd.uv1, lod, metallic, baseColor, dielectricF0)) break;
+        const float specTrans = saturate(gScene.materials.getSpecularTransmission(md, s, nextSd.uv, nextSd.uv1, lod));
+        if (specTrans > 0.f && metallic < 1.f) break;
+        const float3 nextFaceN = nextSd.getOrientedFaceNormal();
+        float3 N = nextSd.frame.N;
+        if (md.getNormalMapType() != NormalMapType::None)
+        {
+            float3 encN = gScene.materials.sampleTextureSlot(md, 2u, md.texNormalMap, s, nextSd.uv, nextSd.uv1, float4(0.f), lod).rgb;
+            const float nScale = gScene.materials.getNormalScale(md);
+            if (nScale != 1.f)
+            {
+                float3 nn = encN * 2.f - 1.f;
+                nn.xy *= nScale;
+                const float l2 = dot(nn, nn);
+                nn = l2 > 0.f ? nn * rsqrt(l2) : float3(0.f, 0.f, 1.f);
+                encN = nn * 0.5f + 0.5f;
+            }
+            ShadingFrame sf = computeShadingFrameFromNormalMap(nextSd, md.getNormalMapType(), encN);
+            if (!nextSd.frontFacing && (nextSd.mtl.isDoubleSided() || nextSd.mtl.isTwoSidedShading())) sf.N = -sf.N;
+            N = sf.N;
+        }
+        else if (!nextSd.frontFacing && (nextSd.mtl.isDoubleSided() || nextSd.mtl.isTwoSidedShading()))
+        {
+            N = -N;
+        }
+        N = ensureValidSpecularReflection(nextFaceN, nextSd.V, N);
+        const float cosV = dot(N, nextSd.V);
+        if (cosV <= 0.f) break;
+        const float3 wo = reflect(-nextSd.V, N);
+        if (dot(nextFaceN, wo) <= 0.f) break;
+        float baseLayerScale = 1.f;
+        float coatWeight, coatRoughness;
+        bool coatMapped;
+        float3 coatEncoded;
+        if (gScene.materials.getClearcoatExtension(md, s, nextSd.uv, nextSd.uv1, lod, coatWeight, coatRoughness, coatMapped, coatEncoded))
+        {
+            float3 coatN = !nextSd.frontFacing && (nextSd.mtl.isDoubleSided() || nextSd.mtl.isTwoSidedShading()) ? -nextSd.frame.N : nextSd.frame.N;
+            if (coatMapped)
+            {
+                ShadingFrame coatFrame = computeShadingFrameFromNormalMap(nextSd, NormalMapType::RGB, coatEncoded);
+                flipShadingNormal(nextSd, coatFrame);
+                coatN = coatFrame.N;
+            }
+            coatN = ensureValidSpecularReflection(nextFaceN, nextSd.V, coatN);
+            baseLayerScale = saturate(1.f - coatWeight * gScene.materials.bsdfCoatFresnel(saturate(dot(coatN, nextSd.V))));
+        }
+        const float F90 = gScene.materials.getSpecularF90(matID, nextSd.uv, nextSd.uv1, lod);
+        const float3 specF0 = lerp(dielectricF0, baseColor, saturate(metallic));
+        const float3 F = baseLayerScale * skySpecularFresnel(metallic, specF0, dielectricF0, F90, cosV);
+        bool nextBlocked;
+        TriangleHit nextHit;
+        float3 nextThroughput;
+        const float3 nextTransmittance = skyPathTransmittance(
+            computeRayOrigin(nextSd.posW, nextFaceN), wo, nextBlocked, nextHit, nextThroughput);
+        total += pathWeight * F * nextTransmittance * sampleSkyDirection(wo);
+        if (!nextBlocked) break;
+        pathWeight *= F * nextThroughput;
+        currentHit = nextHit;
+        currentIncoming = wo;
+    }
+    return total;
+}
+#endif
+
 // One material sample estimates the environment integral at the reflected surface.
 #ifdef GLASS_LIGHTING_ONLY
 float3 shadePreparedReflection(ShadingData sd, IMaterialInstance mi, uint2 pixel)
@@ -234,7 +354,7 @@ float3 shadePreparedReflection<M : IMaterialInstance>(ShadingData sd, M mi, uint
     }
 #endif
     BSDFSample bs;
-    if (mi.sample(sd, sg, bs, true) && bs.pdf > 0.f)
+    if (mi.sample(sd, sg, bs, true) && (bs.pdf > 0.f || bs.isLobe(LobeType::Delta)))
     {
         const float3 side = bs.isLobe(LobeType::Transmission) ? -faceN : faceN;
         if (dot(side, bs.wo) > 0.f)
@@ -244,6 +364,10 @@ float3 shadePreparedReflection<M : IMaterialInstance>(ShadingData sd, M mi, uint
             float3 throughput;
             const float3 transmittance = skyPathTransmittance(computeRayOrigin(sd.posW, side), bs.wo, blocked, blocker, throughput);
             result += bs.weight * transmittance * sampleSkyDirection(bs.wo);
+#ifdef SAMPLED_SKY_MULTI_BOUNCE
+            if (blocked && bs.isLobe(LobeType::DeltaReflection))
+                result += traceDeltaSpecularContinuation(blocker, bs.wo, bs.weight * throughput);
+#endif
         }
     }
     return result;
@@ -251,16 +375,7 @@ float3 shadePreparedReflection<M : IMaterialInstance>(ShadingData sd, M mi, uint
 
 float3 reflectedHitRadiance(TriangleHit hit, float3 incoming, uint2 pixel)
 {
-    const uint materialID = gScene.getMaterialID(hit.instanceID);
-    ShadingData sd = gScene.materials.prepareShadingData(gScene.getVertexData(hit), materialID, -incoming);
-    // Cycles faces the hit BSDF toward the incident ray. Preserve the actual
-    // geometric side for IOR and emission. Glass sharp hits use this same entry.
-    if (sd.mtl.getActiveLobes() != 0u)
-    {
-        const bool flip = dot(sd.frame.N, sd.V) < 0.f;
-        if (!sd.frontFacing) sd.mtl.setDoubleSided(flip);
-        else if (flip) sd.frame.N = -sd.frame.N;
-    }
+    ShadingData sd = prepareReflectedHit(hit, incoming);
     let mi = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
     return shadePreparedReflection(sd, mi, pixel);
 }
@@ -393,8 +508,6 @@ float3 resolveSkyLobe(ShadingData sd, SkyLobeFrame frame, float3 R, float roughn
     local = trace.found ? trace.throughput * reflectedHitRadiance(trace.hit, R, pixel) : float3(0.f);
     return trace.broad + local + distant;
 }
-
-import Scene.Material.ShadingUtils;
 
 // Prepare the coat normal, factor and layering share.
 bool prepareSkyCoat(ShadingData sd, out float share, out float coatWeight, out float roughness, out float3 N)

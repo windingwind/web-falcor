@@ -78,8 +78,8 @@ type BrdfModel = (typeof kBrdfModels)[number];
 type ShadowMode = (typeof kShadowModes)[number];
 type SkyLightingMode = (typeof kSkyLightingModes)[number];
 // A1c back-face shading normal: always on since render-fix step 5 (old `backFaceShadingNormal` property accepted, ignored).
-// Transmission (glass seen through) is the GlassRefraction graph node after this pass (render-fix step 8, conductor rule
-// 12-01: no pass inside a pass); the old `transmission` property is accepted and ignored.
+// Transmission (glass seen through) is handled by the default ForwardTranslucency graph stage (with SceneColorPyramid
+// and GBufferRaster Exclude policies; D141 A) or the optional explicit GlassRefraction RT node after this pass (V1: no pass inside a pass).
 // D90 production frame: always on since render-fix step 7 (no switch; the old `productionNormalsLod` property is accepted
 // and ignored): shade with the material's normal-mapped frame (props.guideNormal, which also applies the A1c back-face
 // flip) and sample textures at the primary hit's ray-cone LOD, as Blender, three.js and Filament do by default.
@@ -93,7 +93,7 @@ const kRemovedProperties: Record<string, string> = {
     skyVisibility: "V4: wire a SkyVisibility pass via SkyVis.skyIndirect -> L.skyIndirect instead.",
     skySpecularOcclusion: "B2 roughness-blended sky specular occlusion is always on when skyIndirect is connected; remove this property.",
     skyVisibilityGrid: "V4: set 'gridSize' on the SkyVisibility pass instead.",
-    transmission: "V1: wire a GlassRefraction pass via L.color -> Glass.color and GB.vbuffer -> Glass.vbuffer instead.",
+    transmission: "V1: wire SceneColorPyramid + ForwardTranslucency (with GBufferRaster alphaBlendPolicy/transmissionPolicy 'Exclude') as the default raster glass path, or wire an explicit optional GlassRefraction node instead.",
 };
 
 const kOptionalOutputs = [

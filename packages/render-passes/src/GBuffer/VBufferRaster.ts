@@ -5,7 +5,7 @@
  * optional mvec/mask channels are extra render targets (no ROVs on WebGPU).
  */
 
-import { bindGBufferCullMode } from "./GBufferRasterCull.js";
+import { bindGBufferCullMode, bindSingleSidedBackFaces } from "./GBufferRasterCull.js";
 import { setVBufferNormalPolicy } from "./GBufferNormalPolicy.js";
 import {
     DepthStencilState,
@@ -321,11 +321,20 @@ export class VBufferRaster extends RenderPass {
         for (const { index, group } of bindGroups) pass.setBindGroup(index, group);
         vao.vertexBuffers.forEach((vb, i) => pass.setVertexBuffer(i, vb.gpuBuffer));
         // Non-indexed: vertexID counts 0..3*triCount per draw (vertex pulling).
-        for (const draw of this.scene.getMeshDrawData().draws) {
-            if (this.alphaBlendPolicy === "Exclude" && this.scene.isAlphaBlendInstance(draw.firstInstance)) continue;
-            if (this.transmissionPolicy === "Exclude" && this.scene.isSpecularTransmissionInstance(draw.firstInstance)) continue;
+        const draws = this.scene.getMeshDrawData().draws.filter((draw) =>
+            !(this.alphaBlendPolicy === "Exclude" && this.scene!.isAlphaBlendInstance(draw.firstInstance))
+            && !(this.transmissionPolicy === "Exclude" && this.scene!.isSpecularTransmissionInstance(draw.firstInstance)));
+        for (const draw of draws) {
             bindDrawCull?.(draw.firstInstance);
             pass.draw(draw.indexCount, 1, 0, draw.firstInstance);
+        }
+        if (!this.forceCullMode && draws.some((draw) => !this.scene!.isDoubleSidedInstance(draw.firstInstance))) {
+            bindSingleSidedBackFaces(pass, state, this.pipelineLayout!);
+            for (const draw of draws) {
+                if (!this.scene.isDoubleSidedInstance(draw.firstInstance)) {
+                    pass.draw(draw.indexCount, 1, 0, draw.firstInstance);
+                }
+            }
         }
         pass.end();
     }

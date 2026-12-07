@@ -32,7 +32,7 @@ const kGraph = {
         { id: "Sky", type: "SkyVisibility", params: { requirePrefiltered: true, directionalOcclusion: "BentNormal", brdf: "Material" } },
         { id: "Light", type: "DeferredLighting", params: { requirePrefiltered: true, skySpecularSamples: 256, skySpecularSeed: 0, shadowMode: "RayTraced" } },
         { id: "Opaque", type: "SceneColorPyramid" },
-        { id: "Translucency", type: "ForwardTranslucency", params: { shadowMode: "RayTraced", skyLighting: "SkyVisibility" } },
+        { id: "Translucency", type: "ForwardTranslucency", params: { requirePrefiltered: true, shadowMode: "RayTraced", skyLighting: "SkyVisibility" } },
         {
             id: "Physics",
             type: "WorldParticlePhysics",
@@ -69,6 +69,7 @@ const kGraph = {
         "G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
         "Env.envPrefiltered -> Sky.envPrefiltered", "Env.envIrradianceSH -> Sky.envIrradianceSH",
         "Env.envPrefiltered -> Light.envPrefiltered", "Env.envIrradianceSH -> Light.envIrradianceSH",
+        "Env.envPrefiltered -> Translucency.envPrefiltered", "Env.envIrradianceSH -> Translucency.envIrradianceSH",
         "Light.color -> Opaque.color", "Opaque.pyramid -> Translucency.color",
         "G.depth -> Translucency.depth", "Sky.skyIndirect -> Translucency.skyIndirect",
         "G.vbuffer -> Light.vbuffer",

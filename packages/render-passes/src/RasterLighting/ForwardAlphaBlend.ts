@@ -130,8 +130,8 @@ export class ForwardAlphaBlend extends RenderPass {
             if (typeof value !== "string" || !(kSkyLightingModes as readonly string[]).includes(value)) {
                 throw new Error(`unknown skyLighting '${String(value)}' (${kSkyLightingModes.join(", ")})`);
             }
-            if (this.includeTransmission && value === "SH") {
-                throw new Error("ForwardTranslucency requires a skyIndirect edge for diffuse environment lighting. Select SkyVisibility or Off.");
+            if (this.includeTransmission && value === "LegacySkyIndirect") {
+                throw new Error("ForwardTranslucency does not support 'LegacySkyIndirect'; select 'SkyVisibility', 'SH' (with EnvPrefilterPass), or 'Off'.");
             }
             return value as SkyLightingMode;
         });
@@ -197,6 +197,11 @@ export class ForwardAlphaBlend extends RenderPass {
             }
             if (this.shadowMode === "ShadowMap" && !compileData.connectedResources?.getField(kCascadeDataField)) {
                 throw new Error("ForwardTranslucency: ShadowMap requires the cascadeData edge alongside shadowMap.");
+            }
+            if (this.skyLighting === "SH" && !compileData.connectedResources?.getField("envIrradianceSH")) {
+                throw new RuntimeError(
+                    "ForwardTranslucency: skyLighting 'SH' requires connected 'envPrefiltered' and 'envIrradianceSH' edges (from EnvPrefilterPass); connect EnvPrefilterPass or set skyLighting to 'SkyVisibility' or 'Off'.",
+                );
             }
             if (this.skyLighting === "SkyVisibility" && !compileData.connectedResources?.getField("skyIndirect")) {
                 throw new Error(
@@ -349,7 +354,7 @@ export class ForwardAlphaBlend extends RenderPass {
         defines.add("SHADOW_TERMINATOR_SHADING_OFFSET", this.shadowTerminatorShadingOffset);
         defines.add("RT_LIGHT_VISIBILITY", rtLightVis ? 1 : 0);
         defines.add("USE_ANALYTIC_LIGHTS", useAnalytic ? 1 : 0);
-        if (prefiltered && skyLightingMode !== 0) defines.add("ENV_PREFILTERED_INPUT", 1);
+        if (prefiltered && (skyLightingMode !== 0 || this.includeTransmission)) defines.add("ENV_PREFILTERED_INPUT", 1);
         defines.add("SAMPLE_GENERATOR_TYPE", SAMPLE_GENERATOR_UNIFORM);
         defines.add("USE_EMISSIVE", 1);
         defines.add("SKY_FRAGMENT_GRID", this.skyGridSize);
@@ -432,8 +437,8 @@ export class ForwardAlphaBlend extends RenderPass {
                         );
                     }
                     const skySource = skyEnvironmentSources(renderData).get(skyIndirect);
-                    if (!this.includeTransmission && (skySource?.cube !== envPair?.cube || skySource?.sh !== envPair?.sh))
-                        throw new RuntimeError("ForwardAlphaBlend: skyIndirect and environment lighting must use the same source.");
+                    if ((!this.includeTransmission || envPair) && (skySource?.cube !== envPair?.cube || skySource?.sh !== envPair?.sh))
+                        throw new RuntimeError(`${this.passName}: skyIndirect and environment lighting must use the same source.`);
                     skyLightingMode = 2;
                 }
             } else if (this.skyLighting === "SH") {
@@ -467,7 +472,7 @@ export class ForwardAlphaBlend extends RenderPass {
             cb["gSlabThickness"] = this.slabThickness;
             cb["gOpaqueMipCount"] = color.mipCount;
         }
-        if (envPair && skyLightingMode !== 0) bindEnvironment(root, envPair, this.cubeSampler ??= environmentSampler(this.device));
+        if (envPair && (skyLightingMode !== 0 || this.includeTransmission)) bindEnvironment(root, envPair, this.cubeSampler ??= environmentSampler(this.device));
         if (skyLightingMode === 2) root["gSkyIndirect"] = skyIndirect!;
         else if (skyLightingMode === 1 && envPair) root["gEnvSH"] = envPair.sh;
         if (effectiveShadowMode === 1) {

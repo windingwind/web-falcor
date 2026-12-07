@@ -92,7 +92,7 @@ bool traceClippedVisibilityRay(const Ray ray)
     uint instance, primitive;
     float2 barycentrics;
     float t;
-    return !traverseBvhFiltered(ray, true, filter, instance, primitive, barycentrics, t, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH);
+    return !traverseBvhFiltered(ray, true, filter, instance, primitive, barycentrics, t, defaultFrameMotionTime(), RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH);
 }
 #endif
 
@@ -343,7 +343,7 @@ float traceAlphaBlendVisibility(const float3 origin, const float3 dir, const flo
         AlphaTestHitFilter filter = { true };
 #endif
         if (!traverseBvhFiltered(Ray(rayOrigin, dir, 0.f, remaining), false, filter,
-                                 instance, primitive, barycentrics, hitT)) return transmittance;
+                                 instance, primitive, barycentrics, hitT, defaultFrameMotionTime())) return transmittance;
         TriangleHit hit;
         hit.instanceID.index = instance;
         hit.primitiveIndex = primitive;
@@ -514,6 +514,7 @@ float3 sampleEnvSpecularRadiance(const float3 N, const float3 R, const float rou
 }
 
 #if SAMPLED_SKY_GGX
+#define SAMPLED_SKY_MULTI_BOUNCE 1
 #include "RenderPasses/RasterLighting/SampledSkyGGX.slangh"
 #endif
 

@@ -185,7 +185,7 @@ float3 shadeLocalSpecularHit(const TriangleHit hit, const float3 incoming, const
         float t;
         if (light.shadowDisabled == 0u && traverseBvhFiltered(
             Ray(computeRayOrigin(sd.posW, side), ls.dir, 0.f, ls.distance), true, filter,
-            instance, primitive, barycentrics, t)) continue;
+            instance, primitive, barycentrics, t, defaultFrameMotionTime())) continue;
         result += mi.eval(sd, ls.dir, sg) * ls.Li;
     }
 #endif

@@ -73,7 +73,8 @@ bool skyOpaqueInterface(TriangleHit hit, float hitT, float3 direction, inout flo
     const float fresnel = skyDielectricFresnel(ior, cosIncident); // exact: 0 at ior 1 (Schlick is not)
     throughput *= weight * tint * (1.f - fresnel);
 
-    rayOrigin = computeRayOrigin(rayOrigin + direction * hitT, direction);
+    const float3 stepN = dot(vertex.faceNormalW, direction) >= 0.f ? vertex.faceNormalW : -vertex.faceNormalW;
+    rayOrigin = computeRayOrigin(rayOrigin + direction * hitT, stepN);
     return false;
 }
 
@@ -91,7 +92,7 @@ float skyShadowRayVisibility(Ray ray)
 #ifdef SCENE_HAS_ALPHA_BLEND
     for (uint layer = 0u; layer < kSkyMaxInterfaces; ++layer)
     {
-        if (!traverseBvhFiltered(ray, false, filter, instance, primitive, barycentrics, t)) return 1.f;
+        if (!traverseBvhFiltered(ray, false, filter, instance, primitive, barycentrics, t, defaultFrameMotionTime())) return 1.f;
         TriangleHit hit;
         hit.instanceID.index = instance;
         hit.primitiveIndex = primitive;
@@ -106,7 +107,7 @@ float skyShadowRayVisibility(Ray ray)
     }
     return 0.f; // fail closed after kSkyMaxInterfaces unlit layers
 #else
-    return traverseBvhFiltered(ray, true, filter, instance, primitive, barycentrics, t) ? 0.f : 1.f;
+    return traverseBvhFiltered(ray, true, filter, instance, primitive, barycentrics, t, defaultFrameMotionTime()) ? 0.f : 1.f;
 #endif
 }
 
@@ -170,7 +171,7 @@ SkyRayResult skyPathTransmittance(Ray ray, SkyPathFilter filter, bool anyHit, ui
         float2 barycentrics;
         float hitT;
         const bool found = traverseBvhFiltered(ray, anyHit, filter, instance, primitive, barycentrics, hitT,
-                                               flags);
+                                               defaultFrameMotionTime(), flags);
         result.t = hitT;
         if (!found)
         {

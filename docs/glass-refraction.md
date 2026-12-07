@@ -1,25 +1,38 @@
 # Glass refraction
 
+`ForwardTranslucency` (fed by `SceneColorPyramid` and opaque-only `GBufferRaster` depth) is the default raster glass and
+translucency path across production factories (D141 A). `GlassRefraction` is an explicit optional ray-traced refraction
+node, never auto-selected: place it in a graph when software-BVH two-interface dielectric body traversal or off-screen
+disoccluded receiver shading is required.
+
 `GlassRefraction` puts what lies behind glass back into a raster frame. `DeferredLighting` shades a transmissive
 material like an opaque one: it scales the diffuse term by `1 − specularTransmission` and transmits no background, so
 glass reads as dark or mirror-like. This pass refracts the view ray at each glass pixel with Snell's law, displaces it
 through a slab of `thickness`, finds what the displaced ray sees behind the glass, tints it with the transmission
 colour and Beer–Lambert absorption, and mixes it with reflected light by the exact dielectric Fresnel reflectance. It
-is a one-bounce approximation for the raster and stylised pipelines; the path tracers (below) remain the reference.
-Place it after lighting and before tone mapping.
+is an optional one-bounce ray-traced node for the raster and stylised pipelines; the path tracers (below) remain the
+multi-bounce reference. Place it after lighting and before tone mapping.
 
-By default it needs nothing but the V-buffer and the lit frame (`backgroundSource` and `reflectionSource`
-`RayTraced`): the pass traces the refracted ray and the mirror ray itself through the scene's software BVH and shades
-the first opaque hit. Solid glass (no thin-surface flag) is followed through its own back faces and refracted out;
-past the glass every transmissive triangle is skipped. Rough glass is a per-pixel turned cone of rays, blurred. The batch-6 screen-space behaviour (a glass-free
-`background` image the graph must provide, and env-map-only reflections) stays available as `ScreenSpace` / `EnvMap`.
+By default it needs the V-buffer, the lit frame, and the graph's `EnvPrefilterPass` pair when `requirePrefiltered` is
+enabled (`backgroundSource` and `reflectionSource` `RayTraced`): the pass traces the refracted ray and the mirror ray
+itself through the scene's software BVH and shades the first opaque hit. Solid glass (no thin-surface flag) is followed
+through its own back faces and refracted out; past the glass every transmissive triangle is skipped. Rough glass is a
+per-pixel turned cone of rays, blurred. The batch-6 screen-space behaviour (a glass-free `background` image the graph
+must provide, and env-map-only reflections) stays available as `ScreenSpace` / `EnvMap`.
 
 ```ts
-// See-through glass in any raster graph: no second G-buffer, no clip buffer.
+// Explicit optional RT glass node in a raster graph (EnvPrefilterPass supplies glossy cubemap + L2 SH):
 graph.addPass(createPass(device, "GBufferRaster", {}), "G");
-graph.addPass(createPass(device, "SkyVisibility", { brdf: "Material" }), "Sky");
-graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "L");
-graph.addPass(new GlassRefraction(device, new Properties({})), "Glass");
+graph.addPass(createPass(device, "EnvPrefilterPass", { resolution: 256, mipLevels: 6, sampleCount: 256, updatePolicy: "OnChange" }), "Env");
+graph.addPass(createPass(device, "SkyVisibility", { requirePrefiltered: true, brdf: "Material" }), "Sky");
+graph.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "L");
+graph.addPass(new GlassRefraction(device, new Properties({ requirePrefiltered: true })), "Glass");
+graph.addEdge("Env.envPrefiltered", "Sky.envPrefiltered");
+graph.addEdge("Env.envIrradianceSH", "Sky.envIrradianceSH");
+graph.addEdge("Env.envPrefiltered", "L.envPrefiltered");
+graph.addEdge("Env.envIrradianceSH", "L.envIrradianceSH");
+graph.addEdge("Env.envPrefiltered", "Glass.envPrefiltered");
+graph.addEdge("Env.envIrradianceSH", "Glass.envIrradianceSH");
 graph.addEdge("G.vbuffer", "Sky.vbuffer");
 graph.addEdge("Sky.skyIndirect", "L.skyIndirect");
 graph.addEdge("G.vbuffer", "L.vbuffer");
@@ -31,6 +44,8 @@ graph.addEdge("L.color", "Glass.color");
 |---|---|---|
 | `vbuffer` | RGBA32Uint | V-buffer of the full scene, glass included (`GBufferRaster` or `VBufferRaster`) |
 | `color` | RGBA, linear HDR | Lit frame; every pixel without glass passes through bit for bit |
+| `envPrefiltered` (optional / paired) | TextureCube | `EnvPrefilterPass.envPrefiltered` GGX-filtered environment radiance (required when `requirePrefiltered: true`) |
+| `envIrradianceSH` (optional / paired) | RawBuffer (144 B) | `EnvPrefilterPass.envIrradianceSH` nine L2 SH radiance coefficients (required when `requirePrefiltered: true`) |
 | `background` (optional) | RGBA, linear HDR | `ScreenSpace` only: lit frame without the glass; default `color` (see Limits) |
 | `backgroundPosW` (optional) | RGBA32Float | `ScreenSpace` only: world position of that background, `w = 0` for sky (e.g. its `GBufferRaster.posW`) |
 | `reflection` (optional) | RGBA, linear HDR | Radiance arriving from the mirror direction (e.g. a screen-space reflection trace); overrides `reflectionSource` |
@@ -114,7 +129,7 @@ viewer is behind the surface):
   `specularTransmission > 0`) and alpha-tested cut-outs. The first opaque hit is shaded as `DeferredLighting` does in
   its default `brdf: Material`: emission, each analytic light through `evalLightApproximate` times the material's
   `eval`, shadowed by a visibility ray (stopped by glass unless `shadowsThroughGlass`), and the env light as SH9
-  diffuse irradiance (the same `EnvSH` projection) times the sky visibility (`skyVisibility`: the share of four
+  diffuse irradiance (`EnvPrefilterPass.envIrradianceSH`, or the unwired legacy workgroup SH projection) times the sky visibility (`skyVisibility`: the share of four
   stratified cosine rays around the normal that escape past glass), plus the env map in the hit's mirror direction
   times its specular albedo where that mirror ray escapes (as `DeferredLighting`'s env-specular occlusion). A miss
   returns the env map along the ray (lod roughness × mip count), or black;

@@ -1,10 +1,11 @@
 /**
- * GlassRefraction: see-through glass for transmissive surfaces in the raster pipeline. DeferredLighting shades glass
- * like an opaque surface (it scales the diffuse term by 1 - specularTransmission and evaluates no transmission of the
- * background), so glass reads as dark or mirror-like. This pass composites what lies behind the glass back in: the
- * view ray is refracted with Snell's law at the material's IoR and displaced through a slab of `thickness`; what it
- * shows is tinted by the transmission colour and Beer-Lambert absorption and mixed with reflected light by the exact
- * dielectric Fresnel reflectance.
+ * GlassRefraction: explicit optional ray-traced glass node for transmissive surfaces in the raster pipeline
+ * (`ForwardTranslucency` fed by `SceneColorPyramid` is the default raster glass path; `GlassRefraction` is never
+ * auto-selected, D141 A). DeferredLighting shades glass like an opaque surface (it scales the diffuse term by
+ * 1 - specularTransmission and evaluates no transmission of the background), so glass reads as dark or mirror-like.
+ * This pass composites what lies behind the glass back in: the view ray is refracted with Snell's law at the
+ * material's IoR and displaced through a slab of `thickness`; what it shows is tinted by the transmission colour and
+ * Beer-Lambert absorption and mixed with reflected light by the exact dielectric Fresnel reflectance.
  *
  * GlassSurfaceSetup decodes each front interface; GlassTransport records primary intersections. GlassReceiverShading shades the opaque receivers
  * and records sharp base and coat hits. GlassSharpHitLighting shades those hits

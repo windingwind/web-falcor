@@ -96,13 +96,15 @@ function litFaceGraph(device: Device, view: DerivedView): RenderGraph {
     graph.addPass(createPass(device, "SkyVisibility", { requirePrefiltered: true, directionalOcclusion: "BentNormal", brdf: "Material" }), "Sky");
     graph.addPass(createPass(device, "DeferredLighting", { requirePrefiltered: true, skySpecularSamples: 256, skySpecularSeed: 0, shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Lighting");
     graph.addPass(createPass(device, "SceneColorPyramid", {}), "Opaque");
-    graph.addPass(createPass(device, "ForwardTranslucency", { shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Translucency");
+    graph.addPass(createPass(device, "ForwardTranslucency", { requirePrefiltered: true, shadowMode: "RayTraced", skyLighting: "SkyVisibility" }), "Translucency");
     graph.addEdge("GBuffer.vbuffer", "Sky.vbuffer");
     graph.addEdge("GBuffer.viewW", "Sky.viewW");
     graph.addEdge("Env.envPrefiltered", "Sky.envPrefiltered");
     graph.addEdge("Env.envIrradianceSH", "Sky.envIrradianceSH");
     graph.addEdge("Env.envPrefiltered", "Lighting.envPrefiltered");
     graph.addEdge("Env.envIrradianceSH", "Lighting.envIrradianceSH");
+    graph.addEdge("Env.envPrefiltered", "Translucency.envPrefiltered");
+    graph.addEdge("Env.envIrradianceSH", "Translucency.envIrradianceSH");
     graph.addEdge("Sky.skyIndirect", "Lighting.skyIndirect");
     graph.addEdge("GBuffer.vbuffer", "Lighting.vbuffer");
     graph.addEdge("GBuffer.viewW", "Lighting.viewW");
