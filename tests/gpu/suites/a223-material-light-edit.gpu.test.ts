@@ -5,8 +5,7 @@ import {
 } from "@web-falcor/falcor";
 import { convertLightingOpsToNodes, convertMaterialEditsToNodes } from "@web-falcor/render-passes";
 import { setItemMaterials } from "../../../v2r/material-controls.js";
-import { applySceneLighting, rememberSceneLighting } from "../../../v2r/scene-light-rig.js";
-import { evaluateLighting } from "../../../v2r/scene-light-program.js";
+import { installSceneLighting, rememberSceneLighting, resolveSceneLighting } from "../../../v2r/scene-light-rig.js";
 import { gpuTest } from "../harness/registry.js";
 import { readOutput } from "./gltf-finite-read.js";
 
@@ -176,17 +175,8 @@ gpuTest("A223.lightEditChainAndConverterEquivalence", async ({ device }) => {
     const sceneLegacy = await makeTwoQuadTexturedScene(device);
     rememberSceneLighting(sceneLegacy);
     setItemMaterials(sceneLegacy, legacyMaterialOps);
-    const evaluated = evaluateLighting(
-        [
-            {
-                id: "scene:0", name: "Key", type: "directional", unit: "lx", enabled: true, castShadow: false,
-                intensity: 2, color: [1, 1, 1], direction: [0, 0, -1],
-            },
-            { id: "env:world", name: "Environment", type: "environment", unit: "multiplier", enabled: true, present: true, intensity: 1, rotationDeg: [0, 0, 0] },
-        ],
-        legacyLightingOps,
-    );
-    applySceneLighting(sceneLegacy, evaluated, device);
+    const evaluated = resolveSceneLighting(sceneLegacy, legacyLightingOps);
+    installSceneLighting(sceneLegacy, evaluated);
 
     const legacyGraph = new RenderGraph(device, "A223 legacy");
     legacyGraph.onResize(size, size);
