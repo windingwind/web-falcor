@@ -859,7 +859,7 @@ gpuTest("A409.offPathByteIdenticalToDefault", async ({ device }) => {
     const a = await runOff(false);
     const b = await runOff(true);
     if (a.active || b.active) throw new Error("Expected motionBlurActive=false on off path");
-    if (a.define !== "0" || b.define !== "0") throw new Error(`Expected SCENE_HAS_MOTION_BLUR=0 on off path, got ${a.define} / ${b.define}`);
+    if (a.define !== undefined || b.define !== undefined) throw new Error(`Expected SCENE_HAS_MOTION_BLUR omitted on off path, got ${a.define} / ${b.define}`);
     const bytesA = new Uint8Array(a.buf.buffer, a.buf.byteOffset, a.buf.byteLength);
     const bytesB = new Uint8Array(b.buf.buffer, b.buf.byteOffset, b.buf.byteLength);
     for (let i = 0; i < bytesA.length; i++) {
