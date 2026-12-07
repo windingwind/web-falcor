@@ -1,0 +1,6 @@
+{
+  "test": "gltf-khronos-transform.gpu.test.ts::GltfKhronosTransform.TextureTransformTest",
+  "testAllowMulti": true,
+  "render": {},
+  "graph": {}
+}

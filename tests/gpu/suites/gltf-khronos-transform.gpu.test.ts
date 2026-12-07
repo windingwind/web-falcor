@@ -1,20 +1,23 @@
 /**
  * Khronos texture-transform and multi-UV sample models (glTF-Sample-Assets 8f492390) through the importer, saved as
  * PNG artifacts for inspection: TextureTransformTest shows "correct" markers where the transform is right,
- * TextureTransformMultiTest and MultiUVTest exercise per-slot transforms and TEXCOORD_1. The assets are not in the
- * repo: place them under tests/gpu/assets/khronos-a3/<Model>/ (scripts fetch them on the node); missing assets skip.
+ * TextureTransformMultiTest and MultiUVTest exercise per-slot transforms and TEXCOORD_1. The engine archive
+ * includes the pinned Khronos samples under tests/gpu/assets/khronos-a3.
  */
 import { EnvMap, GltfImporter, LightType, float3 } from "@web-falcor/falcor";
-import { gpuTest, saveArtifact, SkipError, expectEq } from "../harness/registry.js";
+import { gpuTest, saveArtifact, expectEq } from "../harness/registry.js";
 import { buildGraph } from "./fx-helpers.js";
 import { readOutput } from "./gltf-finite-read.js";
 
 const kSize = 512;
 
-for (const model of ["TextureTransformTest", "TextureTransformMultiTest", "MultiUVTest"]) {
-    gpuTest(`GltfKhronosTransform.${model}`, async ({ device }) => {
+for (const [name, model] of [
+    ["GltfKhronosTransform.TextureTransformTest", "TextureTransformTest"],
+    ["GltfKhronosTransform.TextureTransformMultiTest", "TextureTransformMultiTest"],
+    ["GltfKhronosTransform.MultiUVTest", "MultiUVTest"],
+] as const) {
+    gpuTest(name, async ({ device }) => {
         const url = `/tests/gpu/assets/khronos-a3/${model}/${model}.gltf`;
-        if (!(await fetch(url, { method: "HEAD" })).ok) throw new SkipError(`${url} not present`);
         const scene = await GltfImporter.importFromUrl(device, url, [{ type: LightType.Directional, dirW: new float3(0.3, -0.4, -1), intensity: new float3(1.5, 1.5, 1.5) }]);
         scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([0.8, 0.8, 0.8, 1]) } as never));
         const b = scene.bounds;
