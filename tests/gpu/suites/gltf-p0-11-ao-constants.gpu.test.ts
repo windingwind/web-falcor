@@ -197,17 +197,21 @@ gpuTest("GltfP011.shaderConstantPrecisionNo8BitBake", async ({ device }) => {
     expectEq(Math.abs(darkBase.center[1] / darkBase.center[2] - 2.0) < 0.05, true, `dark baseColor G/B=2 (${(darkBase.center[1] / darkBase.center[2]).toFixed(3)})`);
 });
 
-for (const model of ["DamagedHelmet", "SheenChair", "CompareAmbientOcclusion"]) {
-    gpuTest(`GltfP011.KhronosSample.${model}`, async ({ device }) => {
-        const candidates = [
-            `/tests/gpu/assets/khronos-p011/${model}/${model}.gltf`,
-            `/tests/gpu/assets/khronos-p011/${model}/${model}.glb`,
-        ];
-        let url: string | undefined;
-        for (const c of candidates) {
-            if ((await fetch(c, { method: "HEAD" })).ok) {
-                url = c;
-                break;
+for (const [name, model, committed] of [
+    ["GltfP011.KhronosSample.DamagedHelmet", "DamagedHelmet", false],
+    ["GltfP011.KhronosSample.SheenChair", "SheenChair", true],
+    ["GltfP011.KhronosSample.CompareAmbientOcclusion", "CompareAmbientOcclusion", true],
+] as const) {
+    gpuTest(name, async ({ device }) => {
+        const base = `/tests/gpu/assets/khronos-p011/${model}/${model}`;
+        let url: string | undefined = committed ? `${base}.glb` : undefined;
+        if (!committed) {
+            for (const extension of ["gltf", "glb"]) {
+                const candidate = `${base}.${extension}`;
+                if ((await fetch(candidate, { method: "HEAD" })).ok) {
+                    url = candidate;
+                    break;
+                }
             }
         }
         if (!url) throw new SkipError(`${model} not staged under /tests/gpu/assets/khronos-p011/${model}/`);

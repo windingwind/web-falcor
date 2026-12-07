@@ -1,0 +1,6 @@
+{
+  "test": "gltf-p0-11-ao-constants.gpu.test.ts::GltfP011.KhronosSample.SheenChair",
+  "testAllowMulti": true,
+  "render": {},
+  "graph": {}
+}
