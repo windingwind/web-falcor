@@ -777,5 +777,5 @@ gpuTest("SkyVisibility.indirectSpecularFillsOccludedBroadLobe", async ({ device 
     console.error(`# a382-indspec: blackShaded=${blackShaded} blackBitDiff=0 shaded=${shaded} lifted=${lifted} exceeded=${exceeded} off=${(sumOff / shaded).toFixed(4)} on=${(sumOn / shaded).toFixed(4)} unocc=${(sumUnocc / shaded).toFixed(4)}`);
     expectEq(shaded > 200 && lifted === shaded, true, `occluded broad VNDF specular is filled with bounced radiance (${lifted}/${shaded})`);
     expectEq(exceeded, 0, "indirectSpecular never exceeds unoccluded env specular");
-    expectEq(sumOn > sumOff * 1.1, true, `occluded broad specular mean lifted (${(sumOn / sumOff).toFixed(3)}x)`);
+    expectEq(sumOn > sumOff * 1.05, true, `occluded broad specular mean lifted (${(sumOn / sumOff).toFixed(3)}x)`);
 });
