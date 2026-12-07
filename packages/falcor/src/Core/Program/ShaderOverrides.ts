@@ -77,6 +77,7 @@ export const kShaderOverrides: Readonly<Record<string, string>> = {
     "Rendering/Materials/PBRT/PBRTConductorMaterial.slang": "WebFalcor/Overrides/Rendering/Materials/PBRT/PBRTConductorMaterial.slang",
     // 64-bit traversal bitmask kept as uint2 (no 64-bit ints in WGSL).
     "Rendering/Lights/LightHelpers.slang": "WebFalcor/Overrides/Rendering/Lights/LightHelpers.slang",
+    "Scene/Lights/LightCollection.slang": "WebFalcor/Overrides/Scene/Lights/LightCollection.slang",
     "Scene/Lights/LightData.slang": "WebFalcor/Overrides/Scene/Lights/LightData.slang",
     "Rendering/Lights/LightBVHSampler.slang": "WebFalcor/Overrides/Rendering/Lights/LightBVHSampler.slang",
     "Rendering/Lights/EmissiveLightSamplerHelpers.slang": "WebFalcor/Overrides/Rendering/Lights/EmissiveLightSamplerHelpers.slang",

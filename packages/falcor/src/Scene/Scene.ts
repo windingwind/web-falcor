@@ -2737,8 +2737,14 @@ export class Scene {
         remake("emissiveFlux", lc.fluxData, 32);
         remake("emissiveActiveTriangles", lc.activeTriangles, 4);
         remake("emissiveTriToActive", lc.triToActiveMapping, 4);
-        remake("emissiveMeshData", lc.meshData, 16);
-        remake("emissivePerMeshInstanceOffset", lc.perMeshInstanceOffset, 4);
+        // Keep the MeshLightData prefix intact, including its empty-collection dummy.
+        // Offsets follow in groups of four uints, using the same 16-byte stride.
+        const offsetWords = Math.ceil(lc.perMeshInstanceOffset.length / 4) * 4;
+        const packedMeshData = new Uint32Array(lc.meshData.length + offsetWords);
+        packedMeshData.fill(0xffffffff, lc.meshData.length);
+        packedMeshData.set(lc.meshData);
+        packedMeshData.set(lc.perMeshInstanceOffset, lc.meshData.length);
+        remake("emissiveMeshData", packedMeshData, 16);
         this.emissiveVersion++;
     }
 
@@ -4719,7 +4725,6 @@ export class Scene {
         lightCollection["triToActiveMapping"] = this.buffers["emissiveTriToActive"]!;
         lightCollection["fluxData"] = this.buffers["emissiveFlux"]!;
         lightCollection["meshData"] = this.buffers["emissiveMeshData"]!;
-        lightCollection["perMeshInstanceOffset"] = this.buffers["emissivePerMeshInstanceOffset"]!;
 
         // Grids: the shared NanoVDB buffer and per-grid infos (dummies keep SCENE_GRID_COUNT=0
         // variants bindable). Bricked-grid textures stay dummies: the upstream consumers use the

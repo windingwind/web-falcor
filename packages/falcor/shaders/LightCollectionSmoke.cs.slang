@@ -24,8 +24,8 @@ void main()
         float(gScene.lightCollection.meshData[0].triangleCount),
         float(gScene.lightCollection.meshData[0].materialID));
     gOut[7] = float4(
-        asfloat(gScene.lightCollection.perMeshInstanceOffset[0]),
-        float(gScene.lightCollection.perMeshInstanceOffset[1]),
+        asfloat(gScene.lightCollection.getTriangleIndex(GeometryInstanceID(0, 0), 0)),
+        float(gScene.lightCollection.getTriangleIndex(GeometryInstanceID(1, 0), 0)),
         float(gScene.lightCollection.activeTriangles[1]),
         float(gScene.lightCollection.triToActiveMapping[1]));
 }
