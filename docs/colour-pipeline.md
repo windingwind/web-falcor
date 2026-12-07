@@ -68,15 +68,15 @@ and no adaptation.
 | operator | source | notes |
 |---|---|---|
 | `Linear`, `Reinhard`, `ReinhardModified`, `HejiHableAlu`, `HableUc2`, `Aces` | Falcor | unchanged; `Linear` with `clamp` equals Blender's Standard view |
-| `AgX`, `AgXPunchy` | Filament (Apache-2.0) | **AgX (Filament analytic approximation)**: Filament's analytic fit of the AgX sigmoid, evaluated in Rec.2020. Not identical to Blender's AgX view (a LUT); accepted under a revised criterion (greys within 8/255, PSNR above 33 dB) |
+| `AgX`, `AgXPunchy` | Filament (Apache-2.0) / OpenColorIO + Sobotka AgX (BSD-3-Clause, MIT) | `agxMode = "Analytic"` (default, frozen v1 contract): Filament's analytic polynomial fit (greys within 8/255, PSNR > 33 dB). `agxMode = "BlenderOCIO"` (A411): exact Blender 4.4.3 OCIO AgX pipeline over deterministically generated `37^3` + `57^3` tetrahedral 3D LUTs and all 10 `agxLook` presets (`None`, `Punchy`, `Greyscale`, `VeryHighContrast`..`VeryLowContrast`), matching Blender 4.4.3 within `<= 1/255` across all looks |
 | `PBRNeutral` | Khronos (Apache-2.0) | the glTF reference tone map; Blender's "Khronos PBR Neutral" view |
 
 Measured against Blender 4.4.3 on the samples in `tests/gpu/assets/colour`, as display values:
 
 - `PBRNeutral`: max 2.5/255 (Blender evaluates the curve through a LUT).
 - `Linear`: exact against Standard.
-- `AgX`: within 7.3/255 on greys, PSNR 33.4 dB over saturated colours. Blender's AgX is a LUT
-  that also restores purity on saturated highlights; Filament's analytic fit does not.
+- `AgX` (`agxMode = "Analytic"`, default): within 7.3/255 on greys, PSNR 33.4 dB over saturated colours.
+- `AgX` (`agxMode = "BlenderOCIO"`): `<= 1/255` max display error across all 10 Blender 4.4.3 AgX looks (`scripts/gen-agx-lut.mjs` synthesizes both LUTs deterministically without copying `.cube` files). Blender-comparison / COMPAT graphs and v2 item templates set `agxMode: "BlenderOCIO"` explicitly.
 
 The output is linear and the default `RGBA8UnormSrgb` target applies the sRGB encoding.
 

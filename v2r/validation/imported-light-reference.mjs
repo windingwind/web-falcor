@@ -16,7 +16,7 @@ const deferred = {
         { id: "Light", type: "DeferredLighting", params: { requirePrefiltered: true, skySpecularSamples: 256, skySpecularSeed: 0, shadowMode: "RayTraced" } },
         { id: "Opaque", type: "SceneColorPyramid" },
         { id: "Translucency", type: "ForwardTranslucency", params: { shadowMode: "RayTraced", skyLighting: "SkyVisibility" } },
-        { id: "Tone", type: "ToneMapper", params: { operator: "Aces", autoExposure: false, exposureCompensation: -4, outputFormat: "RGBA32Float" } },
+        { id: "Tone", type: "ToneMapper", params: { operator: "Aces", agxMode: "BlenderOCIO", autoExposure: false, exposureCompensation: -4, outputFormat: "RGBA32Float" } },
         { id: "Display", type: "DisplayTransform", params: { display: "sRGB" } }],
     edges: ["G.vbuffer -> Sky.vbuffer", "G.viewW -> Sky.viewW", "Sky.skyIndirect -> Light.skyIndirect",
         "Env.envPrefiltered -> Sky.envPrefiltered", "Env.envIrradianceSH -> Sky.envIrradianceSH",

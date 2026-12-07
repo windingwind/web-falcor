@@ -32,8 +32,10 @@
  * Derived from Falcor's Source/RenderPasses/ToneMapper/ToneMapping.ps.slang (BSD-3-Clause, notice above). Changes:
  *  - The hidden log-luminance auto-exposure is gone: with _TONE_MAPPER_EXPOSURE_EDGE the linear exposure comes from
  *    the 1x1 'exposure' graph edge (AutoExposureHistogramPass or AutoExposureMeanPass, texel .r).
- *  - Operators 6..8: AgX and AgX Punchy as the AgX (Filament analytic approximation; not Blender-identical, Apache-2.0) and Khronos PBR Neutral (Apache-2.0); see the notices at
- *    the functions and THIRD-PARTY-NOTICES.md.
+ *  - Operators 6..8: AgX / AgX Punchy (`agxMode = "Analytic"` default: Filament Apache-2.0 analytic approximation;
+ *    `agxMode = "BlenderOCIO"`: Blender 4.4.3 OpenColorIO AgX pipeline over deterministically generated 37^3 + 57^3
+ *    tetrahedral 3D LUTs and all 10 looks, <= 1/255 vs Blender 4.4.3) and Khronos PBR Neutral (Apache-2.0); see the
+ *    notices at the functions and THIRD-PARTY-NOTICES.md.
  * Operators 0..5 are byte-identical to upstream.
  */
 import RenderPasses.ToneMapper.ToneMapperParams;
@@ -43,6 +45,13 @@ SamplerState gColorSampler;
 Texture2D gColorTex;
 #ifdef _TONE_MAPPER_EXPOSURE_EDGE
 Texture2D<float4> gExposureTex; ///< 1x1, .r = linear exposure.
+#endif
+#ifdef _TONE_MAPPER_AGX_BLENDER_OCIO
+Texture3D<float4> gAgXBaseLut;    ///< 57^3 RGBA16Float E-Gamut lg2 -> AgX Base sRGB (1/2.4 encoded).
+static const uint kAgXLook = _TONE_MAPPER_AGX_LOOK;
+#if _TONE_MAPPER_AGX_LOOK != 0
+Texture3D<float4> gAgXLumCompLut; ///< 37^3 RGBA16Float E-Gamut lg2 -> luminance-compensated E-Gamut lg2.
+#endif
 #endif
 
 static const uint kOperator = _TONE_MAPPER_OPERATOR;
@@ -200,6 +209,157 @@ float3 toneMapAgX(float3 color, bool punchy)
     return mul(kRec2020ToRec709, v);
 }
 
+#ifdef _TONE_MAPPER_AGX_BLENDER_OCIO
+// ---------------------------------------------------------------------------------------------------------------------
+// AgX (Blender 4.4.3 OpenColorIO pipeline, A411 / G55).
+// Evaluates the exact OCIO view pipeline (Linear Rec.709 -> FilmLight E-Gamut -> 25-stop lg2 shaper -> 4-tap integer
+// tetrahedral 37^3 luminance-compensation LUT -> AgX Log look -> 4-tap tetrahedral 57^3 AgX Base sRGB LUT -> 2.4
+// linearisation to linear Rec.709). Both 3D LUTs are generated deterministically from published colorimetry in AgXLut.ts.
+// GradingTone quadratic B-spline shadow curve and GradingPrimary log contrast/saturation follow OpenColorIO v2
+// (Copyright Contributors to the OpenColorIO Project, BSD-3-Clause; see THIRD-PARTY-NOTICES.md).
+// ---------------------------------------------------------------------------------------------------------------------
+
+static const float3x3 kRec709ToEGamut = float3x3(
+    0.559371111326386, 0.304783314371047, 0.135845574302567,
+    0.076220733532904, 0.787971793916915, 0.135807472550180,
+    0.065526739769215, 0.164546780721918, 0.769926479508868);
+static const float3x3 kEGamutToInset2020 = float3x3(
+    0.967971527276468, 0.117890114190021, -0.085861641466488,
+    0.131810092077610, 0.916078391698902, -0.047888483776511,
+    0.046878582514338, 0.012432747516853, 0.940688669968808);
+static const float3x3 kInset2020ToEGamut = float3x3(
+    1.047310767689113, -0.135981824243758, 0.088671056554644,
+    -0.153314923660070, 1.110762218648865, 0.042552705011204,
+    -0.050165713706749, -0.007903987030806, 1.058069700737556);
+static const float kAgXOcioMinEv = -12.47393;
+static const float kAgXOcioSpanEv = 24.9999988117; // 12.5260688117 - (-12.47393)
+static const float kAgXFltMin = 1.17549435e-38;
+
+float3 agxOcioLg2Fwd(float3 v)
+{
+    return (log2(max(v, float3(kAgXFltMin))) - kAgXOcioMinEv) / kAgXOcioSpanEv;
+}
+
+float3 agxOcioLg2Inv(float3 v)
+{
+    return exp2(v * kAgXOcioSpanEv + kAgXOcioMinEv);
+}
+
+float3 sampleAgXTetrahedral(Texture3D<float4> lut, int lutSize, float3 uvw)
+{
+    float3 pos = saturate(uvw) * float(lutSize - 1);
+    int3 idx = min(int3(floor(pos)), int3(lutSize - 2));
+    float3 f = pos - float3(idx);
+    float3 c000 = lut.Load(int4(idx, 0)).rgb;
+    float3 c111 = lut.Load(int4(idx + int3(1, 1, 1), 0)).rgb;
+    if (f.x >= f.y)
+    {
+        if (f.y >= f.z)
+        {
+            float3 c100 = lut.Load(int4(idx + int3(1, 0, 0), 0)).rgb;
+            float3 c110 = lut.Load(int4(idx + int3(1, 1, 0), 0)).rgb;
+            return (1.0 - f.x) * c000 + (f.x - f.y) * c100 + (f.y - f.z) * c110 + f.z * c111;
+        }
+        else if (f.x >= f.z)
+        {
+            float3 c100 = lut.Load(int4(idx + int3(1, 0, 0), 0)).rgb;
+            float3 c101 = lut.Load(int4(idx + int3(1, 0, 1), 0)).rgb;
+            return (1.0 - f.x) * c000 + (f.x - f.z) * c100 + (f.z - f.y) * c101 + f.y * c111;
+        }
+        else
+        {
+            float3 c001 = lut.Load(int4(idx + int3(0, 0, 1), 0)).rgb;
+            float3 c101 = lut.Load(int4(idx + int3(1, 0, 1), 0)).rgb;
+            return (1.0 - f.z) * c000 + (f.z - f.x) * c001 + (f.x - f.y) * c101 + f.y * c111;
+        }
+    }
+    else
+    {
+        if (f.x >= f.z)
+        {
+            float3 c010 = lut.Load(int4(idx + int3(0, 1, 0), 0)).rgb;
+            float3 c110 = lut.Load(int4(idx + int3(1, 1, 0), 0)).rgb;
+            return (1.0 - f.y) * c000 + (f.y - f.x) * c010 + (f.x - f.z) * c110 + f.z * c111;
+        }
+        else if (f.y >= f.z)
+        {
+            float3 c010 = lut.Load(int4(idx + int3(0, 1, 0), 0)).rgb;
+            float3 c011 = lut.Load(int4(idx + int3(0, 1, 1), 0)).rgb;
+            return (1.0 - f.y) * c000 + (f.y - f.z) * c010 + (f.z - f.x) * c011 + f.x * c111;
+        }
+        else
+        {
+            float3 c001 = lut.Load(int4(idx + int3(0, 0, 1), 0)).rgb;
+            float3 c011 = lut.Load(int4(idx + int3(0, 1, 1), 0)).rgb;
+            return (1.0 - f.z) * c000 + (f.z - f.y) * c001 + (f.y - f.x) * c011 + f.x * c111;
+        }
+    }
+}
+
+float agxOcioShadowSpline1(float t, float val)
+{
+    const float x0 = 0.1, x1 = 0.25, x2 = 0.4, y0 = 0.1, y2 = 0.4, m2 = 1.0;
+    const float m0 = max(0.01, val);
+    const float y1 = (0.5 / (x2 - x0)) * ((2.0 * y0 + m0 * (x1 - x0)) * (x2 - x1) + (2.0 * y2 - m2 * (x2 - x1)) * (x1 - x0));
+    if (t < x0) return y0 + (t - x0) * m0;
+    if (t > x2) return y2 + (t - x2) * m2;
+    if (t < x1)
+    {
+        const float tL = (t - x0) / (x1 - x0);
+        return y0 * (1.0 - tL * tL) + y1 * (tL * tL) + m0 * (1.0 - tL) * tL * (x1 - x0);
+    }
+    const float tR = (t - x1) / (x2 - x1);
+    return y1 * (1.0 - tR) * (1.0 - tR) + y2 * (2.0 - tR) * tR + m2 * (tR - 1.0) * tR * (x2 - x1);
+}
+
+float3 agxOcioShadowSpline(float3 v, float val)
+{
+    return float3(agxOcioShadowSpline1(v.x, val), agxOcioShadowSpline1(v.y, val), agxOcioShadowSpline1(v.z, val));
+}
+
+float3 agxApplyContrastLook(float3 agxLog, float contrast, float sat)
+{
+    float3 vc = (agxLog - 0.4) * contrast + 0.4;
+    float yl = dot(vc, float3(0.2126, 0.7152, 0.0722));
+    return float3(yl) + sat * (vc - float3(yl));
+}
+
+float3 toneMapAgXBlenderOcio(float3 color)
+{
+    float3 shaperIn = agxOcioLg2Fwd(mul(kRec709ToEGamut, color));
+#if _TONE_MAPPER_AGX_LOOK == 0
+    float3 enc = sampleAgXTetrahedral(gAgXBaseLut, 57, shaperIn);
+    return pow(max(float3(0.0), enc), float3(2.4));
+#else
+    float3 compLg2 = sampleAgXTetrahedral(gAgXLumCompLut, 37, shaperIn);
+    float3 compEG = agxOcioLg2Inv(compLg2);
+    float3 agxLog = agxOcioLg2Fwd(mul(kEGamutToInset2020, compEG));
+    if (kAgXLook == 1u)
+    {
+        agxLog = agxOcioShadowSpline(agxOcioShadowSpline(agxLog, 0.2), 0.35);
+        agxLog = select(agxLog >= float3(0.0), pow(abs(agxLog), float3(1.0912)), agxLog);
+    }
+    else if (kAgXLook == 2u)
+    {
+        float y = dot(agxOcioLg2Inv(agxLog), float3(0.26581804, 0.59846986, 0.13571210));
+        float yLg = (log2(max(y, kAgXFltMin)) - kAgXOcioMinEv) / kAgXOcioSpanEv;
+        agxLog = float3(yLg, yLg, yLg);
+    }
+    else if (kAgXLook == 3u) agxLog = agxApplyContrastLook(agxLog, 1.57, 0.90);
+    else if (kAgXLook == 4u) agxLog = agxApplyContrastLook(agxLog, 1.40, 0.95);
+    else if (kAgXLook == 5u) agxLog = agxApplyContrastLook(agxLog, 1.20, 1.00);
+    else if (kAgXLook == 6u) agxLog = agxApplyContrastLook(agxLog, 1.00, 1.00);
+    else if (kAgXLook == 7u) agxLog = agxApplyContrastLook(agxLog, 0.90, 1.05);
+    else if (kAgXLook == 8u) agxLog = agxApplyContrastLook(agxLog, 0.80, 1.10);
+    else if (kAgXLook == 9u) agxLog = agxApplyContrastLook(agxLog, 0.70, 1.15);
+
+    float3 egOut = mul(kInset2020ToEGamut, agxOcioLg2Inv(agxLog));
+    float3 enc = sampleAgXTetrahedral(gAgXBaseLut, 57, agxOcioLg2Fwd(egOut));
+    return pow(max(float3(0.0), enc), float3(2.4));
+#endif
+}
+#endif
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Khronos PBR Neutral. Ported from KhronosGroup/ToneMapping PBR_Neutral/pbrNeutral.glsl at
 // KhronosGroup/ToneMapping@180b1a7b. Copyright The Khronos Group Inc. Licensed under the Apache License, Version 2.0
@@ -243,9 +403,17 @@ float3 toneMap(float3 color)
     case (uint)ToneMapperOperator::Aces:
         return toneMapAces(color);
     case kOperatorAgX:
+#ifdef _TONE_MAPPER_AGX_BLENDER_OCIO
+        return toneMapAgXBlenderOcio(color);
+#else
         return toneMapAgX(color, false);
+#endif
     case kOperatorAgXPunchy:
+#ifdef _TONE_MAPPER_AGX_BLENDER_OCIO
+        return toneMapAgXBlenderOcio(color);
+#else
         return toneMapAgX(color, true);
+#endif
     case kOperatorPBRNeutral:
         return toneMapPBRNeutral(color);
     default:

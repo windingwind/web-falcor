@@ -206,6 +206,8 @@ const kContractCases: readonly PassContractCase[] = [
             whiteBalance: true,
             whitePoint: 5000,
             operator: "AgX",
+            agxMode: "BlenderOCIO",
+            agxLook: "Punchy",
             clamp: false,
             whiteMaxLuminance: 4,
             whiteScale: 6,

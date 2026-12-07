@@ -10,10 +10,23 @@
  * tests/gpu/suites/colour-pipeline.gpu.test.ts.
  */
 
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { Properties, RenderPassReflection, ResourceFormat, createPass, type CompileData, type Device, type RenderContext, type Scene } from "@web-falcor/falcor";
 import "../src/index.js";
-import type { ToneMapper } from "../src/ToneMapper/ToneMapper.js";
+import {
+    evalAgXBlenderOcioCpu,
+    getAgXLutTables,
+    kAgXBaseLutSize,
+    kAgXBlenderLookLabels,
+    kAgXLumCompLutSize,
+    type AgXLookName,
+    type ToneMapper,
+} from "../src/ToneMapper/ToneMapper.js";
+
+const kRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
 const kStubDevice = {} as Device;
 const kCompileData: CompileData = { defaultTexDims: [8, 8] };
@@ -181,5 +194,78 @@ describe("Auto-exposure nodes", () => {
         expect(make({ minEV: 3, maxEV: 2 })).toThrow(/minEV .* must not exceed maxEV/);
         expect(make({ highPercentile: 1.5 })).toThrow(/'highPercentile' must be a finite number in \[0, 1\]/);
         expect(make({ speedUp: -1 })).toThrow(/'speedUp'/);
+    });
+});
+
+describe("ToneMapper AgX BlenderOCIO deterministic LUTs & looks (A411)", () => {
+    it("defaults to Analytic / None and omits agxMode & agxLook from getProperties() at defaults for frozen v1 compatibility", () => {
+        const def = createPass(kStubDevice, "ToneMapper", new Properties({ operator: "AgX" })) as ToneMapper;
+        expect(def.agxMode).toBe("Analytic");
+        expect(def.agxLook).toBe("None");
+        const defJson = def.getProperties().toJSON();
+        expect("agxMode" in defJson).toBe(false);
+        expect("agxLook" in defJson).toBe(false);
+
+        def.setProperties(new Properties({ agxMode: "BlenderOCIO", agxLook: "HighContrast" }));
+        expect(def.agxMode).toBe("BlenderOCIO");
+        expect(def.agxLook).toBe("HighContrast");
+        const activeJson = def.getProperties().toJSON();
+        expect(activeJson["agxMode"]).toBe("BlenderOCIO");
+        expect(activeJson["agxLook"]).toBe("HighContrast");
+
+        expect(() => def.setProperties(new Properties({ agxMode: "UnknownMode" }))).toThrow(/'agxMode'/);
+        expect(() => def.setProperties(new Properties({ agxLook: "UnknownLook" }))).toThrow(/'agxLook'/);
+        expect(def.getProperties().toJSON()).toEqual(activeJson);
+
+        def.agxMode = "Analytic";
+        def.agxLook = "None";
+        expect("agxMode" in def.getProperties().toJSON()).toBe(false);
+        expect("agxLook" in def.getProperties().toJSON()).toBe(false);
+    });
+
+    it("synthesizes 57^3 and 37^3 RGBA16Float LUTs matching Blender 4.4.3 within <= 1/255 across all 10 looks", () => {
+        const { baseSrgb57, lumComp37 } = getAgXLutTables();
+        expect(baseSrgb57.length).toBe(kAgXBaseLutSize ** 3 * 4);
+        expect(lumComp37.length).toBe(kAgXLumCompLutSize ** 3 * 4);
+
+        const fixturePath = path.resolve(kRepoRoot, "tests/gpu/assets/colour/blender-view-transforms.json");
+        const fixture = JSON.parse(fs.readFileSync(fixturePath, "utf8")) as {
+            samples: [number, number, number][];
+            AgXLooks: Record<string, [number, number, number][]>;
+        };
+        const srgbEnc = (v: number): number => {
+            const c = Math.min(1, Math.max(0, v));
+            return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+        };
+
+        for (const [lookKey, blenderLabel] of Object.entries(kAgXBlenderLookLabels) as [AgXLookName, string][]) {
+            const ref = fixture.AgXLooks[blenderLabel];
+            expect(ref, blenderLabel).toBeDefined();
+            let max255 = 0;
+            for (let i = 0; i < fixture.samples.length; i++) {
+                const lin = evalAgXBlenderOcioCpu(fixture.samples[i]!, lookKey);
+                for (let ch = 0; ch < 3; ch++) {
+                    const diff255 = Math.abs(srgbEnc(lin[ch]!) - ref![i]![ch]!) * 255;
+                    if (diff255 > max255) max255 = diff255;
+                }
+            }
+            expect(max255, `${lookKey} (${blenderLabel}) max255=${max255.toFixed(4)}`).toBeLessThanOrEqual(1.0);
+        }
+    });
+
+    it("sets agxMode: 'BlenderOCIO' explicitly in v2 item template and Blender-comparison validation graphs", async () => {
+        const physicsMod = await import(path.resolve(kRepoRoot, "v2r/examples/physics-replay.mjs"));
+        const physIr = physicsMod.physicsRenderGraph();
+        const tone = physIr.passes.find((p: { type: string }) => p.type === "ToneMapper");
+        expect(tone?.params?.agxMode).toBe("BlenderOCIO");
+
+        for (const rel of [
+            "v2r/examples/particle-baffle.mjs",
+            "v2r/validation/imported-renderer-controls.mjs",
+            "v2r/validation/imported-light-reference.mjs",
+        ]) {
+            const src = fs.readFileSync(path.resolve(kRepoRoot, rel), "utf8");
+            expect(src, rel).toContain('agxMode: "BlenderOCIO"');
+        }
     });
 });

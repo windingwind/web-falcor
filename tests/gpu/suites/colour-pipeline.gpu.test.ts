@@ -8,8 +8,8 @@
  *  3. ToneMapper with autoExposure refuses to compile without the 'exposure' edge (no hidden fallback).
  */
 
-import { Properties, RenderGraph, ResourceBindFlags, ResourceFormat, createPass, type Device } from "@web-falcor/falcor";
-import "@web-falcor/render-passes";
+import { Properties, RenderGraph, ResourceBindFlags, ResourceFormat, createPass, type Device, type PropertyValue } from "@web-falcor/falcor";
+import { evalAgXBlenderOcioCpu, kAgXBlenderLookLabels, type AgXLookName } from "@web-falcor/render-passes";
 import { expectEq, gpuTest } from "../harness/registry.js";
 
 type RGB = [number, number, number];
@@ -17,6 +17,7 @@ type RGB = [number, number, number];
 interface BlenderFixture {
     samples: RGB[];
     AgX: RGB[];
+    AgXLooks: Record<string, RGB[]>;
     "Khronos PBR Neutral": RGB[];
     Standard: RGB[];
 }
@@ -82,12 +83,17 @@ const srgbEncode = (x: number) => {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /** Runs ToneMapper over a row of linear samples and returns its clamped linear output. */
-async function toneMapRow(device: Device, samples: RGB[], operator: string): Promise<RGB[]> {
+async function toneMapRow(
+    device: Device,
+    samples: RGB[],
+    operator: string,
+    extraProps: Record<string, PropertyValue> = {},
+): Promise<RGB[]> {
     const data = new Float32Array(samples.length * 4);
     samples.forEach((s, i) => data.set([s[0], s[1], s[2], 1], i * 4));
     const src = device.createTexture2D(samples.length, 1, ResourceFormat.RGBA32Float, 1, 1, data, ResourceBindFlags.ShaderResource);
     const graph = new RenderGraph(device, "ToneMapRow");
-    graph.addPass(createPass(device, "ToneMapper", new Properties({ operator, outputFormat: "RGBA32Float", clamp: true })), "T");
+    graph.addPass(createPass(device, "ToneMapper", new Properties({ operator, outputFormat: "RGBA32Float", clamp: true, ...extraProps })), "T");
     graph.markOutput("T.dst");
     graph.setInput("T.src", src);
     await graph.init();
@@ -160,6 +166,34 @@ gpuTest("ColourPipeline.toneMapperMatchesBlenderViewTransforms", async ({ device
     expectEq(agxGreys.max255 < 8, true, `AgX greys within 8/255 of Blender (max ${agxGreys.max255})`);
     expectEq(agxAll.psnr > 33 && agxAll.max255 < 45, true, `AgX overall PSNR ${agxAll.psnr} dB, max ${agxAll.max255}/255`);
     expectEq(standard.max255 < 0.6, true, `Linear matches Blender Standard (max ${standard.max255})`);
+});
+
+gpuTest("ColourPipeline.agxBlenderOcioMatchesBlender443AcrossAllLooks", async ({ device }) => {
+    const fixture = await blenderFixture();
+    // Verify all 10 Blender 4.4.3 AgX looks with explicit agxMode: "BlenderOCIO" (<= 1/255 display target).
+    for (const [lookKey, blenderLabel] of Object.entries(kAgXBlenderLookLabels) as [AgXLookName, string][]) {
+        const gpu = await toneMapRow(device, fixture.samples, "AgX", {
+            agxMode: "BlenderOCIO",
+            ...(lookKey !== "None" ? { agxLook: lookKey } : {}),
+        });
+        const cpu = fixture.samples.map((s) => map(evalAgXBlenderOcioCpu(s, lookKey), saturate));
+        const gpuVsCpu = maxAbs(gpu, cpu);
+        const vsBlender = displayError(gpu, fixture.AgXLooks[blenderLabel]!);
+        console.error(
+            `# AgX BlenderOCIO [${blenderLabel}]: max ${vsBlender.max255.toFixed(4)}/255 mean ${vsBlender.mean255.toFixed(4)}/255 ` +
+            `PSNR ${vsBlender.psnr.toFixed(1)} dB |gpu-cpu|=${gpuVsCpu.toExponential(2)}`,
+        );
+        expectEq(gpuVsCpu < 2e-4, true, `AgX BlenderOCIO ${lookKey} matches CPU transcription (max ${gpuVsCpu})`);
+        expectEq(
+            vsBlender.max255 <= 1.0,
+            true,
+            `AgX BlenderOCIO ${blenderLabel} within <= 1/255 of Blender 4.4.3 (max ${vsBlender.max255}/255)`,
+        );
+    }
+    // Also verify operator: "AgXPunchy" with agxMode: "BlenderOCIO" maps to Blender's "AgX - Punchy" look by default.
+    const agxPunchyOp = await toneMapRow(device, fixture.samples, "AgXPunchy", { agxMode: "BlenderOCIO" });
+    const punchyErr = displayError(agxPunchyOp, fixture.AgXLooks["AgX - Punchy"]!);
+    expectEq(punchyErr.max255 <= 1.0, true, `AgXPunchy + BlenderOCIO matches Blender 'AgX - Punchy' <= 1/255 (max ${punchyErr.max255})`);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

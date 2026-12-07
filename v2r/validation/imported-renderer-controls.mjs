@@ -29,7 +29,7 @@ const graph = {
         { id: "Light", type: "DeferredLighting", params: { requirePrefiltered: true, skySpecularSamples: 256, skySpecularSeed: 0, shadowMode: "RayTraced", brdf: "LambertGGX", areaLightGrid: config.area ? 16 : 4 } },
         { id: "Opaque", type: "SceneColorPyramid" },
         { id: "Translucency", type: "ForwardTranslucency", params: { shadowMode: "RayTraced", skyLighting: "SkyVisibility" } },
-        { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces", exposureCompensation: config.exposure ?? 0, outputFormat: "RGBA32Float" } },
+        { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: config.operator ?? "Aces", agxMode: "BlenderOCIO", ...(config.agxLook ? { agxLook: config.agxLook } : {}), exposureCompensation: config.exposure ?? 0, outputFormat: "RGBA32Float" } },
         { id: "Display", type: "DisplayTransform", params: { display: "sRGB" } },
     ],
     edges: [

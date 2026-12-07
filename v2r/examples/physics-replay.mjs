@@ -21,7 +21,7 @@ const graph = {
         { id: "Light", type: "DeferredLighting", params: { requirePrefiltered: true, skySpecularSamples: 256, skySpecularSeed: 0, shadowMode: "ShadowMap" } },
         { id: "Opaque", type: "SceneColorPyramid" },
         { id: "Translucency", type: "ForwardTranslucency", params: { shadowMode: "ShadowMap", skyLighting: "SkyVisibility" } },
-        { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces", outputFormat: "RGBA32Float" } },
+        { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces", agxMode: "BlenderOCIO", outputFormat: "RGBA32Float" } },
         { id: "Display", type: "DisplayTransform", params: { display: "sRGB" } },
     ],
     edges: [

@@ -38,6 +38,7 @@ import {
     FieldType,
     ResourceBindFlags,
     ResourceFormat,
+    Texture,
     registerRenderPass,
     type CompileData,
     type Device,
@@ -48,7 +49,26 @@ import {
 } from "@web-falcor/falcor";
 
 import { PropertyReader } from "../Utils/PropertyReader.js";
+import {
+    evalAgXBlenderOcioCpu,
+    generateAgXLutTables,
+    getAgXLutTables,
+    kAgXBaseLutSize,
+    kAgXBlenderLookLabels,
+    kAgXLumCompLutSize,
+    type AgXLookName,
+} from "./AgXLut.js";
 import { calculateWhiteBalanceTransformRGB_Rec709, invertMat3, mulMat3Vec, type Mat3 } from "./ColorUtils.js";
+
+export {
+    evalAgXBlenderOcioCpu,
+    generateAgXLutTables,
+    getAgXLutTables,
+    kAgXBaseLutSize,
+    kAgXBlenderLookLabels,
+    kAgXLumCompLutSize,
+    type AgXLookName,
+};
 
 const kPassName = "ToneMapper";
 const kShaderFile = "RenderPasses/ToneMapper/ToneMapperDisplay.ps.slang";
@@ -81,6 +101,28 @@ export enum ExposureFormula {
     FalcorLegacy = 0,
     /** 1 / (1.2 * 2^EV100) with EV100 = log2(fNumber^2 * shutter * 100 / filmSpeed) (Lagarde 2014; Filament, UE). */
     EV100Standard = 1,
+}
+
+/** AgX evaluation mode (A411 / G55). Default stays Analytic for the frozen v1 contract. */
+export enum AgXMode {
+    /** Filament's Apache-2.0 analytic polynomial approximation (frozen v1 default). */
+    Analytic = 0,
+    /** Blender 4.4.3 OpenColorIO AgX pipeline over deterministically generated 37^3 + 57^3 tetrahedral 3D LUTs. */
+    BlenderOCIO = 1,
+}
+
+/** Blender 4.4.3 OpenColorIO AgX looks (active when agxMode === "BlenderOCIO"). */
+export enum AgXLook {
+    None = 0,
+    Punchy = 1,
+    Greyscale = 2,
+    VeryHighContrast = 3,
+    HighContrast = 4,
+    MediumHighContrast = 5,
+    BaseContrast = 6,
+    MediumLowContrast = 7,
+    LowContrast = 8,
+    VeryLowContrast = 9,
 }
 
 // Native clamps (ToneMapper.cpp); property updates outside them are rejected, the python setters clamp like native.
@@ -124,6 +166,8 @@ function sceneExposureOverrides(scene: Scene): { filmSpeed?: number; fNumber?: n
 
 export class ToneMapper extends RenderPass {
     private mOperator = ToneMapOperator.Aces;
+    private mAgxMode = AgXMode.Analytic;
+    private mAgxLook = AgXLook.None;
     private mExposureCompensation = 0;
     private mAutoExposure = false;
     /** Authored film speed, f-number and shutter (getProperties); the scene metadata may override them per field. */
@@ -148,6 +192,8 @@ export class ToneMapper extends RenderPass {
     /** Native kFixedOutputSize default (used when outputSize == Fixed). */
     private fixedOutputSize: [number, number] = [512, 512];
     private pass: FullScreenPass | null = null;
+    private agxBaseLut: Texture | null = null;
+    private agxLumCompLut: Texture | null = null;
     private fbo = new Fbo();
 
     constructor(device: Device, props: Properties) {
@@ -168,6 +214,8 @@ export class ToneMapper extends RenderPass {
         const whiteBalance = reader.boolean("whiteBalance", this.mWhiteBalance);
         const whitePoint = reader.number("whitePoint", this.mWhitePoint, kWhitePointMin, kWhitePointMax);
         const operator = reader.enumeration("operator", this.mOperator, ToneMapOperator);
+        const agxMode = reader.enumeration("agxMode", this.mAgxMode, AgXMode);
+        const agxLook = reader.enumeration("agxLook", this.mAgxLook, AgXLook);
         const clamp = reader.boolean("clamp", this.mClamp);
         const whiteMaxLuminance = reader.number("whiteMaxLuminance", this.mWhiteMaxLuminance, kWhiteMaxLuminanceMin, kWhiteMaxLuminanceMax);
         const whiteScale = reader.number("whiteScale", this.mWhiteScale, kWhiteScaleMin, kWhiteScaleMax);
@@ -184,7 +232,15 @@ export class ToneMapper extends RenderPass {
         if (outputSize !== this.outputSize || fixedOutputSize[0] !== this.fixedOutputSize[0] || fixedOutputSize[1] !== this.fixedOutputSize[1] || outputFormat !== this.outputFormat || autoExposure !== this.mAutoExposure) {
             this.requestRecompile(); // reflected I/O changes
         }
-        if (operator !== this.mOperator || clamp !== this.mClamp || autoExposure !== this.mAutoExposure) this.pass = null; // shader defines
+        if (
+            operator !== this.mOperator ||
+            agxMode !== this.mAgxMode ||
+            agxLook !== this.mAgxLook ||
+            clamp !== this.mClamp ||
+            autoExposure !== this.mAutoExposure
+        ) {
+            this.pass = null; // shader defines
+        }
         this.outputSize = outputSize;
         this.fixedOutputSize = fixedOutputSize;
         this.outputFormat = outputFormat;
@@ -196,6 +252,8 @@ export class ToneMapper extends RenderPass {
         this.mWhiteBalance = whiteBalance;
         this.mWhitePoint = whitePoint;
         this.mOperator = operator;
+        this.mAgxMode = agxMode;
+        this.mAgxLook = agxLook;
         this.mClamp = clamp;
         this.mWhiteMaxLuminance = whiteMaxLuminance;
         this.mWhiteScale = whiteScale;
@@ -227,6 +285,8 @@ export class ToneMapper extends RenderPass {
             exposureMode: ExposureMode[this.mExposureMode]!,
             exposureFormula: ExposureFormula[this.mExposureFormula]!,
         });
+        if (this.mAgxMode !== AgXMode.Analytic) props.agxMode = AgXMode[this.mAgxMode]!;
+        if (this.mAgxLook !== AgXLook.None) props.agxLook = AgXLook[this.mAgxLook]!;
         return new Properties(props);
     }
 
@@ -280,6 +340,22 @@ export class ToneMapper extends RenderPass {
         const op = ToneMapOperator[name as keyof typeof ToneMapOperator];
         if (op === undefined) throw new RuntimeError(`Invalid enum name '${name}'`);
         this.setProperties(new Properties({ operator: name }));
+    }
+    get agxMode(): string {
+        return AgXMode[this.mAgxMode]!;
+    }
+    set agxMode(name: string) {
+        const mode = AgXMode[name as keyof typeof AgXMode];
+        if (mode === undefined) throw new RuntimeError(`Invalid enum name '${name}'`);
+        this.setProperties(new Properties({ agxMode: name }));
+    }
+    get agxLook(): string {
+        return AgXLook[this.mAgxLook]!;
+    }
+    set agxLook(name: string) {
+        const look = AgXLook[name as keyof typeof AgXLook];
+        if (look === undefined) throw new RuntimeError(`Invalid enum name '${name}'`);
+        this.setProperties(new Properties({ agxLook: name }));
     }
     get clamp(): boolean {
         return this.mClamp;
@@ -396,6 +472,10 @@ export class ToneMapper extends RenderPass {
         const tone = ui.group("Tonemapping");
         const ops = Object.keys(ToneMapOperator).filter((k) => isNaN(Number(k)));
         tone.dropdown("Operator", ops, ToneMapOperator[this.mOperator]!, (v) => this.setProperties(new Properties({ operator: v })));
+        const agxModes = Object.keys(AgXMode).filter((k) => isNaN(Number(k)));
+        tone.dropdown("AgX Mode", agxModes, AgXMode[this.mAgxMode]!, (v) => this.setProperties(new Properties({ agxMode: v })));
+        const agxLooks = Object.keys(AgXLook).filter((k) => isNaN(Number(k)));
+        tone.dropdown("AgX Look", agxLooks, AgXLook[this.mAgxLook]!, (v) => this.setProperties(new Properties({ agxLook: v })));
         tone.slider("White Luminance", this.mWhiteMaxLuminance, 0.1, 100, 0.2, (v) => (this.whiteMaxLuminance = v)); // ReinhardModified
         tone.slider("Linear White", this.mWhiteScale, 0, 100, 0.01, (v) => (this.whiteScale = v)); // HableUc2
         tone.checkbox("Clamp Output", this.mClamp, (v) => this.setProperties(new Properties({ clamp: v })));
@@ -436,11 +516,50 @@ export class ToneMapper extends RenderPass {
         const src = renderData.getTexture("src")!;
         const dst = renderData.getTexture("dst")!;
 
+        const useBlenderAgx =
+            this.mAgxMode === AgXMode.BlenderOCIO &&
+            (this.mOperator === ToneMapOperator.AgX || this.mOperator === ToneMapOperator.AgXPunchy);
+        const effectiveAgxLook =
+            this.mOperator === ToneMapOperator.AgXPunchy && this.mAgxLook === AgXLook.None
+                ? AgXLook.Punchy
+                : this.mAgxLook;
+
         if (!this.pass) {
             const defines: Record<string, string | number> = { _TONE_MAPPER_OPERATOR: this.mOperator };
             if (this.mClamp) defines["_TONE_MAPPER_CLAMP"] = 1;
             if (this.mAutoExposure) defines["_TONE_MAPPER_EXPOSURE_EDGE"] = 1;
+            if (useBlenderAgx) {
+                defines["_TONE_MAPPER_AGX_BLENDER_OCIO"] = 1;
+                defines["_TONE_MAPPER_AGX_LOOK"] = effectiveAgxLook;
+            }
             this.pass = FullScreenPass.create(this.device, { path: kShaderFile, defines });
+        }
+
+        if (useBlenderAgx) {
+            if (!this.agxBaseLut) {
+                const { baseSrgb57 } = getAgXLutTables();
+                this.agxBaseLut = this.device.createTexture3D(
+                    kAgXBaseLutSize,
+                    kAgXBaseLutSize,
+                    kAgXBaseLutSize,
+                    ResourceFormat.RGBA16Float,
+                    1,
+                    ResourceBindFlags.ShaderResource,
+                );
+                this.agxBaseLut.setSubresourceBlob(0, 0, baseSrgb57);
+            }
+            if (effectiveAgxLook !== AgXLook.None && !this.agxLumCompLut) {
+                const { lumComp37 } = getAgXLutTables();
+                this.agxLumCompLut = this.device.createTexture3D(
+                    kAgXLumCompLutSize,
+                    kAgXLumCompLutSize,
+                    kAgXLumCompLutSize,
+                    ResourceFormat.RGBA16Float,
+                    1,
+                    ResourceBindFlags.ShaderResource,
+                );
+                this.agxLumCompLut.setSubresourceBlob(0, 0, lumComp37);
+            }
         }
 
         // Exposure folds into the color transform (mirrors updateColorTransform:
@@ -457,6 +576,10 @@ export class ToneMapper extends RenderPass {
         root["PerImageCB"]["gParams"]["whiteMaxLuminance"] = this.mWhiteMaxLuminance;
         root["PerImageCB"]["gParams"]["colorTransform"] = colorTransform;
         if (this.mAutoExposure) root["gExposureTex"] = renderData.getTexture("exposure")!;
+        if (useBlenderAgx) {
+            root["gAgXBaseLut"] = this.agxBaseLut!;
+            if (effectiveAgxLook !== AgXLook.None) root["gAgXLumCompLut"] = this.agxLumCompLut!;
+        }
 
         this.fbo.attachColorTarget(dst, 0);
         this.pass.execute(ctx, this.fbo);

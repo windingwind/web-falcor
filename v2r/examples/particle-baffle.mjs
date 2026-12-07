@@ -62,7 +62,7 @@ const kGraph = {
             },
         },
         { id: "Merge", type: "DepthComposite", params: { alphaMode: "additive" } },
-        { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces", outputFormat: "RGBA32Float" } },
+        { id: "Tone", type: "ToneMapper", params: { autoExposure: false, operator: "Aces", agxMode: "BlenderOCIO", outputFormat: "RGBA32Float" } },
         { id: "Display", type: "DisplayTransform", params: { display: "sRGB" } },
     ],
     edges: [
