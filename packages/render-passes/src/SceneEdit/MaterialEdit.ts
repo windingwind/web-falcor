@@ -307,9 +307,9 @@ export class MaterialEdit extends RenderPass {
                     mat.extension = ext as typeof mat.extension;
                 }
                 scene.updateMaterial(index);
+                scene.markMaterialEditApplied(index);
                 editedCount++;
             }
-            if (editedCount > 0) scene.markMaterialEditApplied();
         }
 
         const out = data.getTexture("state");

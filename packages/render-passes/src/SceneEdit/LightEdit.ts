@@ -416,6 +416,7 @@ export class LightEdit extends RenderPass {
             const curEnv = scene.getEnvMap();
             if (p.action === "Enable" && p.active === false) {
                 scene.setEnvMap(null, { isOverride: true });
+                scene.markEnvEditApplied();
                 return;
             }
             const targetIntensity = p.intensity !== undefined
@@ -426,6 +427,7 @@ export class LightEdit extends RenderPass {
             if (p.color !== undefined) {
                 const env = makeSolidOrHemisphereEnv(this.device, p.color, p.groundColor, targetIntensity, targetRot);
                 scene.setEnvMap(env, { isOverride: true });
+                scene.markEnvEditApplied();
                 return;
             }
             const env = curEnv ?? baseEnv.envMap;
@@ -436,6 +438,7 @@ export class LightEdit extends RenderPass {
             env.intensity = targetIntensity;
             env.setRotation([targetRot[0], targetRot[1], targetRot[2]]);
             scene.setEnvMap(env, { isOverride: true });
+            scene.markEnvEditApplied();
             return;
         }
 
@@ -458,6 +461,7 @@ export class LightEdit extends RenderPass {
                 if (mat.header) mat.header.emissive = mat.basic.emissiveFactor > 0;
             }
             scene.updateMaterial(matIdx);
+            scene.markEmissiveEditApplied(matIdx);
             return;
         }
 
@@ -470,18 +474,21 @@ export class LightEdit extends RenderPass {
             if (existingIdx >= 0) throw new Error(`${kPassName}: light '${p.lightId}' already exists`);
             entries.push({ id: p.lightId, light: this.buildNewAnalyticLight() });
             scene.replaceAnalyticLights(entries);
+            scene.markLightEditAdded(p.lightId);
             return;
         }
         if (existingIdx < 0) throw new Error(`${kPassName}: unknown light '${p.lightId}'`);
         if (p.action === "Remove") {
             entries.splice(existingIdx, 1);
             scene.replaceAnalyticLights(entries);
+            if (kSceneIdPattern.test(p.lightId)) scene.markLightEditModified(p.lightId);
             return;
         }
         const target = entries[existingIdx]!.light;
         if (p.action === "Enable") {
             target.active = p.active ?? true;
             scene.replaceAnalyticLights(entries);
+            if (kSceneIdPattern.test(p.lightId)) scene.markLightEditModified(p.lightId);
             return;
         }
         // Action "Set"
@@ -523,6 +530,7 @@ export class LightEdit extends RenderPass {
             target.penumbraAngle = Math.max(0, outer - inner);
         }
         scene.replaceAnalyticLights(entries);
+        if (kSceneIdPattern.test(p.lightId)) scene.markLightEditModified(p.lightId);
     }
 
     override execute(context: RenderContext, data: RenderData): void {
@@ -532,7 +540,6 @@ export class LightEdit extends RenderPass {
         if (!chained) scene.restoreImportedLighting();
         if (this.mParams.enabled) {
             this.applyEdit(scene);
-            scene.markLightingEditApplied();
         }
         const out = data.getTexture("state");
         if (out) context.clearTexture(out, [scene.activeLights.length, this.mParams.enabled ? 1 : 0, 0, 1]);

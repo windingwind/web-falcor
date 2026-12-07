@@ -2233,9 +2233,12 @@ export class Scene {
     });
     /** Stable light IDs (`scene:N` or `user:<name>`) aligned 1:1 with `this.analyticLights` (A223). */
     private analyticLightIds: string[] = [];
-    /** Tracks whether a MaterialEdit / LightEdit node mutated this scene since the last baseline restore (A223). */
-    private materialEditDirty = false;
-    private lightingEditDirty = false;
+    /** Per-target ownership sets tracking only state mutated by MaterialEdit / LightEdit nodes (A223). */
+    private readonly ownedMaterialEditIndices = new Set<number>();
+    private readonly ownedAddedLightIds = new Set<string>();
+    private readonly ownedModifiedLightIds = new Set<string>();
+    private readonly ownedEmissiveEditIndices = new Set<number>();
+    private ownedEnvEdit = false;
 
     /** Documented read-only snapshot of the scene's imported materials, lights, and environment (A223). */
     get importedBaseline(): SceneImportedBaseline {
@@ -2246,20 +2249,30 @@ export class Scene {
         });
     }
 
-    /** Marks that a MaterialEdit graph node applied overrides to this scene; cleared on restoreImportedMaterials(). */
-    markMaterialEditApplied(): void { this.materialEditDirty = true; }
-    /** Marks that a LightEdit graph node applied overrides to this scene; cleared on restoreImportedLighting(). */
-    markLightingEditApplied(): void { this.lightingEditDirty = true; }
-    /** True when MaterialEdit overrides are currently active on this scene. */
-    get hasMaterialEditOverrides(): boolean { return this.materialEditDirty; }
-    /** True when LightEdit overrides are currently active on this scene. */
-    get hasLightingEditOverrides(): boolean { return this.lightingEditDirty; }
+    /** Marks that a MaterialEdit graph node applied overrides to `materialIndex` (restored on next frame start). */
+    markMaterialEditApplied(materialIndex: number): void { this.ownedMaterialEditIndices.add(materialIndex); }
+    /** Marks that a LightEdit graph node added a `user:<name>` light. */
+    markLightEditAdded(lightId: string): void { this.ownedAddedLightIds.add(lightId); }
+    /** Marks that a LightEdit graph node modified/disabled/removed an imported `scene:N` light. */
+    markLightEditModified(lightId: string): void { this.ownedModifiedLightIds.add(lightId); }
+    /** Marks that a LightEdit graph node modified an `emissive:N` material's emissive factor. */
+    markEmissiveEditApplied(materialIndex: number): void { this.ownedEmissiveEditIndices.add(materialIndex); }
+    /** Marks that a LightEdit graph node modified `env:world`. */
+    markEnvEditApplied(): void { this.ownedEnvEdit = true; }
+    /** True when any MaterialEdit overrides are currently active on this scene. */
+    get hasMaterialEditOverrides(): boolean { return this.ownedMaterialEditIndices.size > 0; }
+    /** True when any LightEdit overrides are currently active on this scene. */
+    get hasLightingEditOverrides(): boolean {
+        return this.ownedAddedLightIds.size > 0 || this.ownedModifiedLightIds.size > 0 || this.ownedEmissiveEditIndices.size > 0 || this.ownedEnvEdit;
+    }
 
-    /** Restores all materials to `importedBaseline.materials` when MaterialEdit overrides were applied (A223). */
+    /** Restores ONLY materials owned by prior MaterialEdit nodes (preserving unrelated live/API material edits). */
     restoreImportedMaterials(): void {
-        if (!this.materialEditDirty) return;
-        this.materialEditDirty = false;
-        for (let i = 0; i < this._importedMaterials.length && i < this.materialDescs.length; i++) {
+        if (this.ownedMaterialEditIndices.size === 0) return;
+        const owned = [...this.ownedMaterialEditIndices];
+        this.ownedMaterialEditIndices.clear();
+        for (const i of owned) {
+            if (i < 0 || i >= this._importedMaterials.length || i >= this.materialDescs.length) continue;
             const snap = this._importedMaterials[i]!;
             const mat = this.materialDescs[i]!;
             mat.header = { ...snap.header };
@@ -2269,25 +2282,61 @@ export class Scene {
         }
     }
 
-    /** Restores analytic lights, emissive factors, and environment map to `importedBaseline` when LightEdit overrides were applied (A223). */
+    /** Restores ONLY lights, emissives, and environment owned by prior LightEdit nodes (preserving unrelated live/API edits). */
     restoreImportedLighting(): void {
-        if (!this.lightingEditDirty) return;
-        this.lightingEditDirty = false;
-        this.replaceAnalyticLights(this._importedLights.map((entry) => ({ id: entry.id, light: cloneAnalyticLight(entry.light) })));
-        for (const m of this._importedMaterials) {
-            if (!m.header.emissive) continue;
-            const mat = this.materialDescs[m.index];
-            if (!mat) continue;
-            mat.basic.emissiveFactor = m.basic.emissiveFactor ?? 1;
-            if (mat.header) mat.header.emissive = true;
-            this.updateMaterial(m.index);
+        if (!this.hasLightingEditOverrides) return;
+        if (this.ownedAddedLightIds.size > 0 || this.ownedModifiedLightIds.size > 0) {
+            const added = new Set(this.ownedAddedLightIds);
+            const modified = new Set(this.ownedModifiedLightIds);
+            this.ownedAddedLightIds.clear();
+            this.ownedModifiedLightIds.clear();
+            // Keep all lights NOT added by LightEdit; restore any modified imported light in place.
+            const kept: { id: string; light: AnalyticLight }[] = [];
+            const presentIds = new Set<string>();
+            for (let i = 0; i < this.analyticLights.length; i++) {
+                const id = this.analyticLightIds[i] ?? `scene:${i}`;
+                if (added.has(id)) continue;
+                if (modified.has(id)) {
+                    const snap = this._importedLights.find((e) => e.id === id);
+                    if (snap) {
+                        kept.push({ id, light: cloneAnalyticLight(snap.light) });
+                        presentIds.add(id);
+                        continue;
+                    }
+                }
+                kept.push({ id, light: this.analyticLights[i]! });
+                presentIds.add(id);
+            }
+            // Re-insert any imported lights that were removed by LightEdit at their baseline order.
+            for (const snap of this._importedLights) {
+                if (modified.has(snap.id) && !presentIds.has(snap.id)) {
+                    const insertAt = Math.min(snap.index, kept.length);
+                    kept.splice(insertAt, 0, { id: snap.id, light: cloneAnalyticLight(snap.light) });
+                }
+            }
+            this.replaceAnalyticLights(kept);
         }
-        const envBase = this._importedEnvironment;
-        if (envBase.envMap) {
-            envBase.envMap.intensity = envBase.intensity;
-            envBase.envMap.setRotation([envBase.rotationDeg[0], envBase.rotationDeg[1], envBase.rotationDeg[2]]);
+        if (this.ownedEmissiveEditIndices.size > 0) {
+            const emissives = [...this.ownedEmissiveEditIndices];
+            this.ownedEmissiveEditIndices.clear();
+            for (const idx of emissives) {
+                const snap = this._importedMaterials[idx];
+                const mat = this.materialDescs[idx];
+                if (!snap || !mat) continue;
+                mat.basic.emissiveFactor = snap.basic.emissiveFactor ?? 1;
+                if (mat.header) mat.header.emissive = Boolean(snap.header.emissive);
+                this.updateMaterial(idx);
+            }
         }
-        this.setEnvMap(envBase.envMap, { isOverride: true });
+        if (this.ownedEnvEdit) {
+            this.ownedEnvEdit = false;
+            const envBase = this._importedEnvironment;
+            if (envBase.envMap) {
+                envBase.envMap.intensity = envBase.intensity;
+                envBase.envMap.setRotation([envBase.rotationDeg[0], envBase.rotationDeg[1], envBase.rotationDeg[2]]);
+            }
+            this.setEnvMap(envBase.envMap, { isOverride: true });
+        }
     }
 
     /** Stable light IDs aligned with `scene.lights` (`scene:N` for imported lights, `user:<name>` for added lights). */

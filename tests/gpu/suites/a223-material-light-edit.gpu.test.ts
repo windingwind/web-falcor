@@ -317,3 +317,51 @@ gpuTest("A223.sameSceneRemovalAndUneditedGraphIsolation", async ({ device }) => 
         throw new Error(`Expected removing MaterialEdit+LightEdit from graph to restore pre-edit state identically, maxDiff=${remErr}`);
     }
 });
+
+gpuTest("A223.preservesUnrelatedLiveMaterialAndEnvEdits", async ({ device }) => {
+    const size = 32;
+    const scene = await makeTwoQuadTexturedScene(device);
+
+    // Apply unrelated live/API edits: material 1 (right quad) -> bright magenta, envMap -> strong green sky.
+    const rightMat = scene.getMaterial(1);
+    rightMat.basic.baseColor = new float4(1, 0, 1, 1);
+    scene.updateMaterial(1);
+    const liveGreenEnv = new EnvMap(device, { width: 1, height: 1, data: new Float32Array([0, 1.5, 0, 1]) } as never);
+    scene.setEnvMap(liveGreenEnv, { isOverride: true });
+
+    const uneditedGraph = new RenderGraph(device, "A223 live baseline");
+    uneditedGraph.onResize(size, size);
+    uneditedGraph.addPass(createPass(device, "GBufferRaster", {}), "G");
+    uneditedGraph.addPass(createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" }), "L");
+    uneditedGraph.addEdge("G.vbuffer", "L.vbuffer");
+    uneditedGraph.markOutput("L.color");
+    uneditedGraph.setScene(scene);
+    uneditedGraph.execute(device.getRenderContext());
+    const liveBaselineBuf = await readOutput(device, uneditedGraph, "L.color", size, size);
+
+    // Run a graph that edits ONLY material 0 (left quad) and ONLY analytic light scene:0 (never material 1 or env:world).
+    const partialGraph = new RenderGraph(device, "A223 partial edit");
+    partialGraph.onResize(size, size);
+    partialGraph.addPass(
+        createPass(device, "MaterialEdit", { targetMode: "Index", materialIndex: 0, preserveTextures: false, baseColor: [0.1, 0.1, 0.1] }),
+        "ME0",
+    );
+    partialGraph.addPass(createPass(device, "LightEdit", { lightId: "scene:0", action: "Set", intensity: 0.5 }), "LE0");
+    partialGraph.addPass(createPass(device, "GBufferRaster", {}), "G");
+    partialGraph.addPass(createPass(device, "DeferredLighting", { envLighting: true, shadowMode: "None" }), "L");
+    partialGraph.addEdge("ME0.state", "G.materialState");
+    partialGraph.addEdge("ME0.state", "L.materialState");
+    partialGraph.addEdge("LE0.state", "L.lightingState");
+    partialGraph.addEdge("G.vbuffer", "L.vbuffer");
+    partialGraph.markOutput("L.color");
+    partialGraph.setScene(scene);
+    partialGraph.execute(device.getRenderContext());
+
+    // Now re-execute the unedited graph: ONLY material 0 and scene:0 are restored; live material 1 & live green envMap MUST be preserved!
+    uneditedGraph.execute(device.getRenderContext());
+    const afterBuf = await readOutput(device, uneditedGraph, "L.color", size, size);
+    const err = maxDiff(liveBaselineBuf, afterBuf);
+    if (err > 1e-5) {
+        throw new Error(`Expected unrelated live edits (material 1 + live EnvMap) to survive MaterialEdit(0)+LightEdit(scene:0), maxDiff=${err}`);
+    }
+});
