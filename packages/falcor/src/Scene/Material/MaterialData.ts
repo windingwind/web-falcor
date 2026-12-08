@@ -296,6 +296,8 @@ export interface BasicMaterialDesc {
     unfactoredMetalRough?: number;
     applyBaseColorFactor?: boolean;
     applyMetalRoughFactors?: boolean;
+    /** glTF specular-glossiness factors and diffuse attenuation (separate from legacy OBJ/FBX SpecGloss). */
+    gltfSpecGloss?: boolean;
     /** Multiply texEmissive RGB by `emissive` in the shader (glTF shader-constant emissiveFactor, A199). */
     applyEmissiveFactor?: boolean;
     /** Multiply texSpecularTransmission R by `specularTransmission` in the shader (glTF shader-constant transmissionFactor, A199). */
@@ -341,7 +343,7 @@ export function packBasicMaterialBlob(header: MaterialHeaderDesc, mat: BasicMate
         (mat.applyTransmissionWeightFactor ? 0x10000000 : 0) |
         (mat.applyEmissiveFactor ? 0x20000000 : 0) |
         (mat.applyBaseColorFactor ? 0x40000000 : 0) |
-        (mat.applyMetalRoughFactors ? 0x80000000 : 0);
+        ((mat.applyMetalRoughFactors || mat.gltfSpecGloss) ? 0x80000000 : 0);
     dv.setUint32(off, ((mat.shadingModel ?? ShadingModel.MetalRough) & 0x1) | ((normalMapType & 0x3) << 1) | factorFlags, true);
     off += 4;
     dv.setFloat32(off, mat.emissiveFactor ?? 1, true); off += 4;

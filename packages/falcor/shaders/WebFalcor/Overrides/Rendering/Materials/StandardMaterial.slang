@@ -105,8 +105,7 @@ struct StandardMaterial : MaterialBase, IMaterial
 
         // Sample the specular texture.
         // Depending on the shading model this encodes the material parameters differently.
-        float4 spec = ms.sampleTextureSlot(data, 1 /* TextureSlot.Specular */, data.texSpecular, s, sd.uv, sd.uv1, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
-        if (data.usesMetalRoughFactors()) spec.gb *= data.specular.gb;
+        const float4 spec = ms.sampleStandardSpecular(data, s, sd.uv, sd.uv1, lod);
         // WebFalcor (A211): the Principled lobes for the energy terms (MaterialSystem.getPrincipledLobes' values).
         float lobeMetallic = 0.f;
         float3 lobeBase = float3(0.f);
@@ -146,7 +145,7 @@ struct StandardMaterial : MaterialBase, IMaterial
 #if MATERIAL_SYSTEM_HAS_SPEC_GLOSS_MATERIALS
         else // ShadingModel::SpecGloss
         {
-            d.diffuse = baseColor;
+            d.diffuse = baseColor * data.getSpecGlossDiffuseScale(spec.rgb);
             d.specular = spec.rgb;
             d.roughness = 1 - spec.a;
             d.metallic = getMetallic(d.diffuse, d.specular);
@@ -362,8 +361,7 @@ struct StandardMaterial : MaterialBase, IMaterial
 
         // Sample the specular texture.
         // Depending on the shading model this encodes the material parameters differently.
-        float4 _spec = no_diff ms.sampleTextureSlot(data, 1 /* TextureSlot.Specular */, data.texSpecular, s, sd.uv, sd.uv1, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
-        if (data.usesMetalRoughFactors()) _spec.gb *= data.specular.gb;
+        const float4 _spec = no_diff ms.sampleStandardSpecular(data, s, sd.uv, sd.uv1, lod);
         // A211: the Principled lobes for the energy terms (as in setupMaterialInstance; not differentiated).
         float lobeMetallic = 0.f;
         float3 lobeBase = float3(0.f);
@@ -415,7 +413,7 @@ struct StandardMaterial : MaterialBase, IMaterial
 #if MATERIAL_SYSTEM_HAS_SPEC_GLOSS_MATERIALS
         else // ShadingModel::SpecGloss
         {
-            d.diffuse = baseColor;
+            d.diffuse = baseColor * (no_diff data.getSpecGlossDiffuseScale(_spec.rgb));
             d.specular = _spec.rgb;
             d.roughness = 1 - _spec.a;
             d.metallic = getMetallic(d.diffuse, d.specular);

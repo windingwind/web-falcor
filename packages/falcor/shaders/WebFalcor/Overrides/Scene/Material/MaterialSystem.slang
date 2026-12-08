@@ -602,6 +602,23 @@ struct MaterialSystem : IBsdfLut
         return strength > 0.f;
     }
 
+    /** Standard specular slot: MetalRough uses G/B factors, glTF SpecGloss uses linear RGBA factors. */
+    float4 sampleStandardSpecular<L:ITextureSampler>(const BasicMaterialData data, SamplerState s,
+        const float2 uv, const float2 uv1, L lod)
+    {
+        const bool factors = data.usesSpecularTextureFactors();
+        float4 spec = sampleTextureSlot(data, 1 /* TextureSlot.Specular */, data.texSpecular, s, uv, uv1,
+            factors ? float4(1.f) : float4(data.specular), lod);
+        if (factors)
+        {
+#if MATERIAL_SYSTEM_HAS_SPEC_GLOSS_MATERIALS
+            if (data.getShadingModel() == ShadingModel::SpecGloss) return spec * float4(data.specular);
+#endif
+            spec.gb *= data.specular.gb;
+        }
+        return spec;
+    }
+
     /** WebFalcor: F90 of a standard material's specular reflection. With KHR_materials_specular it is 1 for a
         weight > 0 (Cycles keeps F90 = 1 and only rescales F0) and metallic for weight 0 (no dielectric lobe), else 1. */
     float getSpecularF90<L:ITextureSampler>(const uint materialID, const float2 uv, const float2 uv1, L lod)
@@ -613,8 +630,7 @@ struct MaterialSystem : IBsdfLut
         float weight;
         float3 color;
         if (!getSpecularExtension(data, s, uv, uv1, lod, weight, color)) return 1.f;
-        float4 spec = sampleTextureSlot(data, 1 /* TextureSlot.Specular */, data.texSpecular, s, uv, uv1, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
-        if (data.usesMetalRoughFactors()) spec.b *= data.specular.b;
+        const float4 spec = sampleStandardSpecular(data, s, uv, uv1, lod);
         return weight > 0.f ? 1.f : spec.b;
     }
 
@@ -631,8 +647,7 @@ struct MaterialSystem : IBsdfLut
         const float3 baseColor = data.usesBaseColorFactor()
             ? sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texBaseColor, s, uv, uv1, float4(1.f), lod).rgb * data.baseColor.rgb
             : sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texBaseColor, s, uv, uv1, data.baseColor, lod).rgb;
-        float4 spec = sampleTextureSlot(data, 1 /* TextureSlot.Specular */, data.texSpecular, s, uv, uv1, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
-        if (data.usesMetalRoughFactors()) spec.gb *= data.specular.gb;
+        const float4 spec = sampleStandardSpecular(data, s, uv, uv1, lod);
         albedo = baseColor * (1.f - spec.b);
         float specularTransmission = getSpecularTransmission(data, s, uv, uv1, lod);
 #if MATERIAL_SYSTEM_HAS_SPEC_GLOSS_MATERIALS
@@ -643,7 +658,7 @@ struct MaterialSystem : IBsdfLut
         }
         else
         {
-            albedo = baseColor;
+            albedo = baseColor * data.getSpecGlossDiffuseScale(spec.rgb);
         }
 #else
         specularTransmission *= (1.f - spec.b);
@@ -670,8 +685,7 @@ struct MaterialSystem : IBsdfLut
         baseColor = data.usesBaseColorFactor()
             ? sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texBaseColor, s, uv, uv1, float4(1.f), lod).rgb * data.baseColor.rgb
             : sampleTextureSlot(data, 0 /* TextureSlot.BaseColor */, data.texBaseColor, s, uv, uv1, data.baseColor, lod).rgb;
-        float4 spec = sampleTextureSlot(data, 1 /* TextureSlot.Specular */, data.texSpecular, s, uv, uv1, data.usesMetalRoughFactors() ? float4(1.f) : float4(data.specular), lod);
-        if (data.usesMetalRoughFactors()) spec.gb *= data.specular.gb;
+        const float4 spec = sampleStandardSpecular(data, s, uv, uv1, lod);
 #if MATERIAL_SYSTEM_HAS_SPEC_GLOSS_MATERIALS
         if (data.getShadingModel() != ShadingModel::MetalRough)
         {

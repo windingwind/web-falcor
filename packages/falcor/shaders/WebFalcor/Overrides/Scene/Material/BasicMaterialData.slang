@@ -69,7 +69,13 @@ struct BasicMaterialData
     bool usesTransmissionWeightFactor() { return (flags & 0x10000000u) != 0u; }
     bool usesEmissiveFactor() { return (flags & 0x20000000u) != 0u; }
     bool usesBaseColorFactor() { return (flags & 0x40000000u) != 0u; }
-    bool usesMetalRoughFactors() { return (flags & 0x80000000u) != 0u; }
+    bool usesSpecularTextureFactors() { return (flags & 0x80000000u) != 0u; }
+
+    float getSpecGlossDiffuseScale(float3 specular)
+    {
+        // Khronos: diffuse * (1 - max(F0)). Legacy OBJ/FBX SpecGloss keeps its original diffuse.
+        return usesSpecularTextureFactors() ? 1.f - max(specular.r, max(specular.g, specular.b)) : 1.f;
+    }
 
     // ---- accessors mirroring the upstream fields ----
 

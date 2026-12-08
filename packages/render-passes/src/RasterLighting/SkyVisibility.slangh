@@ -152,9 +152,7 @@ float3 evalHit2DiffuseSky(const TriangleHit hit, const float3 incoming, out floa
     {
         const BasicMaterialData md2 = gScene.materials.getBasicMaterialData(matID);
         SamplerState s2 = gScene.materials.getDefaultTextureSampler(matID);
-        float4 spec2 = gScene.materials.sampleTextureSlot(md2, 1u, md2.texSpecular, s2, v.texC, v.getTexC1(),
-            md2.usesMetalRoughFactors() ? float4(1.f) : float4(md2.specular), lod);
-        if (md2.usesMetalRoughFactors()) spec2.gb *= md2.specular.gb;
+        const float4 spec2 = gScene.materials.sampleStandardSpecular(md2, s2, v.texC, v.getTexC1(), lod);
         const float rough2 = md2.getShadingModel() == ShadingModel::MetalRough ? spec2.g : (1.f - spec2.a);
         dw2 = gScene.materials.bsdfEnergy(metallic2, base2, f0d2, rough2, saturate(dot(N2, -incoming))).diffuseWeight;
     }

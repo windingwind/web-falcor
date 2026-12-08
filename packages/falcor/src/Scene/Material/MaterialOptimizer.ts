@@ -67,9 +67,11 @@ export function optimizeMaterialTextures(materials: SceneMaterialDesc[], texture
         if (spec?.isConstant(slotMask(type, shadingModel, "Specular"))) {
             const factor = b.specular ?? new float4(0, 0.5, 0, 0);
             b.texSpecular = undefined;
-            b.specular = b.applyMetalRoughFactors
-                ? new float4(spec.value[0]!, spec.value[1]! * factor.y, spec.value[2]! * factor.z, spec.value[3]!)
-                : new float4(spec.value[0]!, spec.value[1]!, spec.value[2]!, spec.value[3]!);
+            b.specular = b.gltfSpecGloss
+                ? new float4(spec.value[0]! * factor.x, spec.value[1]! * factor.y, spec.value[2]! * factor.z, spec.value[3]! * factor.w)
+                : b.applyMetalRoughFactors
+                    ? new float4(spec.value[0]!, spec.value[1]! * factor.y, spec.value[2]! * factor.z, spec.value[3]!)
+                    : new float4(spec.value[0]!, spec.value[1]!, spec.value[2]!, spec.value[3]!);
             b.applyMetalRoughFactors = false;
             removed++;
         }

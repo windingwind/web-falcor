@@ -383,3 +383,55 @@ gpuTest("SkyVisibility.followsItsConnectedVBufferNormalPolicy", async ({ device 
     console.error(`# rebind V-buffer sky: components differing from raw=${differentComponents}`);
     expectEq(differentComponents, 0, "external V-buffer must not retain the removed producer's adjustment policy");
 });
+
+gpuTest("GltfTextureSlots.requiredSpecGlossUsesLinearFactorsAndGlossAlpha", async ({ device }) => {
+    const name = "KHR_materials_pbrSpecularGlossiness";
+    const diffuse = png(1, 1, () => [128, 200, 80, 192]);
+    // The diffuse slot uses UV0, while the gloss slot uses UV1 to read the right texel.
+    // Zero alpha is valid gloss data and must not erase the specular RGB.
+    const linear = (byte: number) => ((byte / 255 + 0.055) / 1.055) ** 2.4;
+    const diffuseFactor = [0.8, 0.6, 0.4, 0.8];
+    const specularFactor = [0.6, 0.2, 0.9];
+    const sun = new float3(0, 0, -1);
+
+    const image = async (extension: object, images: Uint8Array[]) => {
+        const material = {
+            alphaMode: "MASK",
+            alphaCutoff: 0.5,
+            pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 0], metallicFactor: 1 },
+            extensions: { [name]: extension },
+        };
+        const doc = JSON.parse(new TextDecoder().decode(quadGltf(material, images, 1, () => [0.75, 0.5])));
+        doc.extensionsUsed = [name];
+        doc.extensionsRequired = [name];
+        const scene = await load(device, new TextEncoder().encode(JSON.stringify(doc)), sun, 0);
+        const [spec, diff, pos] = await render(device, scene, 3, [], [], ["G.specRough", "G.diffuseOpacity", "G.posW"]);
+        scene.destroy();
+        const i = (kSize * (kSize / 2) + kSize / 2) * 4;
+        expectEq(pos![i + 3] !== 0, true, "extension diffuse alpha passes the mask despite the core fallback's zero alpha");
+        return { spec: Array.from(spec!.subarray(i, i + 4)), diff: Array.from(diff!.subarray(i, i + 4)) };
+    };
+
+    for (const glossByte of [0, 128]) {
+        const expectedRoughness = 1 - 0.75 * glossByte / 255;
+        const specular = png(2, 1, (x) => x === 0 ? [16, 32, 64, 224] : [220, 128, 192, glossByte]);
+        const result = await image({
+            diffuseFactor,
+            diffuseTexture: { index: 0 },
+            specularFactor,
+            specularGlossinessTexture: { index: 1, texCoord: 1 },
+            glossinessFactor: 0.75,
+        }, [diffuse, specular]);
+        const f0 = specularFactor.map((factor, c) => factor * linear([220, 128, 192][c]!));
+        const reference = await image({
+            diffuseFactor: [0.8 * linear(128), 0.6 * linear(200), 0.4 * linear(80), 0.8 * 192 / 255],
+            specularFactor: f0,
+            glossinessFactor: 1 - expectedRoughness,
+        }, []);
+        const expected = [...f0, expectedRoughness];
+        expectEq(result.spec.every((v, c) => Math.abs(v - expected[c]!) < 4e-3), true,
+            `specular F0 and roughness: got ${result.spec}, expected ${expected}`);
+        expectEq(result.diff.slice(0, 3).every((v, c) => v > 0 && Math.abs(v - reference.diff[c]!) < 4e-3), true,
+            `textured and constant diffuse agree: ${result.diff} vs ${reference.diff}`);
+    }
+});

@@ -326,9 +326,7 @@ float3 traceDeltaSpecularContinuation(TriangleHit firstBlocker, float3 firstInco
         }
 #endif
         if (nextSd.mtl.getActiveLobes() == 0u) break;
-        float4 specSample = gScene.materials.sampleTextureSlot(md, 1u, md.texSpecular, s, nextSd.uv, nextSd.uv1,
-            md.usesMetalRoughFactors() ? float4(1.f) : float4(md.specular), lod);
-        if (md.usesMetalRoughFactors()) specSample.gb *= md.specular.gb;
+        const float4 specSample = gScene.materials.sampleStandardSpecular(md, s, nextSd.uv, nextSd.uv1, lod);
         const float roughness = md.getShadingModel() == ShadingModel::MetalRough ? specSample.g : (1.f - specSample.a);
         if (roughness * roughness >= kContinuationDeltaGGXAlpha) break;
         float metallic;

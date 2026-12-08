@@ -13,7 +13,7 @@ import {
     type MaterialExtensionDesc,
     type TextureSlotMapping,
 } from "../Material/MaterialExtension.js";
-import { AlphaMode, TextureHandleMode, packTextureHandle } from "../Material/MaterialData.js";
+import { AlphaMode, ShadingModel, TextureHandleMode, packTextureHandle } from "../Material/MaterialData.js";
 import type { TextureManager } from "../Material/TextureManager.js";
 import type { SceneMaterialDesc } from "../Scene.js";
 
@@ -66,6 +66,13 @@ export interface GltfMaterialInput {
             clearcoatRoughnessFactor?: number;
             clearcoatRoughnessTexture?: GltfMaterialTextureInfo;
             clearcoatNormalTexture?: GltfMaterialTextureInfo;
+        };
+        KHR_materials_pbrSpecularGlossiness?: {
+            diffuseFactor?: number[];
+            diffuseTexture?: GltfMaterialTextureInfo;
+            specularFactor?: number[];
+            glossinessFactor?: number;
+            specularGlossinessTexture?: GltfMaterialTextureInfo;
         };
         KHR_materials_specular?: {
             specularFactor?: number;
@@ -132,6 +139,8 @@ export enum GltfTextureRole {
     IridescenceFactor,
     /** KHR_materials_iridescence iridescenceThicknessTexture: linear G interpolating thickness min..max (shader side). */
     IridescenceThickness,
+    /** Legacy glTF specular-glossiness: sRGB F0 in RGB with linear glossiness in A. */
+    SpecGloss,
 }
 
 /** A common UV transform can be baked into the renderer's one retained UV set. */
@@ -171,11 +180,16 @@ export interface GltfMaterialUvPlan {
 
 const kIdentityUvTransform: GltfMaterialUvTransform = { offset: [0, 0], scale: [1, 1], rotation: 0 };
 
+function getSpecGloss(material: GltfMaterialInput) {
+    return material.extensions?.KHR_materials_unlit ? undefined : material.extensions?.KHR_materials_pbrSpecularGlossiness;
+}
+
 /** The material's texture references by engine slot. */
 function gltfTextureSlots(material: GltfMaterialInput): [TextureSlot, GltfMaterialTextureInfo | undefined][] {
+    const specGloss = getSpecGloss(material);
     return [
-        [TextureSlot.BaseColor, material.pbrMetallicRoughness?.baseColorTexture],
-        [TextureSlot.Specular, material.pbrMetallicRoughness?.metallicRoughnessTexture],
+        [TextureSlot.BaseColor, specGloss ? specGloss.diffuseTexture : material.pbrMetallicRoughness?.baseColorTexture],
+        [TextureSlot.Specular, specGloss ? specGloss.specularGlossinessTexture : material.pbrMetallicRoughness?.metallicRoughnessTexture],
         [TextureSlot.Normal, material.normalTexture],
         [TextureSlot.Emissive, material.emissiveTexture],
         [TextureSlot.TransmissionWeight, material.extensions?.KHR_materials_transmission?.transmissionTexture],
@@ -335,7 +349,8 @@ export function hasEffectiveGltfAlphaBlend(
 ): boolean {
     if (material.alphaMode !== "BLEND") return false;
     if ((baseColor[3] ?? 1) < 1) return true;
-    const ref = material.pbrMetallicRoughness?.baseColorTexture;
+    const specGloss = getSpecGloss(material);
+    const ref = specGloss ? specGloss.diffuseTexture : material.pbrMetallicRoughness?.baseColorTexture;
     if (!ref) return false;
     const source = textures[ref.index];
     if (!source) return true;
@@ -422,11 +437,13 @@ export async function buildGltfMaterials(
             (role === GltfTextureRole.BaseColor ||
                 role === GltfTextureRole.Emissive ||
                 role === GltfTextureRole.SpecularColor ||
+                role === GltfTextureRole.SpecGloss ||
                 role === GltfTextureRole.DiffuseTransmissionColor);
         // Roles that ignore alpha must force alpha=255 if the source has alpha<255, because Canvas2D/bitmap
         // paths erase RGB at alpha=0 (no factor baking: RGB bytes stay bit-exact).
         const needsAlpha =
             (role === GltfTextureRole.BaseColor && !opaque) ||
+            role === GltfTextureRole.SpecGloss ||
             role === GltfTextureRole.SpecularFactor ||
             role === GltfTextureRole.DiffuseTransmissionFactor ||
             role === GltfTextureRole.SheenRoughness;
@@ -491,8 +508,12 @@ export async function buildGltfMaterials(
             Logger.warning(`GltfImporter: material '${source.name ?? ""}' has textures on TEXCOORD_2 or higher; they are not used`);
         }
         const material = withoutTextureSlots(source, plan.droppedSlots);
-        const pbr = material.pbrMetallicRoughness ?? {};
-        const baseColor = material.pbrMetallicRoughness?.baseColorFactor ?? [1, 1, 1, 1];
+        const specGloss = getSpecGloss(material);
+        const pbr = specGloss ? {} : (material.pbrMetallicRoughness ?? {});
+        const baseColor = (specGloss ? specGloss.diffuseFactor : pbr.baseColorFactor) ?? [1, 1, 1, 1];
+        const baseColorTexture = specGloss ? specGloss.diffuseTexture : pbr.baseColorTexture;
+        const specularColor = specGloss?.specularFactor ?? [1, 1, 1];
+        const glossiness = specGloss?.glossinessFactor ?? 1;
         const emissive = material.emissiveFactor ?? [0, 0, 0];
         const roughness = pbr.roughnessFactor ?? 1,
             metallic = pbr.metallicFactor ?? 1;
@@ -500,8 +521,9 @@ export async function buildGltfMaterials(
         const strength = material.extensions?.KHR_materials_emissive_strength?.emissiveStrength ?? 1;
         if (
             baseColor.length !== 4 ||
+            specularColor.length !== 3 ||
             emissive.length !== 3 ||
-            ![...baseColor, ...emissive, roughness, metallic, cutoff].every(
+            ![...baseColor, ...emissive, ...specularColor, glossiness, roughness, metallic, cutoff].every(
                 (value) => Number.isFinite(value) && value >= 0 && value <= 1,
             ) ||
             !Number.isFinite(strength) ||
@@ -529,8 +551,10 @@ export async function buildGltfMaterials(
             options.animatedTransmissionMaterials?.has(materialIndex) ?? false,
         );
         const nestedPriority = resolveNestedPriority(material, options.nestedPriorities);
-        const texBaseColor = await texture(pbr.baseColorTexture, GltfTextureRole.BaseColor, opaque);
-        const texSpecular = await texture(pbr.metallicRoughnessTexture, GltfTextureRole.MetalRough);
+        const texBaseColor = await texture(baseColorTexture, GltfTextureRole.BaseColor, opaque);
+        const texSpecular = specGloss
+            ? await texture(specGloss.specularGlossinessTexture, GltfTextureRole.SpecGloss)
+            : await texture(pbr.metallicRoughnessTexture, GltfTextureRole.MetalRough);
         const texEmissive = await texture(material.emissiveTexture, GltfTextureRole.Emissive);
         const texNormalMap = await texture(material.normalTexture, GltfTextureRole.Normal);
         const normalScale = material.normalTexture ? (material.normalTexture.scale ?? 1) : undefined;
@@ -576,12 +600,15 @@ export async function buildGltfMaterials(
             },
             basic: {
                 baseColor: new float4(baseColor[0]!, baseColor[1]!, baseColor[2]!, opaque ? 1 : baseColor[3]!),
-                specular: new float4(0, roughness, metallic, 0),
+                specular: specGloss
+                    ? new float4(specularColor[0]!, specularColor[1]!, specularColor[2]!, glossiness)
+                    : new float4(0, roughness, metallic, 0),
+                ...(specGloss && { shadingModel: ShadingModel.SpecGloss, gltfSpecGloss: true }),
                 emissive: new float3(emissive[0]!, emissive[1]!, emissive[2]!),
                 emissiveFactor: strength,
                 texBaseColor,
                 // Shader-constant baseColorFactor whenever textured or MASK/BLEND (A199: no 8-bit CPU baking).
-                ...((pbr.baseColorTexture !== undefined || material.alphaMode === "MASK" || effectiveAlphaBlend) && {
+                ...((baseColorTexture !== undefined || material.alphaMode === "MASK" || effectiveAlphaBlend) && {
                     applyBaseColorFactor: true,
                 }),
                 ...(diffuseTransmission && {
@@ -599,7 +626,7 @@ export async function buildGltfMaterials(
                 texSpecular,
                 ...(pbr.metallicRoughnessTexture !== undefined && { applyMetalRoughFactors: true }),
                 unfactoredBaseColor: texBaseColor,
-                unfactoredMetalRough: texSpecular,
+                unfactoredMetalRough: specGloss ? undefined : texSpecular,
                 texEmissive,
                 ...(material.emissiveTexture !== undefined && { applyEmissiveFactor: true }),
                 texNormalMap,
@@ -756,6 +783,7 @@ function withoutTextureSlots(material: GltfMaterialInput, slots: readonly Textur
     const pbr = material.pbrMetallicRoughness;
     const transmission = material.extensions?.KHR_materials_transmission;
     const volume = material.extensions?.KHR_materials_volume;
+    const specGloss = getSpecGloss(material);
     return {
         ...material,
         pbrMetallicRoughness: pbr && {
@@ -768,6 +796,11 @@ function withoutTextureSlots(material: GltfMaterialInput, slots: readonly Textur
         emissiveTexture: drop(TextureSlot.Emissive, material.emissiveTexture),
         extensions: material.extensions && {
             ...material.extensions,
+            KHR_materials_pbrSpecularGlossiness: specGloss && {
+                ...specGloss,
+                diffuseTexture: drop(TextureSlot.BaseColor, specGloss.diffuseTexture),
+                specularGlossinessTexture: drop(TextureSlot.Specular, specGloss.specularGlossinessTexture),
+            },
             KHR_materials_anisotropy: material.extensions.KHR_materials_anisotropy && {
                 ...material.extensions.KHR_materials_anisotropy,
                 anisotropyTexture: drop(TextureSlot.Anisotropy, material.extensions.KHR_materials_anisotropy.anisotropyTexture),
