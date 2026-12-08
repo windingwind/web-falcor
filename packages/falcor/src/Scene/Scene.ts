@@ -4888,7 +4888,11 @@ export class Scene {
             HIT_INFO_USE_COMPRESSION: 0,
             ...this.hitInfoDefines(),
             MATERIAL_SYSTEM_SAMPLER_DESC_COUNT: 16,
-            MATERIAL_SYSTEM_TEXTURE_DESC_COUNT: this.textureCount,
+            // WebFalcor (A478): the WGSL material system (WebFalcor/Overrides/.../MaterialSystem.slang, which always
+            // replaces the upstream file) only checks that this define exists; textures live in buckets
+            // (MATERIAL_SYSTEM_BUCKET_COUNT). A per-scene texture count here changed the define key of every scene
+            // program, so each scene swap recompiled VBuffer/PathTracer although the emitted code was identical.
+            MATERIAL_SYSTEM_TEXTURE_DESC_COUNT: 1,
             // WebFalcor (A452): tier the populated texture bucket count (0, 1, 4, 8, 16) so
             // sampleBucket() does not emit a 16-way textureSample switch at every call site
             // for scenes with 0 or 1 texture bucket.
