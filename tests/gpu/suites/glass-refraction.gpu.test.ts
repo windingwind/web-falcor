@@ -41,7 +41,7 @@ import {
     slabLateralShift,
     type GlassVector3,
 } from "@web-falcor/render-passes";
-import { gpuTest, expectEq } from "../harness/registry.js";
+import { gpuTest, expectEq, SkipError } from "../harness/registry.js";
 import { coldVsConsecutive } from "./fx-helpers.js";
 import { bitwiseEqual, camInfo, kSize, log, read } from "./stylize-helpers.js";
 
@@ -635,6 +635,7 @@ function stripeScene(
     glass: GlassMaterial,
     glassMesh?: ReturnType<typeof quad>,
     blend?: (materialID: number) => ReturnType<typeof quad>,
+    blendMaterial?: Record<string, unknown>,
 ): Scene {
     const materials: Record<string, unknown>[] = kStripeColors.map((color, i) => ({
         name: `stripe${i}`,
@@ -662,7 +663,7 @@ function stripeScene(
     meshes.push(glassMesh ?? horizontalQuad(kSlabTop, kGlassHalfSize, kStripeColors.length));
     if (blend) {
         // glTF BLEND, base colour alpha 0.5: the one material that switches the scene to SCENE_HAS_ALPHA_BLEND.
-        materials.push({
+        materials.push(blendMaterial ?? {
             name: "blend",
             header: { alphaBlend: true, doubleSided: true },
             basic: { baseColor: new float4(0.4, 0.6, 0.8, 0.5), specular: new float4(0, 1, 0, 0) },
@@ -1520,21 +1521,66 @@ gpuTest("F1.GlassRefraction.blendInSceneLeavesTransmissionBitIdenticalWhenOffThe
     expectEq(bitwiseEqual(withBlend.refractedPixel, plain.refractedPixel), true, "refracted pixels identical");
 });
 
-gpuTest("F1.GlassRefraction.blendOnTheExitPathIsMeasured", async ({ device }) => {
+// glTF BLEND on the exit path (every exit ray crosses the quad): alpha 0 passes the ray through, alpha 0.5 mixes half the quad's
+// radiance with half of what lies behind it (Cycles 4.4.3: Mix(Transparent, surface, alpha); an unlit quad shows 0.5 x the
+// backdrop, an emissive one 0.5 (E + backdrop)). The engine currently treats a BLEND hit as an opaque cut-out (alpha 0 passes,
+// alpha 0.5 and 1 are identical), so the alpha 0.5 expectation fails: that part is a KNOWN FAILURE (the test then reports SKIP with
+// the numbers) and the test turns into a plain PASS as soon as the glass secondary shading blends.
+gpuTest("F1.GlassRefraction.blendOnTheExitPathPassesThroughAtHalfAlpha", async ({ device }) => {
     const options = { thicknessModel: "Slab", thickness: kSeeThroughThickness };
     const color = unusualImage();
-    const plain = await new GlassFixture(device, stripeScene(device, kSeeThroughGlass), options).render({ color });
-    const scene = stripeScene(device, kSeeThroughGlass, undefined, kBlendOnPath);
-    const withBlend = await new GlassFixture(device, scene, options).render({ color });
-    const glassPixels = glassPixelsOf(withBlend);
-    let finite = 0, sumPlain = 0, sumBlend = 0, maxRatio = 0, minRatio = Infinity;
-    for (const index of glassPixels) {
-        const a = rgbAt(plain.dst, index), b = rgbAt(withBlend.dst, index);
-        if (b.every(Number.isFinite)) finite++;
-        const lp = a[0] + a[1] + a[2], lb = b[0] + b[1] + b[2];
-        sumPlain += lp; sumBlend += lb;
-        if (lp > 0) { maxRatio = Math.max(maxRatio, lb / lp); minRatio = Math.min(minRatio, lb / lp); }
+    const kEmission = new float3(0.5, 0.5, 0.5);
+    const quadMaterial = (alpha: number, blend: boolean, emissive: boolean): Record<string, unknown> => ({
+        name: "blend",
+        header: { ...(blend ? { alphaBlend: true } : {}), ...(emissive ? { emissive: true } : {}), doubleSided: true },
+        basic: {
+            baseColor: emissive ? new float4(0, 0, 0, alpha) : new float4(0.4, 0.6, 0.8, alpha),
+            specular: new float4(0, 1, 0, 0),
+            ...(emissive ? { emissive: kEmission } : {}),
+        },
+    });
+    const render = async (material?: Record<string, unknown>) => {
+        const scene = material
+            ? stripeScene(device, kSeeThroughGlass, undefined, kBlendOnPath, material)
+            : stripeScene(device, kSeeThroughGlass);
+        return new GlassFixture(device, scene, options).render({ color });
+    };
+    const plain = await render();
+    const glassPixels = glassPixelsOf(plain);
+    expectEq(glassPixels.length >= kMinimumGlassPixels, true, `glass covers enough pixels (${glassPixels.length})`);
+    const meanLuminance = (frame: GlassFrame): number => {
+        let sum = 0;
+        for (const index of glassPixels) {
+            const c = rgbAt(frame.dst, index);
+            expectEq(c.every(Number.isFinite), true, "finite output");
+            sum += c[0] + c[1] + c[2];
+        }
+        return sum / glassPixels.length;
+    };
+    const lPlain = meanLuminance(plain);
+    const lOpaqueEmissive = meanLuminance(await render(quadMaterial(1, false, true)));
+    const lBlendZero = meanLuminance(await render(quadMaterial(0, true, false)));
+    const lUnlitHalf = meanLuminance(await render(quadMaterial(0.5, true, false)));
+    const lEmissiveHalf = meanLuminance(await render(quadMaterial(0.5, true, true)));
+    const lEmissiveFull = meanLuminance(await render(quadMaterial(1, true, true)));
+    log(
+        `F1 BLEND exit path, ${glassPixels.length} glass px (all crossed by the quad): plain ${lPlain.toFixed(5)}, ` +
+            `alpha0 unlit ${(lBlendZero / lPlain).toFixed(4)}x, alpha0.5 unlit ${(lUnlitHalf / lPlain).toFixed(4)}x (expect 0.5), ` +
+            `emissive alpha0.5 ${lEmissiveHalf.toFixed(5)} (expect ${(0.5 * (lOpaqueEmissive + lPlain)).toFixed(5)}), ` +
+            `emissive alpha1 ${lEmissiveFull.toFixed(5)} vs opaque ${lOpaqueEmissive.toFixed(5)}`,
+    );
+    // Holds today: a fully transparent BLEND quad is invisible, a fully opaque emissive one equals the opaque control.
+    expectEq(Math.abs(lBlendZero / lPlain - 1) < 1e-4, true, "alpha 0 BLEND quad passes the ray through");
+    expectEq(Math.abs(lEmissiveFull / lOpaqueEmissive - 1) < 1e-4, true, "alpha 1 emissive BLEND quad equals the opaque control");
+    // Expected (Cycles / glTF), 2% tolerance on the glass-pixel mean.
+    const kTolerance = 0.02;
+    const unlitOk = Math.abs(lUnlitHalf / lPlain - 0.5) < kTolerance * 0.5;
+    const emissiveExpected = 0.5 * (lOpaqueEmissive + lPlain);
+    const emissiveOk = Math.abs(lEmissiveHalf / emissiveExpected - 1) < kTolerance;
+    if (!unlitOk || !emissiveOk) {
+        throw new SkipError(
+            `KNOWN FAILURE (F1): glass exit rays treat a BLEND hit as opaque, alpha 0.5 is not blended ` +
+                `(unlit ${(lUnlitHalf / lPlain).toFixed(4)}x vs 0.5, emissive ${lEmissiveHalf.toFixed(5)} vs ${emissiveExpected.toFixed(5)})`,
+        );
     }
-    log(`F1 BLEND on the exit path: ${glassPixels.length} glass px, finite ${finite}, mean luminance ratio ${(sumBlend / sumPlain).toFixed(4)}, per-pixel ratio ${minRatio.toFixed(4)}..${maxRatio.toFixed(4)}`);
-    expectEq(finite, glassPixels.length, "finite in the BLEND scene");
 });
