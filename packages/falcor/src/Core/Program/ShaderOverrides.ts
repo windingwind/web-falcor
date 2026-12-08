@@ -52,6 +52,8 @@ export const kShaderOverrides: Readonly<Record<string, string>> = {
     "Scene/ShadingData.slang": "WebFalcor/Overrides/Scene/ShadingData.slang",
     // glTF KHR_materials_specular weight (F90) and KHR_materials_clearcoat layer on the standard material.
     "Rendering/Materials/StandardMaterialInstance.slang": "WebFalcor/Overrides/Rendering/Materials/StandardMaterialInstance.slang",
+    // A454: cancellation-free evalNdfGGX for small alpha down to A387's kDeltaGGXAlpha = 1e-4.
+    "Rendering/Materials/IsotropicGGX.slang": "WebFalcor/Overrides/Rendering/Materials/IsotropicGGX.slang",
     // Newer-Slang '= {}' / brace-init fixes + WGSL raster-path gaps.
     "Scene/Material/MaterialFactory.slang": "WebFalcor/Overrides/Scene/Material/MaterialFactory.slang",
     "Scene/Raster.slang": "WebFalcor/Overrides/Scene/Raster.slang",

@@ -140,10 +140,17 @@ float3 principledSpecularFresnel(const float metallic, const float3 specular, co
     float3 dielectric = float3(0.f);
     if (f0d > 0.f && m < 1.f)
     {
-        const float sf0 = sqrt(min(f0d, 0.999f));
-        const float eta = (1.f + sf0) / (1.f - sf0);
-        const float s = saturate((principledFresnelDielectric(c, eta) - f0d) / (1.f - f0d));
-        dielectric = lerp(dielectricF0, float3(1.f), s);
+        if (f0d >= 0.9999f)
+        {
+            dielectric = dielectricF0;
+        }
+        else
+        {
+            const float sf0 = sqrt(f0d);
+            const float eta = (1.f + sf0) / (1.f - sf0);
+            const float s = saturate((principledFresnelDielectric(c, eta) - f0d) / (1.f - f0d));
+            dielectric = lerp(dielectricF0, float3(1.f), s);
+        }
     }
     return metal + (1.f - m) * dielectric;
 }
@@ -444,7 +451,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
 
         const float r = (eta - 1.f) / (eta + 1.f);
         const float f0 = r * r;
-        const float grazing = saturate((F - f0) / (1.f - f0));
+        const float grazing = f0 < 0.9999f ? saturate((F - f0) / (1.f - f0)) : 0.f;
         float3 scaled = saturate(transmissionSpecular.a)
             * lerp(saturate(f0 * transmissionSpecular.rgb), float3(1.f), grazing);
         if (sheet)

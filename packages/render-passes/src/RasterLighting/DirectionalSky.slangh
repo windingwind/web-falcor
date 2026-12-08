@@ -68,12 +68,13 @@ bool skyOpaqueInterface(TriangleHit hit, float hitT, float3 direction, inout flo
         gScene.materials.getDefaultTextureSampler(materialID), vertex.texC, vertex.getTexC1(), lod));
     const float ior = max(1.f, float(header.getIoR()));
 
-    const float3 Ng = normalize(vertex.faceNormalW);
+    const float faceLen2 = dot(vertex.faceNormalW, vertex.faceNormalW);
+    const float3 Ng = faceLen2 > 0.f ? vertex.faceNormalW * rsqrt(faceLen2) : -direction;
     const float cosIncident = saturate(abs(dot(direction, Ng)));
     const float fresnel = skyDielectricFresnel(ior, cosIncident); // exact: 0 at ior 1 (Schlick is not)
     throughput *= weight * tint * (1.f - fresnel);
 
-    const float3 stepN = dot(vertex.faceNormalW, direction) >= 0.f ? vertex.faceNormalW : -vertex.faceNormalW;
+    const float3 stepN = faceLen2 > 0.f ? (dot(vertex.faceNormalW, direction) >= 0.f ? vertex.faceNormalW : -vertex.faceNormalW) : direction;
     rayOrigin = computeRayOrigin(rayOrigin + direction * hitT, stepN);
     return false;
 }

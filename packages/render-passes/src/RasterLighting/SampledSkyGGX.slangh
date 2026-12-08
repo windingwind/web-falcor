@@ -38,21 +38,30 @@ float2 skySamplePoint(uint i, uint count, float2 shift)
 // Returns the reflected direction in the material frame and the BRDF*cos/pdf.
 float3 skyGGXDirection(float3 V, float2 alpha, float2 u, float3 F0, float F90, out float3 weight)
 {
-    const float3 stretchedV = float3(alpha * V.xy, V.z);
+    weight = float3(0.f);
+    const float2 a = max(alpha, float2(1e-6f));
+    const float3 stretchedV = float3(a * V.xy, V.z);
     const float smithV = length(stretchedV);
+    if (!(smithV > 0.f)) return float3(0.f, 0.f, -1.f);
     const float3 Vh = stretchedV / smithV;
     const float z = (1.f - u.y) * (1.f + Vh.z) - Vh.z;
     const float radius = sqrt(max(0.f, 1.f - z*z));
     const float phi = M_2PI * u.x;
     const float3 cap = float3(radius*cos(phi), radius*sin(phi), z);
-    const float3 H = normalize((Vh + cap) * float3(alpha, 1.f));
+    const float3 hRaw = (Vh + cap) * float3(a, 1.f);
+    const float hLen2 = dot(hRaw, hRaw);
+    if (!(hLen2 > 0.f)) return float3(0.f, 0.f, -1.f);
+    const float3 H = hRaw * rsqrt(hLen2);
     const float3 L = reflect(-V, H);
-    weight = float3(0.f);
     if (L.z > 0.f)
     {
-        const float smithL = length(float3(alpha * L.xy, L.z));
-        const float smith = L.z * (V.z + smithV) / (L.z * smithV + V.z * smithL);
-        weight = smith * lerp(F0, float3(F90), pow(1.f - saturate(dot(V,H)), 5.f));
+        const float smithL = length(float3(a * L.xy, L.z));
+        const float denom = L.z * smithV + V.z * smithL;
+        if (denom > 0.f)
+        {
+            const float smith = L.z * (V.z + smithV) / denom;
+            weight = smith * lerp(F0, float3(F90), pow(1.f - saturate(dot(V,H)), 5.f));
+        }
     }
     return L;
 }
@@ -80,31 +89,47 @@ float3 skySpecularFresnel(float metallic, float3 specular, float3 dielectricF0, 
     float3 dielectric = float3(0.f);
     if (f0d > 0.f && m < 1.f)
     {
-        const float sf0 = sqrt(min(f0d, 0.999f));
-        const float eta = (1.f + sf0) / (1.f - sf0);
-        const float s = saturate((skyFresnelDielectric(c, eta) - f0d) / (1.f - f0d));
-        dielectric = lerp(dielectricF0, float3(F90), s);
+        if (f0d >= 0.9999f)
+        {
+            dielectric = dielectricF0;
+        }
+        else
+        {
+            const float sf0 = sqrt(f0d);
+            const float eta = (1.f + sf0) / (1.f - sf0);
+            const float s = saturate((skyFresnelDielectric(c, eta) - f0d) / (1.f - f0d));
+            dielectric = lerp(dielectricF0, float3(F90), s);
+        }
     }
     return metal + (1.f - m) * dielectric;
 }
 
 float3 skyGGXDirectionPrincipled(float3 V, float2 alpha, float2 u, float metallic, float3 specular, float3 dielectricF0, float F90, out float3 weight)
 {
-    const float3 stretchedV = float3(alpha * V.xy, V.z);
+    weight = float3(0.f);
+    const float2 a = max(alpha, float2(1e-6f));
+    const float3 stretchedV = float3(a * V.xy, V.z);
     const float smithV = length(stretchedV);
+    if (!(smithV > 0.f)) return float3(0.f, 0.f, -1.f);
     const float3 Vh = stretchedV / smithV;
     const float z = (1.f - u.y) * (1.f + Vh.z) - Vh.z;
     const float radius = sqrt(max(0.f, 1.f - z*z));
     const float phi = M_2PI * u.x;
     const float3 cap = float3(radius*cos(phi), radius*sin(phi), z);
-    const float3 H = normalize((Vh + cap) * float3(alpha, 1.f));
+    const float3 hRaw = (Vh + cap) * float3(a, 1.f);
+    const float hLen2 = dot(hRaw, hRaw);
+    if (!(hLen2 > 0.f)) return float3(0.f, 0.f, -1.f);
+    const float3 H = hRaw * rsqrt(hLen2);
     const float3 L = reflect(-V, H);
-    weight = float3(0.f);
     if (L.z > 0.f)
     {
-        const float smithL = length(float3(alpha * L.xy, L.z));
-        const float smith = L.z * (V.z + smithV) / (L.z * smithV + V.z * smithL);
-        weight = smith * skySpecularFresnel(metallic, specular, dielectricF0, F90, dot(V, H));
+        const float smithL = length(float3(a * L.xy, L.z));
+        const float denom = L.z * smithV + V.z * smithL;
+        if (denom > 0.f)
+        {
+            const float smith = L.z * (V.z + smithV) / denom;
+            weight = smith * skySpecularFresnel(metallic, specular, dielectricF0, F90, dot(V, H));
+        }
     }
     return L;
 }
@@ -114,18 +139,22 @@ float3 skyGGXDirectionPrincipledPdf(float3 V, float2 alpha, float2 u,
                                     float metallic, float3 specular, float3 dielectricF0, float F90,
                                     out float3 weight, out float pdfBsdf)
 {
+    weight = float3(0.f);
+    pdfBsdf = 0.f;
     const float2 a = max(alpha, float2(1e-6f));
     const float3 stretchedV = float3(a * V.xy, V.z);
     const float smithV = length(stretchedV);
+    if (!(smithV > 0.f)) return float3(0.f, 0.f, -1.f);
     const float3 Vh = stretchedV / smithV;
     const float z = (1.f - u.y) * (1.f + Vh.z) - Vh.z;
     const float radius = sqrt(max(0.f, 1.f - z * z));
     const float phi = M_2PI * u.x;
     const float3 cap = float3(radius * cos(phi), radius * sin(phi), z);
-    const float3 H = normalize((Vh + cap) * float3(a, 1.f));
+    const float3 hRaw = (Vh + cap) * float3(a, 1.f);
+    const float hLen2 = dot(hRaw, hRaw);
+    if (!(hLen2 > 0.f)) return float3(0.f, 0.f, -1.f);
+    const float3 H = hRaw * rsqrt(hLen2);
     const float3 L = reflect(-V, H);
-    weight = float3(0.f);
-    pdfBsdf = 0.f;
     if (L.z > 0.f && H.z > 0.f)
     {
         const float hx = H.x / a.x;
@@ -135,10 +164,14 @@ float3 skyGGXDirectionPrincipledPdf(float3 V, float2 alpha, float2 u,
         if (denomD > 0.f)
         {
             const float D = 1.f / denomD;
-            pdfBsdf = D / (2.f * (V.z + smithV));
             const float smithL = length(float3(a * L.xy, L.z));
-            const float smith = L.z * (V.z + smithV) / (L.z * smithV + V.z * smithL);
-            weight = smith * skySpecularFresnel(metallic, specular, dielectricF0, F90, dot(V, H));
+            const float smithDenom = L.z * smithV + V.z * smithL;
+            if (smithDenom > 0.f && (V.z + smithV) > 0.f)
+            {
+                pdfBsdf = D / (2.f * (V.z + smithV));
+                const float smith = L.z * (V.z + smithV) / smithDenom;
+                weight = smith * skySpecularFresnel(metallic, specular, dielectricF0, F90, dot(V, H));
+            }
         }
     }
     return L;
@@ -165,8 +198,10 @@ void skyGGXEvalAndPdfPrincipled(float3 V, float3 L, float2 alpha,
     const float D = 1.f / denomD;
     const float smithV = length(float3(a * V.xy, V.z));
     const float smithL = length(float3(a * L.xy, L.z));
+    const float smithDenom = L.z * smithV + V.z * smithL;
+    if (!(smithDenom > 0.f) || !((V.z + smithV) > 0.f)) return;
     pdfBsdf = D / (2.f * (V.z + smithV));
-    const float G2Over4Vz = 0.5f * L.z / (L.z * smithV + V.z * smithL);
+    const float G2Over4Vz = 0.5f * L.z / smithDenom;
     const float3 F = skySpecularFresnel(metallic, specular, dielectricF0, F90, dot(V, H));
     fCos = F * (D * G2Over4Vz);
 }
@@ -248,7 +283,7 @@ SkyLobeFrame skyLobeFrame(ShadingData sd, float3 N, float roughness, float2 orie
 {
     float3 T = orientation.x * sd.frame.T + orientation.y * sd.frame.B;
     T -= N * dot(N, T);
-    if (dot(T, T) == 0.f) T = cross(abs(N.z) < 0.9f ? float3(0,0,1) : float3(0,1,0), N);
+    if (!(dot(T, T) > 1e-12f)) T = cross(abs(N.z) < 0.9f ? float3(0,0,1) : float3(0,1,0), N);
     T = normalize(T);
     const float aspect = sqrt(1.f - 0.9f * strength);
     SkyLobeFrame frame = { N, T, cross(N, T), roughness * roughness * float2(1.f / aspect, aspect), strength };

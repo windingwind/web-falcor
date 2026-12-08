@@ -409,6 +409,7 @@
     "WebFalcor/Overrides/Rendering/Materials/BSDFIntegrator.cs.slang",
     "WebFalcor/Overrides/Rendering/Materials/HairChiang16.slang",
     "WebFalcor/Overrides/Rendering/Materials/IMaterial.slang",
+    "WebFalcor/Overrides/Rendering/Materials/IsotropicGGX.slang",
     "WebFalcor/Overrides/Rendering/Materials/MERLMaterial.slang",
     "WebFalcor/Overrides/Rendering/Materials/MERLMaterialInstance.slang",
     "WebFalcor/Overrides/Rendering/Materials/MERLMixMaterial.slang",
