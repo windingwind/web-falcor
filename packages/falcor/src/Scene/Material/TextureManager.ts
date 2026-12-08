@@ -15,6 +15,7 @@
  * budget, compressed textures fall back to their decoded image.
  */
 
+import { encodeMaterialTextureSampler, MaterialTextureSamplerFeatures, type MaterialTextureSampler } from "./MaterialTextureSampler.js";
 import type { Device } from "../../Core/API/Device.js";
 import { Texture } from "../../Core/API/Texture.js";
 import { MemoryType, ResourceBindFlags, ResourceType } from "../../Core/API/Types.js";
@@ -30,6 +31,8 @@ export type ImageDecoder = (bytes: Uint8Array, blob: Blob, url: string) => Promi
 const decodeWithBrowser: ImageDecoder = (_bytes, blob) => createImageBitmap(blob, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
 
 export interface TextureSource {
+    /** Authored state associated with this material texture handle, independent of its image. */
+    sampler?: MaterialTextureSampler;
     /** Decoded image (CPU consumers: alpha analysis, readback; the GPU fallback for compressed data). */
     bitmap: ImageBitmap;
     srgb: boolean;
@@ -112,6 +115,17 @@ export class TextureManager {
             return undefined;
         }
         return this.addTexture({ bitmap: levels[0]!, srgb: loadAsSRGB, mips: levels.length > 1 ? levels.slice(1) : undefined });
+    }
+
+    get samplerFeatures(): number {
+        let flags = 0;
+        for (const { sampler } of this.sources) {
+            if (!sampler) continue;
+            flags |= MaterialTextureSamplerFeatures.Authored;
+            if (sampler.magFilter === "linear" || sampler.minFilter === "linear") flags |= MaterialTextureSamplerFeatures.Linear;
+            if (sampler.mipFilter === "linear") flags |= MaterialTextureSamplerFeatures.LinearMip;
+        }
+        return flags;
     }
 
     get count(): number {
@@ -420,18 +434,19 @@ export class TextureManager {
             b.members.forEach((id) => this.gpuFormats.set(id, b.format));
             b.members.forEach((id, layer) => {
                 const src = this.sources[id]!;
+                const sampler = encodeMaterialTextureSampler(src.sampler);
                 device.renderContext.submitBeforeQueueWrite();
                 if (b.compressed) {
                     const c = src.compressed!;
                     c.levels.forEach((data, mip) => texture.setSubresourceBlob(mip, layer, data));
-                    texInfo.set([c.width / width, c.height / height, bucketIndex * 2 + (c.width === width && c.height === height ? 1 : 0), layer], id * 4);
+                    texInfo.set([c.width / width, c.height / height, sampler + bucketIndex * 2 + (c.width === width && c.height === height ? 1 : 0), layer], id * 4);
                     return;
                 }
                 if (b.mipSet) {
                     [src.bitmap, ...src.mips!].forEach((bitmap, mip) =>
                         device.gpuDevice.queue.copyExternalImageToTexture({ source: bitmap }, { texture: texture.gpuTexture, mipLevel: mip, origin: { x: 0, y: 0, z: layer } }, { width: bitmap.width, height: bitmap.height, depthOrArrayLayers: 1 }),
                     );
-                    texInfo.set([1, 1, bucketIndex * 2 + 1, layer], id * 4);
+                    texInfo.set([1, 1, sampler + bucketIndex * 2 + 1, layer], id * 4);
                     return;
                 }
                 const { width: tw, height: th } = src.bitmap;
@@ -443,7 +458,7 @@ export class TextureManager {
                             { width: Math.min(tw, width - x), height: Math.min(th, height - y), depthOrArrayLayers: 1 },
                         );
                 const exact = width % tw === 0 && height % th === 0;
-                texInfo.set([tw / width, th / height, bucketIndex * 2 + (exact ? 1 : 0), layer], id * 4);
+                texInfo.set([tw / width, th / height, sampler + bucketIndex * 2 + (exact ? 1 : 0), layer], id * 4);
             });
             return { texture, generateMips: !own };
         });

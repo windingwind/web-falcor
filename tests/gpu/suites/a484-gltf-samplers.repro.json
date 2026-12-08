@@ -1,0 +1,10 @@
+{
+  "render": {},
+  "graph": {},
+  "testSet": [
+    "GltfTextureSlots.authoredFiltersAndWrapPerTexture",
+    "GltfTextureSlots.authoredMinFilterChoosesMipChain",
+    "GltfTextureSlots.scaledSlotMatchesBakedWhenMinified",
+    "GltfTextureSlots.productionLodFiltersMinifiedTexture"
+  ]
+}

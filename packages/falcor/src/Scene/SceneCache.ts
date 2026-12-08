@@ -16,6 +16,7 @@ import { float2, float3, float4 } from "../Utils/Math/Vector.js";
 import { float4x4 } from "../Utils/Math/Matrix.js";
 import { quatf } from "../Utils/Math/Quaternion.js";
 import { Scene, type SceneMeshDesc, type SceneMaterialDesc, type SceneCurveDesc, type SceneMetadata } from "./Scene.js";
+import type { MaterialTextureSampler } from "./Material/MaterialTextureSampler.js";
 import { TextureManager, type TextureSource } from "./Material/TextureManager.js";
 import { EnvMap } from "./Lights/EnvMap.js";
 import { createPackedVertices, kPackedVertexFloats, PackedVertex, type AnalyticLight, type StaticVertex } from "./SceneData.js";
@@ -266,7 +267,7 @@ export function serializeScene(cached: CacheableScene): Uint8Array {
         animatedCamera: cached.animatedCamera,
         metadata: cached.metadata,
         cameraSpeed: cached.cameraSpeed,
-        textures: cached.textures.map((t) => ({ srgb: t.srgb, byteLength: t.png.byteLength, dds: t.dds, ktx2: t.ktx2 })),
+        textures: cached.textures.map((t) => ({ srgb: t.srgb, byteLength: t.png.byteLength, dds: t.dds, ktx2: t.ktx2, sampler: t.sampler })),
         curves: cached.curves.map((c) => ({
             floatCount: c.positionsRadii.length,
             texCrdCount: c.texCrds?.length ?? 0,
@@ -345,7 +346,7 @@ export function deserializeScene(bytes: Uint8Array): CacheableScene {
         animatedCamera: number;
         metadata?: SceneMetadata;
         cameraSpeed?: number;
-        textures: { srgb: boolean; byteLength: number; dds?: boolean; ktx2?: boolean }[];
+        textures: { srgb: boolean; byteLength: number; dds?: boolean; ktx2?: boolean; sampler?: MaterialTextureSampler }[];
         curves: { floatCount: number; texCrdCount: number; indexCount: number; materialID: number; instanceMask?: number; transform?: { __m4: number[] } }[];
         envMap?: { byteLength: number; isExr: boolean; intensity: number; tint: [number, number, number]; rotationDeg: [number, number, number]; equalAreaOctahedral?: boolean };
         animations: TrackMeta[];
@@ -453,7 +454,7 @@ export function deserializeScene(bytes: Uint8Array): CacheableScene {
         Logger.info(`A317 SceneCache v${version}→v${kVersion}: discarded the cached edge-vector BVH; rebuilding from cached geometry on scene load.`);
     }
 
-    const textures = header.textures.map((meta) => ({ png: takeBytes(meta.byteLength), srgb: meta.srgb, dds: meta.dds, ktx2: meta.ktx2 }));
+    const textures = header.textures.map((meta) => ({ png: takeBytes(meta.byteLength), srgb: meta.srgb, dds: meta.dds, ktx2: meta.ktx2, sampler: meta.sampler }));
     let envMap: CacheableScene["envMap"];
     if (header.envMap) {
         envMap = { bytes: takeBytes(header.envMap.byteLength), isExr: header.envMap.isExr, intensity: header.envMap.intensity, tint: header.envMap.tint, rotationDeg: header.envMap.rotationDeg, equalAreaOctahedral: header.envMap.equalAreaOctahedral };
@@ -485,6 +486,7 @@ export function deserializeScene(bytes: Uint8Array): CacheableScene {
 
 /** A cached material texture: browser-decodable image bytes (PNG etc.) or, with `dds`, a DDS file. */
 export interface CachedTexture {
+    sampler?: MaterialTextureSampler;
     png: Uint8Array;
     srgb: boolean;
     dds?: boolean;
@@ -507,13 +509,13 @@ export async function encodeTextureSources(textureManager: TextureManager): Prom
     for (let i = 0; i < textureManager.count; i++) {
         const source = textureManager.getSource(i)!;
         if (source.bytes && (source.dds || source.ktx2 || browserDecodable(source.bytes))) {
-            out.push({ png: source.bytes, srgb: source.srgb, dds: source.dds || undefined, ktx2: source.ktx2 || undefined });
+            out.push({ png: source.bytes, srgb: source.srgb, dds: source.dds || undefined, ktx2: source.ktx2 || undefined, sampler: source.sampler });
             continue;
         }
         const canvas = new OffscreenCanvas(source.bitmap.width, source.bitmap.height);
         canvas.getContext("2d")!.drawImage(source.bitmap, 0, 0);
         const blob = await canvas.convertToBlob({ type: "image/png" });
-        out.push({ png: new Uint8Array(await blob.arrayBuffer()), srgb: source.srgb });
+        out.push({ png: new Uint8Array(await blob.arrayBuffer()), srgb: source.srgb, sampler: source.sampler });
     }
     return out;
 }
@@ -555,7 +557,7 @@ async function decodeTextureSources(textures: CachedTexture[]): Promise<TextureM
         }),
     );
     const tm = new TextureManager();
-    for (const s of sources) tm.addTexture(s);
+    sources.forEach((source, i) => tm.addTexture({ ...source, sampler: textures[i]!.sampler }));
     return tm;
 }
 

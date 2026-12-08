@@ -6,6 +6,7 @@
  * parameter block (upstream Scene.slang via WebFalcor overrides).
  */
 
+import { encodeMaterialTextureSampler, MaterialTextureSamplerFeatures, type MaterialTextureSampler } from "./Material/MaterialTextureSampler.js";
 import { ScriptWriter } from "../Utils/Scripting/ScriptWriter.js";
 import type { Device } from "../Core/API/Device.js";
 import { Buffer } from "../Core/API/Buffer.js";
@@ -1206,6 +1207,8 @@ export class Scene {
     private textureCount = 1;
     /** Textures in the built buckets (textureCount is clamped to 1). */
     private builtTextureCount = 0;
+    private materialSamplerFeatures = 0;
+    private materialTextureInfo!: Float32Array;
     private drawList: { indexCount: number; firstIndex: number; baseVertex: number; firstInstance: number }[] = [];
 
     private lightCount = 0;
@@ -1992,6 +1995,8 @@ export class Scene {
     /** Uploads the texture manager's textures as per-format/size arrays (docs §6.2). */
     private buildMaterialTextures(textureManager: TextureManager): void {
         const packed = textureManager.build(this.device);
+        this.materialSamplerFeatures = textureManager.samplerFeatures;
+        this.materialTextureInfo = packed.texInfo;
         this.textureBuckets = packed.buckets.map((b) => b.texture);
         // Mip chains for texture-LOD (uploads are queue-ordered before the blits); BC arrays carry theirs.
         for (const b of packed.buckets) if (b.generateMips) b.texture.generateMips(this.device.renderContext);
@@ -2013,6 +2018,29 @@ export class Scene {
     /** The material system's texture manager (Scene::getMaterialSystem().getTextureManager()). */
     get textureManager(): TextureManager {
         return this.lcTextureManager;
+    }
+
+    /** Sampler of a packed material texture handle, e.g. getMaterial(name).basic.texBaseColor. */
+    getMaterialTextureSampler(handle: number | undefined): MaterialTextureSampler | undefined {
+        const id = textureIDOf(handle);
+        const sampler = id === undefined ? undefined : this.lcTextureManager.getSource(id)?.sampler;
+        return sampler && { ...sampler };
+    }
+
+    /** Updates a texture's sampling state without changing the image or the other material slots. */
+    setMaterialTextureSampler(handle: number, sampler: MaterialTextureSampler | undefined): void {
+        const id = textureIDOf(handle);
+        const source = id === undefined ? undefined : this.lcTextureManager.getSource(id);
+        if (!source || id === undefined || id >= this.builtTextureCount) throw new RuntimeError("Invalid material texture handle.");
+        const packed = encodeMaterialTextureSampler(sampler);
+        const offset = id * 4 + 2;
+        const old = this.materialTextureInfo[offset]!;
+        if ((old >>> 5) === (packed >>> 5)) return;
+        source.sampler = sampler && { ...sampler };
+        this.materialSamplerFeatures = this.lcTextureManager.samplerFeatures;
+        this.materialTextureInfo[offset] = (old & 31) | packed;
+        this.texInfoTexture.setSubresourceBlob(0, 0, this.materialTextureInfo);
+        this.bumpUpdates();
     }
 
     /**
@@ -4902,6 +4930,9 @@ export class Scene {
             // (MATERIAL_SYSTEM_BUCKET_COUNT). A per-scene texture count here changed the define key of every scene
             // program, so each scene swap recompiled VBuffer/PathTracer although the emitted code was identical.
             MATERIAL_SYSTEM_TEXTURE_DESC_COUNT: 1,
+            ...(this.materialSamplerFeatures & MaterialTextureSamplerFeatures.Authored ? { MATERIAL_SYSTEM_HAS_AUTHORED_SAMPLERS: 1 } : {}),
+            ...(this.materialSamplerFeatures & MaterialTextureSamplerFeatures.Linear ? { MATERIAL_SYSTEM_AUTHORED_LINEAR: 1 } : {}),
+            ...(this.materialSamplerFeatures & MaterialTextureSamplerFeatures.LinearMip ? { MATERIAL_SYSTEM_AUTHORED_LINEAR_MIP: 1 } : {}),
             // WebFalcor (A452): tier the populated texture bucket count (0, 1, 4, 8, 16) so
             // sampleBucket() does not emit a 16-way textureSample switch at every call site
             // for scenes with 0 or 1 texture bucket.

@@ -8,6 +8,7 @@
  */
 
 import { selectGltfAnimationIndices, type GltfAnimationSelection } from "./GltfAnimationSelection.js";
+import { parseGltfSampler, type GltfSampler } from "./GltfSampler.js";
 import { decodeGltfTextureImage, type GltfDecodedTexture } from "./GltfTextureImage.js";
 import { KTX2UnsupportedError } from "./KTX2Loader.js";
 import {
@@ -90,6 +91,7 @@ interface GltfJson {
     bufferViews?: { buffer: number; byteOffset?: number; byteLength: number; byteStride?: number }[];
     buffers?: { uri?: string; byteLength: number }[];
     materials?: GltfMaterialInput[];
+    samplers?: GltfSampler[];
     textures?: {
         source?: number;
         sampler?: number;
@@ -421,6 +423,9 @@ export class GltfImporter {
         const importNotes: Record<string, number> = {};
         const decodeTexture = async (t: number): Promise<GltfDecodedTexture | null> => {
             const tex = json.textures![t]!;
+            const sampler = tex.sampler === undefined ? undefined : json.samplers?.[tex.sampler];
+            if (tex.sampler !== undefined && !sampler) throw new Error(`glTF texture ${t} references missing sampler ${tex.sampler}`);
+            const samplerState = sampler && parseGltfSampler(sampler);
             const basisuSource = tex.extensions?.KHR_texture_basisu?.source;
             const ddsSource = tex.extensions?.MSFT_texture_dds?.source;
             const webpSource = tex.extensions?.EXT_texture_webp?.source;
@@ -441,7 +446,7 @@ export class GltfImporter {
                 const { imgIndex, kind } = candidates[i]!;
                 const { blob, label } = await loadImageBlob(imgIndex, t);
                 try {
-                    return await decodeGltfTextureImage(blob, label);
+                    return { ...(await decodeGltfTextureImage(blob, label)), sampler: samplerState };
                 } catch (err) {
                     const hasFallback = i + 1 < candidates.length;
                     if (kind === "basisu" && err instanceof KTX2UnsupportedError && hasFallback) {

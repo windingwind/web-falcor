@@ -45,7 +45,19 @@ interface ITextureSampler
     float4 sampleTexture(Texture2D t, SamplerState s, float2 uv);
     /// WebFalcor: layered-array variant (uv.z = layer) for the packed material texture array.
     float4 sampleTexture(Texture2DArray t, SamplerState s, float3 uv, float2 uvScale);
+#ifdef MATERIAL_SYSTEM_HAS_AUTHORED_SAMPLERS
+    float getAuthoredLod(float2 uv, float2 dim);
+#endif
 };
+
+#ifdef MATERIAL_SYSTEM_HAS_AUTHORED_SAMPLERS
+float gradientMaterialLod(float2 dx, float2 dy, float2 dim)
+{
+    dx *= dim;
+    dy *= dim;
+    return 0.5f * log2(max(dot(dx, dx), dot(dy, dy)));
+}
+#endif
 
 /** Texture sampling using implicit gradients from finite differences within quads.
 
@@ -61,6 +73,13 @@ struct ImplicitLodTextureSampler : ITextureSampler
     __init()
     {
     }
+
+#ifdef MATERIAL_SYSTEM_HAS_AUTHORED_SAMPLERS
+    float getAuthoredLod(float2 uv, float2 dim)
+    {
+        return gradientMaterialLod(ddx(uv), ddy(uv), dim);
+    }
+#endif
 
     float4 sampleTexture(Texture2D t, SamplerState s, float2 uv)
     {
@@ -84,6 +103,13 @@ struct ExplicitLodTextureSampler : ITextureSampler
         this.lod = lod;
     }
 
+#ifdef MATERIAL_SYSTEM_HAS_AUTHORED_SAMPLERS
+    float getAuthoredLod(float2 uv, float2 dim)
+    {
+        return lod;
+    }
+#endif
+
     float4 sampleTexture(Texture2D t, SamplerState s, float2 uv)
     {
         return t.SampleLevel(s, uv, lod);
@@ -106,6 +132,13 @@ struct ExplicitRayConesLodTextureSampler : ITextureSampler
     {
         this.rayconesLODWithoutTexDims = rayconesLODWithoutTexDims;
     }
+
+#ifdef MATERIAL_SYSTEM_HAS_AUTHORED_SAMPLERS
+    float getAuthoredLod(float2 uv, float2 dim)
+    {
+        return 0.5f * log2(dim.x * dim.y) + rayconesLODWithoutTexDims;
+    }
+#endif
 
     float4 sampleTexture(Texture2D t, SamplerState s, float2 uv)
     {
@@ -143,6 +176,15 @@ struct ExplicitRayDiffsIsotropicTextureSampler : ITextureSampler
         this.dUVdx = dUVdx;
         this.dUVdy = dUVdy;
     }
+
+#ifdef MATERIAL_SYSTEM_HAS_AUTHORED_SAMPLERS
+    float getAuthoredLod(float2 uv, float2 dim)
+    {
+        if (kMode == Mode::IsotropicPBRTStyle)
+            return log2(2.f * max(dim.x * max(abs(dUVdx.x), abs(dUVdy.x)), dim.y * max(abs(dUVdx.y), abs(dUVdy.y))));
+        return gradientMaterialLod(dUVdx, dUVdy, dim);
+    }
+#endif
 
     float4 sampleTexture(Texture2D t, SamplerState s, float2 uv)
     {
@@ -214,6 +256,13 @@ struct ExplicitGradientTextureSampler : ITextureSampler
         this.gradY = gradY;
     }
 
+#ifdef MATERIAL_SYSTEM_HAS_AUTHORED_SAMPLERS
+    float getAuthoredLod(float2 uv, float2 dim)
+    {
+        return gradientMaterialLod(gradX, gradY, dim);
+    }
+#endif
+
     float4 sampleTexture(Texture2D t, SamplerState s, float2 uv)
     {
         return t.SampleGrad(s, uv, gradX, gradY);
@@ -245,6 +294,17 @@ struct StochasticTextureSampler : ITextureSampler
         this.lodJitter = lodJitter;
         this.maxAnisotropy = maxAnisotropy;
     }
+
+#ifdef MATERIAL_SYSTEM_HAS_AUTHORED_SAMPLERS
+    float getAuthoredLod(float2 uv, float2 dim)
+    {
+        const float2 x = gradX * dim;
+        const float2 y = gradY * dim;
+        const float minorLength = min(length(x), length(y));
+        const float majorLength = max(length(x), length(y));
+        return log2(minorLength > 0.f ? max(minorLength, majorLength / maxAnisotropy) : 0.f) + lodJitter;
+    }
+#endif
 
     float4 sampleTexture(Texture2D t, SamplerState s, float2 uv)
     {       
@@ -320,3 +380,89 @@ struct StochasticTextureSampler : ITextureSampler
         return t.SampleLevel(s, uv, lod);
     }
 };
+
+
+#ifdef MATERIAL_SYSTEM_HAS_AUTHORED_SAMPLERS
+// These modes mirror encodeMaterialTextureSampler on the host. Work in each image's
+// texel coordinates so bilinear taps cannot leak into a neighboring tile or padded area.
+struct AuthoredMaterialTextureSampler : ITextureSampler
+{
+    uint state;
+    float lod;
+    uint2 baseDim;
+    uint maxMip;
+
+    float wrapUv(float v, uint wrap)
+    {
+        if (wrap == 0) return frac(v);
+        if (wrap == 1) return clamp(v, 0.f, 1.f);
+        return 1.f - abs(2.f * frac(0.5f * v) - 1.f);
+    }
+
+    int wrapTexel(int v, int size, uint wrap)
+    {
+        if (wrap == 0)
+        {
+            if (v < 0) return size - 1;
+            if (v >= size) return 0;
+            return v;
+        }
+        // Mirrored coordinates have already been folded. Both taps at an edge use the edge texel.
+        return clamp(v, 0, size - 1);
+    }
+
+    float4 sampleLevel(Texture2DArray t, float3 uv, uint level, bool linearFilter)
+    {
+        const int2 dim = int2(max(baseDim >> level, uint2(1)));
+        const uint wrapU = (state >> 5) & 3;
+        const uint wrapV = (state >> 7) & 3;
+        const float2 xy = float2(wrapUv(uv.x, wrapU), wrapUv(uv.y, wrapV)) * float2(dim);
+        const int layer = int(uv.z);
+#ifdef MATERIAL_SYSTEM_AUTHORED_LINEAR
+        if (linearFilter)
+        {
+            const float2 centered = xy - 0.5f;
+            const int2 base = int2(floor(centered));
+            const float2 weight = frac(centered);
+            const int x0 = wrapTexel(base.x, dim.x, wrapU);
+            const int x1 = wrapTexel(base.x + 1, dim.x, wrapU);
+            const int y0 = wrapTexel(base.y, dim.y, wrapV);
+            const int y1 = wrapTexel(base.y + 1, dim.y, wrapV);
+            const int mip = int(level);
+            return lerp(
+                lerp(t.Load(int4(x0, y0, layer, mip)), t.Load(int4(x1, y0, layer, mip)), weight.x),
+                lerp(t.Load(int4(x0, y1, layer, mip)), t.Load(int4(x1, y1, layer, mip)), weight.x),
+                weight.y
+            );
+        }
+#endif
+        const int2 p = min(int2(xy), dim - 1);
+        return t.Load(int4(p, layer, int(level)));
+    }
+
+    float getAuthoredLod(float2 uv, float2 dim) { return lod; }
+
+    float4 sampleTexture(Texture2D t, SamplerState s, float2 uv)
+    {
+        return t.SampleLevel(s, uv, lod);
+    }
+
+    float4 sampleTexture(Texture2DArray t, SamplerState s, float3 uv, float2 uvScale)
+    {
+        const bool linearFilter = (state & (lod > 0.f ? 4 : 2)) != 0;
+        const uint mipFilter = (state >> 3) & 3;
+        if (mipFilter == 0 || lod <= 0.f) return sampleLevel(t, uv, 0, linearFilter);
+        const float level = min(lod, float(maxMip));
+#ifdef MATERIAL_SYSTEM_AUTHORED_LINEAR_MIP
+        if (mipFilter == 2)
+        {
+            const uint lower = uint(level);
+            const float4 value = sampleLevel(t, uv, lower, linearFilter);
+            if (lower == maxMip || frac(level) == 0.f) return value;
+            return lerp(value, sampleLevel(t, uv, lower + 1, linearFilter), frac(level));
+        }
+#endif
+        return sampleLevel(t, uv, uint(floor(level + 0.5f)), linearFilter);
+    }
+};
+#endif

@@ -356,7 +356,7 @@ struct MaterialSystem : IBsdfLut
         case TextureHandle::Mode::Texture:
             {
                 const float4 texInfo = materialTextureUvScale[handle.getTextureID()];
-                getBucketDimensions(uint(texInfo.z) >> 1, info.width, info.height, info.mipLevels);
+                getBucketDimensions((uint(texInfo.z) & 31) >> 1, info.width, info.height, info.mipLevels);
                 info.width = uint(info.width * texInfo.x);
                 info.height = uint(info.height * texInfo.y);
             }
@@ -893,7 +893,22 @@ struct MaterialSystem : IBsdfLut
                 // with continuous derivatives; otherwise frac() wraps in texture
                 // space so UVs don't land in the partial tiles.
                 const float4 texInfo = materialTextureUvScale[textureID];
-                const uint code = uint(texInfo.z);
+                const uint packed = uint(texInfo.z);
+                const uint code = packed & 31;
+#ifdef MATERIAL_SYSTEM_HAS_AUTHORED_SAMPLERS
+                const uint state = packed >> 5;
+                if (state != 0)
+                {
+                    uint w, h, levels;
+                    getBucketDimensions(code >> 1, w, h, levels);
+                    const uint2 dim = uint2(round(float2(w, h) * texInfo.xy));
+                    const uint maxMip = min(levels - 1, uint(floor(log2(float(max(dim.x, dim.y))))));
+                    const bool fixedFilterAtBase = ((state >> 3) & 3) == 0 && ((state >> 1) & 1) == ((state >> 2) & 1);
+                    const float lambda = fixedFilterAtBase ? 0.f : lod.getAuthoredLod(uv, float2(dim) * footprint);
+                    AuthoredMaterialTextureSampler authored = { state, lambda, dim, maxMip };
+                    return sampleBucket(code >> 1, authored, s, float3(uv, texInfo.w), texInfo.xy);
+                }
+#endif
                 float2 wrappedUV = uv;
                 if ((code & 1) == 0 && any(texInfo.xy < float2(1.f)))
                     wrappedUV = frac(uv);

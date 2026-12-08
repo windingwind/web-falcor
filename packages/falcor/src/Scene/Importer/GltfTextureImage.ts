@@ -3,6 +3,7 @@
  * unassociated source RGBA. Browser image surfaces can erase RGB at alpha zero;
  * those bytes still matter for OPAQUE, normal, metallic/roughness and emissive textures.
  */
+import type { MaterialTextureSampler } from "../Material/MaterialTextureSampler.js";
 import { convertIndexedToRgb, decode, hasPngSignature } from "fast-png";
 import type { ResourceFormat } from "../../Core/API/Formats.js";
 import { decodeTGA } from "../../Utils/Image/TGADecoder.js";
@@ -20,6 +21,7 @@ export interface GltfCompressedPayload {
 
 /** The bitmap supports material upload; original pixels support exact role baking. */
 export interface GltfDecodedTexture {
+    readonly sampler?: MaterialTextureSampler;
     readonly bitmap: ImageBitmap;
     readonly pixels: Uint8Array<ArrayBuffer>;
     /** Returns the GPU-native BC1–BC7 mip chain for the given sRGB slot semantics, when backed by DDS or KTX2. */

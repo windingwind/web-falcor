@@ -432,3 +432,68 @@ gpuTest("GltfTextureSlots.requiredSpecGlossUsesLinearFactorsAndGlossAlpha", asyn
             `textured and constant diffuse agree: ${result.diff} vs ${reference.diff}`);
     }
 });
+
+gpuTest("GltfTextureSlots.authoredFiltersAndWrapPerTexture", async ({ device }) => {
+    const palette = png(2, 2, (x, y) => [255 * x, 255 * y, 0, 255]);
+    const material = { pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0 }, emissiveFactor: [1, 1, 1], emissiveTexture: { index: 1 } };
+    const source = JSON.parse(new TextDecoder().decode(quadGltf(material, [palette], 1, undefined,
+        (u, v) => [1.17 + u * 0.04, -0.27 + v * 0.04])));
+    source.samplers = [
+        { magFilter: 9728, minFilter: 9728, wrapS: 33071, wrapT: 33648 },
+        { magFilter: 9729, minFilter: 9729, wrapS: 10497, wrapT: 10497 },
+    ];
+    // Both texture objects reference one image, with different filter and wrap modes.
+    source.textures = [{ source: 0, sampler: 0 }, { source: 0, sampler: 1 }];
+    const scene = await GltfImporter.importFromBytes(device, new TextEncoder().encode(JSON.stringify(source)), "");
+    const base = scene.materials[0]!.basic.texBaseColor!;
+    const emission = scene.materials[0]!.basic.texEmissive!;
+    const baseSampler = scene.getMaterialTextureSampler(base)!;
+    expectEq(baseSampler.magFilter, "nearest", "base filter is visible as a material texture property");
+    expectEq(baseSampler.wrapV, "mirror-repeat", "mirror is retained");
+    expectEq(scene.getMaterialTextureSampler(emission)?.minFilter, "linear", "shared image keeps independent settings");
+
+    const names = ["G.diffuseOpacity", "G.emissive", "G.posW"];
+    const [albedo, emissive, cover] = await render(device, scene, 3, [], [], names);
+    const center = (Math.floor(kSize / 2) * kSize + Math.floor(kSize / 2)) * 4;
+    expectEq(cover![center + 3] !== 0, true, "quad covers the measured pixel");
+    expectEq(albedo![center]! > 0.9 && albedo![center + 1]! < 1e-4, true, `clamp U and mirror V select the red corner (${albedo![center]}, ${albedo![center + 1]})`);
+    expectEq(emissive![center]! < 0.19 && emissive![center + 1]! > 0.94, true, "the second slot independently repeats to the green corner");
+
+    scene.setMaterialTextureSampler(base, { ...baseSampler, wrapU: "repeat" });
+    const [edited, emissiveAfter] = await render(device, scene, 3, [], [], names);
+    expectEq(edited![center]! < 1e-4, true, "editing wrap U changes the first slot to the left column");
+    expectEq(emissiveAfter![center + 1], emissive![center + 1], "the second slot is unchanged");
+
+    // With linear magnification, the seam repeats and interpolates its two edge texels.
+    scene.setMaterialTextureSampler(base, { ...baseSampler, magFilter: "linear", wrapU: "repeat" });
+    const [linear] = await render(device, scene, 3, [], [], names);
+    expectEq(linear![center]! > 0.06 && linear![center]! < 0.19, true, "linear filtering blends at the repeat seam");
+});
+
+gpuTest("GltfTextureSlots.authoredMinFilterChoosesMipChain", async ({ device }) => {
+    const checker = png(64, 64, (x, y) => {
+        const c = ((x + y) & 1) * 255;
+        return [c, c, c, 255];
+    });
+    // G.emissive reads sampled radiance directly, without the BSDF albedo weight.
+    const material = { emissiveFactor: [1, 1, 1], emissiveTexture: { index: 0 } };
+    const source = JSON.parse(new TextDecoder().decode(quadGltf(material, [checker], 1, undefined, (u, v) => [u * 16, v * 16])));
+    source.samplers = [{ magFilter: 9728, minFilter: 9986 }];
+    source.textures[0].sampler = 0;
+    const scene = await GltfImporter.importFromBytes(device, new TextEncoder().encode(JSON.stringify(source)), "");
+    const handle = scene.materials[0]!.basic.texEmissive!;
+    const [mipped, cover] = await render(device, scene, 3, [], [], ["G.emissive", "G.posW"]);
+    scene.setMaterialTextureSampler(handle, { ...scene.getMaterialTextureSampler(handle)!, mipFilter: "none" });
+    const [base] = await render(device, scene, 3, [], [], ["G.emissive"]);
+    let covered = 0;
+    let mippedMidtones = 0;
+    let baseMidtones = 0;
+    for (let i = 0; i < cover!.length; i += 4) {
+        if (cover![i + 3] === 0) continue;
+        covered++;
+        if (mipped![i]! > 0.4 && mipped![i]! < 0.6) mippedMidtones++;
+        if (base![i]! > 1e-4 && base![i]! < 0.9999) baseMidtones++;
+    }
+    expectEq(covered > 100 && mippedMidtones > 0.95 * covered, true, `mip filter averages the checker (${mippedMidtones}/${covered})`);
+    expectEq(baseMidtones, 0, "nearest with no mips only samples original checker texels");
+});

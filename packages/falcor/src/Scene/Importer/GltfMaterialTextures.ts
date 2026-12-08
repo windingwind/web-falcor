@@ -468,6 +468,7 @@ export async function buildGltfMaterials(
                 manager.addTexture({
                     bitmap: source.bitmap,
                     srgb,
+                    sampler: source.sampler,
                     compressed,
                     ...(source.rawBytes && { bytes: source.rawBytes }),
                     ...(source.isDds && { dds: true }),
@@ -492,6 +493,7 @@ export async function buildGltfMaterials(
             manager.addTexture({
                 bitmap,
                 srgb,
+                sampler: source.sampler,
                 ...(!forceOpaque && source.rawBytes && (source.isDds || source.isKtx2) && { bytes: source.rawBytes }),
                 ...(!forceOpaque && source.isDds && { dds: true }),
                 ...(!forceOpaque && source.isKtx2 && { ktx2: true }),

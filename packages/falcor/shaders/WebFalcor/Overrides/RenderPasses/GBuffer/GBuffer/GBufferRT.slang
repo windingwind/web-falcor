@@ -88,6 +88,13 @@ struct GBufferRTTextureSampler : ITextureSampler
         return ExplicitLodTextureSampler(0.f).sampleTexture(t, s, uv);
     }
 
+#ifdef MATERIAL_SYSTEM_HAS_AUTHORED_SAMPLERS
+    float getAuthoredLod(float2 uv, float2 dim)
+    {
+        return useGradients ? gradientMaterialLod(gradients.xy, gradients.zw, dim) : 0.f;
+    }
+#endif
+
     float4 sampleTexture(Texture2DArray t, SamplerState s, float3 uv, float2 uvScale)
     {
         if (useGradients)
