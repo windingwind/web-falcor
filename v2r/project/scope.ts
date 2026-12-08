@@ -12,6 +12,7 @@ export {
     checkTypeScriptSource,
     checkWritePermission,
     countNumericLiterals,
+    isAgentHiddenPath,
     kBaselineFileRel,
     kDefaultDeniedNodeTypes,
     normalizeProjectRelPath,

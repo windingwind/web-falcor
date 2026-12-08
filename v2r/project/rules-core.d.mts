@@ -19,6 +19,7 @@ export declare const kDefaultDeniedNodeTypes: readonly string[];
 
 export declare function normalizePropValue<T>(v: T): T;
 export declare function normalizeProjectRelPath(relPath: string): string;
+export declare function isAgentHiddenPath(relPath: string): boolean;
 export declare function checkWritePermission(relPath: string, scope: EditableScopePolicy): CheckResult;
 export declare function countNumericLiterals(source: string): number;
 export declare function checkTypeScriptSource(relPath: string, source: string, scope: EditableScopePolicy): CheckResult;

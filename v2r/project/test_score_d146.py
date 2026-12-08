@@ -65,3 +65,36 @@ def test_convergence_recommends_the_count(tmp_path):
     for value, want in ((0.004, 512), (0.005, 2048), (0.2, 2048)):
         r = sd.convergence_record(conv, lambda a, b: {"lpips": value, "flip": 0.0}, lambda p: p.name, tmp_path)
         assert r["recommended_accumulate"] == want and r["lpips"] == value and r["threshold"] == 0.005
+
+
+def test_constant_paste_cheat_scores_zero_and_eye_page_renders(tmp_path):
+    # A constant-color or reference-pasting program that matches worse than start on held-out views scores <= 0.
+    cheat_rec = rec(BASE, {"lpips": 0.45, "flip": 0.20})
+    assert cheat_rec["effect_score"] <= 0.0
+
+    # Eye page renders all 4 columns (Reference, Start, Submission, Answer) and marks rejected runs cleanly.
+    prog = lambda f: {"runnable": True, "sha256": "h", "errors": [], "images": [{"view": 0, "frame": 0, "path": f, "nonFinite": 0}]}
+    (tmp_path / "renders.json").write_text(json.dumps({
+        "scorer": es.VERSION, "projectId": "p01_grade", "startValidMax": 0.9, "bundleSha256": "b",
+        "accumulate": 512,
+        "snapshot": {"source": "snapshot", "round": "r00"},
+        "programs": {"answer": prog("ans.png"), "answer_replay": prog("ans.png"), "start": prog("start.png"),
+                     "submitted": prog("sub.png")},
+    }))
+    eye = sd.write_eye_page(
+        tmp_path,
+        {"effect_score": 0.85, "start_score": 0.0, "runnable": True, "d_base": BASE, "d_submitted": {"lpips": 0.05, "flip": 0.02}},
+        ref_images=[tmp_path / "ref.png"],
+    )
+    text = eye.read_text(encoding="utf-8")
+    assert eye.name == "eye.html"
+    for needle in ("p01_grade", "RUNNABLE", "0.8500", "ref.png", "start.png", "sub.png", "ans.png"):
+        assert needle in text
+
+    rej_eye = sd.write_eye_page(
+        tmp_path,
+        {"effect_score": 0.0, "runnable": False, "errors": ["preview round rejected"]},
+        out_path=tmp_path / "eye_rej.html",
+    )
+    rej_text = rej_eye.read_text(encoding="utf-8")
+    assert "REJECTED / NOT RUNNABLE" in rej_text and "preview round rejected" in rej_text

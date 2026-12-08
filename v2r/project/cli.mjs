@@ -40,7 +40,7 @@ import {
 import { addFixHints, attachSkills, readLibraryPass, skillNames } from "./guidance.mjs";
 import { cropPng, decodePngToRgba8, encodeRgbaFloatToPng } from "./png-codec.mjs";
 import { checkProjectRules, checkWritePermission, normalizeProjectRelPath } from "./rules.mjs";
-import { validateManifestStrict } from "./rules-core.mjs";
+import { isAgentHiddenPath, validateManifestStrict } from "./rules-core.mjs";
 
 const kPngSig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const kPreviewMaxDim = 256;
@@ -159,6 +159,7 @@ if (cmd === "list") {
             if (it.isDirectory()) walk(abs);
             else if (it.isFile()) {
                 const rel = relative(rootDir, abs).replace(/\\/g, "/");
+                if (isAgentHiddenPath(rel)) continue;
                 entries.push({ path: rel, writable: checkWritePermission(rel, manifest.editableScope).ok, sizeBytes: statSync(abs).size });
             }
         }
@@ -167,6 +168,10 @@ if (cmd === "list") {
     console.log(JSON.stringify({ ok: true, files: entries.sort((a, b) => a.path.localeCompare(b.path)) }, null, 2));
 } else if (cmd === "read") {
     const rel = normalizeProjectRelPath(rest[0]);
+    if (isAgentHiddenPath(rel)) {
+        console.log(JSON.stringify({ ok: false, path: rel, error: `Access denied: '${rel}' is a held-out or answer path.` }));
+        process.exit(1);
+    }
     if (/\.(png|jpg|jpeg|webp|exr|hdr|glb)$/i.test(rel)) {
         console.log(JSON.stringify({ ok: false, path: rel, error: `'${rel}' is a binary asset; use 'look' for images under artifacts/ or refs/.` }));
         process.exit(1);
@@ -302,6 +307,10 @@ if (cmd === "list") {
     }
 } else if (cmd === "look") {
     const rel = normalizeProjectRelPath(rest[0]);
+    if (isAgentHiddenPath(rel)) {
+        console.log(JSON.stringify({ ok: false, path: rel, error: `Access denied: '${rel}' is a held-out or answer path.` }));
+        process.exit(1);
+    }
     const isArtifact = rel.startsWith("artifacts/");
     const isRef = rel.startsWith("refs/");
     if (!isArtifact && !isRef) { console.log(JSON.stringify({ ok: false, error: "look only accepts artifacts/ or refs/ PNGs" })); process.exit(1); }

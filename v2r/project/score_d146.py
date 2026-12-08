@@ -19,7 +19,9 @@ Half-strength and wrong-location controls are not used yet, so the validity chec
 from __future__ import annotations
 
 import argparse
+import html
 import json
+import os
 import statistics
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -140,10 +142,128 @@ def score_renders(renders_dir: Path, distance: DistanceFn, read: Callable[[Path]
     }
 
 
+def write_eye_page(
+    renders_dir: Path,
+    score: Mapping[str, Any] | None = None,
+    *,
+    out_path: Path | None = None,
+    ref_images: Sequence[Path | str] | None = None,
+) -> Path:
+    """Write a simple offline eye.html (Reference | Start | Submission | Answer on held-out views) next to score.json."""
+    manifest = json.loads((renders_dir / "renders.json").read_text(encoding="utf-8"))
+    target = (out_path or (renders_dir / "eye.html")).resolve()
+    out_dir = target.parent
+    programs = manifest.get("programs", {})
+
+    def _index(name: str) -> dict[tuple[int, int], Mapping[str, Any]]:
+        return {(int(i["view"]), int(i["frame"])): i for i in programs.get(name, {}).get("images", [])}
+
+    start_map, sub_map, ans_map = _index("start"), _index("submitted"), _index("answer")
+    keys = sorted(set(ans_map) | set(start_map) | set(sub_map))
+
+    def _rel(p: Path | str | None) -> str | None:
+        if p is None:
+            return None
+        abs_p = Path(p) if Path(p).is_absolute() else (renders_dir / p)
+        return os.path.relpath(abs_p.resolve(), out_dir).replace("\\", "/")
+
+    refs = [_rel(p) for p in (ref_images or [])]
+    runnable = bool(score.get("runnable")) if score is not None else bool(programs.get("submitted", {}).get("runnable"))
+    status_badge = (
+        '<span class="ok">RUNNABLE</span>' if runnable else '<span class="rej">REJECTED / NOT RUNNABLE</span>'
+    )
+    errors = list(score.get("errors", [])) if score is not None else list(programs.get("submitted", {}).get("errors", []))
+    err_html = (
+        f'<div class="errors"><strong>Submission errors:</strong> {html.escape(" | ".join(str(e) for e in errors))}</div>'
+        if errors
+        else ""
+    )
+
+    def _fmt(v: Any) -> str:
+        return f"{v:.4f}" if isinstance(v, (int, float)) else "—"
+
+    def _cell(label: str, src: str | None, fallback: str) -> str:
+        if not src:
+            return f'<td class="cell missing"><div class="badge">{html.escape(fallback)}</div><div class="cap">{html.escape(label)}</div></td>'
+        return f'<td class="cell"><img src="{html.escape(src)}" alt="{html.escape(label)}" loading="lazy" /><div class="cap">{html.escape(label)}</div></td>'
+
+    rows: list[str] = []
+    for idx, (view, frame) in enumerate(keys):
+        ref_src = refs[min(idx, len(refs) - 1)] if refs else None
+        s_img = start_map.get((view, frame))
+        u_img = sub_map.get((view, frame))
+        a_img = ans_map.get((view, frame))
+        rows.append(
+            f"<tr><th class=\"rowhdr\">view {view}<br/>frame {frame}</th>"
+            + _cell("Reference", ref_src, "No ref supplied")
+            + _cell("Start", _rel(s_img["path"]) if s_img else None, "Missing start")
+            + _cell(
+                "Submission",
+                _rel(u_img["path"]) if (runnable and u_img) else None,
+                "Missing submission" if runnable else "REJECTED / NOT RUNNABLE",
+            )
+            + _cell("Answer", _rel(a_img["path"]) if a_img else None, "Missing answer")
+            + "</tr>"
+        )
+
+    d_sub = (score or {}).get("d_submitted") or {}
+    d_base = (score or {}).get("d_base") or {}
+    proj_id = html.escape(str(manifest.get("projectId", "")))
+    rnd = html.escape(str((manifest.get("snapshot") or {}).get("round", "—")))
+    doc = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Eye check — {proj_id}</title>
+<style>
+  body {{ font-family: system-ui, -apple-system, sans-serif; margin: 20px; background: #111; color: #eee; }}
+  h1 {{ margin: 0 0 8px; font-size: 20px; }}
+  .meta {{ display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: #ccc; margin-bottom: 14px; }}
+  .ok {{ background: #1b5e20; color: #fff; padding: 2px 8px; border-radius: 4px; font-weight: 600; }}
+  .rej {{ background: #b71c1c; color: #fff; padding: 2px 8px; border-radius: 4px; font-weight: 600; }}
+  .errors {{ background: #3b1212; border: 1px solid #b71c1c; padding: 8px 12px; border-radius: 4px; margin-bottom: 14px; font-size: 13px; }}
+  table {{ border-collapse: collapse; width: 100%; }}
+  th, td {{ border: 1px solid #2b2b2b; padding: 8px; text-align: center; vertical-align: top; }}
+  thead th {{ background: #1c1c1c; font-size: 13px; }}
+  .rowhdr {{ background: #181818; font-size: 12px; width: 88px; }}
+  .cell img {{ max-width: 256px; max-height: 256px; image-rendering: pixelated; display: block; margin: 0 auto; background: #000; }}
+  .cap {{ margin-top: 4px; font-size: 11px; color: #aaa; }}
+  .missing .badge {{ display: inline-block; margin: 48px 0; padding: 6px 10px; border: 1px dashed #666; color: #f88; font-size: 12px; }}
+</style>
+</head>
+<body>
+  <h1>{proj_id} {status_badge}</h1>
+  <div class="meta">
+    <span><strong>Round:</strong> {rnd}</span>
+    <span><strong>Effect score:</strong> {_fmt((score or {}).get("effect_score"))}</span>
+    <span><strong>Start score:</strong> {_fmt((score or {}).get("start_score"))}</span>
+    <span><strong>Accumulate:</strong> {html.escape(str(manifest.get("accumulate", "—")))}</span>
+    <span><strong>d_submitted (LPIPS/FLIP):</strong> {_fmt(d_sub.get("lpips"))} / {_fmt(d_sub.get("flip"))}</span>
+    <span><strong>d_base (LPIPS/FLIP):</strong> {_fmt(d_base.get("lpips"))} / {_fmt(d_base.get("flip"))}</span>
+    <span><strong>Non-finite px:</strong> {html.escape(str((score or {}).get("non_finite_pixels", 0)))}</span>
+  </div>
+  {err_html}
+  <table>
+    <thead>
+      <tr><th>Held-out</th><th>Reference</th><th>Start</th><th>Submission</th><th>Answer</th></tr>
+    </thead>
+    <tbody>
+{"".join(rows)}
+    </tbody>
+  </table>
+</body>
+</html>
+"""
+    target.write_text(doc, encoding="utf-8")
+    return target
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--renders", type=Path, required=True)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--eye-out", type=Path, help="Optional eye.html path (default: next to --out)")
+    parser.add_argument("--ref", action="append", type=Path, default=[], help="Optional reference image(s) for eye.html")
     args = parser.parse_args(argv)
     from v2rh.stack2 import effect_score as es
     from v2rh.stack2.metrics.backend import BatchedImageMetrics
@@ -161,7 +281,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return {"lpips": float(d.lpips), "flip": float(d.flip)}
 
     result = score_renders(args.renders, distance, read_png, es)
-    (args.out or args.renders / "score.json").write_text(json.dumps(result, indent=2) + "\n")
+    score_out = args.out or args.renders / "score.json"
+    score_out.write_text(json.dumps(result, indent=2) + "\n")
+    eye_out = args.eye_out or score_out.with_name("eye.html")
+    write_eye_page(args.renders, result, out_path=eye_out, ref_images=args.ref)
     print(json.dumps(result, indent=2))
     return 0
 

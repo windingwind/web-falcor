@@ -28,3 +28,4 @@ export * from "./tools.js";
 export * from "./effect-routes.js";
 export * from "./held-out-view.js";
 export * from "./scoring.js";
+export * from "./eye-page.js";

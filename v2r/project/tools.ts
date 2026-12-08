@@ -31,6 +31,7 @@ import {
 import {
     checkProjectRules,
     checkWritePermission,
+    isAgentHiddenPath,
     normalizeProjectRelPath,
     type GraphTopologySnapshot,
     type ProjectRuleCheckResult,
@@ -238,6 +239,7 @@ export class ProjectWorkspace {
                     walk(abs);
                 } else if (item.isFile()) {
                     const rel = relative(this.rootDir, abs).replace(/\\/g, "/");
+                    if (isAgentHiddenPath(rel)) continue;
                     const perm = checkWritePermission(rel, this.manifest.editableScope);
                     entries.push({
                         path: rel,
@@ -253,6 +255,9 @@ export class ProjectWorkspace {
 
     readFile(relPath: string): string {
         const { norm, abs } = this.resolveSafe(relPath);
+        if (isAgentHiddenPath(norm)) {
+            throw new Error(`Access denied: '${norm}' is a held-out or answer path and cannot be read by the agent.`);
+        }
         if (/\.(png|jpg|jpeg|webp|exr|hdr|glb)$/i.test(norm)) {
             throw new Error(`'${norm}' is a binary asset; use the 'look' tool for images under artifacts/ or refs/.`);
         }
@@ -353,6 +358,12 @@ export class ProjectWorkspace {
             ({ norm, abs } = this.resolveSafe(relPath));
         } catch (e) {
             return { ok: false, error: String(e instanceof Error ? e.message : e) };
+        }
+        if (isAgentHiddenPath(norm)) {
+            return {
+                ok: false,
+                error: `Access denied: '${norm}' is a held-out or answer path and cannot be inspected by the agent.`,
+            };
         }
 
         const isArtifact = norm.startsWith("artifacts/");

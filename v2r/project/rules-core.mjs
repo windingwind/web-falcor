@@ -30,7 +30,25 @@ const kForbiddenConstructs = [
     [/\bprocess\.env\b/, "process.env access is forbidden"],
     [/\bchild_process\b/, "child_process access is forbidden"],
     [/\bnode:fs\b|\bfrom\s+["']fs["']/, "filesystem imports are forbidden in graph/pass sources"],
+    [/\bfetch\s*\(/, "network fetch() is forbidden in graph/pass sources"],
+    [/\bXMLHttpRequest\b|\bWebSocket\b/, "network APIs are forbidden in graph/pass sources"],
+    [/data:image\//i, "embedded image data URLs are forbidden in graph/pass sources"],
 ];
+const kEncodedBlobStringRe = /["'`](?:[A-Fa-f0-9]{256,}|[A-Za-z0-9+/=]{256,})["'`]/;
+
+/** Returns true for held-out / answer / scoring paths that must never be readable or listable by the agent. */
+export function isAgentHiddenPath(relPath) {
+    const norm = String(relPath ?? "").trim().replace(/\\/g, "/").toLowerCase();
+    if (!norm) return false;
+    const segments = norm.split("/");
+    if (segments[0] === "answer" || segments[0] === "scoring.json") return true;
+    if (segments[0].startsWith("held_out") || segments[0].startsWith("held-out")) return true;
+    if (segments[0] === "refs" && segments.length > 1) {
+        const base = segments[1];
+        if (base.startsWith("answer") || base.startsWith("held_out") || base.startsWith("held-out")) return true;
+    }
+    return false;
+}
 
 export function normalizePropValue(v) {
     if (v === null || v === undefined || typeof v !== "object") return v;
@@ -145,6 +163,10 @@ export function checkTypeScriptSource(relPath, source, scope) {
             errors.push(`${relPath}: ${msg}.`);
             fixes.push(`Remove the disallowed construct (${msg}) from '${relPath}'.`);
         }
+    }
+    if (kEncodedBlobStringRe.test(source)) {
+        errors.push(`${relPath}: embedded encoded data blob (>=256 contiguous hex/base64 chars) is forbidden.`);
+        fixes.push(`Remove embedded image/blob strings from '${relPath}' and compute the effect procedurally.`);
     }
 
     const specs = [];
