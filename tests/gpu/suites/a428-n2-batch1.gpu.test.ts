@@ -164,3 +164,58 @@ gpuTest("A428.batch1LutCubeDataMatchesCpuReference", async ({ device }) => {
         throw new Error(`Expected .cube SwapRB LUT to swap R<->B accurately (src=[${sr.toFixed(3)},${sg.toFixed(3)},${sb.toFixed(3)}], dst=[${dst[mid]!.toFixed(3)},${dst[mid + 1]!.toFixed(3)},${dst[mid + 2]!.toFixed(3)}], err=${err.toFixed(5)})`);
     }
 });
+
+gpuTest("A444.lutCinematicGoldenNeutralPresets", async ({ device }) => {
+    const size = 32;
+    const scene = makeBatch1Scene(device);
+    const g = new RenderGraph(device, "A444-lut-presets");
+    g.onResize(size, size);
+    g.addPass(createPass(device, "GBufferRaster", { samplePattern: "Center" }), "G");
+    g.addPass(createPass(device, "DeferredLighting", { shadowMode: "None", envLighting: true }), "L");
+    g.addPass(createPass(device, "Lut", { name: "neutral", strength: 1.0 }), "Neutral");
+    g.addPass(createPass(device, "Lut", { name: "cinematic", strength: 1.0 }), "Cinematic");
+    g.addPass(createPass(device, "Lut", { name: "golden", strength: 1.0 }), "Golden");
+    g.addEdge("G.vbuffer", "L.vbuffer");
+    g.addEdge("L.color", "Neutral.src");
+    g.addEdge("L.color", "Cinematic.src");
+    g.addEdge("L.color", "Golden.src");
+    g.markOutput("L.color");
+    g.markOutput("Neutral.dst");
+    g.markOutput("Cinematic.dst");
+    g.markOutput("Golden.dst");
+    g.setScene(scene);
+
+    g.execute(device.getRenderContext());
+    const src = await readOutput(device, g, "L.color", size, size);
+    const neutral = await readOutput(device, g, "Neutral.dst", size, size);
+    const cinematic = await readOutput(device, g, "Cinematic.dst", size, size);
+    const golden = await readOutput(device, g, "Golden.dst", size, size);
+
+    // Neutral LUT is identity over [0, 1].
+    let maxNeutralErr = 0;
+    for (let i = 0; i < src.length; i += 4) {
+        for (let c = 0; c < 3; c++) {
+            const clamped = Math.min(1, Math.max(0, src[i + c]!));
+            maxNeutralErr = Math.max(maxNeutralErr, Math.abs(neutral[i + c]! - clamped));
+        }
+    }
+    if (!(maxNeutralErr < 1e-3)) {
+        throw new Error(`Expected neutral LUT to be identity over [0,1], maxErr=${maxNeutralErr}`);
+    }
+    const meanDiff = (a: Float32Array, b: Float32Array) => {
+        let s = 0;
+        for (let i = 0; i < a.length; i += 4) s += Math.abs(a[i]! - b[i]!) + Math.abs(a[i + 1]! - b[i + 1]!) + Math.abs(a[i + 2]! - b[i + 2]!);
+        return s / ((a.length / 4) * 3);
+    };
+    for (const [label, buf] of [["Cinematic", cinematic], ["Golden", golden]] as const) {
+        if (!buf.every(Number.isFinite)) throw new Error(`${label} LUT produced non-finite values`);
+        const d = meanDiff(neutral, buf);
+        if (d <= 0.01) {
+            throw new Error(`Expected ${label} LUT to visibly differ from neutral (diff=${d})`);
+        }
+    }
+    const cgDiff = meanDiff(cinematic, golden);
+    if (cgDiff <= 0.01) {
+        throw new Error(`Expected cinematic and golden LUTs to be distinct (diff=${cgDiff})`);
+    }
+});

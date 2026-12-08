@@ -71,4 +71,13 @@ describe("A428 Lut: .cube 3D LUT parsing, CPU reference, and Lut pass contract",
         expect(pass.getProperties().get("cubeFile")).toBe("luts/custom.cube");
         expect(pass.getProperties().has("cubeData")).toBe(false);
     });
+
+    it("A444: Lut accepts cinematic, golden, and neutral built-in presets and rejects unknown names", () => {
+        for (const name of ["cinematic", "golden", "neutral"] as const) {
+            const p = createPass(kStubDevice, "Lut", new Properties({ name, strength: 0.9 })) as Lut;
+            expect(p.getProperties().get("name")).toBe(name);
+            expect(p.getProperties().get("strength")).toBe(0.9);
+        }
+        expect(() => createPass(kStubDevice, "Lut", new Properties({ name: "nonexistent_look" }))).toThrow(/expected one of/);
+    });
 });

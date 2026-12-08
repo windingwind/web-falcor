@@ -166,6 +166,25 @@ float3 lutFn(int id, float3 x)
         return float3(clamp(1.2f * (l - 0.5f) + 0.5f, 0.f, 1.f));
     case 5:
         return clamp(x * float3(1.12f, 1.f, 0.82f) + 0.02f, 0.f, 1.f);
+    case 6:
+        return clamp(x * float3(0.85f, 0.98f, 1.15f), 0.f, 1.f);
+    case 7: {
+        // A444 cinematic: filmic S-curve contrast + cool shadow / warm highlight split + gentle desaturation.
+        float3 sc = clamp(0.5f + 1.18f * (x - 0.5f) - 0.08f * sin(6.2831853f * x), 0.f, 1.f);
+        float w = sigm((l - 0.5f) / 0.16f);
+        float3 tint = (1.f - w) * float3(0.92f, 0.97f, 1.06f) + w * float3(1.06f, 1.01f, 0.92f);
+        float3 graded = clamp(sc * tint + float3(0.01f, 0.015f, 0.02f) * (1.f - l), 0.f, 1.f);
+        float gl = lum(graded);
+        return clamp(gl + 0.88f * (graded - gl), 0.f, 1.f); }
+    case 8: {
+        // A444 golden: warm golden-hour amber highlight lift + bronze midtones.
+        float3 g = clamp(x * float3(1.18f, 1.04f, 0.72f) + float3(0.03f, 0.015f, 0.f) * (1.f - l), 0.f, 1.f);
+        float3 hi = float3(1.f, 0.86f, 0.55f);
+        float w = smoothstep(0.35f, 0.95f, l);
+        return clamp(lerp(g, g * hi * 1.12f, 0.45f * w), 0.f, 1.f); }
+    case 9:
+        // A444 neutral: exact identity LUT over [0, 1].
+        return clamp(x, 0.f, 1.f);
     default:
         return clamp(x * float3(0.85f, 0.98f, 1.15f), 0.f, 1.f);
     }

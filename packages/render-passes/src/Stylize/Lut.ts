@@ -36,6 +36,9 @@ export const kLutLookNames = [
     "mono",
     "warm",
     "cool",
+    "cinematic",
+    "golden",
+    "neutral",
 ] as const;
 
 export type LutLookName = (typeof kLutLookNames)[number];

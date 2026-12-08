@@ -1,6 +1,6 @@
 # Lut Render Pass (A428 / N2)
 
-3D-LUT colour grading pass supporting both the 7 built-in 17³ looks and custom Adobe/Iridas `.cube` 3D LUTs
+3D-LUT colour grading pass supporting both the 10 built-in 17³ looks and custom Adobe/Iridas `.cube` 3D LUTs
 (matching Blender/OCIO looks and Unreal Engine colour-grading LUTs).
 
 ## Ports
@@ -12,7 +12,7 @@
 
 | Property | Type | Default | Range / Validation |
 |---|---|---|---|
-| `name` | enum string | `"teal_orange"` | `"teal_orange" \| "bleach_bypass" \| "sepia" \| "cross_process" \| "mono" \| "warm" \| "cool"` |
+| `name` | enum string | `"teal_orange"` | `"teal_orange" \| "bleach_bypass" \| "sepia" \| "cross_process" \| "mono" \| "warm" \| "cool" \| "cinematic" \| "golden" \| "neutral"` |
 | `strength` | number | `1.0` | `[0, 1]` blend weight between input `src` and LUT output |
 | `cubeFile` | string | `""` | Optional URL / media path to a `.cube` 3D LUT file (loaded asynchronously via `initAsync()` / `reloadPromise`, resolved via `AssetResolver`; errors throw loudly on `execute()`, no silent fallback) |
 | `cubeData` | string | `""` | Optional inline `.cube` 3D LUT text (parsed and validated synchronously & atomically in `setProperties()`) |
