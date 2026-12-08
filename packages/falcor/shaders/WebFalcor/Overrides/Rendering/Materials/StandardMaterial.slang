@@ -182,10 +182,6 @@ struct StandardMaterial : MaterialBase, IMaterial
             sf = computeShadingFrameFromNormalMap(sd, data.getNormalMapType(), encodedNormal);
         }
         flipStandardShadingNormal(sd, sf);
-        if (isAdjustShadingNormalEnabled(hints))
-        {
-            adjustShadingNormal(sd, sf);
-        }
 
         // Sample the emissive texture.
         // The standard material supports uniform emission over the hemisphere.
@@ -221,6 +217,15 @@ struct StandardMaterial : MaterialBase, IMaterial
         if (!hasAnisotropy) { anisotropyStrength = 0.f; anisotropyDirection = float2(1.f, 0.f); }
         if (!hasCoat) { coatWeight = 0.f; coatRoughness = 0.f; coatHasNormal = false; }
         if (!hasSheen) { sheenColor = float3(0.f); sheenRoughness = 0.f; }
+        // A447: Cycles' diffuse closure uses the authored normal. Falcor's view-facing correction
+        // is unnecessary here because this material has no reflective or transmissive glossy lobe.
+        const bool authoredDiffuseOnly = transmissionSpecular.w == 0.f && d.metallic == 0.f
+            && d.specularTransmission == 0.f && d.diffuseTransmission == 0.f
+            && coatWeight == 0.f && !any(sheenColor > 0.f) && data.getNormalMapType() == NormalMapType::None;
+        if (isAdjustShadingNormalEnabled(hints) && !authoredDiffuseOnly)
+        {
+            adjustShadingNormal(sd, sf);
+        }
         float iridescenceFactor = 0.f;
         float iridescenceIor = 1.3f;
         float iridescenceThickness = 0.f;
@@ -456,7 +461,11 @@ struct StandardMaterial : MaterialBase, IMaterial
             sf = no_diff computeShadingFrameFromNormalMap(sd, data.getNormalMapType(), encodedNormal);
         }
         flipStandardShadingNormal(sd, sf);
-        if (isAdjustShadingNormalEnabled(hints))
+        // This path does not evaluate clearcoat or sheen layers.
+        const bool authoredDiffuseOnly = specExtFactor == 0.f && lobeMetallic == 0.f
+            && detach(d.specularTransmission) == 0.f && detach(d.diffuseTransmission) == 0.f
+            && data.getNormalMapType() == NormalMapType::None;
+        if (isAdjustShadingNormalEnabled(hints) && !authoredDiffuseOnly)
         {
             no_diff adjustShadingNormal(sd, sf);
         }

@@ -727,6 +727,34 @@ gpuTest("GltfKhrMaterials.blendFiftyPercentQuadEqualsMix", async ({ device }) =>
     expectEq(b2.every((v, i) => Object.is(v, l2[i])), true, "no-BLEND scene: ForwardAlphaBlend.dst is bitwise identical to Light.color");
 });
 
+gpuTest("GltfKhrMaterials.diffuseOnlyKeepsAuthoredGrazingNormal", async ({ device }) => {
+    const manager = new TextureManager();
+    const materials = await buildGltfMaterials([{
+        pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 1], metallicFactor: 0 },
+        extensions: { KHR_materials_specular: { specularFactor: 0 } },
+    }], [], manager);
+    const mesh = panel();
+    const normal = new float3(Math.sqrt(1 - 0.02 ** 2), 0, 0.02);
+    mesh.vertices = mesh.vertices.map(vertex => ({ ...vertex, normal, tangent: new float4(0, 1, 0, 1) }));
+    const lightDir = new float3(-Math.sqrt(1 - 0.2 ** 2), 0, -0.2);
+    const light = { type: LightType.Directional, dirW: lightDir, intensity: new float3(1, 1, 1) };
+    const scene = await sceneWith(device, [mesh], materials, [light], manager);
+    scene.camera.setPosition(new float3(0, 0, 3));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    const graph = new RenderGraph(device, "A447AuthoredDiffuse");
+    graph.onResize(kSize, kSize);
+    graph.addPass(createPass(device, "VBufferRT", { samplePattern: "Center", adjustShadingNormals: true }), "V");
+    graph.addPass(createPass(device, "PathTracer", { maxSurfaceBounces: 1 }), "PT");
+    graph.addEdge("V.vbuffer", "PT.vbuffer");
+    graph.markOutput("PT.color");
+    graph.setScene(scene);
+    graph.execute(device.renderContext);
+    const actual = (await readOutput(device, graph, "PT.color"))[kCenter]!;
+    const expected = 0.8 * (-normal.x * lightDir.x - normal.z * lightDir.z) / Math.PI;
+    expectClose(actual, expected, 0.006, "Lambert direct light uses the authored grazing normal");
+});
+
 gpuTest("GltfKhrMaterials.blendKeepsCameraFarClip", async ({ device }) => {
     const manager = new TextureManager();
     const materials = await buildGltfMaterials([
