@@ -35,7 +35,7 @@ const st = {
     view: null as View | null, viewMoved: false, white: 1, ev: 0, frames: 0, maxFrames: 512, accumulate: true,
     playing: false, t: 0, lastNow: -1, loading: 0, loadToken: 0, switches: [] as Record<string, unknown>[], errors: [] as string[],
 };
-(window as unknown as { __viewer: unknown }).__viewer = { st, loadScene: (id: string) => selectScene(id), selectView: (name: string) => selectViewByName(name), readMean, compileStats, saveNow: () => flushSave() };
+(window as unknown as { __viewer: unknown }).__viewer = { st, loadScene: (id: string) => selectScene(id), selectView: (name: string) => selectViewByName(name), readMean, compileStats, wgslDigest, saveNow: () => flushSave() };
 
 const status = (s: string) => { $("status").textContent = s; };
 const fmtMB = (b: number) => b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`;
@@ -43,6 +43,17 @@ function compileStats() {
     const pm = st.device?.programManager as unknown as { getCompilationStats(): { programVersionCount: number; programVersionCacheHits: number; programKernelsCount: number; programVersionTotalTime: number }; programCacheSize?: number } | undefined;
     const s = pm?.getCompilationStats();
     return s ? { compiled: s.programVersionCount, cacheHits: s.programVersionCacheHits, kernels: s.programKernelsCount, compileSec: s.programVersionTotalTime, cacheSize: pm?.programCacheSize ?? null } : null;
+}
+
+/** Test hook: sha-256 of every cached kernel's WGSL (shows whether a define change altered the emitted code). */
+async function wgslDigest() {
+    const pm = st.device?.programManager as unknown as { versionCache?: Map<string, { kernels: { name: string; wgsl: string }[] }> };
+    const out: string[] = [];
+    for (const v of pm?.versionCache?.values() ?? []) for (const k of v.kernels) {
+        const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(k.wgsl)));
+        out.push(`${k.name}:${[...h.slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("")}`);
+    }
+    return out.sort();
 }
 
 // ---------- display: the A431 report tonemap on the accumulated float image ----------

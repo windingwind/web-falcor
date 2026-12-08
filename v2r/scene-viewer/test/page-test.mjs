@@ -29,6 +29,7 @@ try {
         step(`switch-to-${id}`, { sw: await V(() => window.__viewer.st.switches.at(-1)), mean: await V(() => window.__viewer.readMean()), compile: await V(() => window.__viewer.compileStats()), anim: await V(() => window.__viewer.st.scene.hasAnimation()) });
         await page.screenshot({ path: `${out}/0${i + 2}-${id.slice(0, 40)}.png` });
     }
+    res.wgsl = await V(() => window.__viewer.wgslDigest());
     // back to scene 1: every program is cached now
     await V((x) => window.__viewer.loadScene(x), scenes[0]);
     await waitFrames(16);
