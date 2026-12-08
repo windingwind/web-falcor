@@ -12,3 +12,5 @@ export * from "./library.js";
 export * from "./prompt.js";
 export * from "./tools.js";
 export * from "./effect-routes.js";
+export * from "./held-out-view.js";
+export * from "./scoring.js";

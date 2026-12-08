@@ -49,3 +49,25 @@ Exposed as both a typed library (`v2r/project/index.ts`) and a JSON CLI (`node v
 
 - CPU contract test: `packages/render-passes/tests/d146-project-format.test.ts`
 - Hardware WebGPU E2E test: `tests/gpu/suites/a432-d146-project.gpu.test.ts`
+
+## 5. Scoring contract (A464)
+
+What is scored: the **submitted snapshot** (`graph.ts` + `passes/` of the submitted round) is rendered on the item scene from **held-out views** and compared with the **answer program** rendered the same way. Several different programs can be correct; only the renders are compared.
+
+- **Scoring bundle**, kept next to the item and never inside the project directory the agent works in (the same idea as a Harbor verifier's `tests/`, which are only mounted after the agent has finished):
+
+  ```text
+  <item>.scoring/
+    scoring.json   {"schema": "v2r-d146-scoring/1", "scorer": "effect-score/3", "views": [{origin, target, up, fovY}, ...], "frames": [0], "startValidMax": 0.9}
+    start/         graph.ts (+ passes/) the agent was given
+    base/          optional: the pipeline without the effect (the "missing effect" control); default = start
+    answer/        graph.ts (+ passes/) of the answer program
+  ```
+
+- **Held-out views replace the camera.** The scorer disables every `CameraEdit` node the program built and sets the scene camera to the view, so moving the camera in `graph.ts` cannot change the scored render. Nodes downstream of the camera (`CameraShake`, `DollyZoom`) still apply.
+- **Render set** (`npx vite-node v2r/project/score-render.ts -- --project DIR --bundle DIR --out DIR [--round r03]`): answer (twice, the replay control), start, base if present, and the submitted snapshot, on every view and frame, written to `OUT/renders.json` plus PNGs. The submitted program is `artifacts/rNN/src/` of the chosen round (A462); until a snapshot exists the live project files are used and `renders.json` says `source: "live"`.
+- **Distances and score** (`python3 v2r/project/score_d146.py --renders OUT`): LPIPS and LDR-FLIP of each program against the answer render, mean over views and frames, normalised by the pinned `effect-score/3` (`d_base` = base or start vs answer, `d_seed` = answer re-render vs answer, delta floor = replay tolerance). `S` is the mean of the two normalised distances, in [0, 1].
+- **Item validity:** an item whose unchanged start program already scores `S_start >= 0.9`, or that has no headroom on any metric, is dropped (`item_valid: false`).
+- **Reported separately:** `runnable` (the submission built and rendered; a NaN/Inf pixel counts as not runnable and scores 0), `effect_score`, and the snapshot and bundle hashes. `compliant` is decided by the rule check at `run`/`submit`, not by the scorer. Half-strength and wrong-location controls are not used yet, so the validity check is the headroom check alone.
+- **Task text** (`kD146TaskText`): "Transfer the effect shown in the reference to this scene. Keep the camera, the geometry and the scene inputs unchanged. Edit only what the project allows, run it to look at your result, and submit the round you want scored." It replaces the old "Recover the render program".
+- **R1 (ITEM_RULES.md)** limits only what the agent sees: the scorer may use renders of the answer program on the item's own scene.

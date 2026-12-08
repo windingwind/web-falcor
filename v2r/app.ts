@@ -26,6 +26,7 @@ import {
     sampleFrame, sampleStillPhysics, snapshotLighting,
 } from "./frame-controls.js";
 import { applyItemCamera, applyPerspectiveFovY, applyShakenItemCamera, createCameraShake, type ItemCamera, type ItemCameraShake } from "./item-camera.js";
+import { applyHeldOutView, parseHeldOutView } from "./project/held-out-view.js";
 import { renderShutterSubSamples, type ItemShutterRequest } from "./shutter-frames.js";
 import { clearItemDeformation, installItemDeformation, type ItemDeformation } from "./deformation-hook.js";
 
@@ -618,6 +619,8 @@ const V2R = {
         frameRate?: number;
         outputs?: readonly string[];
         inspect?: readonly string[];
+        /** A464 scoring only: held-out camera that replaces the program's own camera nodes. */
+        view?: unknown;
     }) {
         const t0 = performance.now();
         logs.length = 0;
@@ -653,6 +656,9 @@ const V2R = {
             for (const port of req.outputs ?? []) g.markOutput(port);
             for (const port of req.inspect ?? []) g.markOutput(port);
             g.setScene(activeScene);
+            if (req.view !== undefined && req.view !== null) {
+                applyHeldOutView(g, activeScene, parseHeldOutView(req.view, "view"));
+            }
 
             device.gpuDevice.pushErrorScope("validation");
             try {

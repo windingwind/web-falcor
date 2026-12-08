@@ -91,6 +91,7 @@ createServer(async (req, res) => {
                 frameRate: q.frameRate ?? 24,
                 outputs: q.outputs ?? [],
                 inspect: q.inspect ?? [],
+                ...(q.view !== undefined ? { view: q.view } : {}),
             };
             const out = await page.evaluate((p) => window.V2R.runProject(p), payload);
             return send(200, { out, wallMs: performance.now() - t0, console: consoleLines.slice(-80) });

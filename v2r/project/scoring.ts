@@ -1,0 +1,279 @@
+/**
+ * A464: scoring contract for D146 items (`v2r-d146-scoring/1`).
+ *
+ * What is scored: the SUBMITTED SNAPSHOT (graph.ts + passes/ of one round) is rendered on the item scene
+ * from held-out views and compared with the ANSWER program rendered the same way. The agent never sees the
+ * views, the answer or the base program. They live in a scoring bundle next to the item, never inside the
+ * project directory the agent works in, and are read only here, after the run (the way a Harbor verifier's
+ * `tests/` are mounted only once the agent has finished).
+ *
+ *   <item>.scoring/
+ *     scoring.json   schema, scorer version, held-out views, frames
+ *     start/         graph.ts (+ passes/) the agent was given
+ *     base/          optional: the pipeline without the effect (the "missing effect" control); default = start
+ *     answer/        graph.ts (+ passes/) of the answer program
+ *
+ * This module only renders. Distances and the normalisation (`effect-score/3`, start-score >= 0.9 dropped) are
+ * computed by `score_d146.py` from the pinned scorer, so there is one implementation of the maths.
+ */
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { encodeRgbaFloatToPng } from "./png.js";
+import { parseHeldOutView, type HeldOutView } from "./held-out-view.js";
+import { parseProjectManifest, type ProjectManifest } from "./schema.js";
+
+export const kScoringSchemaVersion = "v2r-d146-scoring/1" as const;
+export const kRendersSchemaVersion = "v2r-d146-renders/1" as const;
+export const kScorerVersion = "effect-score/3" as const;
+/** Items whose unchanged start program already scores this high are dropped (effect-score/3 validity rule D22). */
+export const kStartValidMax = 0.9;
+
+/**
+ * Task text of a D146 item. It replaces the old "Recover the render program" wording: several different
+ * programs are correct, and the score compares renders on views the agent does not see.
+ */
+export const kD146TaskText =
+    "Transfer the effect shown in the reference to this scene. Keep the camera, the geometry and the scene " +
+    "inputs unchanged. Edit only what the project allows, run it to look at your result, and submit the round " +
+    "you want scored.";
+
+export type ScoringProgram = "answer" | "answer_replay" | "start" | "base" | "submitted";
+
+export interface ScoringBundle {
+    readonly schema: typeof kScoringSchemaVersion;
+    readonly scorer: typeof kScorerVersion;
+    readonly views: readonly HeldOutView[];
+    /** Frames rendered per view; default: the first frame of the project manifest. */
+    readonly frames: readonly number[] | null;
+    readonly startValidMax: number;
+}
+
+export function parseScoringBundle(raw: unknown): ScoringBundle {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("scoring.json must be a JSON object");
+    const o = raw as Record<string, unknown>;
+    const known = new Set(["schema", "scorer", "views", "frames", "startValidMax"]);
+    const unknown = Object.keys(o).filter((k) => !known.has(k));
+    if (unknown.length > 0) throw new Error(`scoring.json: unknown key(s) ${unknown.join(", ")}`);
+    if (o["schema"] !== kScoringSchemaVersion) throw new Error(`scoring.json: schema must be '${kScoringSchemaVersion}'`);
+    if (o["scorer"] !== kScorerVersion) throw new Error(`scoring.json: scorer must be '${kScorerVersion}'`);
+    if (!Array.isArray(o["views"]) || o["views"].length === 0) throw new Error("scoring.json: views must be a non-empty array");
+    const views = o["views"].map((v, i) => parseHeldOutView(v, `views[${i}]`));
+    let frames: number[] | null = null;
+    if (o["frames"] !== undefined) {
+        if (!Array.isArray(o["frames"]) || o["frames"].length === 0 || o["frames"].some((f) => !Number.isInteger(f) || f < 0)) {
+            throw new Error("scoring.json: frames must be a non-empty array of non-negative integers");
+        }
+        frames = [...(o["frames"] as number[])];
+    }
+    const startValidMax = o["startValidMax"] === undefined ? kStartValidMax : o["startValidMax"];
+    if (typeof startValidMax !== "number" || !(startValidMax > 0 && startValidMax <= 1)) {
+        throw new Error("scoring.json: startValidMax must be a number in (0, 1]");
+    }
+    return { schema: kScoringSchemaVersion, scorer: kScorerVersion, views, frames, startValidMax };
+}
+
+export interface ProgramDir {
+    /** Directory holding graph.ts and optionally passes/. */
+    readonly dir: string;
+    /** Relative pass module files (`passes/X.ts`). */
+    readonly passes: readonly string[];
+    /** sha256 over the sorted relative paths and bytes of graph.ts and passes/. */
+    readonly sha256: string;
+}
+
+export function readProgramDir(dir: string): ProgramDir {
+    const root = resolve(dir);
+    if (!existsSync(resolve(root, "graph.ts"))) throw new Error(`program dir '${dir}' has no graph.ts`);
+    const files = ["graph.ts"];
+    const passDir = resolve(root, "passes");
+    if (existsSync(passDir)) {
+        for (const f of readdirSync(passDir).sort()) {
+            if (statSync(resolve(passDir, f)).isFile()) files.push(`passes/${f}`);
+        }
+    }
+    const h = createHash("sha256");
+    for (const f of files) {
+        h.update(`${f}\0`);
+        h.update(readFileSync(resolve(root, f)));
+        h.update("\0");
+    }
+    return { dir: root, passes: files.filter((f) => f.endsWith(".ts") && f.startsWith("passes/")), sha256: h.digest("hex") };
+}
+
+export interface SubmittedSnapshot {
+    readonly program: ProgramDir;
+    /** `snapshot`: artifacts/rNN/src/ (A462). `live`: the project files, used only while A462 is not on main. */
+    readonly source: "snapshot" | "live";
+    readonly round: string | null;
+}
+
+/**
+ * Finds the program to score. A462 stores one copy per round in `artifacts/rNN/src/` and `submit {round}`
+ * binds a round; this adapter reads that layout. Without a snapshot (A462 not landed) it falls back to the
+ * live project files and says so in the output.
+ */
+export function resolveSubmittedSnapshot(projectDir: string, round?: string | number): SubmittedSnapshot {
+    const root = resolve(projectDir);
+    const artifacts = resolve(root, "artifacts");
+    const rounds = existsSync(artifacts) ? readdirSync(artifacts).filter((d) => /^r\d+$/.test(d)).sort() : [];
+    const withSrc = rounds.filter((r) => existsSync(resolve(artifacts, r, "src", "graph.ts")));
+    let name: string | null = null;
+    if (round !== undefined) {
+        name = typeof round === "number" ? `r${String(round).padStart(2, "0")}` : round;
+        if (!/^r\d+$/.test(name)) throw new Error(`round must look like r03, got '${name}'`);
+        if (!existsSync(resolve(artifacts, name, "src", "graph.ts"))) {
+            throw new Error(`round ${name} has no snapshot (artifacts/${name}/src/graph.ts)`);
+        }
+    } else if (withSrc.length > 0) {
+        name = withSrc[withSrc.length - 1]!;
+    }
+    if (name === null) return { program: readProgramDir(root), source: "live", round: null };
+    return { program: readProgramDir(resolve(artifacts, name, "src")), source: "snapshot", round: name };
+}
+
+export interface RenderedImage {
+    readonly view: number;
+    readonly frame: number;
+    /** Path relative to the output directory. */
+    readonly path: string;
+    readonly nonFinite: number;
+}
+
+export interface RenderedProgram {
+    readonly runnable: boolean;
+    readonly sha256: string;
+    readonly images: readonly RenderedImage[];
+    readonly errors: readonly string[];
+}
+
+export interface RendersManifest {
+    readonly schema: typeof kRendersSchemaVersion;
+    readonly scorer: typeof kScorerVersion;
+    readonly projectId: string;
+    readonly width: number;
+    readonly height: number;
+    readonly output: string;
+    readonly views: number;
+    readonly frames: readonly number[];
+    readonly startValidMax: number;
+    readonly snapshot: { readonly source: "snapshot" | "live"; readonly round: string | null };
+    readonly bundleSha256: string;
+    readonly programs: Readonly<Partial<Record<ScoringProgram, RenderedProgram>>>;
+}
+
+export interface RenderScoringOptions {
+    readonly projectDir: string;
+    readonly bundleDir: string;
+    readonly outDir: string;
+    readonly driverUrl?: string;
+    readonly round?: string | number;
+    /** Injected in tests. */
+    readonly fetchFn?: typeof fetch;
+}
+
+interface DriverImage {
+    readonly b64?: string;
+    readonly w: number;
+    readonly h: number;
+}
+
+function sha256File(path: string): string {
+    return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+/** Renders answer (twice, for the replay control), start, base and the submitted snapshot on every held-out view. */
+export async function renderScoringSet(opts: RenderScoringOptions): Promise<RendersManifest> {
+    const projectDir = resolve(opts.projectDir);
+    const bundleDir = resolve(opts.bundleDir);
+    const outDir = resolve(opts.outDir);
+    const driverUrl = opts.driverUrl ?? "http://127.0.0.1:8765";
+    const doFetch = opts.fetchFn ?? fetch;
+
+    const manifest: ProjectManifest = parseProjectManifest(JSON.parse(readFileSync(resolve(projectDir, "project.json"), "utf8")));
+    const bundlePath = resolve(bundleDir, "scoring.json");
+    const bundle = parseScoringBundle(JSON.parse(readFileSync(bundlePath, "utf8")));
+    const frames = bundle.frames ?? [manifest.frames[0] ?? 0];
+    const output = manifest.outputs[0]!;
+    const scenePath = resolve(projectDir, manifest.scene);
+
+    const answer = readProgramDir(resolve(bundleDir, "answer"));
+    const start = readProgramDir(resolve(bundleDir, "start"));
+    const base = existsSync(resolve(bundleDir, "base", "graph.ts")) ? readProgramDir(resolve(bundleDir, "base")) : null;
+    const snap = resolveSubmittedSnapshot(projectDir, opts.round);
+
+    const plan: [ScoringProgram, ProgramDir][] = [
+        ["answer", answer],
+        ["answer_replay", answer],
+        ["start", start],
+        ...(base ? ([["base", base]] as [ScoringProgram, ProgramDir][]) : []),
+        ["submitted", snap.program],
+    ];
+
+    mkdirSync(outDir, { recursive: true });
+    const programs: Partial<Record<ScoringProgram, RenderedProgram>> = {};
+    for (const [name, prog] of plan) {
+        const images: RenderedImage[] = [];
+        const errors: string[] = [];
+        for (let v = 0; v < bundle.views.length; v++) {
+            for (const frame of frames) {
+                let body: { out?: { ok?: boolean; errors?: string[]; outputs?: Record<string, DriverImage> }; error?: string } = {};
+                try {
+                    const resp = await doFetch(`${driverUrl}/project/run`, {
+                        method: "POST",
+                        headers: { "content-type": "application/json" },
+                        body: JSON.stringify({
+                            projectDir: prog.dir,
+                            scene: scenePath,
+                            graph: "graph.ts",
+                            passes: prog.passes,
+                            width: manifest.width,
+                            height: manifest.height,
+                            frameIndex: frame,
+                            frameRate: manifest.frameRate,
+                            outputs: [output],
+                            view: bundle.views[v],
+                        }),
+                    });
+                    const text = await resp.text();
+                    body = text ? JSON.parse(text) : {};
+                    if (!resp.ok && !body.error) body.error = `driver HTTP ${resp.status}: ${text.slice(0, 500)}`;
+                } catch (e) {
+                    body = { error: String(e instanceof Error ? e.message : e) };
+                }
+                const out = body.out ?? {};
+                const img = out.outputs?.[output];
+                if (body.error || out.ok === false || !img?.b64) {
+                    errors.push(`view ${v} frame ${frame}: ${body.error ?? (out.errors ?? ["no image"]).join("; ").slice(0, 2000)}`);
+                    continue;
+                }
+                const raw = Buffer.from(img.b64, "base64");
+                const f32 = new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
+                let nonFinite = 0;
+                for (let i = 0; i < f32.length; i++) if (!Number.isFinite(f32[i]!)) nonFinite++;
+                const rel = `${name}/v${v}_f${frame}.png`;
+                mkdirSync(resolve(outDir, name), { recursive: true });
+                writeFileSync(resolve(outDir, rel), encodeRgbaFloatToPng(f32, img.w, img.h));
+                images.push({ view: v, frame, path: rel, nonFinite });
+            }
+        }
+        programs[name] = { runnable: errors.length === 0, sha256: prog.sha256, images, errors };
+    }
+
+    const result: RendersManifest = {
+        schema: kRendersSchemaVersion,
+        scorer: kScorerVersion,
+        projectId: manifest.id,
+        width: manifest.width,
+        height: manifest.height,
+        output,
+        views: bundle.views.length,
+        frames,
+        startValidMax: bundle.startValidMax,
+        snapshot: { source: snap.source, round: snap.round },
+        bundleSha256: sha256File(bundlePath),
+        programs,
+    };
+    writeFileSync(resolve(outDir, "renders.json"), `${JSON.stringify(result, null, 2)}\n`, "utf8");
+    return result;
+}

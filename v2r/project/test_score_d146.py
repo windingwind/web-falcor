@@ -1,0 +1,60 @@
+"""A464: score_d146 maths against the pinned effect-score/3 module, with injected distances (no torch, no GPU).
+
+Run: PYTHONPATH=<dir containing v2rh> python3 -m pytest v2r/project/test_score_d146.py
+"""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+import score_d146 as sd  # noqa: E402
+
+es = pytest.importorskip("v2rh.stack2.effect_score")
+
+BASE = {"lpips": 0.30, "flip": 0.12}
+SEED = {"lpips": 0.0, "flip": 0.0}
+
+
+def rec(start, sub, valid_max=0.9, base=BASE):
+    return sd.score_set("t", base, SEED, start, sub, valid_max, es)
+
+
+def test_answer_scores_one_and_base_scores_zero():
+    assert rec(BASE, SEED)["effect_score"] == pytest.approx(1.0)
+    assert rec(BASE, BASE)["effect_score"] == pytest.approx(0.0)
+    assert rec(BASE, {"lpips": 0.15, "flip": 0.06})["effect_score"] == pytest.approx(0.5, abs=0.01)
+
+
+def test_unrunnable_submission_scores_zero():
+    r = rec(BASE, None)
+    assert r["effect_score"] == 0.0 and r["d_submitted"] is None
+
+
+def test_item_dropped_when_start_already_scores_high():
+    r = rec({"lpips": 0.02, "flip": 0.01}, SEED)
+    assert r["start_score"] >= 0.9 and not r["item_valid"] and r["item_dropped_reason"] == "start_score_too_high"
+    assert rec(BASE, SEED)["item_valid"]
+
+
+def test_no_headroom_drops_item():
+    r = rec(BASE, SEED, base={"lpips": 0.0003, "flip": 0.001})
+    assert r["item_dropped_reason"] == "no_headroom"
+
+
+def test_nonfinite_submission_is_not_runnable(tmp_path):
+    def png(name):
+        (tmp_path / name).write_bytes(b"x")
+    for n in ("a", "r", "s", "b", "u"):
+        png(f"{n}.png")
+    prog = lambda f, nf=0: {"runnable": True, "sha256": "h", "errors": [], "images": [{"view": 0, "frame": 0, "path": f, "nonFinite": nf}]}
+    (tmp_path / "renders.json").write_text(json.dumps({
+        "scorer": es.VERSION, "projectId": "t", "startValidMax": 0.9, "bundleSha256": "b",
+        "snapshot": {"source": "snapshot", "round": "r01"},
+        "programs": {"answer": prog("a.png"), "answer_replay": prog("r.png"), "start": prog("s.png"),
+                     "base": prog("b.png"), "submitted": prog("u.png", nf=3)},
+    }))
+    table = {"a.png": 0.0, "r.png": 0.0, "s.png": 1.0, "b.png": 1.0, "u.png": 0.0}
+    out = sd.score_renders(tmp_path, lambda a, b: {"lpips": 0.3 * b, "flip": 0.12 * b}, lambda p: table[p.name], es)
+    assert out["runnable"] is False and out["effect_score"] == 0.0 and out["non_finite_pixels"] == 3
