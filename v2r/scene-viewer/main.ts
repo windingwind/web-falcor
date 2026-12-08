@@ -30,12 +30,12 @@ const GRAPH = {
 };
 
 const st = {
-    device: null as Device | null, graph: null as RenderGraph | null, scene: null as Scene | null, entry: null as SceneEntry | null,
+    device: null as Device | null, graph: null as RenderGraph | null, scene: null as Scene | null, entry: null as SceneEntry | null, selectedId: null as string | null, cam: null as CameraController | null,
     scenes: [] as SceneEntry[], comments: {} as Record<string, Comment>, apiOk: false,
     view: null as View | null, viewMoved: false, white: 1, ev: 0, frames: 0, maxFrames: 512, accumulate: true,
     playing: false, t: 0, lastNow: -1, loading: 0, loadToken: 0, switches: [] as Record<string, unknown>[], errors: [] as string[],
 };
-(window as unknown as { __viewer: unknown }).__viewer = { st, loadScene: (id: string) => selectScene(id), selectView: (name: string) => selectViewByName(name), readMean, compileStats, wgslDigest, presentProbe, canvasProbe: () => new Promise((r) => { probeWaiters.push(r); }), saveNow: () => flushSave() };
+(window as unknown as { __viewer: unknown }).__viewer = { st, loadScene: (id: string) => selectScene(id), selectView: (name: string) => selectViewByName(name), readMean, compileStats, wgslDigest, presentProbe, canvasProbe: () => new Promise((r) => { probeWaiters.push(r); }), saveNow: () => flushAll(), reviewState: () => ({ selectedId: st.selectedId, loadedId: st.entry?.id ?? null, dirty: [...dirty], inFlight: [...inFlight], drafts: Object.fromEntries(drafts) }) };
 
 const status = (s: string) => { $("status").textContent = s; };
 const fmtMB = (b: number) => b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`;
@@ -147,7 +147,15 @@ async function readMean() {
 }
 
 // ---------- comments ----------
-let saveTimer: number | undefined, pendingSave: string | null = null;
+// The review panel is bound to the scene SELECTED now (st.selectedId, set the moment a scene is picked), never to the scene
+// that last finished loading, so it works while a scene is still downloading/importing. Every edit is stored at once as a
+// per-scene draft; saves are per scene id (debounced typing, immediate on the checkbox), retried until they succeed, and
+// switching scenes never drops or misattributes a pending save.
+let saveTimer: number | undefined;
+const drafts = new Map<string, { comment: string; reviewed: boolean }>();
+const dirty = new Set<string>();
+const inFlight = new Set<string>();
+let retryTimer: number | undefined, retryDelay = 2000;
 async function loadComments() {
     try {
         const r = await fetch(url("api/comments"), { cache: "no-store" });
@@ -158,35 +166,55 @@ async function loadComments() {
         try { const r = await fetch(url("comments.json"), { cache: "no-store" }); if (r.ok) st.comments = await r.json(); } catch { /* none yet */ }
     }
 }
-function scheduleSave() {
-    if (!st.entry) return;
-    pendingSave = st.entry.id;
-    $("saveState").textContent = "editing...";
-    clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(() => void flushSave(), 800);
+function setSaveState(id: string, text: string, cls: "mut" | "ok" | "warn") {
+    if (id !== st.selectedId) return;
+    const el = $("saveState"); el.textContent = text; el.className = cls;
 }
-async function flushSave() {
+function captureDraft() {
+    const id = st.selectedId; if (!id) return null;
+    drafts.set(id, { comment: $<HTMLTextAreaElement>("comment").value, reviewed: $<HTMLInputElement>("reviewed").checked });
+    dirty.add(id);
+    return id;
+}
+function scheduleSave() {
+    const id = captureDraft(); if (!id) return;
+    setSaveState(id, "editing… (saves in a moment)", "mut");
     clearTimeout(saveTimer);
-    const id = pendingSave; pendingSave = null;
-    if (!id) return true;
-    const body = { id, comment: (id === st.entry?.id ? $<HTMLTextAreaElement>("comment").value : st.comments[id]?.comment) ?? "", reviewed: id === st.entry?.id ? $<HTMLInputElement>("reviewed").checked : !!st.comments[id]?.reviewed };
-    st.comments[id] = { ...body, updated: new Date().toISOString() };
+    saveTimer = window.setTimeout(() => void flushAll(), 700);
+}
+async function saveOne(id: string): Promise<boolean> {
+    const d = drafts.get(id); if (!d) { dirty.delete(id); return true; }
+    if (inFlight.has(id)) return false;
+    inFlight.add(id); dirty.delete(id);
+    st.comments[id] = { ...d, updated: new Date().toISOString() };
     refreshOptionLabel(id);
+    setSaveState(id, "saving…", "mut");
     try {
-        const r = await fetch(url("api/comments"), { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const r = await fetch(url("api/comments"), { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, ...d }), cache: "no-store" });
+        if (!r.ok) throw new Error(`HTTP ${r.status}${r.status === 500 ? " " + ((await r.json().catch(() => ({}))) as { error?: string }).error : ""}`);
         const saved = await r.json() as { entry?: Comment };
         if (saved.entry) st.comments[id] = saved.entry;
-        if (id === st.entry?.id) $("saveState").textContent = `saved ${new Date().toLocaleTimeString()}`;
         st.apiOk = true;
+        if (!dirty.has(id)) setSaveState(id, `saved ${new Date().toLocaleTimeString()}`, "ok");
         return true;
     } catch (e) {
-        if (id === st.entry?.id) { $("saveState").textContent = `NOT saved (${String(e)}): keep this tab open and retry`; $("saveState").className = "warn"; }
-        pendingSave = id;
+        dirty.add(id);  // keep it queued; the retry loop sends the newest draft
+        setSaveState(id, `NOT saved (${String((e as Error).message ?? e)}) – retrying…`, "warn");
         return false;
-    }
+    } finally { inFlight.delete(id); }
 }
-window.addEventListener("beforeunload", (e) => { if (pendingSave) { void flushSave(); e.preventDefault(); } });
+async function flushAll(): Promise<boolean> {
+    clearTimeout(saveTimer);
+    const ids = [...dirty];
+    const res = await Promise.all(ids.map((id) => saveOne(id)));
+    const ok = res.every(Boolean) && dirty.size === 0;
+    clearTimeout(retryTimer);
+    if (!ok) { retryTimer = window.setTimeout(() => void flushAll(), retryDelay); retryDelay = Math.min(retryDelay * 2, 30000); }
+    else retryDelay = 2000;
+    return ok;
+}
+window.addEventListener("beforeunload", (e) => { if (dirty.size || inFlight.size) { void flushAll(); e.preventDefault(); } });
+window.addEventListener("online", () => void flushAll());
 
 // ---------- scene list ----------
 const sel = $<HTMLSelectElement>("sceneSel");
@@ -195,9 +223,9 @@ function optionLabel(s: SceneEntry, i: number) {
     const mark = c?.reviewed ? "✓ " : c?.comment ? "✎ " : "   ";
     return `${mark}${i + 1}. ${s.folder} / ${s.id.split("__").slice(1).join("__") || s.id} (${fmtMB(s.bytes)})`;
 }
-function visibleScenes() { return $<HTMLInputElement>("onlyOpen").checked ? st.scenes.filter((s) => !st.comments[s.id]?.reviewed || s.id === st.entry?.id) : st.scenes; }
+function visibleScenes() { return $<HTMLInputElement>("onlyOpen").checked ? st.scenes.filter((s) => !st.comments[s.id]?.reviewed || s.id === st.selectedId) : st.scenes; }
 function buildOptions() {
-    const cur = st.entry?.id;
+    const cur = st.selectedId;
     sel.replaceChildren(...visibleScenes().map((s) => { const o = document.createElement("option"); o.value = s.id; o.textContent = optionLabel(s, st.scenes.indexOf(s)); return o; }));
     if (cur) sel.value = cur;
     const nrev = st.scenes.filter((s) => st.comments[s.id]?.reviewed).length;
@@ -211,7 +239,7 @@ function refreshOptionLabel(id: string) {
 }
 function step(d: number) {
     const list = visibleScenes(); if (!list.length) return;
-    const i = Math.max(0, list.findIndex((s) => s.id === st.entry?.id));
+    const i = Math.max(0, list.findIndex((s) => s.id === st.selectedId));
     void selectScene(list[(i + d + list.length) % list.length]!.id);
 }
 
@@ -239,14 +267,19 @@ async function fetchWithProgress(u: string, total: number, token: number): Promi
 
 async function selectScene(id: string) {
     const entry = st.scenes.find((s) => s.id === id);
-    if (!entry || !st.device) return;
-    if (pendingSave) await flushSave();
+    if (!entry) return;
+    if (st.selectedId !== id) {
+        if (st.selectedId) captureDraftIfChanged();
+        void flushAll();  // pending saves keep their own scene id; never awaited, so a slow save cannot block or misattribute
+        st.selectedId = id;
+        sel.value = id;
+        showComment(entry);
+        history.replaceState(null, "", `#${encodeURIComponent(id)}`);
+    }
+    if (!st.device) return;  // the review panel works without a GPU; the scene loads once the device is up
     const token = ++st.loadToken;
     st.loading++;
-    sel.value = id;
-    history.replaceState(null, "", `#${encodeURIComponent(id)}`);
     $("loadNote").textContent = `loading ${entry.id} (${fmtMB(entry.bytes)})${entry.bytes > 150e6 ? " - large scene, this can take a minute" : ""}`;
-    showComment(entry);
     showInfo(entry, null);
     const before = compileStats();
     const t0 = performance.now();
@@ -364,14 +397,22 @@ $("rewind").addEventListener("click", () => { st.t = 0; if (st.scene?.hasAnimati
 
 // ---------- comment UI ----------
 function showComment(entry: SceneEntry) {
-    const c = st.comments[entry.id];
+    const c = drafts.get(entry.id) ?? st.comments[entry.id];
     $<HTMLTextAreaElement>("comment").value = c?.comment ?? "";
     $<HTMLInputElement>("reviewed").checked = !!c?.reviewed;
-    $("saveState").className = "mut";
-    $("saveState").textContent = c?.updated ? `last saved ${new Date(c.updated).toLocaleString()}` : (st.apiOk ? "" : "saving unavailable");
+    $("reviewFor").textContent = entry.id;
+    $<HTMLTextAreaElement>("comment").disabled = false; $<HTMLInputElement>("reviewed").disabled = false;
+    if (dirty.has(entry.id) || inFlight.has(entry.id)) setSaveState(entry.id, "saving…", "mut");
+    else { const sc = st.comments[entry.id]; setSaveState(entry.id, sc?.updated ? `saved ${new Date(sc.updated).toLocaleString()}` : "not reviewed yet", sc?.updated ? "ok" : "mut"); }
+}
+function captureDraftIfChanged() {
+    const id = st.selectedId; if (!id) return;
+    const cur = { comment: $<HTMLTextAreaElement>("comment").value, reviewed: $<HTMLInputElement>("reviewed").checked };
+    const base = drafts.get(id) ?? st.comments[id] ?? { comment: "", reviewed: false };
+    if (cur.comment !== base.comment || cur.reviewed !== base.reviewed) captureDraft();
 }
 $("comment").addEventListener("input", scheduleSave);
-$("reviewed").addEventListener("change", () => { scheduleSave(); void flushSave(); });
+$("reviewed").addEventListener("change", () => { captureDraft(); setSaveState(st.selectedId ?? "", "saving…", "mut"); void flushAll(); });
 
 function showInfo(e: SceneEntry, scene: Scene | null, sw?: Record<string, unknown>) {
     const rows: [string, string][] = [["id", e.id], ["folder", e.folder], ["kind", e.kind], ["size", fmtMB(e.bytes)], ["category", e.category ?? ""], ["usable for items", e.usable ?? ""], ["A431 verdict", e.verdict ?? ""], ["licence", e.licence ?? ""], ["sky (linear)", e.sky ? e.sky.map((x) => x.toFixed(3)).join(", ") : "none"]];
@@ -388,6 +429,26 @@ async function main() {
     // One hit-info layout for every scene: scene swaps then reuse the cached VBuffer/PathTracer programs unless the
     // scene's material/light features differ (see Scene.stableHitInfoLayout).
     Scene.stableHitInfoLayout = new URLSearchParams(location.search).get("stableHitInfo") !== "0";
+    // Scene list and review panel first: commenting/reviewing never waits for (or depends on) WebGPU or a scene load.
+    const [list] = await Promise.all([fetch(url("data/scenes.json")).then((r) => r.json()), loadComments()]);
+    st.scenes = list.scenes;
+    buildOptions();
+    window.addEventListener("keydown", (e) => {
+        if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+        if (e.key === ",") { step(-1); return; } if (e.key === ".") { step(1); return; }
+        if (st.cam?.handleKey(e)) e.preventDefault();
+    });
+    window.addEventListener("keyup", (e) => st.cam?.handleKey(e));
+    sel.addEventListener("change", () => void selectScene(sel.value));
+    $("prev").addEventListener("click", () => step(-1));
+    $("next").addEventListener("click", () => step(1));
+    $("onlyOpen").addEventListener("change", buildOptions);
+    $("ev").addEventListener("input", () => { st.ev = Number($<HTMLInputElement>("ev").value); $("evVal").textContent = String(st.ev); });
+    $("accum").addEventListener("change", () => { st.accumulate = $<HTMLInputElement>("accum").checked; resetAccum(); });
+    $("maxFrames").addEventListener("change", () => { st.maxFrames = Math.max(1, Number($<HTMLInputElement>("maxFrames").value) || 512); });
+    const hash = decodeURIComponent(location.hash.slice(1));
+    const first = st.scenes.find((s) => s.id === hash) ?? st.scenes[0];
+    if (first) void selectScene(first.id);
     if (!navigator.gpu) { status("WebGPU is not available in this browser (use a recent Chrome/Edge, or Safari 26+)."); return; }
     status("starting WebGPU and the shader compiler...");
     // Device.create gives up when requestAdapter returns null; that happens transiently while the browser's GPU
@@ -406,26 +467,9 @@ async function main() {
     ctx.configure({ device: dev.gpuDevice, format });
     dev.gpuDevice.lost.then((i) => status(`GPU device lost: ${i.message}. Reload the page.`));
     await initProgramSystem(dev);
-    const [list] = await Promise.all([fetch(url("data/scenes.json")).then((r) => r.json()), loadComments()]);
-    st.scenes = list.scenes;
-    buildOptions();
     const cam = new CameraController(canvas, () => st.scene);
-    window.addEventListener("keydown", (e) => {
-        if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
-        if (e.key === ",") { step(-1); return; } if (e.key === ".") { step(1); return; }
-        if (cam.handleKey(e)) e.preventDefault();
-    });
-    window.addEventListener("keyup", (e) => cam.handleKey(e));
-    sel.addEventListener("change", () => void selectScene(sel.value));
-    $("prev").addEventListener("click", () => step(-1));
-    $("next").addEventListener("click", () => step(1));
-    $("onlyOpen").addEventListener("change", buildOptions);
-    $("ev").addEventListener("input", () => { st.ev = Number($<HTMLInputElement>("ev").value); $("evVal").textContent = String(st.ev); });
-    $("accum").addEventListener("change", () => { st.accumulate = $<HTMLInputElement>("accum").checked; resetAccum(); });
-    $("maxFrames").addEventListener("change", () => { st.maxFrames = Math.max(1, Number($<HTMLInputElement>("maxFrames").value) || 512); });
-    const hash = decodeURIComponent(location.hash.slice(1));
-    const first = st.scenes.find((s) => s.id === hash) ?? st.scenes[0];
-    if (first) void selectScene(first.id);
+    st.cam = cam;
+    if (st.selectedId) void selectScene(st.selectedId);  // load the scene picked while the GPU was starting
 
     const frame = (now: number) => {
         try {
