@@ -6,8 +6,15 @@
  *    It inspects own artifacts + previews (with own-output stats only) and `refs/` (view-only metadata).
  *  - `editableScope` is a pure mechanism from `project.json` (no hard-coded tier -> scope mapping).
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
+import {
+    readCardShortcut,
+    readSkillShortcut,
+    type CardShortcutResult,
+    type SkillShortcutResult,
+} from "./library.js";
 import { computeOwnImageStats, decodePngToRgba8, encodeRgbaFloatToPng, type OwnImageStats } from "./png.js";
 import { parseProjectManifest, type ProjectManifest } from "./schema.js";
 import {
@@ -32,6 +39,37 @@ export interface EditToolResult {
     readonly fixes: readonly string[];
 }
 
+export interface LookOptions {
+    /** Attach base64-encoded PNG data for API-called vision models. */
+    readonly attachImage?: boolean;
+    /** Optional tool call ID recorded in `artifacts/look-log.jsonl`. */
+    readonly toolCallId?: string;
+    /** Append a delivery record to `artifacts/look-log.jsonl` (defaults to `Boolean(attachImage)`). */
+    readonly recordLog?: boolean;
+}
+
+export interface LookImageAttachment {
+    readonly mediaType: "image/png";
+    readonly encoding: "base64";
+    readonly data: string;
+    readonly width: number;
+    readonly height: number;
+    readonly byteLength: number;
+    readonly sha256: string;
+}
+
+export interface LookDeliveryRecord {
+    readonly timestamp: string;
+    readonly path: string;
+    readonly kind: "artifact" | "ref";
+    readonly attached: boolean;
+    readonly width: number;
+    readonly height: number;
+    readonly byteLength: number;
+    readonly sha256: string;
+    readonly toolCallId?: string;
+}
+
 export interface LookArtifactResult {
     readonly ok: true;
     readonly kind: "artifact";
@@ -40,6 +78,8 @@ export interface LookArtifactResult {
     readonly width: number;
     readonly height: number;
     readonly stats: OwnImageStats;
+    readonly delivery?: LookDeliveryRecord;
+    readonly image?: LookImageAttachment;
 }
 
 export interface LookRefResult {
@@ -49,6 +89,8 @@ export interface LookRefResult {
     readonly absolutePath: string;
     readonly width: number;
     readonly height: number;
+    readonly delivery?: LookDeliveryRecord;
+    readonly image?: LookImageAttachment;
 }
 
 export interface LookErrorResult {
@@ -57,6 +99,49 @@ export interface LookErrorResult {
 }
 
 export type LookResult = LookArtifactResult | LookRefResult | LookErrorResult;
+
+export interface ApiChatMessage {
+    readonly role: "tool" | "user";
+    readonly tool_call_id?: string;
+    readonly content:
+        | string
+        | readonly (
+              | { readonly type: "text"; readonly text: string }
+              | { readonly type: "image_url"; readonly image_url: { readonly url: string } }
+          )[];
+}
+
+/**
+ * Formats a `look` result into OpenAI-compatible API messages (reusing `eng/v2rh/loop/context.py`'s
+ * convention: tool messages carry text/JSON only; attached images follow in a `user` multimodal
+ * message so every vision chat template handles them reliably).
+ */
+export function buildApiLookMessages(toolCallId: string, result: LookResult): ApiChatMessage[] {
+    if (!result.ok) {
+        return [{ role: "tool", tool_call_id: toolCallId, content: JSON.stringify(result) }];
+    }
+    const { image, ...metadata } = result;
+    const toolMsg: ApiChatMessage = {
+        role: "tool",
+        tool_call_id: toolCallId,
+        content: JSON.stringify(metadata),
+    };
+    if (!image) return [toolMsg];
+    const userMsg: ApiChatMessage = {
+        role: "user",
+        content: [
+            {
+                type: "text",
+                text: `image of tool call ${toolCallId}: ${result.path} (${image.width}x${image.height}, ${image.byteLength} bytes, sha256:${image.sha256.slice(0, 12)})`,
+            },
+            {
+                type: "image_url",
+                image_url: { url: `data:${image.mediaType};base64,${image.data}` },
+            },
+        ],
+    };
+    return [toolMsg, userMsg];
+}
 
 export interface RunArtifactOutput {
     readonly name: string;
@@ -202,13 +287,25 @@ export class ProjectWorkspace {
         return this.writeFile(norm, updated);
     }
 
+    /** Thin `card <Type>` shortcut reading from the read-only `library/cards/` directory. */
+    card(passType: string): CardShortcutResult {
+        return readCardShortcut(this.rootDir, passType);
+    }
+
+    /** Thin `skill [name]` shortcut listing or reading docs from the read-only `library/` directory. */
+    skill(name?: string): SkillShortcutResult {
+        return readSkillShortcut(this.rootDir, name);
+    }
+
     /**
      * `look` tool: views own artifacts/previews (`artifacts/...`) or reference images (`refs/...`).
      *
      * Standing rule (A432): NEVER computes any metric against `refs/` (no L1, no diff, no PSNR).
      * Returns own-output stats for `artifacts/` only, and view-only metadata for `refs/`.
+     * When `options.attachImage` is true (API-called models), attaches base64 PNG data and logs
+     * what was sent (path, dimensions, byteLength, sha256) to `artifacts/look-log.jsonl`.
      */
-    look(relPath: string): LookResult {
+    look(relPath: string, options?: LookOptions): LookResult {
         let norm: string;
         let abs: string;
         try {
@@ -232,7 +329,43 @@ export class ProjectWorkspace {
             return { ok: false, error: `'look' currently supports PNG images, got '${norm}'.` };
         }
 
-        const decoded = decodePngToRgba8(readFileSync(abs));
+        const pngBytes = readFileSync(abs);
+        const decoded = decodePngToRgba8(pngBytes);
+        const attached = Boolean(options?.attachImage);
+        const shouldLog = options?.recordLog ?? attached;
+        let delivery: LookDeliveryRecord | undefined;
+        let image: LookImageAttachment | undefined;
+        if (attached || shouldLog) {
+            const sha256 = createHash("sha256").update(pngBytes).digest("hex");
+            delivery = {
+                timestamp: new Date().toISOString(),
+                path: norm,
+                kind: isRef ? "ref" : "artifact",
+                attached,
+                width: decoded.width,
+                height: decoded.height,
+                byteLength: pngBytes.byteLength,
+                sha256,
+                ...(options?.toolCallId ? { toolCallId: options.toolCallId } : {}),
+            };
+            if (attached) {
+                image = {
+                    mediaType: "image/png",
+                    encoding: "base64",
+                    data: pngBytes.toString("base64"),
+                    width: decoded.width,
+                    height: decoded.height,
+                    byteLength: pngBytes.byteLength,
+                    sha256,
+                };
+            }
+            if (shouldLog) {
+                const artifactsRoot = resolve(this.rootDir, "artifacts");
+                mkdirSync(artifactsRoot, { recursive: true });
+                appendFileSync(resolve(artifactsRoot, "look-log.jsonl"), `${JSON.stringify(delivery)}\n`, "utf8");
+            }
+        }
+
         if (isRef) {
             // Strictly view-only metadata: no pixel statistics or comparison metrics against refs/.
             return {
@@ -242,6 +375,8 @@ export class ProjectWorkspace {
                 absolutePath: abs,
                 width: decoded.width,
                 height: decoded.height,
+                ...(delivery ? { delivery } : {}),
+                ...(image ? { image } : {}),
             };
         }
 
@@ -257,6 +392,8 @@ export class ProjectWorkspace {
             width: decoded.width,
             height: decoded.height,
             stats: recordedStats ?? computeOwnImageStats(decoded.data, decoded.width, decoded.height),
+            ...(delivery ? { delivery } : {}),
+            ...(image ? { image } : {}),
         };
     }
 

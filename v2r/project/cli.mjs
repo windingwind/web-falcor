@@ -8,13 +8,16 @@
  *   node v2r/project/cli.mjs <projectDir> write <relPath>           (reads new content from stdin)
  *   node v2r/project/cli.mjs <projectDir> edit <relPath> [--target <str> --replacement <str>]
  *                                                                   (or JSON {target, replacement} on stdin)
- *   node v2r/project/cli.mjs <projectDir> look <relPath>
+ *   node v2r/project/cli.mjs <projectDir> look <relPath> [--attach] [--tool-call-id <id>] [--log]
+ *   node v2r/project/cli.mjs <projectDir> card <PassType>
+ *   node v2r/project/cli.mjs <projectDir> skill [index|troubleshooting|template|template-ts|template-slang]
  *   node v2r/project/cli.mjs <projectDir> run [--driver http://127.0.0.1:8765] [--frame 0] [--inspect Pass.port,...]
  *
  * All responses are JSON on stdout. `look` NEVER computes any comparison metric against `refs/`.
  * Rule checks are shared with the TypeScript library via `./rules.mjs` (A461).
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
 import { checkProjectRules, checkWritePermission, normalizeProjectRelPath } from "./rules.mjs";
@@ -272,17 +275,93 @@ if (cmd === "list") {
     const result = await validateAndWrite(rootDir, manifest, norm, updated);
     console.log(JSON.stringify(result));
     if (!result.ok) process.exit(1);
+} else if (cmd === "card") {
+    const typeName = String(rest[0] ?? "").trim();
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(typeName)) {
+        console.log(JSON.stringify({ ok: false, type: typeName, error: `Invalid pass type name '${rest[0] ?? ""}'.` }));
+        process.exit(1);
+    }
+    const rel = `library/cards/${typeName}.txt`;
+    const abs = resolve(rootDir, rel);
+    if (!existsSync(abs)) {
+        console.log(JSON.stringify({ ok: false, type: typeName, error: `No card found at '${rel}'. Check 'library/INDEX.md' for available node types.` }));
+        process.exit(1);
+    }
+    console.log(JSON.stringify({ ok: true, type: typeName, path: rel, content: readFileSync(abs, "utf8") }, null, 2));
+} else if (cmd === "skill") {
+    const kSkillMap = {
+        index: "library/INDEX.md",
+        troubleshooting: "library/TROUBLESHOOTING.md",
+        template: "library/template/README.md",
+        "template-ts": "library/template/ChannelMixExample.ts",
+        "template-slang": "library/template/ChannelMixExample.cs.slang",
+    };
+    const available = Object.entries(kSkillMap).filter(([, rel]) => existsSync(resolve(rootDir, rel))).map(([k]) => k);
+    const name = String(rest[0] ?? "").trim().toLowerCase();
+    if (!name) {
+        const cardsDir = resolve(rootDir, "library/cards");
+        const cardCount = existsSync(cardsDir) ? readdirSync(cardsDir).filter((f) => f.endsWith(".txt")).length : 0;
+        console.log(JSON.stringify({
+            ok: true,
+            available,
+            content: `Available library shortcuts: ${available.join(", ") || "(library/ not generated)"} (${cardCount} node cards under library/cards/).`,
+        }, null, 2));
+    } else {
+        const rel = kSkillMap[name];
+        if (!rel || !existsSync(resolve(rootDir, rel))) {
+            console.log(JSON.stringify({ ok: false, name, available, error: `Unknown or missing skill '${rest[0]}'. Available: ${available.join(", ")}.` }));
+            process.exit(1);
+        }
+        console.log(JSON.stringify({ ok: true, name, available, path: rel, content: readFileSync(resolve(rootDir, rel), "utf8") }, null, 2));
+    }
 } else if (cmd === "look") {
     const rel = normalizeProjectRelPath(rest[0]);
     const isArtifact = rel.startsWith("artifacts/");
     const isRef = rel.startsWith("refs/");
     if (!isArtifact && !isRef) { console.log(JSON.stringify({ ok: false, error: "look only accepts artifacts/ or refs/ PNGs" })); process.exit(1); }
     const abs = resolve(rootDir, rel);
+    if (!existsSync(abs)) { console.log(JSON.stringify({ ok: false, error: `Image not found: '${rel}'.` })); process.exit(1); }
+    const attach = rest.includes("--attach");
+    const logFlag = rest.includes("--log");
+    const callIdx = rest.indexOf("--tool-call-id");
+    const toolCallId = callIdx >= 0 && callIdx + 1 < rest.length ? rest[callIdx + 1] : undefined;
+    const pngBytes = readFileSync(abs);
     // Standing rule (A432): NEVER compute metrics against refs/. Stats only for own artifacts.
     const recordedStats = isArtifact ? lookupRecordedStats(rel, abs) : null;
-    const info = decodePngDimsAndStats(readFileSync(abs), isArtifact && !recordedStats);
+    const info = decodePngDimsAndStats(pngBytes, isArtifact && !recordedStats);
     if (isArtifact && recordedStats) info.stats = recordedStats;
-    console.log(JSON.stringify({ ok: true, kind: isRef ? "ref" : "artifact", path: rel, absolutePath: abs, ...info }, null, 2));
+    const shouldLog = attach || logFlag;
+    let delivery;
+    let image;
+    if (shouldLog) {
+        const sha256 = createHash("sha256").update(pngBytes).digest("hex");
+        delivery = {
+            timestamp: new Date().toISOString(),
+            path: rel,
+            kind: isRef ? "ref" : "artifact",
+            attached: attach,
+            width: info.width,
+            height: info.height,
+            byteLength: pngBytes.byteLength,
+            sha256,
+            ...(toolCallId ? { toolCallId } : {}),
+        };
+        const artRoot = resolve(rootDir, "artifacts");
+        mkdirSync(artRoot, { recursive: true });
+        appendFileSync(resolve(artRoot, "look-log.jsonl"), `${JSON.stringify(delivery)}\n`, "utf8");
+        if (attach) {
+            image = {
+                mediaType: "image/png",
+                encoding: "base64",
+                data: pngBytes.toString("base64"),
+                width: info.width,
+                height: info.height,
+                byteLength: pngBytes.byteLength,
+                sha256,
+            };
+        }
+    }
+    console.log(JSON.stringify({ ok: true, kind: isRef ? "ref" : "artifact", path: rel, absolutePath: abs, ...info, ...(delivery ? { delivery } : {}), ...(image ? { image } : {}) }, null, 2));
 } else if (cmd === "run") {
     // A461: enforce the shared rule check before touching the GPU driver so direct disk edits
     // (e.g. from native CLI agents) cannot bypass scope, import, node-type, or topology rules.

@@ -18,7 +18,7 @@ export const kDefaultDeniedNodeTypes = Object.freeze([
     "WorldBend",
 ]);
 
-const kReadOnlyPrefixes = ["scene/", "refs/", "artifacts/"];
+const kReadOnlyPrefixes = ["scene/", "refs/", "artifacts/", "library/"];
 const kReadOnlyExact = new Set(["project.json"]);
 
 const kAllowedTsImports = new Set(["@web-falcor/falcor", "@web-falcor/render-passes"]);
@@ -70,7 +70,7 @@ export function checkWritePermission(relPath, scope) {
     if (kReadOnlyExact.has(norm) || kReadOnlyPrefixes.some((p) => norm.startsWith(p))) {
         return {
             ok: false,
-            errors: [`'${norm}' is read-only (scene/, refs/, artifacts/, and project.json cannot be edited).`],
+            errors: [`'${norm}' is read-only (scene/, refs/, artifacts/, library/, and project.json cannot be edited).`],
             fixes: [
                 scope.mode === "graph_and_passes"
                     ? "Edit 'graph.ts' or custom pass files under 'passes/' instead."

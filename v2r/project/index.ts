@@ -8,5 +8,7 @@ export {
     type ProjectRuleCheckResult,
 } from "./rules.mjs";
 export * from "./png.js";
+export * from "./library.js";
+export * from "./prompt.js";
 export * from "./tools.js";
 export * from "./effect-routes.js";
