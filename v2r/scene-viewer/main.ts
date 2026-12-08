@@ -5,13 +5,13 @@
  * existing graph with RenderGraph.setScene (Mogwai's installScene); the device-wide program cache serves every program
  * whose define set the new scene shares, so only define sets a scene adds compile. The status line shows the counters.
  */
-import { Device, EnvMap, GltfImporter, RenderGraph, Scene, createPass, initProgramSystem, setAssetBase, type Texture } from "@web-falcor/falcor";
+import { Device, EnvMap, GltfImporter, RenderGraph, Scene, createPass, initProgramSystem, setAssetBase, initScripting, runSceneScript, runPbrtScene, runMitsubaScene, type Texture } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import { CameraController } from "../../packages/mogwai/src/CameraController.js";
 import { applyItemCamera } from "../item-camera.js";
 
 type View = { name: string; choice: string; origin: number[]; target: number[]; up: number[]; fov: number; depthRange?: [number, number]; ref: string | null; white: number | null };
-type SceneEntry = { id: string; folder: string; kind: string; bytes: number; glb: string; category?: string; usable?: string; licence?: string; source?: string; verdict?: string; sky: number[] | null; views: View[] };
+type SceneEntry = { id: string; folder: string; kind: string; bytes: number; glb: string; src?: string; srcFormat?: string; category?: string; usable?: string; licence?: string; source?: string; verdict?: string; sky: number[] | null; views: View[] };
 type Comment = { comment: string; reviewed: boolean; updated: string };
 
 const BASE = import.meta.env.BASE_URL;
@@ -265,6 +265,24 @@ async function fetchWithProgress(u: string, total: number, token: number): Promi
     return off === buf.length ? buf : buf.slice(0, off);
 }
 
+// ---------- native import (original source files, mogwai's createScene dispatch) ----------
+// `src` in scenes.json points at the ORIGINAL main file inside a served folder (native-import-first, 12-04):
+// pbrt and Mitsuba XML have their own loaders; .pyscene runs as a Falcor scene script; every other format
+// (FBX, USD/USDA/USDC/USDZ, OBJ, glTF/GLB) goes through SceneBuilder.importScene like Mogwai::loadScene.
+// Python (Pyodide) is started only when the first scene that needs it is opened. `?native=0` forces the GLBs.
+const NATIVE = new URLSearchParams(location.search).get("native") !== "0";
+let scripting: Promise<void> | null = null;
+async function importNative(dev: Device, abs: string): Promise<Scene> {
+    const lower = abs.toLowerCase().split(/[?#]/)[0]!;
+    const baseUrl = abs.slice(0, abs.lastIndexOf("/"));
+    if (lower.endsWith(".pbrt")) return runPbrtScene(dev, await (await fetch(abs)).text(), baseUrl);
+    if (lower.endsWith(".xml")) return runMitsubaScene(dev, await (await fetch(abs)).text(), baseUrl);
+    scripting ??= initScripting(url("node_modules/pyodide"));
+    await scripting;
+    if (lower.endsWith(".pyscene")) return runSceneScript(dev, await (await fetch(abs)).text(), baseUrl, { cache: false, path: abs });
+    return runSceneScript(dev, `sceneBuilder.importScene(${JSON.stringify(decodeURIComponent(abs.slice(baseUrl.length + 1)))})`, baseUrl, { cache: false, path: abs });
+}
+
 async function selectScene(id: string) {
     const entry = st.scenes.find((s) => s.id === id);
     if (!entry) return;
@@ -284,10 +302,11 @@ async function selectScene(id: string) {
     const before = compileStats();
     const t0 = performance.now();
     try {
-        const bytes = await fetchWithProgress(url(entry.glb), entry.bytes, token);
+        const native = !!entry.src && NATIVE;
+        const bytes = native ? null : await fetchWithProgress(url(entry.glb), entry.bytes, token);
         const tf = performance.now();
-        $("loadNote").textContent = `importing ${entry.id} (${fmtMB(bytes.length)})...`;
-        const scene = await GltfImporter.importFromBytes(st.device, bytes, url(entry.glb));
+        $("loadNote").textContent = native ? `importing the original ${entry.src} natively (${entry.srcFormat ?? ""})...` : `importing ${entry.id} (${fmtMB(bytes!.length)})...`;
+        const scene = native ? await importNative(st.device, url(entry.src!)) : await GltfImporter.importFromBytes(st.device, bytes!, url(entry.glb));
         if (token !== st.loadToken) { scene.destroy(); return; }
         if (entry.sky) scene.setEnvMap(new EnvMap(st.device, { width: 1, height: 1, data: new Float32Array([entry.sky[0]!, entry.sky[1]!, entry.sky[2]!, 1]) } as never));
         scene.camera.setAspectRatio(W / H);
@@ -306,7 +325,7 @@ async function selectScene(id: string) {
         await st.device.renderContext.submitAndWait();
         st.frames = 1;
         const after = compileStats();
-        const sw = { id, bytes: bytes.length, fetchMs: Math.round(tf - t0), importMs: Math.round(ti - tf), installAndFirstFrameMs: Math.round(performance.now() - ti),
+        const sw = { id, native, bytes: bytes ? bytes.length : entry.bytes, fetchMs: Math.round(tf - t0), importMs: Math.round(ti - tf), installAndFirstFrameMs: Math.round(performance.now() - ti),
             newProgramCompiles: after && before ? after.compiled - before.compiled : null, cacheHits: after && before ? after.cacheHits - before.cacheHits : null, graphReused: st.switches.length > 0 };
         st.switches.push(sw);
         $("loadNote").textContent = "";
