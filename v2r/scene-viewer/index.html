@@ -30,7 +30,8 @@
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
   textarea { width: 100%; min-height: 160px; resize: vertical; }
   .mut { color: var(--mut); font-size: 12px; }
-  .warn { color: var(--warn); }
+  .warn { color: #e5484d; }
+  .ok { color: #30a46c; }
   #progress { width: 100%; height: 6px; }
   dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; margin: 0; font-size: 12px; }
   dt { color: var(--mut); } dd { margin: 0; overflow-wrap: anywhere; }
@@ -75,9 +76,9 @@
       <div class="row"><button id="play">&#9654; play</button><button id="rewind">&#8676; t=0</button><span id="animT" class="mut"></span></div>
     </div>
     <div class="box">
-      <h2>Review</h2>
-      <div class="row"><label><input type="checkbox" id="reviewed"> reviewed</label><span id="saveState" class="mut"></span></div>
-      <textarea id="comment" placeholder="Comment on this scene (autosaves)"></textarea>
+      <h2>Review <span id="reviewFor" class="mut" style="font-weight:normal;font-size:smaller"></span></h2>
+      <div class="row"><label><input type="checkbox" id="reviewed" disabled> reviewed</label><span id="saveState" class="mut" style="font-weight:bold"></span></div>
+      <textarea id="comment" disabled placeholder="Comment on this scene (autosaves)"></textarea>
     </div>
     <div class="box">
       <h2>Scene</h2>
