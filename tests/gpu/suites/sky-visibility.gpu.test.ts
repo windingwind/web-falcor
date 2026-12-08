@@ -819,6 +819,16 @@ gpuTest("SkyVisibility.unwiredBroadOpenSkyPreservesLobeResponse", async ({ devic
     expectEq(meanRelDiff < 0.02,true,`ground-mean lobe radiance converges across seeds/counts (relDiff=${meanRelDiff})`);
 });
 
+// A414: the node's default is the Cycles diffuse-bounce default (3), so a graph that omits `bounces` equals an explicit 3.
+gpuTest("A414.SkyVisibility.defaultBouncesIsThree", async ({ device }) => {
+    const cavityScene = makeScene(device, sky, true);
+    const byDefault = await renderLighting(device, cavityScene, {}, ["diffuse"], true, undefined, {});
+    const three = await renderLighting(device, cavityScene, {}, ["diffuse"], true, undefined, { bounces: 3 });
+    const one = await renderLighting(device, cavityScene, {}, ["diffuse"], true, undefined, { bounces: 1 });
+    expectEq(bitwiseDiff(byDefault["diffuse"]!, three["diffuse"]!), 0, "default bounces == explicit bounces=3 bitwise");
+    expectEq(bitwiseDiff(byDefault["diffuse"]!, one["diffuse"]!) > 0, true, "default bounces differs from bounces=1 in a cavity");
+});
+
 gpuTest("SkyVisibility.multiBounceIncreasesCavityIrradianceAndPreservesOpenSky", async ({ device }) => {
     // Open sky (no occluder): r = 0 so bounces=3 must match bounces=1 bitwise (preserves white-furnace exactness).
     const openScene = makeScene(device, sky, false);

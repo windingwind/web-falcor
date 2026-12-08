@@ -19,20 +19,22 @@ function makeCompileData(connectedFields: string[]): CompileData {
 }
 
 describe("A382 SkyVisibility.bounces and DeferredLighting.indirectSpecular contracts", () => {
-    it("validates SkyVisibility.bounces atomically and omits default 1 from getProperties", () => {
+    it("validates SkyVisibility.bounces atomically and omits the default 3 from getProperties (A414)", () => {
         const pass = new SkyVisibility(stubDevice);
         expect(pass.getProperties().has("bounces")).toBe(false);
 
-        pass.setProperties(new Properties({ bounces: 3 }));
-        expect(pass.getProperties().get("bounces")).toBe(3);
+        pass.setProperties(new Properties({ bounces: 2 }));
+        expect(pass.getProperties().get("bounces")).toBe(2);
 
         for (const bad of [0, 9, 1.5, "3", true]) {
             expect(() => pass.setProperties(new Properties({ bounces: bad }))).toThrow();
         }
         // State stays untouched after failed validation.
-        expect(pass.getProperties().get("bounces")).toBe(3);
+        expect(pass.getProperties().get("bounces")).toBe(2);
 
         pass.setProperties(new Properties({ bounces: 1 }));
+        expect(pass.getProperties().get("bounces")).toBe(1);
+        pass.setProperties(new Properties({ bounces: 3 }));
         expect(pass.getProperties().has("bounces")).toBe(false);
     });
 

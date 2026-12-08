@@ -33,13 +33,19 @@ const kBrdfModels: readonly BrdfModel[] = ["Material", "LambertGGX"];
 type RngMode = "ScreenSpace" | "WorldSpace";
 const kRngModes: readonly RngMode[] = ["ScreenSpace", "WorldSpace"];
 const kDefaultGridSize = 8;
+/**
+ * Diffuse bounces of the sky-visibility estimate. 3 matches the Cycles diffuse-bounce default of the Blender COMPAT import
+ * (A414: Cabinet deferred 0.800 -> 0.891 of Cycles, Classroom 0.530 -> 0.604, no scene worse; the 1-bounce estimate was the
+ * dominant raster energy deficit). Property `bounces` (1..8) sets it per node; a graph that omits the key means this default.
+ */
+const kDefaultBounces = 3;
 
 export class SkyVisibility extends RenderPass {
     private directionalOcclusion = DirectionalOcclusion.Legacy;
     private requirePrefiltered = false;
     private cubeSampler?: ReturnType<typeof environmentSampler>;
     private gridSize = kDefaultGridSize;
-    private bounces = 1;
+    private bounces = kDefaultBounces;
     private brdf: BrdfModel = "LambertGGX";
     private analyticLights = true;
     private emissive = true;
@@ -107,7 +113,7 @@ export class SkyVisibility extends RenderPass {
             directionalOcclusion: DirectionalOcclusion[this.directionalOcclusion],
             requirePrefiltered: this.requirePrefiltered,
             gridSize: this.gridSize,
-            ...(this.bounces !== 1 ? { bounces: this.bounces } : {}),
+            ...(this.bounces !== kDefaultBounces ? { bounces: this.bounces } : {}),
             brdf: this.brdf,
             analyticLights: this.analyticLights,
             emissive: this.emissive,
