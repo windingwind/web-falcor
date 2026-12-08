@@ -628,46 +628,50 @@ const V2R = {
         const frameRate = req.frameRate ?? 24;
         const cacheBust = `?v2r_t=${Date.now()}_${Math.random().toString(36).slice(2)}`;
 
-        await V2R.loadSceneAny(req.sceneUrl, null, width / height);
-        const activeScene = scene!;
-
-        for (const pUrl of req.passUrls ?? []) {
-            await import(/* @vite-ignore */ `${pUrl}${cacheBust}`);
-        }
-        const graphMod = (await import(/* @vite-ignore */ `${req.graphUrl}${cacheBust}`)) as {
-            buildGraph?: (ctx: { device: Device; scene: Scene; width: number; height: number; frameIndex: number; frameRate: number }) => RenderGraph;
-            default?: (ctx: { device: Device; scene: Scene; width: number; height: number; frameIndex: number; frameRate: number }) => RenderGraph;
-        };
-        const builder = graphMod.buildGraph ?? graphMod.default;
-        if (typeof builder !== "function") {
-            throw new Error(`D146 graph.ts at '${req.graphUrl}' must export buildGraph(ctx) or default(ctx)`);
-        }
-
-        const g = builder({ device, scene: activeScene, width, height, frameIndex, frameRate });
-        g.onResize(width, height);
-        for (const port of req.outputs ?? []) g.markOutput(port);
-        for (const port of req.inspect ?? []) g.markOutput(port);
-        g.setScene(activeScene);
-
-        const ctx = device.renderContext;
-        device.gpuDevice.pushErrorScope("validation");
+        let g: RenderGraph | null = null;
         let outputImages: Record<string, unknown> = {};
         let inspectImages: Record<string, unknown> = {};
+        const ctx = device.renderContext;
         try {
-            g.execute(ctx);
-            const outNames = req.outputs && req.outputs.length > 0 ? [...req.outputs] : g.getOutputNames();
-            const inspectNames = [...(req.inspect ?? [])];
-            outputImages = await readGraphOutputs(g, outNames);
-            if (inspectNames.length > 0) {
-                inspectImages = await readGraphOutputs(g, inspectNames);
+            await V2R.loadSceneAny(req.sceneUrl, null, width / height);
+            const activeScene = scene!;
+
+            for (const pUrl of req.passUrls ?? []) {
+                await import(/* @vite-ignore */ `${pUrl}${cacheBust}`);
+            }
+            const graphMod = (await import(/* @vite-ignore */ `${req.graphUrl}${cacheBust}`)) as {
+                buildGraph?: (ctx: { device: Device; scene: Scene; width: number; height: number; frameIndex: number; frameRate: number }) => RenderGraph;
+                default?: (ctx: { device: Device; scene: Scene; width: number; height: number; frameIndex: number; frameRate: number }) => RenderGraph;
+            };
+            const builder = graphMod.buildGraph ?? graphMod.default;
+            if (typeof builder !== "function") {
+                throw new Error(`D146 graph.ts at '${req.graphUrl}' must export buildGraph(ctx) or default(ctx)`);
+            }
+
+            g = builder({ device, scene: activeScene, width, height, frameIndex, frameRate });
+            g.onResize(width, height);
+            for (const port of req.outputs ?? []) g.markOutput(port);
+            for (const port of req.inspect ?? []) g.markOutput(port);
+            g.setScene(activeScene);
+
+            device.gpuDevice.pushErrorScope("validation");
+            try {
+                g.execute(ctx);
+                const outNames = req.outputs && req.outputs.length > 0 ? [...req.outputs] : g.getOutputNames();
+                const inspectNames = [...(req.inspect ?? [])];
+                outputImages = await readGraphOutputs(g, outNames);
+                if (inspectNames.length > 0) {
+                    inspectImages = await readGraphOutputs(g, inspectNames);
+                }
+            } finally {
+                const ve = await device.gpuDevice.popErrorScope();
+                if (ve) errs.push(`WebGPU validation: ${ve.message.slice(0, 2000)}`);
             }
         } catch (e) {
             errs.push(String((e as Error)?.stack ?? e).slice(0, 60000));
         } finally {
-            g.releaseResources(ctx);
+            if (g) g.releaseResources(ctx);
         }
-        const ve = await device.gpuDevice.popErrorScope();
-        if (ve) errs.push(`WebGPU validation: ${ve.message.slice(0, 2000)}`);
 
         return {
             ok: errs.length === 0,

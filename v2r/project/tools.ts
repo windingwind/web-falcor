@@ -260,6 +260,10 @@ export class ProjectWorkspace {
             };
         }
 
+        // A460: prefer pre-conversion float32 stats recorded in sibling run.json so NaN/Inf pixels
+        // clamped to black in the 8-bit PNG are still reported accurately by look.
+        const recordedStats = this.lookupRecordedArtifactStats(norm, abs);
+
         return {
             ok: true,
             kind: "artifact",
@@ -267,8 +271,24 @@ export class ProjectWorkspace {
             absolutePath: abs,
             width: decoded.width,
             height: decoded.height,
-            stats: computeOwnImageStats(decoded.data, decoded.width, decoded.height),
+            stats: recordedStats ?? computeOwnImageStats(decoded.data, decoded.width, decoded.height),
         };
+    }
+
+    private lookupRecordedArtifactStats(normPath: string, absPath: string): OwnImageStats | null {
+        const runJsonPath = resolve(dirname(absPath), "run.json");
+        if (!existsSync(runJsonPath)) return null;
+        try {
+            const parsed = JSON.parse(readFileSync(runJsonPath, "utf8")) as {
+                outputs?: readonly { path?: string; stats?: OwnImageStats }[];
+                inspect?: readonly { path?: string; stats?: OwnImageStats }[];
+            };
+            const all = [...(parsed.outputs ?? []), ...(parsed.inspect ?? [])];
+            const match = all.find((entry) => entry?.path === normPath && entry.stats);
+            return match?.stats ?? null;
+        } catch {
+            return null;
+        }
     }
 
     /** Persists one `run` round under `artifacts/rNN/` (PNGs + `run.json`, own stats only). */

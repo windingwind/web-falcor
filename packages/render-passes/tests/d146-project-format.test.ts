@@ -1,6 +1,9 @@
+import { execFile } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { Properties, createPass, type Device, type Scene } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
@@ -16,6 +19,34 @@ import { buildGraph as buildSampleGraph } from "../../../v2r/examples/d146-sampl
 const kStubDevice = {} as Device;
 const kStubScene = {} as Scene;
 const kSampleDir = resolve(process.cwd(), "../../v2r/examples/d146-sample-project");
+const kCliPath = resolve(process.cwd(), "../../v2r/project/cli.mjs");
+const execFileAsync = promisify(execFile);
+
+async function runCli(
+    projectDir: string,
+    args: string[],
+    stdin?: string,
+): Promise<{ code: number; json: Record<string, unknown>; stdout: string; stderr: string }> {
+    try {
+        const proc = execFileAsync(process.execPath, [kCliPath, projectDir, ...args], {
+            maxBuffer: 4 * 1024 * 1024,
+        });
+        if (stdin !== undefined) {
+            proc.child.stdin?.end(stdin);
+        }
+        const { stdout, stderr } = await proc;
+        return { code: 0, json: JSON.parse(stdout) as Record<string, unknown>, stdout, stderr };
+    } catch (e) {
+        const err = e as { code?: number; stdout?: string; stderr?: string };
+        const stdout = err.stdout ?? "";
+        return {
+            code: typeof err.code === "number" ? err.code : 1,
+            json: stdout.trim() ? (JSON.parse(stdout) as Record<string, unknown>) : {},
+            stdout,
+            stderr: err.stderr ?? "",
+        };
+    }
+}
 
 const tempDirs: string[] = [];
 function makeTempProject(scopeMode: "params_only" | "graph" | "graph_and_passes", extraScope: Record<string, unknown> = {}): string {
@@ -176,5 +207,158 @@ describe("D146 unified item format (v2r-project/1)", () => {
         expect(ws.look("scene/studio_box.scene.js").ok).toBe(false);
         // Sanity check PNG roundtrip.
         expect(encodeRgbaFloatToPng(rgba, 4, 4).length).toBeGreaterThan(24);
+    });
+
+    it("A460: CLI write & edit enforce import allowlist, numeric literal cap, and params_only topology invariance", async () => {
+        const dir = makeTempProject("params_only", { editablePassIds: ["Grade"], maxEmbeddedNumbers: 40 });
+        const origGraph = readFileSync(resolve(dir, "graph.ts"), "utf8");
+
+        // (a) Disallowed import rejected on CLI write without modifying graph.ts.
+        const badImport = await runCli(dir, ["write", "graph.ts"], `import fs from "node:fs";\n${origGraph}`);
+        expect(badImport.code).toBe(1);
+        expect(badImport.json["ok"]).toBe(false);
+        expect(String((badImport.json["errors"] as string[]).join(" "))).toMatch(/node:fs|filesystem/i);
+        expect(readFileSync(resolve(dir, "graph.ts"), "utf8")).toBe(origGraph);
+
+        // (b) Forbidden eval() rejected on CLI write.
+        const badEval = await runCli(dir, ["write", "graph.ts"], `${origGraph}\nconst x = eval("1");\n`);
+        expect(badEval.code).toBe(1);
+        expect(badEval.json["ok"]).toBe(false);
+        expect(String((badEval.json["errors"] as string[]).join(" "))).toMatch(/eval/i);
+
+        // (c) maxEmbeddedNumbers budget enforced on CLI write.
+        const manyNums = `${origGraph}\nconst arr = [${Array.from({ length: 50 }, (_, i) => i).join(", ")}];\n`;
+        const badBudget = await runCli(dir, ["write", "graph.ts"], manyNums);
+        expect(badBudget.code).toBe(1);
+        expect(badBudget.json["ok"]).toBe(false);
+        expect(String((badBudget.json["errors"] as string[]).join(" "))).toMatch(/numeric literal count/i);
+
+        // (d) Valid param edit on allowed pass ('Grade') via CLI edit (--target/--replacement) registers baseline & passes.
+        const okEdit = await runCli(dir, ["edit", "graph.ts", "--target", "saturation: 1.0", "--replacement", "saturation: 1.4"]);
+        expect(okEdit.code).toBe(0);
+        expect(okEdit.json["ok"]).toBe(true);
+        expect(readFileSync(resolve(dir, "graph.ts"), "utf8")).toContain("saturation: 1.4");
+
+        // Hidden baseline file does not leak into CLI list output.
+        const listed = await runCli(dir, ["list"]);
+        expect(listed.code).toBe(0);
+        const paths = (listed.json["files"] as { path: string }[]).map((f) => f.path);
+        expect(paths.some((p) => p.includes(".baseline-topology.json"))).toBe(false);
+
+        // (e) params_only rejects adding a pass via CLI write.
+        const withExtraPass = readFileSync(resolve(dir, "graph.ts"), "utf8").replace(
+            'g.markOutput("Grade.dst");',
+            'g.addPass(createPass(ctx.device, "Outline", { opacity: 0.5 }), "Edge");\n    g.markOutput("Grade.dst");',
+        );
+        const badAddPass = await runCli(dir, ["write", "graph.ts"], withExtraPass);
+        expect(badAddPass.code).toBe(1);
+        expect(badAddPass.json["ok"]).toBe(false);
+        expect(String((badAddPass.json["errors"] as string[]).join(" "))).toContain("Edge");
+
+        // (f) params_only rejects editing a non-editable pass ('TM') via CLI edit (stdin JSON).
+        const badLockedEdit = await runCli(
+            dir,
+            ["edit", "graph.ts"],
+            JSON.stringify({ target: "exposureCompensation: 0.0", replacement: "exposureCompensation: 2.5" }),
+        );
+        expect(badLockedEdit.code).toBe(1);
+        expect(badLockedEdit.json["ok"]).toBe(false);
+        expect(String((badLockedEdit.json["errors"] as string[]).join(" "))).toContain("TM");
+        expect(readFileSync(resolve(dir, "graph.ts"), "utf8")).toContain("exposureCompensation: 0.0");
+
+        // (g) Missing target snippet fails cleanly.
+        const missingTarget = await runCli(dir, ["edit", "graph.ts", "--target", "NONEXISTENT_SNIPPET", "--replacement", "x"]);
+        expect(missingTarget.code).toBe(1);
+        expect(missingTarget.json["ok"]).toBe(false);
+        expect(String((missingTarget.json["errors"] as string[]).join(" "))).toMatch(/not found/i);
+
+        // (h) Second valid edit on allowed pass ('Grade') via stdin JSON succeeds against original baseline.
+        const okEdit2 = await runCli(
+            dir,
+            ["edit", "graph.ts"],
+            JSON.stringify({ target: "saturation: 1.4", replacement: "saturation: 1.8" }),
+        );
+        expect(okEdit2.code).toBe(0);
+        expect(okEdit2.json["ok"]).toBe(true);
+        expect(readFileSync(resolve(dir, "graph.ts"), "utf8")).toContain("saturation: 1.8");
+    });
+
+    it("A460: CLI run surfaces HTTP 500 driver errors and counts NaN/Inf pixels before PNG conversion for run.json & look", async () => {
+        const dir = makeTempProject("graph");
+        let mode: "error500" | "nonfinite" = "error500";
+        const server = createServer((_req, res) => {
+            if (mode === "error500") {
+                res.writeHead(500, { "content-type": "application/json" }).end(
+                    JSON.stringify({
+                        error: "Error: ToneMapper: unknown property 'bogusParam'",
+                        console: ["[v2r] buildGraph threw"],
+                    }),
+                );
+                return;
+            }
+            // 2x2 Float32 RGBA with 1 NaN pixel, 1 +Infinity pixel, and 2 finite pixels.
+            const f32 = new Float32Array([
+                0.5, 0.25, 0.75, 1.0,
+                Number.NaN, 0.5, 0.5, 1.0,
+                Number.POSITIVE_INFINITY, 0.5, 0.5, 1.0,
+                0.5, 0.75, 0.25, 1.0,
+            ]);
+            const b64 = Buffer.from(f32.buffer).toString("base64");
+            res.writeHead(200, { "content-type": "application/json" }).end(
+                JSON.stringify({
+                    wallMs: 9.5,
+                    out: {
+                        ok: true,
+                        outputs: { "Grade.dst": { w: 2, h: 2, b64 } },
+                        inspect: {},
+                        logs: ["rendered"],
+                        errors: [],
+                    },
+                }),
+            );
+        });
+        await new Promise<void>((res) => server.listen(0, "127.0.0.1", () => res()));
+        const port = (server.address() as { port: number }).port;
+        const driverUrl = `http://127.0.0.1:${port}`;
+        try {
+            // (1) HTTP 500 driver error surfaces in stdout JSON and artifacts/r00/run.json.
+            const errRun = await runCli(dir, ["run", "--driver", driverUrl]);
+            expect(errRun.code).toBe(0);
+            expect(errRun.json["ok"]).toBe(false);
+            expect(String((errRun.json["errors"] as string[]).join(" "))).toContain("bogusParam");
+            expect(errRun.json["logs"]).toEqual(["[v2r] buildGraph threw"]);
+            const savedErrRun = JSON.parse(readFileSync(resolve(dir, "artifacts/r00/run.json"), "utf8")) as {
+                ok: boolean;
+                errors: string[];
+            };
+            expect(savedErrRun.ok).toBe(false);
+            expect(savedErrRun.errors[0]).toContain("bogusParam");
+
+            // (2) Non-finite pixels are counted before 8-bit PNG clamping and reported in run.json + CLI look + ProjectWorkspace.look.
+            mode = "nonfinite";
+            const nfRun = await runCli(dir, ["run", "--driver", driverUrl]);
+            expect(nfRun.code).toBe(0);
+            expect(nfRun.json["ok"]).toBe(true);
+            const outEntry = (nfRun.json["outputs"] as { path: string; stats: { finite: boolean; nonFiniteCount: number; meanRgb: number[] } }[])[0]!;
+            expect(outEntry.path).toBe("artifacts/r01/output_Grade.dst.png");
+            expect(outEntry.stats.finite).toBe(false);
+            expect(outEntry.stats.nonFiniteCount).toBe(2);
+            expect(outEntry.stats.meanRgb[0]).toBeCloseTo(0.5, 4);
+
+            const cliLook = await runCli(dir, ["look", outEntry.path]);
+            expect(cliLook.code).toBe(0);
+            const cliStats = cliLook.json["stats"] as { finite: boolean; nonFiniteCount: number };
+            expect(cliStats.finite).toBe(false);
+            expect(cliStats.nonFiniteCount).toBe(2);
+
+            const wsLook = new ProjectWorkspace(dir).look(outEntry.path);
+            expect(wsLook.ok).toBe(true);
+            if (wsLook.ok && wsLook.kind === "artifact") {
+                expect(wsLook.stats.finite).toBe(false);
+                expect(wsLook.stats.nonFiniteCount).toBe(2);
+            }
+        } finally {
+            await new Promise<void>((res) => server.close(() => res()));
+        }
     });
 });
