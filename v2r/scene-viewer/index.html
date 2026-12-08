@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V2R scene viewer (web-falcor)</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f6f6f4; --fg: #1d1d1b; --mut: #6b6b66; --line: #d9d9d4; --acc: #2f6f4f; --warn: #a14a1a; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #1a1a19; --fg: #e9e9e4; --mut: #9a9a93; --line: #3a3a37; --acc: #7cc49c; --warn: #f0a070; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); }
+  header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 15px; margin: 0 10px 0 0; font-weight: 600; }
+  select, button, input, textarea { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+  button { cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  #sceneSel { max-width: 46vw; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 14px; padding: 14px; }
+  .views { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+  figure { margin: 0; }
+  figcaption { font-size: 12px; color: var(--mut); margin-top: 4px; }
+  canvas, .ref img, .ref .empty { width: 512px; height: 512px; display: block; border: 1px solid var(--line); background: #000; }
+  canvas:focus { outline: 2px solid var(--acc); }
+  .ref .empty { display: flex; align-items: center; justify-content: center; color: #888; background: repeating-linear-gradient(45deg, #222 0 10px, #262626 10px 20px); }
+  .ref.stale img { opacity: .35; }
+  aside { display: flex; flex-direction: column; gap: 12px; }
+  .box { border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+  .box h2 { font-size: 13px; margin: 0 0 6px; font-weight: 600; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
+  textarea { width: 100%; min-height: 160px; resize: vertical; }
+  .mut { color: var(--mut); font-size: 12px; }
+  .warn { color: var(--warn); }
+  #progress { width: 100%; height: 6px; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; margin: 0; font-size: 12px; }
+  dt { color: var(--mut); } dd { margin: 0; overflow-wrap: anywhere; }
+  #status { font: 12px ui-monospace, monospace; color: var(--mut); padding: 0 14px 14px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>V2R scene viewer</h1>
+  <button id="prev" title="previous scene (,)">&#9664; prev</button>
+  <select id="sceneSel" aria-label="scene"></select>
+  <button id="next" title="next scene (.)">next &#9654;</button>
+  <label class="mut"><input type="checkbox" id="onlyOpen"> only unreviewed</label>
+  <span id="count" class="mut"></span>
+</header>
+<main>
+  <section>
+    <div class="row"><progress id="progress" max="1" value="0" hidden></progress></div>
+    <div id="loadNote" class="mut"></div>
+    <div class="views">
+      <figure>
+        <canvas id="canvas" width="512" height="512" tabindex="0"></canvas>
+        <figcaption id="engCap">web-falcor path tracer (VBufferRT &rarr; PathTracer &rarr; AccumulatePass, uniform sky)</figcaption>
+      </figure>
+      <figure class="ref" id="refFig">
+        <img id="refImg" alt="Cycles reference" hidden>
+        <div class="empty" id="refEmpty">no Cycles reference for this camera</div>
+        <figcaption id="refCap">Blender Cycles reference</figcaption>
+      </figure>
+    </div>
+    <p class="mut">Mouse drag / WASD (QE up-down) move the camera in "free" mode; any camera move restarts accumulation. Tonemap: x / white, Reinhard &times;2, sRGB (white = Cycles 99.5th luminance percentile of the view, same as the A431 report).</p>
+  </section>
+  <aside>
+    <div class="box">
+      <h2>Camera</h2>
+      <div class="row"><select id="camSel" style="width:100%"></select></div>
+      <div class="row"><label>Exposure EV <input type="range" id="ev" min="-6" max="6" step="0.25" value="0"></label><span id="evVal" class="mut">0</span></div>
+      <div class="row"><label><input type="checkbox" id="accum" checked> accumulate</label><span class="mut">max <input type="number" id="maxFrames" value="512" min="1" style="width:70px"> frames</span></div>
+    </div>
+    <div class="box" id="animBox" hidden>
+      <h2>Animation</h2>
+      <div class="row"><button id="play">&#9654; play</button><button id="rewind">&#8676; t=0</button><span id="animT" class="mut"></span></div>
+    </div>
+    <div class="box">
+      <h2>Review</h2>
+      <div class="row"><label><input type="checkbox" id="reviewed"> reviewed</label><span id="saveState" class="mut"></span></div>
+      <textarea id="comment" placeholder="Comment on this scene (autosaves)"></textarea>
+    </div>
+    <div class="box">
+      <h2>Scene</h2>
+      <dl id="info"></dl>
+    </div>
+  </aside>
+</main>
+<div id="status"></div>
+<script type="module" src="./main.ts"></script>
+</body>
+</html>
