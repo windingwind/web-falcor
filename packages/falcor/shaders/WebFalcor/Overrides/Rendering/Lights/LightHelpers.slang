@@ -103,6 +103,13 @@ float analyticSpotFalloff(const LightData light, const float cosTheta, const flo
         falloff = smoothstep(0.f, light.penumbraAngle, deltaAngle);
     }
 
+    // UsdLuxShapingAPI shaping:focus (A443): concentrates emission along the spot axis as max(cosTheta, 0)^focus.
+    const float focus = light.bitangent.x;
+    if (focus > 0.f)
+    {
+        falloff *= cosTheta > 0.f ? pow(cosTheta, focus) : 0.f;
+    }
+
     // glTF punctual range fades the inverse-square term to zero at the cutoff.
     if (light.range > 0.f)
     {

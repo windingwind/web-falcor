@@ -608,6 +608,7 @@ function cloneAnalyticLight(l: AnalyticLight): AnalyticLight {
         penumbraAngle: l.penumbraAngle,
         radius: l.radius,
         spotFalloff: l.spotFalloff,
+        spotFocus: l.spotFocus,
         range: l.range,
         castShadow: l.castShadow,
         transMat: l.transMat?.clone(),

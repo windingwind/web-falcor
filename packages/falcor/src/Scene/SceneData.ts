@@ -271,6 +271,8 @@ export interface AnalyticLight {
     penumbraAngle?: number;
     /** Spot angular attenuation model. Native lights default to Falcor. */
     readonly spotFalloff?: SpotFalloff;
+    /** UsdLuxShapingAPI shaping:focus exponent (>= 0; concentrates emission along axis as max(cosTheta, 0)^focus; default 0). */
+    spotFocus?: number;
     /** Area lights (Rect/Disc/Sphere): local->world transform incl. scaling.
      *  Local shapes live in the z=0 xy-plane ([-1,1]^2), unit disc, or unit sphere. */
     transMat?: float4x4;
@@ -297,6 +299,7 @@ export class SceneLight implements AnalyticLight {
     /** Keyframed color/intensity/cone; applied while `animated` is true. */
     readonly propertyAnimation?: LightPropertyAnimation;
     readonly spotFalloff: SpotFalloff;
+    private _spotFocus?: number;
     private _active = true;
     private _posW?: float3;
     private _dirW?: float3;
@@ -315,6 +318,7 @@ export class SceneLight implements AnalyticLight {
         this.castShadow = desc.castShadow;
         this.propertyAnimation = desc.propertyAnimation;
         this.spotFalloff = desc.spotFalloff ?? SpotFalloff.Falcor;
+        this._spotFocus = desc.spotFocus;
         this._posW = desc.posW;
         this._dirW = desc.dirW;
         this._intensity = desc.intensity;
@@ -343,6 +347,8 @@ export class SceneLight implements AnalyticLight {
     set openingAngle(v: number | undefined) { this._openingAngle = v; this.changed(); }
     get penumbraAngle(): number | undefined { return this._penumbraAngle; }
     set penumbraAngle(v: number | undefined) { this._penumbraAngle = v; this.changed(); }
+    get spotFocus(): number | undefined { return this._spotFocus; }
+    set spotFocus(v: number | undefined) { this._spotFocus = v; this.changed(); }
     get transMat(): float4x4 | undefined { return this._transMat; }
     set transMat(v: float4x4 | undefined) { this._transMat = v; this.changed(); }
 
@@ -413,7 +419,7 @@ export function packedLightView(light: AnalyticLight): AnalyticLight {
         type, name: light.name, posW, dirW: light.dirW,
         intensity: new float3(light.intensity.x * k, light.intensity.y * k, light.intensity.z * k),
         openingAngle: light.openingAngle, penumbraAngle: light.penumbraAngle, range: light.range, castShadow: light.castShadow,
-        spotFalloff: light.spotFalloff, transMat: sizedPointMatrix(posW, radius), active: light.active, nodeID: light.nodeID,
+        spotFalloff: light.spotFalloff, spotFocus: light.spotFocus, transMat: sizedPointMatrix(posW, radius), active: light.active, nodeID: light.nodeID,
     };
 }
 
@@ -493,6 +499,11 @@ export function packLights(lights: AnalyticLight[]): ArrayBuffer {
             dv.setFloat32(base + 84, 1, true);
             dv.setFloat32(base + 88, 0, true);
         }
+        const spotFocus = light.type === LightType.Point && light.spotFocus !== undefined ? light.spotFocus : 0;
+        if (!Number.isFinite(spotFocus) || spotFocus < 0) {
+            throw new RangeError(`spotFocus must be finite and >= 0, got ${spotFocus}`);
+        }
+        if (spotFocus > 0) dv.setFloat32(base + 80, spotFocus, true);
 
         // A sun with an explicit size is marked by tangent.x = 1 (the deferred pass cone-samples only those; isSoftSun).
         if (type === LightType.Distant && (light.angularDiameterDeg ?? 0) > 0) dv.setFloat32(base + 64, 1, true);

@@ -11,12 +11,12 @@
  * horizontal aperture is authored (else the height).
  */
 
-import { float3, normalize3 } from "../../Utils/Math/Vector.js";
+import { float3, length3, normalize3 } from "../../Utils/Math/Vector.js";
 import { extractEulerAngleXYZ, float4x4, inverse, matrixFromRotationAxisAngle, matrixFromScaling, matrixFromTranslation, mulMat, transformPoint, transformVector } from "../../Utils/Math/Matrix.js";
 import { matrixFromQuat, mulQuat, quatFromAngleAxis, quatf, slerp } from "../../Utils/Math/Quaternion.js";
 import { decomposeTRS } from "../Animation/SceneAnimation.js";
-import { checkAngularDiameterDeg } from "../LightSize.js";
-import { LightType, type AnalyticLight } from "../SceneData.js";
+import { checkAngularDiameterDeg, checkLightRadius } from "../LightSize.js";
+import { LightType, SpotFalloff, type AnalyticLight } from "../SceneData.js";
 import type { SceneMetadata } from "../Scene.js";
 import { Logger } from "../../Utils/Logger.js";
 
@@ -290,8 +290,42 @@ export function extractUsdCamerasAndLights(text: string): { cameras: UsdaCamera[
                 break;
             }
             case "SphereLight": {
-                const r = attrNumber(b, ["inputs:radius", "radius"], 0.5);
-                lights.push({ type: LightType.Sphere, name: p.name, intensity: lightIntensity(b), transMat: mulMat(p.world, matrixFromScaling(new float3(r, r, r))) });
+                const coneAngleAttr = attr(b, ["inputs:shaping:cone:angle", "shaping:cone:angle"]);
+                const coneSoftnessAttr = attr(b, ["inputs:shaping:cone:softness", "shaping:cone:softness"]);
+                const focusAttr = attr(b, ["inputs:shaping:focus", "shaping:focus"]);
+                const coneAngleDeg = coneAngleAttr !== undefined ? Math.min(Math.max(attrNumber(b, ["inputs:shaping:cone:angle", "shaping:cone:angle"], 90), 0), 180) : undefined;
+                const focus = focusAttr !== undefined ? Math.max(0, attrNumber(b, ["inputs:shaping:focus", "shaping:focus"], 0)) : 0;
+                const hasShaping = (coneAngleDeg !== undefined && coneAngleDeg < 180) || coneSoftnessAttr !== undefined || focus > 0;
+                const treatAsPoint = attr(b, ["treatAsPoint"]) === "true" || attr(b, ["treatAsPoint"]) === "1";
+                const r = treatAsPoint ? 0 : Math.max(0, attrNumber(b, ["inputs:radius", "radius"], 0.5));
+                if (hasShaping) {
+                    // A443: UsdLuxShapingAPI (Blender USD exporter maps spot_size/2 -> cone:angle deg, spot_blend -> cone:softness [0,1]).
+                    // Uses SpotFalloff.Falcor (smoothstep over penumbraAngle = openingAngle * softness) + shaping:focus exponent.
+                    const openingAngle = (coneAngleDeg ?? 90) * deg;
+                    const softness = Math.min(Math.max(attrNumber(b, ["inputs:shaping:cone:softness", "shaping:cone:softness"], 0), 0), 1);
+                    const penumbraAngle = openingAngle * softness;
+                    const sx = length3(transformVector(p.world, new float3(1, 0, 0)));
+                    const sy = length3(transformVector(p.world, new float3(0, 1, 0)));
+                    const sz = length3(transformVector(p.world, new float3(0, 0, 1)));
+                    const rWorld = r > 0 ? r * ((sx + sy + sz) / 3) : 0;
+                    const baseI = lightIntensity(b);
+                    // Preserve SphereLight radiance L when packedLightView divides by (pi * rWorld^2) for sized point/spot lights.
+                    const areaScale = rWorld > 0 ? Math.PI * rWorld * rWorld : 1;
+                    lights.push({
+                        type: LightType.Point,
+                        name: p.name,
+                        posW: transformPoint(p.world, new float3(0, 0, 0)),
+                        dirW: normalize3(transformVector(p.world, new float3(0, 0, -1))),
+                        intensity: new float3(baseI.x * areaScale, baseI.y * areaScale, baseI.z * areaScale),
+                        openingAngle,
+                        penumbraAngle,
+                        spotFalloff: SpotFalloff.Falcor,
+                        ...(focus > 0 ? { spotFocus: focus } : {}),
+                        ...(rWorld > 0 ? { radius: checkLightRadius(rWorld) } : {}),
+                    });
+                } else {
+                    lights.push({ type: LightType.Sphere, name: p.name, intensity: lightIntensity(b), transMat: mulMat(p.world, matrixFromScaling(new float3(r, r, r))) });
+                }
                 break;
             }
             case "RectLight": {

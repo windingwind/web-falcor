@@ -12,6 +12,7 @@ import {
     multiplyQuaternions,
     type FixtureChannel,
 } from "../../../packages/falcor/tests/fixtures/light-animation-gltf.js";
+import { extractUsdCamerasAndLights } from "../../../packages/falcor/src/Scene/Importer/UsdaScene.js";
 
 const kSize = 128;
 const kLightHeight = 2;
@@ -225,4 +226,76 @@ gpuTest("A229.importedAndNativeSpotFalloff", async ({ device }) => {
     expectEq(penumbraPixels > 20, true, "the fixture samples the two spot cones' penumbras");
     expectEq(khronosError < 0.01, true, `imported spot follows the squared cosine ramp (max error ${khronosError})`);
     expectEq(falcorError < 0.01, true, `native spot keeps Falcor's angle smoothstep (max error ${falcorError})`);
+});
+
+gpuTest("A443.usdSpotShapingSmoothstepAndFocus", async ({ device }) => {
+    const scene = await GltfImporter.importFromBytes(device, fixtureBytes([]));
+    poseCamera(scene);
+    const graph = lightingGraph(device, scene);
+    const imported = scene.getLight(0);
+    const point = { type: imported.type, posW: imported.posW, dirW: imported.dirW, intensity: imported.intensity };
+
+    // Unshaped point light denominator so BRDF, distance attenuation, and receiver cosine cancel out.
+    scene.analyticLights[0] = new SceneLight(point);
+    scene.updateLights();
+    const open = await renderAt(device, scene, graph, 0);
+
+    const makeUsdSpot = (focus: number) => `#usda 1.0
+(
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+def Xform "SpotNode" {
+    double3 xformOp:translate = (0, ${kLightHeight}, 0)
+    float3 xformOp:rotateXYZ = (-90, 0, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    def SphereLight "UsdSpot" (
+        prepend apiSchemas = ["ShapingAPI"]
+    ) {
+        bool treatAsPoint = true
+        color3f inputs:color = (1, 1, 1)
+        float inputs:intensity = ${imported.intensity.x}
+        float inputs:shaping:cone:angle = 35
+        float inputs:shaping:cone:softness = 0.4
+        ${focus > 0 ? `float inputs:shaping:focus = ${focus}` : ""}
+    }
+}
+`;
+    const openingAngle = (35 * Math.PI) / 180;
+    const penumbraAngle = openingAngle * 0.4;
+
+    const spotNoFocus = extractUsdCamerasAndLights(makeUsdSpot(0)).lights[0]!;
+    scene.analyticLights[0] = new SceneLight(spotNoFocus);
+    scene.updateLights();
+    const renderedSoft = await renderAt(device, scene, graph, 0);
+
+    const spotFocus = extractUsdCamerasAndLights(makeUsdSpot(3)).lights[0]!;
+    scene.analyticLights[0] = new SceneLight(spotFocus);
+    scene.updateLights();
+    const renderedFocus = await renderAt(device, scene, graph, 0);
+
+    let penumbraPixels = 0;
+    let softError = 0;
+    let focusError = 0;
+    for (let i = 0; i < open.color.length; i += 4) {
+        const denom = open.color[i]!;
+        if (!(denom > 0) || open.position[i + 3] === 0) continue;
+        const x = open.position[i]!;
+        const z = open.position[i + 2]!;
+        const cosTheta = kLightHeight / Math.hypot(x, kLightHeight, z);
+        const theta = Math.acos(Math.min(1, Math.max(-1, cosTheta)));
+        let expectedSoft = 1;
+        if (cosTheta < Math.cos(openingAngle)) expectedSoft = 0;
+        else {
+            const t = Math.max(0, Math.min(1, (openingAngle - theta) / penumbraAngle));
+            if (t > 0 && t < 1) penumbraPixels++;
+            expectedSoft = t * t * (3 - 2 * t);
+        }
+        const expectedFocus = expectedSoft * (cosTheta > 0 ? Math.pow(cosTheta, 3) : 0);
+        softError = Math.max(softError, Math.abs(renderedSoft.color[i]! / denom - expectedSoft));
+        focusError = Math.max(focusError, Math.abs(renderedFocus.color[i]! / denom - expectedFocus));
+    }
+    expectEq(penumbraPixels > 20, true, `USD spot samples penumbra (got ${penumbraPixels} px)`);
+    expectEq(softError < 0.01, true, `USD UsdLuxShapingAPI follows Falcor smoothstep (max error ${softError})`);
+    expectEq(focusError < 0.01, true, `USD shaping:focus=3 follows cosTheta^3 * smoothstep (max error ${focusError})`);
 });
