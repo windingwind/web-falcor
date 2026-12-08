@@ -1,5 +1,12 @@
 export * from "./schema.js";
 export * from "./scope.js";
+export {
+    checkProjectRules,
+    ensureBaselineTopology,
+    extractGraphTopologyFromSource,
+    type ProjectRuleCheckOptions,
+    type ProjectRuleCheckResult,
+} from "./rules.mjs";
 export * from "./png.js";
 export * from "./tools.js";
 export * from "./effect-routes.js";

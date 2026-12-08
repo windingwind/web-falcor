@@ -12,399 +12,25 @@
  *   node v2r/project/cli.mjs <projectDir> run [--driver http://127.0.0.1:8765] [--frame 0] [--inspect Pass.port,...]
  *
  * All responses are JSON on stdout. `look` NEVER computes any comparison metric against `refs/`.
+ * Rule checks are shared with the TypeScript library via `./rules.mjs` (A461).
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
-import vm from "node:vm";
 import { deflateSync, inflateSync } from "node:zlib";
+import { checkProjectRules, checkWritePermission, normalizeProjectRelPath } from "./rules.mjs";
 
-// Self-contained JS mirror of the CLI commands so `node v2r/project/cli.mjs` runs without a TS loader.
-const kReadOnlyPrefixes = ["scene/", "refs/", "artifacts/"];
-const kReadOnlyExact = new Set(["project.json"]);
 const kPngSig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-const kBaselineFileRel = "artifacts/.baseline-topology.json";
-
-const kAllowedTsImports = new Set(["@web-falcor/falcor", "@web-falcor/render-passes"]);
-const kImportSpecRe = /(?:^|[\n;])\s*import\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g;
-const kDynamicImportRe = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
-const kForbiddenConstructs = [
-    [/\beval\s*\(/, "eval() is forbidden"],
-    [/\bnew\s+Function\s*\(/, "new Function() is forbidden"],
-    [/\bprocess\.env\b/, "process.env access is forbidden"],
-    [/\bchild_process\b/, "child_process access is forbidden"],
-    [/\bnode:fs\b|\bfrom\s+["']fs["']/, "filesystem imports are forbidden in graph/pass sources"],
-];
-
-function normRel(p) {
-    const t = String(p ?? "").trim().replace(/\\/g, "/");
-    if (!t || t.startsWith("/") || /^[A-Za-z]:/.test(t)) throw new Error(`Path must be project-relative: '${p}'`);
-    if (t.split("/").some((s) => s === ".." || s === "." || s === "")) throw new Error(`Invalid path segment: '${p}'`);
-    return t;
-}
-
-function checkWrite(rel, scope) {
-    let norm;
-    try {
-        norm = normRel(rel);
-    } catch (e) {
-        return {
-            ok: false,
-            errors: [String(e instanceof Error ? e.message : e)],
-            fixes: ["Use a clean project-relative path such as 'graph.ts' or 'passes/MyPass.ts'."],
-        };
-    }
-    if (kReadOnlyExact.has(norm) || kReadOnlyPrefixes.some((p) => norm.startsWith(p))) {
-        return {
-            ok: false,
-            errors: [`'${norm}' is read-only (scene/, refs/, artifacts/, and project.json cannot be edited).`],
-            fixes: [scope.mode === "graph_and_passes" ? "Edit 'graph.ts' or custom pass files under 'passes/' instead." : "Edit 'graph.ts' instead."],
-        };
-    }
-    if (norm === "graph.ts") return { ok: true, errors: [], fixes: [] };
-    if (norm.startsWith("passes/")) {
-        if (scope.mode !== "graph_and_passes") {
-            return {
-                ok: false,
-                errors: [`Writing '${norm}' is forbidden under editableScope.mode='${scope.mode}'.`],
-                fixes: ["Edit 'graph.ts' using registered engine nodes (passes/ is read-only in this scope)."],
-            };
-        }
-        const sub = norm.slice("passes/".length);
-        if (sub.includes("/") || !/^[A-Za-z][A-Za-z0-9_]*(\.ts|\.cs\.slang|\.slang)$/.test(sub)) {
-            return {
-                ok: false,
-                errors: [`Unsupported pass filename '${norm}'; expected <Name>.ts, <Name>.cs.slang, or <Name>.slang.`],
-                fixes: ["Rename the file to match '<PassName>.ts' or '<PassName>.cs.slang'."],
-            };
-        }
-        if (scope.allowedPassFiles && !scope.allowedPassFiles.includes(sub)) {
-            return {
-                ok: false,
-                errors: [`'${norm}' is not in editableScope.allowedPassFiles (${scope.allowedPassFiles.join(", ")}).`],
-                fixes: [`Write only to an allowed pass file: ${scope.allowedPassFiles.map((f) => `passes/${f}`).join(", ")}.`],
-            };
-        }
-        return { ok: true, errors: [], fixes: [] };
-    }
-    return {
-        ok: false,
-        errors: [`Writing '${norm}' is not allowed in a D146 project.`],
-        fixes: [scope.mode === "graph_and_passes" ? "Only 'graph.ts' and 'passes/<Name>.{ts,cs.slang,slang}' are writable." : "Only 'graph.ts' is writable in this scope."],
-    };
-}
-
-function countNumericLiterals(source) {
-    const stripped = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
-    const matches = stripped.match(/(?<![A-Za-z0-9_])(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?(?![A-Za-z0-9_])/g);
-    return matches ? matches.length : 0;
-}
-
-function checkTypeScriptSource(relPath, source, scope) {
-    const errors = [];
-    const fixes = [];
-    const isPassFile = relPath.startsWith("passes/");
-
-    for (const [re, msg] of kForbiddenConstructs) {
-        if (re.test(source)) {
-            errors.push(`${relPath}: ${msg}.`);
-            fixes.push(`Remove the disallowed construct (${msg}) from '${relPath}'.`);
-        }
-    }
-
-    const specs = [];
-    for (const m of source.matchAll(kImportSpecRe)) specs.push(m[1]);
-    for (const m of source.matchAll(kDynamicImportRe)) specs.push(m[1]);
-
-    for (const spec of specs) {
-        if (kAllowedTsImports.has(spec)) continue;
-        if (isPassFile) {
-            if (/^\.\/[A-Za-z0-9_.-]+(\.cs\.slang\?raw|\.slang\?raw|\.js|\.ts)$/.test(spec)) continue;
-            errors.push(`${relPath}: disallowed import '${spec}'.`);
-            fixes.push("Custom passes may import only '@web-falcor/falcor', '@web-falcor/render-passes', or local './<File>.cs.slang?raw' / './<Helper>.js'.");
-        } else {
-            if (/^\.\/passes\/[A-Za-z][A-Za-z0-9_]*(\.js|\.ts)?$/.test(spec)) continue;
-            errors.push(`${relPath}: disallowed import '${spec}'.`);
-            fixes.push("graph.ts may import only '@web-falcor/falcor', '@web-falcor/render-passes', or './passes/<Name>.js'.");
-        }
-    }
-
-    if (scope.maxEmbeddedNumbers !== undefined) {
-        const count = countNumericLiterals(source);
-        if (count > scope.maxEmbeddedNumbers) {
-            errors.push(`${relPath}: embedded numeric literal count ${count} exceeds budget ${scope.maxEmbeddedNumbers}.`);
-            fixes.push(`Reduce literal numbers in '${relPath}' to at most ${scope.maxEmbeddedNumbers}.`);
-        }
-    }
-
-    return { ok: errors.length === 0, errors, fixes };
-}
-
-function normalizePropValue(v) {
-    if (v === null || v === undefined || typeof v !== "object") return v;
-    if (Array.isArray(v)) return v.map(normalizePropValue);
-    if (ArrayBuffer.isView(v)) return Array.from(v);
-    const out = {};
-    for (const k of Object.keys(v).sort()) out[k] = normalizePropValue(v[k]);
-    return out;
-}
-
-let cachedTs = undefined;
-async function loadTypeScript() {
-    if (cachedTs !== undefined) return cachedTs;
-    try {
-        const mod = await import("typescript");
-        cachedTs = mod.default ?? mod;
-    } catch {
-        cachedTs = null;
-    }
-    return cachedTs;
-}
-
-async function extractGraphTopologyFromSource(source, manifest) {
-    const ts = await loadTypeScript();
-    if (!ts) throw new Error("TypeScript compiler unavailable for params_only topology validation.");
-    const transpiled = ts.transpileModule(source, {
-        compilerOptions: {
-            module: ts.ModuleKind.CommonJS,
-            target: ts.ScriptTarget.ES2022,
-            esModuleInterop: true,
-        },
-        reportDiagnostics: true,
-    });
-    const syntaxErr = (transpiled.diagnostics ?? []).find((d) => d.category === ts.DiagnosticCategory.Error);
-    if (syntaxErr) {
-        throw new Error(`TypeScript syntax error: ${ts.flattenDiagnosticMessageText(syntaxErr.messageText, "\n")}`);
-    }
-
-    class MockProperties {
-        constructor(init = {}) {
-            this._map = new Map(init instanceof MockProperties ? init.entries() : Object.entries(init ?? {}));
-        }
-        entries() { return this._map.entries(); }
-        get(k, def) { return this._map.has(k) ? this._map.get(k) : def; }
-        set(k, v) { this._map.set(k, v); return this; }
-        toObject() {
-            const out = {};
-            for (const [k, v] of [...this._map.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-                out[k] = normalizePropValue(v);
-            }
-            return out;
-        }
-    }
-
-    class MockPass {
-        constructor(type, props) {
-            this.type = type;
-            this._props = new MockProperties(props instanceof MockProperties ? props : (props ?? {}));
-        }
-        setProperties(props) {
-            const incoming = props instanceof MockProperties ? props : new MockProperties(props ?? {});
-            for (const [k, v] of incoming.entries()) this._props.set(k, v);
-        }
-        getProperties() { return this._props; }
-    }
-
-    class MockRenderGraph {
-        constructor(_device, name = "") {
-            this.name = name;
-            this._passes = new Map();
-            this._edges = [];
-            this._outputs = new Set();
-        }
-        onResize() {}
-        addPass(pass, id) {
-            this._passes.set(id, pass);
-            return pass;
-        }
-        getPass(id) { return this._passes.get(id); }
-        addEdge(src, dst) { this._edges.push(`${src} -> ${dst}`); }
-        markOutput(port) { this._outputs.add(port); }
-        unmarkOutput(port) { this._outputs.delete(port); }
-        toSnapshot() {
-            const passes = [...this._passes.entries()]
-                .map(([id, p]) => ({ id, type: p.type || "UnknownPass" }))
-                .sort((a, b) => a.id.localeCompare(b.id));
-            const edges = this._edges.slice().sort();
-            const outputs = [...this._outputs].sort();
-            const passProperties = {};
-            for (const [id, p] of [...this._passes.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-                passProperties[id] = p.getProperties().toObject();
-            }
-            return { passes, edges, outputs, passProperties };
-        }
-    }
-
-    const falcorStub = {
-        RenderGraph: MockRenderGraph,
-        Properties: MockProperties,
-        createPass: (_device, type, props) => new MockPass(type, props),
-        float2: (...a) => a,
-        float3: (...a) => a,
-        float4: (...a) => a,
-    };
-
-    const exportsObj = {};
-    const moduleObj = { exports: exportsObj };
-    const sandboxRequire = (spec) => {
-        if (spec === "@web-falcor/falcor") return falcorStub;
-        if (spec === "@web-falcor/render-passes") return {};
-        throw new Error(`Disallowed runtime import '${spec}' during topology validation.`);
-    };
-    const fn = vm.runInNewContext(
-        `(function(exports, require, module) {\n${transpiled.outputText}\n})`,
-        { Math, Number, String, Boolean, Array, Object, Map, Set, JSON, Float32Array, Uint32Array, Int32Array, Uint8Array },
-        { timeout: 2000 },
-    );
-    fn(exportsObj, sandboxRequire, moduleObj);
-    const modExports = moduleObj.exports;
-    const builder = modExports.buildGraph ?? modExports.default;
-    if (typeof builder !== "function") {
-        throw new Error("graph.ts must export buildGraph(ctx) or default(ctx).");
-    }
-    const g = builder({
-        device: {},
-        scene: {},
-        width: manifest.width ?? 512,
-        height: manifest.height ?? 512,
-        frameIndex: (manifest.frames ?? [0])[0] ?? 0,
-        frameRate: manifest.frameRate ?? 24,
-    });
-    if (!g || typeof g.toSnapshot !== "function") {
-        throw new Error("graph.ts buildGraph(ctx) must return a RenderGraph.");
-    }
-    return g.toSnapshot();
-}
-
-function verifyParamsOnlyTopology(baseline, candidate, editablePassIds) {
-    const errors = [];
-    const fixes = [];
-
-    const basePasses = new Map(baseline.passes.map((p) => [p.id, p.type]));
-    const candPasses = new Map(candidate.passes.map((p) => [p.id, p.type]));
-
-    for (const [id, type] of basePasses) {
-        if (!candPasses.has(id)) {
-            errors.push(`params_only violation: baseline pass '${id}' (${type}) was removed.`);
-            fixes.push(`Restore pass '${id}' (${type}) in graph.ts.`);
-        } else if (candPasses.get(id) !== type) {
-            errors.push(`params_only violation: pass '${id}' changed type from '${type}' to '${candPasses.get(id)}'.`);
-            fixes.push(`Keep pass '${id}' as type '${type}'.`);
-        }
-    }
-    for (const [id, type] of candPasses) {
-        if (!basePasses.has(id)) {
-            errors.push(`params_only violation: new pass '${id}' (${type}) was added.`);
-            fixes.push(`Remove pass '${id}'; adding passes is not allowed in params_only scope.`);
-        }
-    }
-
-    const baseEdges = new Set(baseline.edges);
-    const candEdges = new Set(candidate.edges);
-    for (const e of baseEdges) {
-        if (!candEdges.has(e)) {
-            errors.push(`params_only violation: baseline edge '${e}' was removed.`);
-            fixes.push(`Restore edge '${e}' in graph.ts.`);
-        }
-    }
-    for (const e of candEdges) {
-        if (!baseEdges.has(e)) {
-            errors.push(`params_only violation: new edge '${e}' was added.`);
-            fixes.push(`Remove edge '${e}'; rewiring edges is not allowed in params_only scope.`);
-        }
-    }
-
-    const baseOuts = new Set(baseline.outputs);
-    const candOuts = new Set(candidate.outputs);
-    for (const o of baseOuts) {
-        if (!candOuts.has(o)) {
-            errors.push(`params_only violation: marked output '${o}' was removed.`);
-            fixes.push(`Keep markOutput('${o}') in graph.ts.`);
-        }
-    }
-    for (const o of candOuts) {
-        if (!baseOuts.has(o)) {
-            errors.push(`params_only violation: new marked output '${o}' was added.`);
-            fixes.push(`Remove markOutput('${o}') in params_only scope.`);
-        }
-    }
-
-    if (editablePassIds && errors.length === 0) {
-        const editable = new Set(editablePassIds);
-        for (const [id, baseProps] of Object.entries(baseline.passProperties ?? {})) {
-            if (editable.has(id)) continue;
-            const candProps = candidate.passProperties?.[id] ?? {};
-            if (JSON.stringify(baseProps) !== JSON.stringify(candProps)) {
-                errors.push(`params_only violation: properties of non-editable pass '${id}' were modified.`);
-                fixes.push(`Revert property edits on pass '${id}' (editable passes: ${editablePassIds.join(", ")}).`);
-            }
-        }
-    }
-
-    return { ok: errors.length === 0, errors, fixes };
-}
-
-async function ensureBaselineTopology(rootDir, manifest) {
-    const baselinePath = resolve(rootDir, kBaselineFileRel);
-    if (existsSync(baselinePath)) {
-        return JSON.parse(readFileSync(baselinePath, "utf8"));
-    }
-    const graphPath = resolve(rootDir, "graph.ts");
-    if (!existsSync(graphPath)) return null;
-    const snap = await extractGraphTopologyFromSource(readFileSync(graphPath, "utf8"), manifest);
-    mkdirSync(dirname(baselinePath), { recursive: true });
-    writeFileSync(baselinePath, `${JSON.stringify(snap, null, 2)}\n`, "utf8");
-    return snap;
-}
 
 async function validateAndWrite(rootDir, manifest, relPath, content) {
-    const perm = checkWrite(relPath, manifest.editableScope);
+    const perm = checkWritePermission(relPath, manifest.editableScope);
     if (!perm.ok) {
         return { ok: false, status: "FAIL", path: relPath, error: perm.errors[0], errors: perm.errors, fixes: perm.fixes };
     }
-    const norm = normRel(relPath);
-    if (norm.endsWith(".ts")) {
-        const staticCheck = checkTypeScriptSource(norm, content, manifest.editableScope);
-        if (!staticCheck.ok) {
-            return {
-                ok: false,
-                status: "FAIL",
-                path: norm,
-                error: staticCheck.errors[0],
-                errors: staticCheck.errors,
-                fixes: staticCheck.fixes,
-            };
-        }
+    const norm = normalizeProjectRelPath(relPath);
+    const check = await checkProjectRules(rootDir, manifest, { fileOverrides: { [norm]: content } });
+    if (!check.ok) {
+        return { ok: false, status: "FAIL", path: norm, error: check.errors[0], errors: check.errors, fixes: check.fixes };
     }
-    if (norm === "graph.ts" && manifest.editableScope.mode === "params_only") {
-        let baseline;
-        try {
-            baseline = await ensureBaselineTopology(rootDir, manifest);
-        } catch (e) {
-            const msg = `baseline graph.ts failed topology extraction: ${String(e instanceof Error ? e.message : e)}`;
-            return { ok: false, status: "FAIL", path: norm, error: msg, errors: [msg], fixes: [] };
-        }
-        if (baseline) {
-            let candidate;
-            try {
-                candidate = await extractGraphTopologyFromSource(content, manifest);
-            } catch (e) {
-                const msg = `graph.ts failed validation: ${String(e instanceof Error ? e.message : e)}`;
-                return {
-                    ok: false,
-                    status: "FAIL",
-                    path: norm,
-                    error: msg,
-                    errors: [msg],
-                    fixes: ["Fix the TypeScript or pass-property error in graph.ts and retry."],
-                };
-            }
-            const topo = verifyParamsOnlyTopology(baseline, candidate, manifest.editableScope.editablePassIds);
-            if (!topo.ok) {
-                return { ok: false, status: "FAIL", path: norm, error: topo.errors[0], errors: topo.errors, fixes: topo.fixes };
-            }
-        }
-    }
-
     const abs = resolve(rootDir, norm);
     mkdirSync(dirname(abs), { recursive: true });
     writeFileSync(abs, content, "utf8");
@@ -530,6 +156,16 @@ function decodePngDimsAndStats(buf, includeStats) {
     };
 }
 
+function allocateRoundDir(rootDir) {
+    const artRoot = resolve(rootDir, "artifacts");
+    mkdirSync(artRoot, { recursive: true });
+    const rounds = readdirSync(artRoot).filter((d) => /^r\d+$/.test(d));
+    const roundName = `r${String(rounds.length === 0 ? 0 : Math.max(...rounds.map((d) => Number(d.slice(1)))) + 1).padStart(2, "0")}`;
+    const roundDir = resolve(artRoot, roundName);
+    mkdirSync(roundDir, { recursive: true });
+    return { roundName, roundDir };
+}
+
 const [, , projectDirArg, cmd, ...rest] = process.argv;
 if (!projectDirArg || !cmd) {
     console.error("Usage: node v2r/project/cli.mjs <projectDir> <list|read|write|edit|look|run> [args...]");
@@ -548,14 +184,14 @@ if (cmd === "list") {
             if (it.isDirectory()) walk(abs);
             else if (it.isFile()) {
                 const rel = relative(rootDir, abs).replace(/\\/g, "/");
-                entries.push({ path: rel, writable: checkWrite(rel, manifest.editableScope).ok, sizeBytes: statSync(abs).size });
+                entries.push({ path: rel, writable: checkWritePermission(rel, manifest.editableScope).ok, sizeBytes: statSync(abs).size });
             }
         }
     };
-    walk(rest[0] ? resolve(rootDir, normRel(rest[0])) : rootDir);
+    walk(rest[0] ? resolve(rootDir, normalizeProjectRelPath(rest[0])) : rootDir);
     console.log(JSON.stringify({ ok: true, files: entries.sort((a, b) => a.path.localeCompare(b.path)) }, null, 2));
 } else if (cmd === "read") {
-    const rel = normRel(rest[0]);
+    const rel = normalizeProjectRelPath(rest[0]);
     console.log(JSON.stringify({ ok: true, path: rel, content: readFileSync(resolve(rootDir, rel), "utf8") }));
 } else if (cmd === "write") {
     const rel = rest[0] ?? "";
@@ -565,12 +201,12 @@ if (cmd === "list") {
     if (!result.ok) process.exit(1);
 } else if (cmd === "edit") {
     const rel = rest[0] ?? "";
-    const perm = checkWrite(rel, manifest.editableScope);
+    const perm = checkWritePermission(rel, manifest.editableScope);
     if (!perm.ok) {
         console.log(JSON.stringify({ ok: false, status: "FAIL", path: rel, error: perm.errors[0], errors: perm.errors, fixes: perm.fixes }));
         process.exit(1);
     }
-    const norm = normRel(rel);
+    const norm = normalizeProjectRelPath(rel);
     const abs = resolve(rootDir, norm);
     if (!existsSync(abs)) {
         const msg = `Cannot edit missing file '${norm}'.`;
@@ -637,7 +273,7 @@ if (cmd === "list") {
     console.log(JSON.stringify(result));
     if (!result.ok) process.exit(1);
 } else if (cmd === "look") {
-    const rel = normRel(rest[0]);
+    const rel = normalizeProjectRelPath(rest[0]);
     const isArtifact = rel.startsWith("artifacts/");
     const isRef = rel.startsWith("refs/");
     if (!isArtifact && !isRef) { console.log(JSON.stringify({ ok: false, error: "look only accepts artifacts/ or refs/ PNGs" })); process.exit(1); }
@@ -648,6 +284,27 @@ if (cmd === "list") {
     if (isArtifact && recordedStats) info.stats = recordedStats;
     console.log(JSON.stringify({ ok: true, kind: isRef ? "ref" : "artifact", path: rel, absolutePath: abs, ...info }, null, 2));
 } else if (cmd === "run") {
+    // A461: enforce the shared rule check before touching the GPU driver so direct disk edits
+    // (e.g. from native CLI agents) cannot bypass scope, import, node-type, or topology rules.
+    const ruleCheck = await checkProjectRules(rootDir, manifest);
+    if (!ruleCheck.ok) {
+        const { roundName, roundDir } = allocateRoundDir(rootDir);
+        const summary = {
+            ok: false,
+            compliant: false,
+            round: roundName,
+            wallMs: 0,
+            outputs: [],
+            inspect: [],
+            logs: [],
+            errors: ruleCheck.errors,
+            fixes: ruleCheck.fixes,
+        };
+        writeFileSync(resolve(roundDir, "run.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8");
+        console.log(JSON.stringify(summary, null, 2));
+        process.exit(1);
+    }
+
     const flag = (name, def) => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] : def; };
     const driverUrl = flag("--driver", "http://127.0.0.1:8765");
     const frameIndex = Number(flag("--frame", String((manifest.frames ?? [0])[0])));
@@ -689,12 +346,7 @@ if (cmd === "list") {
         ? out.logs
         : (Array.isArray(body.console) ? body.console : []);
 
-    const artRoot = resolve(rootDir, "artifacts");
-    mkdirSync(artRoot, { recursive: true });
-    const rounds = readdirSync(artRoot).filter((d) => /^r\d+$/.test(d));
-    const roundName = `r${String(rounds.length === 0 ? 0 : Math.max(...rounds.map((d) => Number(d.slice(1)))) + 1).padStart(2, "0")}`;
-    const roundDir = resolve(artRoot, roundName);
-    mkdirSync(roundDir, { recursive: true });
+    const { roundName, roundDir } = allocateRoundDir(rootDir);
     const saveMap = (prefix, mapObj) => Object.entries(mapObj ?? {}).map(([name, img]) => {
         if (!img || !img.b64) return { name, path: null };
         const raw = Buffer.from(img.b64, "base64");
@@ -706,6 +358,7 @@ if (cmd === "list") {
     });
     const summary = {
         ok: Boolean(resp.ok && out.ok && errors.length === 0),
+        compliant: true,
         round: roundName,
         wallMs: body.wallMs ?? out.wallMs ?? 0,
         outputs: saveMap("output", out.outputs),

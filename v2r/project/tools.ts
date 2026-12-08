@@ -11,13 +11,12 @@ import { dirname, relative, resolve } from "node:path";
 import { computeOwnImageStats, decodePngToRgba8, encodeRgbaFloatToPng, type OwnImageStats } from "./png.js";
 import { parseProjectManifest, type ProjectManifest } from "./schema.js";
 import {
-    checkTypeScriptSource,
+    checkProjectRules,
     checkWritePermission,
     normalizeProjectRelPath,
-    verifyParamsOnlyTopology,
-    type CheckResult,
     type GraphTopologySnapshot,
-} from "./scope.js";
+    type ProjectRuleCheckResult,
+} from "./rules.mjs";
 
 export interface FileEntry {
     readonly path: string;
@@ -152,40 +151,26 @@ export class ProjectWorkspace {
             return { ok: false, status: "FAIL", path: relPath, errors: perm.errors, fixes: perm.fixes };
         }
         const { norm, abs } = this.resolveSafe(relPath);
-
-        if (norm.endsWith(".ts")) {
-            const staticCheck = checkTypeScriptSource(norm, content, this.manifest.editableScope);
-            if (!staticCheck.ok) {
-                return { ok: false, status: "FAIL", path: norm, errors: staticCheck.errors, fixes: staticCheck.fixes };
-            }
-        }
-
-        if (norm === "graph.ts" && this.manifest.editableScope.mode === "params_only" && this.mBaselineTopology && this.mTopologyValidator) {
-            let candidate: GraphTopologySnapshot;
-            try {
-                candidate = await this.mTopologyValidator(content);
-            } catch (e) {
-                return {
-                    ok: false,
-                    status: "FAIL",
-                    path: norm,
-                    errors: [`graph.ts failed validation: ${String(e instanceof Error ? e.message : e)}`],
-                    fixes: ["Fix the TypeScript or pass-property error in graph.ts and retry."],
-                };
-            }
-            const topoCheck: CheckResult = verifyParamsOnlyTopology(
-                this.mBaselineTopology,
-                candidate,
-                this.manifest.editableScope.editablePassIds,
-            );
-            if (!topoCheck.ok) {
-                return { ok: false, status: "FAIL", path: norm, errors: topoCheck.errors, fixes: topoCheck.fixes };
-            }
+        const check = await checkProjectRules(this.rootDir, this.manifest, {
+            fileOverrides: { [norm]: content },
+            baseline: this.mBaselineTopology,
+            ...(this.mTopologyValidator ? { topologyValidator: this.mTopologyValidator } : {}),
+        });
+        if (!check.ok) {
+            return { ok: false, status: "FAIL", path: norm, errors: check.errors, fixes: check.fixes };
         }
 
         mkdirSync(dirname(abs), { recursive: true });
         writeFileSync(abs, content, "utf8");
         return { ok: true, status: "PASS", path: norm, errors: [], fixes: [] };
+    }
+
+    /** Runs the unified project rule check on the current on-disk workspace (used by `run` and `submit`). */
+    checkRules(): Promise<ProjectRuleCheckResult> {
+        return checkProjectRules(this.rootDir, this.manifest, {
+            baseline: this.mBaselineTopology,
+            ...(this.mTopologyValidator ? { topologyValidator: this.mTopologyValidator } : {}),
+        });
     }
 
     async editFile(relPath: string, target: string, replacement: string): Promise<EditToolResult> {

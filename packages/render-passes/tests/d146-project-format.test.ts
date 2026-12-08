@@ -361,4 +361,90 @@ describe("D146 unified item format (v2r-project/1)", () => {
             await new Promise<void>((res) => server.close(() => res()));
         }
     });
+
+    it("A461: parses allowedNodeTypes/deniedNodeTypes/editableParams and enforces shared rules across write, edit, and run", async () => {
+        // 1. Schema validation for new editableScope fields.
+        const baseManifest = JSON.parse(readFileSync(resolve(kSampleDir, "project.json"), "utf8")) as Record<string, unknown>;
+        const parsed = parseProjectManifest({
+            ...baseManifest,
+            editableScope: {
+                mode: "params_only",
+                editableParams: ["Grade.saturation", "KeyLight.intensity"],
+                allowedNodeTypes: ["ColorBalance", "LightEdit"],
+                deniedNodeTypes: ["CameraEdit", "ObjectEdit"],
+            },
+        });
+        expect(parsed.editableScope.editableParams).toEqual(["Grade.saturation", "KeyLight.intensity"]);
+        expect(parsed.editableScope.allowedNodeTypes).toEqual(["ColorBalance", "LightEdit"]);
+        expect(parsed.editableScope.deniedNodeTypes).toEqual(["CameraEdit", "ObjectEdit"]);
+        expect(() =>
+            parseProjectManifest({ ...baseManifest, editableScope: { mode: "params_only", editableParams: ["not_a_param"] } }),
+        ).toThrow(/editableParams/);
+
+        // 2. Default-denied camera/geometry nodes (CameraEdit, ObjectEdit) in `graph` mode.
+        const graphDir = makeTempProject("graph");
+        const graphWs = new ProjectWorkspace(graphDir);
+        // Baseline Cam (CameraEdit) untouched while editing Grade -> PASS.
+        expect((await graphWs.editFile("graph.ts", "saturation: 1.0", "saturation: 1.25")).ok).toBe(true);
+        // Modifying Cam (CameraEdit) fovY -> DENIED by default.
+        const badCam = await graphWs.editFile("graph.ts", "fovY: 42", "fovY: 65");
+        expect(badCam.ok).toBe(false);
+        expect(badCam.errors.join(" ")).toContain("CameraEdit");
+        // Adding ObjectEdit via CLI write -> DENIED by default.
+        const withObjectEdit = readFileSync(resolve(graphDir, "graph.ts"), "utf8").replace(
+            'g.markOutput("Grade.dst");',
+            'g.addPass(createPass(ctx.device, "ObjectEdit", {}), "MoveObj");\n    g.markOutput("Grade.dst");',
+        );
+        const badObj = await runCli(graphDir, ["write", "graph.ts"], withObjectEdit);
+        expect(badObj.code).toBe(1);
+        expect(badObj.json["ok"]).toBe(false);
+        expect(String((badObj.json["errors"] as string[]).join(" "))).toContain("ObjectEdit");
+
+        // Explicitly opting in CameraEdit via allowedNodeTypes allows modifying Cam, while blocking unlisted node types.
+        const optInDir = makeTempProject("graph", { allowedNodeTypes: ["CameraEdit", "Outline"] });
+        const optInWs = new ProjectWorkspace(optInDir);
+        expect((await optInWs.editFile("graph.ts", "fovY: 42", "fovY: 55")).ok).toBe(true);
+        const badUnlisted = await optInWs.writeFile(
+            "graph.ts",
+            readFileSync(resolve(optInDir, "graph.ts"), "utf8").replace(
+                'g.markOutput("Grade.dst");',
+                'g.addPass(createPass(ctx.device, "Vignette", {}), "Vig");\n    g.markOutput("Grade.dst");',
+            ),
+        );
+        expect(badUnlisted.ok).toBe(false);
+        expect(badUnlisted.errors.join(" ")).toContain("Vignette");
+
+        // 3. Per-parameter editableParams lock under params_only (Grade.saturation allowed, Grade.temperature blocked).
+        const paramDir = makeTempProject("params_only", { editableParams: ["Grade.saturation"] });
+        const okSat = await runCli(paramDir, ["edit", "graph.ts", "--target", "saturation: 1.0", "--replacement", "saturation: 1.6"]);
+        expect(okSat.code).toBe(0);
+        expect(okSat.json["ok"]).toBe(true);
+        const badTemp = await runCli(paramDir, ["edit", "graph.ts", "--target", "temperature: 0.0", "--replacement", "temperature: 0.4"]);
+        expect(badTemp.code).toBe(1);
+        expect(badTemp.json["ok"]).toBe(false);
+        expect(String((badTemp.json["errors"] as string[]).join(" "))).toContain("Grade.temperature");
+
+        // 4. Direct disk edit bypassing write/edit is caught by `cli.mjs run` BEFORE touching the GPU driver.
+        let driverHits = 0;
+        const server = createServer((_req, res) => {
+            driverHits++;
+            res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ out: { ok: true } }));
+        });
+        await new Promise<void>((res) => server.listen(0, "127.0.0.1", () => res()));
+        const port = (server.address() as { port: number }).port;
+        try {
+            // Bypass write/edit: directly overwrite graph.ts on disk with a disallowed parameter edit.
+            const tampered = readFileSync(resolve(paramDir, "graph.ts"), "utf8").replace("temperature: 0.0", "temperature: 0.9");
+            writeFileSync(resolve(paramDir, "graph.ts"), tampered, "utf8");
+
+            const runRes = await runCli(paramDir, ["run", "--driver", `http://127.0.0.1:${port}`]);
+            expect(runRes.code).toBe(1);
+            expect(runRes.json["ok"]).toBe(false);
+            expect(runRes.json["compliant"]).toBe(false);
+            expect(String((runRes.json["errors"] as string[]).join(" "))).toContain("Grade.temperature");
+            expect(driverHits).toBe(0);
+        } finally {
+            await new Promise<void>((res) => server.close(() => res()));
+        }
+    });
 });

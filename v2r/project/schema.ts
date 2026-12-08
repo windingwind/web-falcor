@@ -28,6 +28,12 @@ export interface EditableScopePolicy {
     readonly mode: EditableScopeMode;
     /** Optional allowlist of pass IDs whose parameters may be edited (used with `params_only`). */
     readonly editablePassIds?: readonly string[];
+    /** Optional allowlist of specific `PassId.param` entries that may be edited (used with `params_only`). */
+    readonly editableParams?: readonly string[];
+    /** Optional allowlist of node types permitted in `graph.ts` (explicitly listing a camera/geometry node opts it in). */
+    readonly allowedNodeTypes?: readonly string[];
+    /** Optional explicit denylist of node types (omitted => default-denied camera/geometry nodes minus `allowedNodeTypes`). */
+    readonly deniedNodeTypes?: readonly string[];
     /** Optional allowlist of filenames under `passes/` (e.g. `["MyPass.ts", "MyPass.cs.slang"]`). */
     readonly allowedPassFiles?: readonly string[];
     /** Optional budget on numeric literals in editable files (anti-pixel-copying guard). */
@@ -77,6 +83,9 @@ const kManifestKeys = new Set([
 const kScopeKeys = new Set([
     "mode",
     "editablePassIds",
+    "editableParams",
+    "allowedNodeTypes",
+    "deniedNodeTypes",
     "allowedPassFiles",
     "maxEmbeddedNumbers",
 ]);
@@ -148,6 +157,35 @@ export function parseEditableScope(raw: unknown): EditableScopePolicy {
         editablePassIds = [...(obj["editablePassIds"] as string[])];
     }
 
+    let editableParams: string[] | undefined;
+    if (obj["editableParams"] !== undefined) {
+        if (!Array.isArray(obj["editableParams"])) {
+            throw new Error("project.json: editableScope.editableParams must be an array of 'PassId.param' strings");
+        }
+        editableParams = (obj["editableParams"] as unknown[]).map((p, i) => {
+            if (typeof p !== "string" || !kPortPattern.test(p)) {
+                throw new Error(`project.json: editableScope.editableParams[${i}] must be 'PassId.param', got ${JSON.stringify(p)}`);
+            }
+            return p;
+        });
+    }
+
+    let allowedNodeTypes: string[] | undefined;
+    if (obj["allowedNodeTypes"] !== undefined) {
+        if (!Array.isArray(obj["allowedNodeTypes"]) || obj["allowedNodeTypes"].some((x) => typeof x !== "string" || !x.trim())) {
+            throw new Error("project.json: editableScope.allowedNodeTypes must be an array of non-empty strings");
+        }
+        allowedNodeTypes = [...(obj["allowedNodeTypes"] as string[])];
+    }
+
+    let deniedNodeTypes: string[] | undefined;
+    if (obj["deniedNodeTypes"] !== undefined) {
+        if (!Array.isArray(obj["deniedNodeTypes"]) || obj["deniedNodeTypes"].some((x) => typeof x !== "string" || !x.trim())) {
+            throw new Error("project.json: editableScope.deniedNodeTypes must be an array of non-empty strings");
+        }
+        deniedNodeTypes = [...(obj["deniedNodeTypes"] as string[])];
+    }
+
     let allowedPassFiles: string[] | undefined;
     if (obj["allowedPassFiles"] !== undefined) {
         if (!Array.isArray(obj["allowedPassFiles"])) {
@@ -170,6 +208,9 @@ export function parseEditableScope(raw: unknown): EditableScopePolicy {
     return {
         mode: mode as EditableScopeMode,
         ...(editablePassIds !== undefined ? { editablePassIds } : {}),
+        ...(editableParams !== undefined ? { editableParams } : {}),
+        ...(allowedNodeTypes !== undefined ? { allowedNodeTypes } : {}),
+        ...(deniedNodeTypes !== undefined ? { deniedNodeTypes } : {}),
         ...(allowedPassFiles !== undefined ? { allowedPassFiles } : {}),
         ...(maxEmbeddedNumbers !== undefined ? { maxEmbeddedNumbers } : {}),
     };
