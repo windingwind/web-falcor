@@ -35,7 +35,7 @@ const st = {
     view: null as View | null, viewMoved: false, white: 1, ev: 0, frames: 0, maxFrames: 512, accumulate: true,
     playing: false, t: 0, lastNow: -1, loading: 0, loadToken: 0, switches: [] as Record<string, unknown>[], errors: [] as string[],
 };
-(window as unknown as { __viewer: unknown }).__viewer = { st, loadScene: (id: string) => selectScene(id), selectView: (name: string) => selectViewByName(name), readMean, compileStats, wgslDigest, saveNow: () => flushSave() };
+(window as unknown as { __viewer: unknown }).__viewer = { st, loadScene: (id: string) => selectScene(id), selectView: (name: string) => selectViewByName(name), readMean, compileStats, wgslDigest, canvasProbe: () => new Promise((r) => { probeWaiters.push(r); }), saveNow: () => flushSave() };
 
 const status = (s: string) => { $("status").textContent = s; };
 const fmtMB = (b: number) => b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`;
@@ -43,6 +43,18 @@ function compileStats() {
     const pm = st.device?.programManager as unknown as { getCompilationStats(): { programVersionCount: number; programVersionCacheHits: number; programKernelsCount: number; programVersionTotalTime: number }; programCacheSize?: number } | undefined;
     const s = pm?.getCompilationStats();
     return s ? { compiled: s.programVersionCount, cacheHits: s.programVersionCacheHits, kernels: s.programKernelsCount, compileSec: s.programVersionTotalTime, cacheSize: pm?.programCacheSize ?? null } : null;
+}
+
+/** Test hook: the displayed canvas pixels, captured right after a present (mean sRGB and a PNG data URL). */
+const probeWaiters: ((v: unknown) => void)[] = [];
+function runProbes() {
+    if (!probeWaiters.length) return;
+    const c2 = document.createElement("canvas"); c2.width = W; c2.height = H;
+    const g2 = c2.getContext("2d")!; g2.drawImage(canvas, 0, 0);
+    const px = g2.getImageData(0, 0, W, H).data; let r = 0, g = 0, b = 0;
+    for (let i = 0; i < px.length; i += 4) { r += px[i]!; g += px[i + 1]!; b += px[i + 2]!; }
+    const n = px.length / 4, out = { meanSrgb8: [r / n, g / n, b / n], png: c2.toDataURL("image/png") };
+    for (const w of probeWaiters.splice(0)) w(out);
 }
 
 /** Test hook: sha-256 of every cached kernel's WGSL (shows whether a define change altered the emitted code). */
@@ -410,7 +422,7 @@ async function main() {
                     st.frames++;
                 }
                 const tex = g.getOutput(GRAPH.output);
-                if (tex) present(dev, tex);
+                if (tex) { present(dev, tex); runProbes(); }
                 const cs = compileStats();
                 status(`${st.entry?.id ?? ""} · ${st.frames >= st.maxFrames ? `converged at ${st.maxFrames}` : `frame ${st.frames}`} spp · programs compiled this session: ${cs?.compiled ?? "?"} (cache hits ${cs?.cacheHits ?? "?"}) · scene switches: ${Math.max(0, st.switches.length - 1)}`);
             }

@@ -8,6 +8,7 @@
   :root { color-scheme: light dark; --bg: #f6f6f4; --fg: #1d1d1b; --mut: #6b6b66; --line: #d9d9d4; --acc: #2f6f4f; --warn: #a14a1a; }
   @media (prefers-color-scheme: dark) { :root { --bg: #1a1a19; --fg: #e9e9e4; --mut: #9a9a93; --line: #3a3a37; --acc: #7cc49c; --warn: #f0a070; } }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { margin: 0; font: 14px/1.4 system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); }
   header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
   header h1 { font-size: 15px; margin: 0 10px 0 0; font-weight: 600; }

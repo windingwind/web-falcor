@@ -24,6 +24,8 @@ try {
     const scenes = await V(() => window.__viewer.st.scenes.map((s) => s.id));
     step("scene1", { id: scenes[0], sw: await V(() => window.__viewer.st.switches.at(-1)), mean: await V(() => window.__viewer.readMean()), compile: await V(() => window.__viewer.compileStats()) });
     await page.screenshot({ path: `${out}/01-scene1.png` });
+    const probe = async (name) => { const p = await V(() => window.__viewer.canvasProbe()); writeFileSync(`${out}/canvas-${name}.png`, Buffer.from(p.png.split(",")[1], "base64")); return p.meanSrgb8; };
+    step("canvas-probe-scene1", { meanSrgb8: await probe("scene1") });
     for (const [i, id] of scenes.slice(1).entries()) {
         await V((x) => window.__viewer.loadScene(x), id);
         await waitFrames(32);
@@ -45,10 +47,21 @@ try {
         const m1 = await V(() => window.__viewer.readMean());
         step("camera-switch", { scene: multi, v0: m0, v1: m1, camSel: await V(() => document.getElementById("camSel").value), refSrc: await V(() => document.getElementById("refImg").src), refLoaded: await V(() => document.getElementById("refImg").naturalWidth) });
         await page.screenshot({ path: `${out}/09-camera-v1.png` });
+        step("canvas-probe-v1", { meanSrgb8: await probe("v1") });
     }
     // animation play/pause where available
-    const anim = await V(() => !document.getElementById("animBox").hidden);
-    if (anim) { await page.click("#play"); await page.waitForTimeout(1500); step("anim", { t: await V(() => window.__viewer.st.t), label: await V(() => document.getElementById("play").textContent) }); await page.click("#play"); }
+    const animId = await V(() => window.__viewer.st.scenes.find((s) => s.id.startsWith("littlest_tokyo"))?.id);
+    if (animId) {
+        await V((x) => window.__viewer.loadScene(x), animId); await waitFrames(32);
+        const before = await V(() => window.__viewer.readMean());
+        const boxShown = await V(() => !document.getElementById("animBox").hidden);
+        await page.click("#play"); await page.waitForTimeout(3000);
+        const label = await V(() => document.getElementById("play").textContent);
+        await page.click("#play");
+        await V(() => { window.__viewer.st.frames = 0; }); await waitFrames(32);
+        step("anim", { id: animId, sw: await V(() => window.__viewer.st.switches.at(-1)), boxShown, labelWhilePlaying: label, t: await V(() => window.__viewer.st.t), before, after: await V(() => window.__viewer.readMean()), meanSrgb8: await probe("anim") });
+        await page.screenshot({ path: `${out}/11-anim.png` });
+    }
     // comment autosave + reviewed
     const cur = await V(() => window.__viewer.st.entry.id);
     await page.fill("#comment", "A478 test comment " + new Date().toISOString());
