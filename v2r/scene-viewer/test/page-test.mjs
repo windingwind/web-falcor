@@ -18,6 +18,7 @@ try {
     await page.goto(url);
     await page.waitForFunction(() => window.__viewerReady === true, undefined, { timeout: 600000 });
     step("ready", { ms: Date.now() - t0, adapter: await V(() => navigator.gpu.requestAdapter().then((a) => a?.info?.vendor + " " + a?.info?.architecture)) });
+    await V(() => { window.__viewer.st.maxFrames = 32; });   // fixed sample count: means comparable across runs
     await page.waitForFunction(() => window.__viewer.st.switches.length >= 1 || window.__viewer.st.errors.length, undefined, { timeout: 600000 });
     await waitFrames(32);
     const scenes = await V(() => window.__viewer.st.scenes.map((s) => s.id));
@@ -30,16 +31,17 @@ try {
         await page.screenshot({ path: `${out}/0${i + 2}-${id.slice(0, 40)}.png` });
     }
     res.wgsl = await V(() => window.__viewer.wgslDigest());
+    res.cacheKeys = await V(() => [...window.__viewer.st.device.programManager.versionCache.keys()].map((k) => { const a = JSON.parse(k); return { mod: JSON.stringify(a[0]).slice(0, 120), ep: JSON.stringify(a[1]).slice(0, 80), defines: a[2] }; }));
     // back to scene 1: every program is cached now
     await V((x) => window.__viewer.loadScene(x), scenes[0]);
-    await waitFrames(16);
+    await waitFrames(32);
     step("back-to-scene1", { sw: await V(() => window.__viewer.st.switches.at(-1)), mean: await V(() => window.__viewer.readMean()) });
     // camera switch on a scene with 2 views
     const multi = await V(() => window.__viewer.st.scenes.find((s) => s.views.length > 1)?.id);
     if (multi) {
-        await V((x) => window.__viewer.loadScene(x), multi); await waitFrames(16);
+        await V((x) => window.__viewer.loadScene(x), multi); await waitFrames(32);
         const m0 = await V(() => window.__viewer.readMean());
-        await V(() => window.__viewer.selectView("v1")); await waitFrames(16);
+        await V(() => window.__viewer.selectView("v1")); await waitFrames(32);
         const m1 = await V(() => window.__viewer.readMean());
         step("camera-switch", { scene: multi, v0: m0, v1: m1, camSel: await V(() => document.getElementById("camSel").value), refSrc: await V(() => document.getElementById("refImg").src), refLoaded: await V(() => document.getElementById("refImg").naturalWidth) });
         await page.screenshot({ path: `${out}/09-camera-v1.png` });

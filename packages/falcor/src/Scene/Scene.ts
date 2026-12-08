@@ -693,6 +693,15 @@ function worldVerticesOf(vertices: StaticVertex[], m: float4x4): StaticVertex[] 
 }
 
 export class Scene {
+    /**
+     * WebFalcor (A478), opt-in, default off: scene-independent hit-info bit widths (29 instance bits, 31 primitive bits,
+     * so HitInfo always uses its two-word layout) instead of the per-scene minimum. The per-scene widths are part of
+     * every scene program's define key, so with this off each new scene recompiles VBuffer/PathTracer programs even when
+     * nothing else differs. Viewers that swap scenes into one live graph set it before importing any scene; it must
+     * not change while a scene is in use (programs and VBuffers of that scene keep the layout they were built with).
+     */
+    static stableHitInfoLayout = false;
+
     /** Mirrors Scene's camera list; `camera` is the selected one (Scene::getCamera/selectCamera). */
     private cameraList: Camera[] = [new Camera()];
     private activeCameraIndex = 0;
@@ -5317,7 +5326,12 @@ export class Scene {
         const sbsBricks = [...new Set(this.sdfGrids.map((d) => d.grid))].reduce((n, g) => n + (g instanceof SDFSBS ? g.brickCount : 0), 0);
         if (sbsBricks > 0) primitiveBits = Math.max(primitiveBits, allocateBits(sbsBricks));
         const typeBits = allocateBits(kHitTypeCount);
-        const instanceBits = allocateBits(instances);
+        let instanceBits = allocateBits(instances);
+        if (Scene.stableHitInfoLayout) {
+            if (primitiveBits > 31) throw new RuntimeError("Scene.stableHitInfoLayout: primitive index needs > 31 bits.");
+            instanceBits = 32 - typeBits;
+            primitiveBits = 31;
+        }
         if (primitiveBits > 32 || typeBits + instanceBits > 32) throw new RuntimeError("Scene requires > 64 bits for encoding hit info header. This is currently not supported.");
         return { HIT_INFO_TYPE_BITS: typeBits, HIT_INFO_INSTANCE_ID_BITS: instanceBits, HIT_INFO_PRIMITIVE_INDEX_BITS: primitiveBits };
     }

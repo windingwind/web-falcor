@@ -5,7 +5,7 @@
  * existing graph with RenderGraph.setScene (Mogwai's installScene); the device-wide program cache serves every program
  * whose define set the new scene shares, so only define sets a scene adds compile. The status line shows the counters.
  */
-import { Device, EnvMap, GltfImporter, RenderGraph, createPass, initProgramSystem, setAssetBase, type Scene, type Texture } from "@web-falcor/falcor";
+import { Device, EnvMap, GltfImporter, RenderGraph, Scene, createPass, initProgramSystem, setAssetBase, type Texture } from "@web-falcor/falcor";
 import "@web-falcor/render-passes";
 import { CameraController } from "../../packages/mogwai/src/CameraController.js";
 import { applyItemCamera } from "../item-camera.js";
@@ -350,6 +350,9 @@ function showInfo(e: SceneEntry, scene: Scene | null, sw?: Record<string, unknow
 // ---------- main ----------
 async function main() {
     setAssetBase(BASE);
+    // One hit-info layout for every scene: scene swaps then reuse the cached VBuffer/PathTracer programs unless the
+    // scene's material/light features differ (see Scene.stableHitInfoLayout).
+    Scene.stableHitInfoLayout = new URLSearchParams(location.search).get("stableHitInfo") !== "0";
     if (!navigator.gpu) { status("WebGPU is not available in this browser (use a recent Chrome/Edge, or Safari 26+)."); return; }
     status("starting WebGPU and the shader compiler...");
     // Device.create gives up when requestAdapter returns null; that happens transiently while the browser's GPU
