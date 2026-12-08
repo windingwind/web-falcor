@@ -35,5 +35,8 @@ mkdirSync(join(out, "packages/falcor/shaders/generated"), { recursive: true });
 writeFileSync(join(out, "packages/falcor/shaders/generated/shader-file-list.json"), JSON.stringify({ ...list, externalFiles }) + "\n");
 for (const f of ["slang-wasm.js", "slang-wasm.wasm"]) copy(`tools/slang-wasm/${f}`);
 for (const f of ["draco_decoder_nodejs.js", "draco_decoder.wasm"]) copy(`node_modules/draco3d/${f}`);
+// Native import of original sources (A467/A488 native-import-first): Pyodide for scene scripts / SceneBuilder.importScene,
+// its wheels (numpy), and tinyusdz for USD.
+for (const d of ["node_modules/pyodide", "node_modules/tinyusdz", "tools/pyodide-packages"]) copy(d);
 for (const f of ["LICENSE", "THIRD-PARTY-NOTICES.md"]) copy(f);
 console.log(`scene viewer built: ${out} (${execFileSync("du", ["-sh", out], { encoding: "utf8" }).split("\t")[0]})`);
