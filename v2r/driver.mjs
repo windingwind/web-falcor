@@ -92,6 +92,8 @@ createServer(async (req, res) => {
                 outputs: q.outputs ?? [],
                 inspect: q.inspect ?? [],
                 ...(q.view !== undefined ? { view: q.view } : {}),
+                ...(q.accumulate !== undefined ? { accumulate: q.accumulate } : {}),
+                ...(q.sequence !== undefined ? { sequence: q.sequence } : {}),
             };
             const out = await page.evaluate((p) => window.V2R.runProject(p), payload);
             return send(200, { out, wallMs: performance.now() - t0, console: consoleLines.slice(-80) });

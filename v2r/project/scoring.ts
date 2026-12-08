@@ -8,7 +8,7 @@
  * `tests/` are mounted only once the agent has finished).
  *
  *   <item>.scoring/
- *     scoring.json   schema, scorer version, held-out views, frames
+ *     scoring.json   schema, scorer version, held-out views, frames, accumulate (graph executions per frame, default 512)
  *     start/         graph.ts (+ passes/) the agent was given
  *     base/          optional: the pipeline without the effect (the "missing effect" control); default = start
  *     answer/        graph.ts (+ passes/) of the answer program
@@ -22,6 +22,7 @@ import { resolve } from "node:path";
 import { encodeRgbaFloatToPng } from "./png.js";
 import { parseHeldOutView, type HeldOutView } from "./held-out-view.js";
 import { parseProjectManifest, type ProjectManifest } from "./schema.js";
+import { kScoreAccumulate, kScoreRetryAccumulate, parseAccumulate } from "./render-protocol.mjs";
 
 export const kScoringSchemaVersion = "v2r-d146-scoring/1" as const;
 export const kRendersSchemaVersion = "v2r-d146-renders/1" as const;
@@ -46,13 +47,15 @@ export interface ScoringBundle {
     readonly views: readonly HeldOutView[];
     /** Frames rendered per view; default: the first frame of the project manifest. */
     readonly frames: readonly number[] | null;
+    /** A471: graph executions per scored frame (the old protocol: 512, or 2048 when 512 has not converged). */
+    readonly accumulate: number;
     readonly startValidMax: number;
 }
 
 export function parseScoringBundle(raw: unknown): ScoringBundle {
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("scoring.json must be a JSON object");
     const o = raw as Record<string, unknown>;
-    const known = new Set(["schema", "scorer", "views", "frames", "startValidMax"]);
+    const known = new Set(["schema", "scorer", "views", "frames", "accumulate", "startValidMax"]);
     const unknown = Object.keys(o).filter((k) => !known.has(k));
     if (unknown.length > 0) throw new Error(`scoring.json: unknown key(s) ${unknown.join(", ")}`);
     if (o["schema"] !== kScoringSchemaVersion) throw new Error(`scoring.json: schema must be '${kScoringSchemaVersion}'`);
@@ -70,7 +73,8 @@ export function parseScoringBundle(raw: unknown): ScoringBundle {
     if (typeof startValidMax !== "number" || !(startValidMax > 0 && startValidMax <= 1)) {
         throw new Error("scoring.json: startValidMax must be a number in (0, 1]");
     }
-    return { schema: kScoringSchemaVersion, scorer: kScorerVersion, views, frames, startValidMax };
+    const accumulate = parseAccumulate(o["accumulate"], kScoreAccumulate, "scoring.json: accumulate");
+    return { schema: kScoringSchemaVersion, scorer: kScorerVersion, views, frames, accumulate, startValidMax };
 }
 
 export interface ProgramDir {
@@ -156,13 +160,26 @@ export interface RendersManifest {
     readonly output: string;
     readonly views: number;
     readonly frames: readonly number[];
+    /** A471: graph executions per scored frame. */
+    readonly accumulate: number;
+    /** A471: the answer on the first view at both accumulation counts (the old convergence rule), when asked for. */
+    readonly convergence?: { readonly view: number; readonly frame: number; readonly low: ConvergenceImage; readonly high: ConvergenceImage };
     readonly startValidMax: number;
     readonly snapshot: { readonly source: "snapshot" | "live"; readonly round: string | null };
     readonly bundleSha256: string;
     readonly programs: Readonly<Partial<Record<ScoringProgram, RenderedProgram>>>;
 }
 
+export interface ConvergenceImage {
+    readonly accumulate: number;
+    readonly path: string;
+}
+
 export interface RenderScoringOptions {
+    /** Overrides scoring.json `accumulate`. */
+    readonly accumulate?: number;
+    /** Also render the answer's first view at 512 and 2048 accumulated frames (`score_d146.py` then recommends the count). */
+    readonly convergence?: boolean;
     readonly projectDir: string;
     readonly bundleDir: string;
     readonly outDir: string;
@@ -210,6 +227,44 @@ export async function renderScoringSet(opts: RenderScoringOptions): Promise<Rend
         ["submitted", snap.program],
     ];
 
+    const accumulate = parseAccumulate(opts.accumulate, bundle.accumulate, "accumulate");
+    type RunBody = { out?: { ok?: boolean; errors?: string[]; outputs?: Record<string, DriverImage> }; error?: string };
+    /** One driver render of `prog` on a view and frame: the finite-checked float image, or an error text. */
+    const renderOne = async (prog: ProgramDir, view: HeldOutView, frame: number, count: number): Promise<{ f32: Float32Array; w: number; h: number } | { error: string }> => {
+        let body: RunBody = {};
+        try {
+            const resp = await doFetch(`${driverUrl}/project/run`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                    projectDir: prog.dir,
+                    scene: scenePath,
+                    graph: "graph.ts",
+                    passes: prog.passes,
+                    width: manifest.width,
+                    height: manifest.height,
+                    frameIndex: frame,
+                    frameRate: manifest.frameRate,
+                    outputs: [output],
+                    view,
+                    accumulate: count,
+                }),
+            });
+            const text = await resp.text();
+            body = text ? JSON.parse(text) : {};
+            if (!resp.ok && !body.error) body.error = `driver HTTP ${resp.status}: ${text.slice(0, 500)}`;
+        } catch (e) {
+            body = { error: String(e instanceof Error ? e.message : e) };
+        }
+        const out = body.out ?? {};
+        const img = out.outputs?.[output];
+        if (body.error || out.ok === false || !img?.b64) {
+            return { error: body.error ?? (out.errors ?? ["no image"]).join("; ").slice(0, 2000) };
+        }
+        const raw = Buffer.from(img.b64, "base64");
+        return { f32: new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength)), w: img.w, h: img.h };
+    };
+
     mkdirSync(outDir, { recursive: true });
     const programs: Partial<Record<ScoringProgram, RenderedProgram>> = {};
     for (const [name, prog] of plan) {
@@ -217,47 +272,35 @@ export async function renderScoringSet(opts: RenderScoringOptions): Promise<Rend
         const errors: string[] = [];
         for (let v = 0; v < bundle.views.length; v++) {
             for (const frame of frames) {
-                let body: { out?: { ok?: boolean; errors?: string[]; outputs?: Record<string, DriverImage> }; error?: string } = {};
-                try {
-                    const resp = await doFetch(`${driverUrl}/project/run`, {
-                        method: "POST",
-                        headers: { "content-type": "application/json" },
-                        body: JSON.stringify({
-                            projectDir: prog.dir,
-                            scene: scenePath,
-                            graph: "graph.ts",
-                            passes: prog.passes,
-                            width: manifest.width,
-                            height: manifest.height,
-                            frameIndex: frame,
-                            frameRate: manifest.frameRate,
-                            outputs: [output],
-                            view: bundle.views[v],
-                        }),
-                    });
-                    const text = await resp.text();
-                    body = text ? JSON.parse(text) : {};
-                    if (!resp.ok && !body.error) body.error = `driver HTTP ${resp.status}: ${text.slice(0, 500)}`;
-                } catch (e) {
-                    body = { error: String(e instanceof Error ? e.message : e) };
-                }
-                const out = body.out ?? {};
-                const img = out.outputs?.[output];
-                if (body.error || out.ok === false || !img?.b64) {
-                    errors.push(`view ${v} frame ${frame}: ${body.error ?? (out.errors ?? ["no image"]).join("; ").slice(0, 2000)}`);
+                const r = await renderOne(prog, bundle.views[v]!, frame, accumulate);
+                if ("error" in r) {
+                    errors.push(`view ${v} frame ${frame}: ${r.error}`);
                     continue;
                 }
-                const raw = Buffer.from(img.b64, "base64");
-                const f32 = new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
                 let nonFinite = 0;
-                for (let i = 0; i < f32.length; i++) if (!Number.isFinite(f32[i]!)) nonFinite++;
+                for (let i = 0; i < r.f32.length; i++) if (!Number.isFinite(r.f32[i]!)) nonFinite++;
                 const rel = `${name}/v${v}_f${frame}.png`;
                 mkdirSync(resolve(outDir, name), { recursive: true });
-                writeFileSync(resolve(outDir, rel), encodeRgbaFloatToPng(f32, img.w, img.h));
+                writeFileSync(resolve(outDir, rel), encodeRgbaFloatToPng(r.f32, r.w, r.h));
                 images.push({ view: v, frame, path: rel, nonFinite });
             }
         }
         programs[name] = { runnable: errors.length === 0, sha256: prog.sha256, images, errors };
+    }
+
+    let convergence: RendersManifest["convergence"];
+    if (opts.convergence) {
+        const frame = frames[0]!;
+        const pair: ConvergenceImage[] = [];
+        for (const count of [kScoreAccumulate, kScoreRetryAccumulate]) {
+            const r = await renderOne(answer, bundle.views[0]!, frame, count);
+            if ("error" in r) throw new Error(`convergence render at ${count} frames failed: ${r.error}`);
+            const rel = `convergence/answer_${count}.png`;
+            mkdirSync(resolve(outDir, "convergence"), { recursive: true });
+            writeFileSync(resolve(outDir, rel), encodeRgbaFloatToPng(r.f32, r.w, r.h));
+            pair.push({ accumulate: count, path: rel });
+        }
+        convergence = { view: 0, frame, low: pair[0]!, high: pair[1]! };
     }
 
     const result: RendersManifest = {
@@ -269,6 +312,8 @@ export async function renderScoringSet(opts: RenderScoringOptions): Promise<Rend
         output,
         views: bundle.views.length,
         frames,
+        accumulate,
+        ...(convergence ? { convergence } : {}),
         startValidMax: bundle.startValidMax,
         snapshot: { source: snap.source, round: snap.round },
         bundleSha256: sha256File(bundlePath),

@@ -58,3 +58,10 @@ def test_nonfinite_submission_is_not_runnable(tmp_path):
     table = {"a.png": 0.0, "r.png": 0.0, "s.png": 1.0, "b.png": 1.0, "u.png": 0.0}
     out = sd.score_renders(tmp_path, lambda a, b: {"lpips": 0.3 * b, "flip": 0.12 * b}, lambda p: table[p.name], es)
     assert out["runnable"] is False and out["effect_score"] == 0.0 and out["non_finite_pixels"] == 3
+
+
+def test_convergence_recommends_the_count(tmp_path):
+    conv = {"low": {"accumulate": 512, "path": "lo.png"}, "high": {"accumulate": 2048, "path": "hi.png"}}
+    for value, want in ((0.004, 512), (0.005, 2048), (0.2, 2048)):
+        r = sd.convergence_record(conv, lambda a, b: {"lpips": value, "flip": 0.0}, lambda p: p.name, tmp_path)
+        assert r["recommended_accumulate"] == want and r["lpips"] == value and r["threshold"] == 0.005

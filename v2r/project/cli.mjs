@@ -13,6 +13,11 @@
  *   node v2r/project/cli.mjs <projectDir> skill [index|troubleshooting|template|template-ts|template-slang]
  *   node v2r/project/cli.mjs <projectDir> run [--check | --preview [--width N --height N]]
  *                                             [--driver http://127.0.0.1:8765] [--frame 0] [--inspect Pass.port,...]
+ *                                             [--accumulate N] [--frames a..b [--warmup K]]
+ *       --accumulate: executions of the graph per output frame (default 16, 1 with --preview; path tracing and TAA converge over them).
+ *       --frames a..b: one sequence on one graph, history kept; K warm-up frames before `a` are stepped and not
+ *       saved. Every frame is saved, plus a contact sheet per output; `run.json` lists them under `sequence`.
+ *       run.json `warnings`: black / over-exposed / NaN pictures (they never change `ok`).
  *   node v2r/project/cli.mjs <projectDir> submit [rNN]
  *
  * All responses are JSON on stdout. `look` NEVER computes any comparison metric against `refs/`.
@@ -23,6 +28,8 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
+import { buildContactSheet, pictureChecks, pictureWarnings } from "./picture-checks.mjs";
+import { effectiveWarmup, kPreviewAccumulate, kSolveAccumulate, parseAccumulate, parseFrameRange, parseSequence } from "./render-protocol.mjs";
 import {
     getEngineProvenance,
     makeStructuredError,
@@ -411,7 +418,21 @@ if (cmd === "list") {
         process.exit(0);
     }
 
-    const frameIndex = Number(flag("--frame", String((manifest.frames ?? [0])[0])));
+    let accumulate, sequence = null;
+    try {
+        accumulate = parseAccumulate(hasFlag("--accumulate") ? Number(flag("--accumulate")) : undefined, isPreview ? kPreviewAccumulate : kSolveAccumulate, "--accumulate");
+        if (hasFlag("--frames")) {
+            if (hasFlag("--frame")) throw new Error("--frame and --frames are exclusive.");
+            const range = parseFrameRange(String(flag("--frames", "")));
+            sequence = parseSequence({ ...range, ...(hasFlag("--warmup") ? { warmup: Number(flag("--warmup")) } : {}) }, "--frames");
+        } else if (hasFlag("--warmup")) {
+            throw new Error("--warmup needs --frames a..b.");
+        }
+    } catch (e) {
+        console.log(JSON.stringify({ ok: false, mode, errors: [String(e.message ?? e)], structuredErrors: [makeStructuredError("request", String(e.message ?? e), "BAD_REQUEST")] }, null, 2));
+        process.exit(2);
+    }
+    const frameIndex = sequence ? sequence.last : Number(flag("--frame", String((manifest.frames ?? [0])[0])));
     const frameRate = manifest.frameRate ?? 24;
     const resolution = isPreview
         ? computePreviewDims(manifest, flag("--width", null), flag("--height", null))
@@ -437,6 +458,9 @@ if (cmd === "list") {
             frameIndex,
             frameRate,
             resolution,
+            accumulate,
+            sequence: null,
+            warnings: [],
             outputs: [],
             inspect: [],
             logs: [],
@@ -466,10 +490,12 @@ if (cmd === "list") {
             passes,
             width: resolution.width,
             height: resolution.height,
-            frameIndex,
+            frameIndex: sequence ? undefined : frameIndex,
             frameRate,
             outputs: isPreview ? manifest.outputs.slice(0, 1) : manifest.outputs,
             inspect,
+            accumulate,
+            ...(sequence ? { sequence } : {}),
         }),
     });
     const rawText = await resp.text();
@@ -499,15 +525,42 @@ if (cmd === "list") {
         ? out.logs
         : (Array.isArray(body.console) ? body.console : []);
 
-    const saveMap = (prefix, mapObj) => Object.entries(mapObj ?? {}).map(([name, img]) => {
-        if (!img || !img.b64) return { name, path: null };
+    const warnings = [];
+    const decodeImage = (img) => {
         const raw = Buffer.from(img.b64, "base64");
-        const f32 = new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
+        return new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
+    };
+    const safeName = (name) => name.replace(/[^A-Za-z0-9._-]/g, "_");
+    // Saves one image map; `suffix` tags a sequence frame, `checkFrame` is the frame index its picture warnings carry.
+    const saveMap = (prefix, mapObj, suffix = "", checkFrame) => Object.entries(mapObj ?? {}).map(([name, img]) => {
+        if (!img || !img.b64) return { name, path: null };
+        const f32 = decodeImage(img);
         const stats = computeFloatStats(f32, img.w, img.h);
-        const fn = `${prefix}_${name.replace(/[^A-Za-z0-9._-]/g, "_")}.png`;
+        const fn = `${prefix}_${safeName(name)}${suffix}.png`;
         writeFileSync(resolve(roundDir, fn), encodeFloatPng(f32, img.w, img.h));
+        warnings.push(...pictureWarnings(name, pictureChecks(f32, img.w, img.h), checkFrame));
         return { name, path: `artifacts/${roundName}/${fn}`, width: img.w, height: img.h, stats };
     });
+    const outputs = saveMap("output", out.outputs, "", sequence ? sequence.last : undefined);
+    const inspectSaved = saveMap("inspect", out.inspect, "", sequence ? sequence.last : undefined);
+    let sequenceInfo = null;
+    if (sequence && Array.isArray(out.frames)) {
+        const perFrame = out.frames.map((fr) => ({
+            frameIndex: fr.frameIndex,
+            outputs: fr.frameIndex === sequence.last ? outputs : saveMap("output", fr.outputs, `_f${fr.frameIndex}`, fr.frameIndex),
+        }));
+        const sheets = [];
+        for (const name of Object.keys(out.frames[0]?.outputs ?? {})) {
+            const images = out.frames.map((fr) => fr.outputs?.[name]).filter((img) => img?.b64);
+            if (images.length === 0) continue;
+            const sheet = buildContactSheet(images.map(decodeImage), images[0].w, images[0].h);
+            const fn = `sheet_${safeName(name)}.png`;
+            writeFileSync(resolve(roundDir, fn), encodeFloatPng(sheet.f32, sheet.width, sheet.height));
+            sheets.push({ name, path: `artifacts/${roundName}/${fn}`, columns: sheet.columns, scale: sheet.scale, frames: out.frames.map((fr) => fr.frameIndex) });
+        }
+        warnings.sort((a, b) => (a.frame ?? -1) - (b.frame ?? -1));
+        sequenceInfo = { first: sequence.first, last: sequence.last, warmup: out.sequence?.warmup ?? effectiveWarmup(sequence), frames: perFrame, sheets };
+    }
     const ok = Boolean(resp.ok && out.ok && errors.length === 0);
     const summary = {
         schema: "v2r-run/1",
@@ -524,8 +577,11 @@ if (cmd === "list") {
         frameIndex,
         frameRate,
         resolution,
-        outputs: saveMap("output", out.outputs),
-        inspect: saveMap("inspect", out.inspect),
+        accumulate: Number.isInteger(out.accumulate) ? out.accumulate : accumulate,
+        sequence: sequenceInfo,
+        warnings,
+        outputs,
+        inspect: inspectSaved,
         logs,
         errors,
         structuredErrors,

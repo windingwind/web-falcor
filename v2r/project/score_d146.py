@@ -10,6 +10,10 @@ What it computes (all of it from the pinned `v2rh.stack2.effect_score`, nothing 
 - S = effect_score of the submitted snapshot (image family; there is no response-gain control in D146 yet);
 - the start program scored the same way: the item is dropped when S_start >= 0.9 or no metric has headroom.
 A submitted program that failed to render, or has a NaN/Inf pixel, scores 0 and is reported as not runnable.
+Accumulation (A471, the old v2rh score/protocol.py + convergence.py): scoring renders run `accumulate` graph executions
+per frame (scoring.json, default 512). With `score-render.ts --convergence` the answer is also rendered at 512 and 2048
+and `convergence` in the result says which count the item should be scored with: 2048 when the two differ by
+>= 0.005 LPIPS (the old rule), else 512.
 Half-strength and wrong-location controls are not used yet, so the validity check is the headroom check alone.
 """
 from __future__ import annotations
@@ -25,6 +29,7 @@ from typing import Any
 Distances = Mapping[str, float]
 DistanceFn = Callable[[Any, Any], Distances]
 METRICS = ("lpips", "flip")
+CONVERGENCE_LPIPS = 0.005
 
 
 def mean_distances(answer: Sequence[Any], other: Sequence[Any], distance: DistanceFn) -> dict[str, float]:
@@ -78,6 +83,19 @@ def score_set(
     }
 
 
+def convergence_record(conv: Mapping[str, Any], distance: DistanceFn, read: Callable[[Path], Any], root: Path) -> dict[str, Any]:
+    """The answer at the low vs the high accumulation count, and the count the item should be scored with."""
+    low, high = conv["low"], conv["high"]
+    lpips = float(distance(read(root / high["path"]), read(root / low["path"]))["lpips"])
+    return {
+        "accumulate_low": low["accumulate"],
+        "accumulate_high": high["accumulate"],
+        "lpips": lpips,
+        "threshold": CONVERGENCE_LPIPS,
+        "recommended_accumulate": high["accumulate"] if lpips >= CONVERGENCE_LPIPS else low["accumulate"],
+    }
+
+
 def _load_png_set(root: Path, images: Sequence[Mapping[str, Any]], read: Callable[[Path], Any]) -> list[Any]:
     return [read(root / i["path"]) for i in sorted(images, key=lambda i: (i["view"], i["frame"]))]
 
@@ -108,8 +126,11 @@ def score_renders(renders_dir: Path, distance: DistanceFn, read: Callable[[Path]
         float(manifest["startValidMax"]),
         es,
     )
+    convergence = convergence_record(manifest["convergence"], distance, read, renders_dir) if "convergence" in manifest else None
     return {
         **record,
+        "accumulate": manifest.get("accumulate"),
+        **({"convergence": convergence} if convergence else {}),
         "runnable": runnable,
         "non_finite_pixels": non_finite,
         "errors": sub.get("errors", []),

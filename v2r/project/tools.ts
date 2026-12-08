@@ -17,6 +17,7 @@ import {
 } from "./library.js";
 import { computeOwnImageStats, decodePngToRgba8, encodeRgbaFloatToPng, type OwnImageStats } from "./png.js";
 import { parseProjectManifest, type ProjectManifest } from "./schema.js";
+import { pictureChecks, pictureWarnings, type PictureWarning } from "./picture-checks.mjs";
 import {
     getEngineProvenance,
     submitRound,
@@ -174,6 +175,12 @@ export interface RunArtifactSummary {
     readonly frameIndex: number;
     readonly frameRate: number;
     readonly resolution: { readonly width: number; readonly height: number };
+    /** A471: graph executions per output frame. */
+    readonly accumulate: number;
+    /** A471: the frame sequence of a `--frames a..b` run (null for a single frame). */
+    readonly sequence: unknown;
+    /** A471: black / over-exposed / NaN pictures among the outputs (they never change `ok`). */
+    readonly warnings: readonly PictureWarning[];
     readonly outputs: readonly { readonly name: string; readonly path: string; readonly stats: OwnImageStats }[];
     readonly inspect: readonly { readonly name: string; readonly path: string; readonly stats: OwnImageStats }[];
     readonly logs: readonly string[];
@@ -452,6 +459,8 @@ export class ProjectWorkspace {
         frameIndex?: number;
         width?: number;
         height?: number;
+        accumulate?: number;
+        sequence?: unknown;
     }): RunArtifactSummary {
         const artifactsRoot = resolve(this.rootDir, "artifacts");
         mkdirSync(artifactsRoot, { recursive: true });
@@ -489,6 +498,7 @@ export class ProjectWorkspace {
             };
         });
 
+        const warnings = params.outputs.flatMap((o) => pictureWarnings(o.name, pictureChecks(o.rgba, o.width, o.height), undefined));
         const compliant = params.compliant ?? true;
         const summary: RunArtifactSummary = {
             schema: "v2r-run/1",
@@ -509,6 +519,9 @@ export class ProjectWorkspace {
                 width: params.width ?? this.manifest.width,
                 height: params.height ?? this.manifest.height,
             },
+            accumulate: params.accumulate ?? 1,
+            sequence: params.sequence ?? null,
+            warnings,
             outputs: savedOutputs,
             inspect: savedInspect,
             logs: params.logs ?? [],

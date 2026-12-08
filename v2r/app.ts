@@ -27,6 +27,8 @@ import {
 } from "./frame-controls.js";
 import { applyItemCamera, applyPerspectiveFovY, applyShakenItemCamera, createCameraShake, type ItemCamera, type ItemCameraShake } from "./item-camera.js";
 import { applyHeldOutView, parseHeldOutView } from "./project/held-out-view.js";
+import { effectiveWarmup, parseAccumulate, parseSequence, sequenceSteps } from "./project/render-protocol.mjs";
+import { executeAccumulated, runSequence } from "./project/render-run.js";
 import { renderShutterSubSamples, type ItemShutterRequest } from "./shutter-frames.js";
 import { clearItemDeformation, installItemDeformation, type ItemDeformation } from "./deformation-hook.js";
 
@@ -621,14 +623,21 @@ const V2R = {
         inspect?: readonly string[];
         /** A464 scoring only: held-out camera that replaces the program's own camera nodes. */
         view?: unknown;
+        /** A471: executions of the graph per output frame (an accumulating graph converges over them); default 1. */
+        accumulate?: number;
+        /** A471: {first, last, warmup?}: steps frames first-warmup..last on one graph, history kept; outputs come back per frame in `frames`. */
+        sequence?: unknown;
     }) {
         const t0 = performance.now();
         logs.length = 0;
         const errs: string[] = [];
         const width = req.width;
         const height = req.height;
-        const frameIndex = req.frameIndex ?? 0;
+        let frameIndex = req.frameIndex ?? 0;
         const frameRate = req.frameRate ?? 24;
+        let accumulate = 1;
+        let sequence: ReturnType<typeof parseSequence> | null = null;
+        const frames: { frameIndex: number; outputs: Record<string, unknown>; inspect: Record<string, unknown> }[] = [];
         const cacheBust = `?v2r_t=${Date.now()}_${Math.random().toString(36).slice(2)}`;
 
         let g: RenderGraph | null = null;
@@ -637,7 +646,8 @@ const V2R = {
         const structuredErrors: { stage: string; code: string; text: string }[] = [];
         const classifyError = (stage: string, raw: string): { stage: string; code: string; text: string } => {
             let code = "EXECUTION_ERROR";
-            if (stage === "scene_load") code = "SCENE_LOAD_ERROR";
+            if (stage === "request") code = "BAD_REQUEST";
+            else if (stage === "scene_load") code = "SCENE_LOAD_ERROR";
             else if (stage === "pass_import") code = "PASS_IMPORT_ERROR";
             else if (stage === "graph_import") code = "GRAPH_IMPORT_ERROR";
             else if (stage === "validation") code = "WEBGPU_VALIDATION_ERROR";
@@ -647,9 +657,15 @@ const V2R = {
             else if (stage === "graph_build") code = "GRAPH_BUILD_ERROR";
             return { stage, code, text: raw };
         };
-        let stage = "scene_load";
+        let stage = "request";
         const ctx = device.renderContext;
         try {
+            accumulate = parseAccumulate(req.accumulate, 1);
+            if (req.sequence !== undefined && req.sequence !== null) {
+                sequence = parseSequence(req.sequence);
+                frameIndex = sequenceSteps(sequence)[0]!.frameIndex;
+            }
+            stage = "scene_load";
             await V2R.loadSceneAny(req.sceneUrl, null, width / height);
             const activeScene = scene!;
 
@@ -680,14 +696,26 @@ const V2R = {
 
             device.gpuDevice.pushErrorScope("validation");
             try {
-                stage = "execute";
-                g.execute(ctx);
-                stage = "readback";
                 const outNames = req.outputs && req.outputs.length > 0 ? [...req.outputs] : g.getOutputNames();
                 const inspectNames = [...(req.inspect ?? [])];
-                outputImages = await readGraphOutputs(g, outNames);
-                if (inspectNames.length > 0) {
-                    inspectImages = await readGraphOutputs(g, inspectNames);
+                const readFrame = async () => {
+                    stage = "readback";
+                    const outputs = await readGraphOutputs(g!, outNames);
+                    const inspect = inspectNames.length > 0 ? await readGraphOutputs(g!, inspectNames) : {};
+                    stage = "execute";
+                    return { outputs, inspect };
+                };
+                stage = "execute";
+                if (sequence) {
+                    await runSequence(g, ctx, sequence, frameRate, accumulate, async (index) => {
+                        frames.push({ frameIndex: index, ...(await readFrame()) });
+                    });
+                    const last = frames[frames.length - 1]!;
+                    outputImages = last.outputs;
+                    inspectImages = last.inspect;
+                } else {
+                    await executeAccumulated(g, ctx, accumulate);
+                    ({ outputs: outputImages, inspect: inspectImages } = await readFrame());
                 }
             } finally {
                 const ve = await device.gpuDevice.popErrorScope();
@@ -710,6 +738,8 @@ const V2R = {
             wallMs: performance.now() - t0,
             outputs: outputImages,
             inspect: inspectImages,
+            accumulate,
+            ...(sequence ? { sequence: { first: sequence.first, last: sequence.last, warmup: effectiveWarmup(sequence) }, frames } : {}),
             logs: [...logs],
             errors: errs,
             structuredErrors,

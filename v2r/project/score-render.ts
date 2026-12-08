@@ -3,6 +3,9 @@
  *
  *   npx vite-node v2r/project/score-render.ts -- --project DIR --bundle DIR --out DIR [--round r03] [--driver URL]
  *
+ * Optional: --accumulate N (graph executions per scored frame; default scoring.json, 512), --convergence (also render
+ * the answer at 512 and 2048 accumulated frames so score_d146.py can recommend the count).
+ *
  * Then: python3 v2r/project/score_d146.py --renders OUT   (distances and effect-score/3).
  */
 import { renderScoringSet } from "./scoring.js";
@@ -21,12 +24,15 @@ if (!project || !bundle || !out) {
 }
 const round = flag("--round");
 const driver = flag("--driver");
+const accumulate = flag("--accumulate");
 const result = await renderScoringSet({
     projectDir: project,
     bundleDir: bundle,
     outDir: out,
     ...(round !== undefined ? { round } : {}),
     ...(driver !== undefined ? { driverUrl: driver } : {}),
+    ...(accumulate !== undefined ? { accumulate: Number(accumulate) } : {}),
+    ...(args.includes("--convergence") ? { convergence: true } : {}),
 });
 const bad = Object.entries(result.programs).filter(([, p]) => p && !p.runnable);
 console.log(JSON.stringify({ ok: bad.length === 0, out, programs: Object.fromEntries(Object.entries(result.programs).map(([k, p]) => [k, p?.runnable])) }));
