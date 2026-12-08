@@ -205,6 +205,10 @@ export class ProgramManager {
      * are immutable after creation, so sharing them between Programs is safe.
      */
     private versionCache = new Map<string, ProgramVersion>();
+    /** Device-wide GPUComputePipeline cache keyed by entryPoint + final WGSL (shared across ComputePass instances). */
+    private computePipelineCache = new Map<string, GPUComputePipeline>();
+    /** Device-wide GraphicsStateObject cache keyed by vertex/fragment WGSL + raster state (shared across GraphicsState instances). */
+    private renderPipelineCache = new Map<string, unknown>();
     /** Set to false to compile every Program version anew (e.g. to measure compile times). */
     programCacheEnabled = true;
 
@@ -282,6 +286,8 @@ export class ProgramManager {
             this.filePaths = source.filePaths;
         }
         this.versionCache.clear();
+        this.computePipelineCache.clear();
+        this.renderPipelineCache.clear();
         this.compiler.dispose();
         this.compiler = this.createCompiler();
         for (const alt of this.altCompilers.values()) {
@@ -350,6 +356,30 @@ export class ProgramManager {
     /** Drops all cached program versions (Programs keep the versions they already hold). */
     clearProgramCache(): void {
         this.versionCache.clear();
+        this.computePipelineCache.clear();
+        this.renderPipelineCache.clear();
+    }
+
+    /** Returns a cached GPUComputePipeline for `key` (entry + final WGSL), or creates and caches it. */
+    getOrCreateComputePipeline(key: string, create: () => GPUComputePipeline): GPUComputePipeline {
+        if (this.programCacheEnabled) {
+            const cached = this.computePipelineCache.get(key);
+            if (cached) return cached;
+        }
+        const pipeline = create();
+        if (this.programCacheEnabled) this.computePipelineCache.set(key, pipeline);
+        return pipeline;
+    }
+
+    /** Returns a cached render pipeline / GraphicsStateObject for `key` (WGSL + state), or creates and caches it. */
+    getOrCreateRenderPipeline<T>(key: string, create: () => T): T {
+        if (this.programCacheEnabled) {
+            const cached = this.renderPipelineCache.get(key) as T | undefined;
+            if (cached !== undefined) return cached;
+        }
+        const value = create();
+        if (this.programCacheEnabled) this.renderPipelineCache.set(key, value);
+        return value;
     }
 
     /** Number of program versions in the program cache. */

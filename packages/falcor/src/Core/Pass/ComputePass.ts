@@ -27,7 +27,7 @@ export class ComputePass {
     readonly program: Program;
     private version: ProgramVersion;
     private kernel: EntryPointKernel;
-    private pipeline: GPUComputePipeline;
+    private pipeline: GPUComputePipeline | null = null;
     private vars: ParameterBlock;
     private root: ShaderVar;
     private readonly entry: string;
@@ -50,26 +50,36 @@ export class ComputePass {
         ({ version: this.version, kernel: this.kernel, vars: this.vars, root: this.root, pipeline: this.pipeline } = this.build());
     }
 
-    /** Builds the kernel, bindings and pipeline from the program's live version. */
+    /** Builds the kernel and bindings from the program's live version (pipeline is created lazily on execute after storage format retargeting). */
     private build() {
         const version = this.program.getActiveVersion();
         const kernel = version.getKernel(this.entry);
         checkBindingLimits(this.label, kernel.bindings, this.device.limits);
         checkBindGroupLimit(this.label, kernel.bindings, this.device.limits);
         const vars = new ParameterBlock(this.device, version.reflection, kernel.bindings);
-        const groupIndices = vars.getGroupIndices();
-        const maxGroup = groupIndices.length ? Math.max(...groupIndices) : -1;
-        const layouts: GPUBindGroupLayout[] = [];
-        for (let g = 0; g <= maxGroup; g++) {
-            layouts.push(vars.getBindGroupLayout(g) ?? this.device.gpuDevice.createBindGroupLayout({ entries: [] }));
-        }
-        // Labels name the shader in WebGPU validation errors (e.g. a binding count over the adapter's limit).
-        const pipeline = this.device.gpuDevice.createComputePipeline({
-            label: this.label,
-            layout: this.device.gpuDevice.createPipelineLayout({ label: this.label, bindGroupLayouts: layouts }),
-            compute: { module: kernel.module, entryPoint: kernel.name },
+        return { version, kernel, vars, root: makeRootVar(vars), pipeline: null as GPUComputePipeline | null };
+    }
+
+    /** Creates or fetches a cached GPUComputePipeline for the current kernel and bind group layouts. */
+    private ensurePipeline(): GPUComputePipeline {
+        if (this.pipeline) return this.pipeline;
+        const gpu = this.device.gpuDevice;
+        const cacheKey = `${this.kernel.name}\0${this.kernel.wgsl}`;
+        this.pipeline = this.device.programManager.getOrCreateComputePipeline(cacheKey, () => {
+            const groupIndices = this.vars.getGroupIndices();
+            const maxGroup = groupIndices.length ? Math.max(...groupIndices) : -1;
+            const layouts: GPUBindGroupLayout[] = [];
+            for (let g = 0; g <= maxGroup; g++) {
+                layouts.push(this.vars.getBindGroupLayout(g) ?? gpu.createBindGroupLayout({ entries: [] }));
+            }
+            // Labels name the shader in WebGPU validation errors (e.g. a binding count over the adapter's limit).
+            return gpu.createComputePipeline({
+                label: this.label,
+                layout: gpu.createPipelineLayout({ label: this.label, bindGroupLayouts: layouts }),
+                compute: { module: this.kernel.module, entryPoint: this.kernel.name },
+            });
         });
-        return { version, kernel, vars, root: makeRootVar(vars), pipeline };
+        return this.pipeline;
     }
 
     /** Rebuilds after a shader reload; bindings are set per frame, so callers
@@ -79,7 +89,7 @@ export class ComputePass {
         ({ version: this.version, kernel: this.kernel, vars: this.vars, root: this.root, pipeline: this.pipeline } = this.build());
     }
 
-    /** Storage textures take their bound textures' formats (native UAV semantics): patch the WGSL declarations and rebuild the pipeline. */
+    /** Storage textures take their bound textures' formats (native UAV semantics): patch the WGSL declarations and invalidate the pipeline. */
     private retargetStorageFormats(): void {
         const changed = this.vars.retargetStorageFormats();
         if (!changed) return;
@@ -90,11 +100,7 @@ export class ComputePass {
         const gpu = this.device.gpuDevice;
         const module = gpu.createShaderModule({ code: wgsl, label: `${this.kernel.name} (storage formats retargeted)` });
         this.kernel = { ...this.kernel, wgsl, module };
-        const groupIndices = this.vars.getGroupIndices();
-        const maxGroup = groupIndices.length ? Math.max(...groupIndices) : -1;
-        const layouts: GPUBindGroupLayout[] = [];
-        for (let g = 0; g <= maxGroup; g++) layouts.push(this.vars.getBindGroupLayout(g) ?? gpu.createBindGroupLayout({ entries: [] }));
-        this.pipeline = gpu.createComputePipeline({ label: this.label, layout: gpu.createPipelineLayout({ label: this.label, bindGroupLayouts: layouts }), compute: { module, entryPoint: this.kernel.name } });
+        this.pipeline = null;
     }
 
     /** Mirrors ComputePass::getRootVar. */
@@ -126,8 +132,9 @@ export class ComputePass {
         const groups: [number, number, number] = [Math.ceil(threadsX / gx), Math.ceil(threadsY / gy), Math.ceil(threadsZ / gz)];
         const bindGroups = this.vars.getGroupIndices().map((g) => ({ index: g, group: this.vars.getBindGroup(g) }));
         const tw = ctx.device.profilerHook?.passTimestampWrites();
+        const pipeline = this.ensurePipeline();
         const pass = ctx.getEncoder().beginComputePass(tw ? { timestampWrites: tw } : undefined);
-        pass.setPipeline(this.pipeline);
+        pass.setPipeline(pipeline);
         for (const { index, group } of bindGroups) pass.setBindGroup(index, group);
         pass.dispatchWorkgroups(...groups);
         pass.end();

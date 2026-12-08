@@ -4889,6 +4889,19 @@ export class Scene {
             ...this.hitInfoDefines(),
             MATERIAL_SYSTEM_SAMPLER_DESC_COUNT: 16,
             MATERIAL_SYSTEM_TEXTURE_DESC_COUNT: this.textureCount,
+            // WebFalcor (A452): tier the populated texture bucket count (0, 1, 4, 8, 16) so
+            // sampleBucket() does not emit a 16-way textureSample switch at every call site
+            // for scenes with 0 or 1 texture bucket.
+            MATERIAL_SYSTEM_BUCKET_COUNT:
+                this.builtTextureCount === 0
+                    ? 0
+                    : this.textureBuckets.length <= 1
+                        ? 1
+                        : this.textureBuckets.length <= 4
+                            ? 4
+                            : this.textureBuckets.length <= 8
+                                ? 8
+                                : 16,
             MATERIAL_SYSTEM_BUFFER_DESC_COUNT: 1,
             MATERIAL_SYSTEM_TEXTURE_3D_DESC_COUNT: 1,
             MATERIAL_SYSTEM_UDIM_INDIRECTION_ENABLED: 0,

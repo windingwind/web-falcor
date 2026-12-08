@@ -185,6 +185,24 @@ struct PathTracedGridVolume
         return totalMajorant >= kMinimumMajorant && span.x < span.y;
     }
 
+    /** Samples one GridVolume's stochastic extinction only (no emission lookup; used by transmittance/visibility). */
+    static float sampleDensityAt<S : ISampleGenerator>(
+        const uint volIdx,
+        const float3 posW,
+        inout S sg)
+    {
+        const GridVolume vol = gScene.getGridVolume(volIdx);
+        if (!vol.hasDensityGrid()) return 0.f;
+        const AABB bounds = vol.getBounds();
+        if (any(posW < bounds.minPoint) || any(posW > bounds.maxPoint)) return 0.f;
+
+        Grid dGrid;
+        gScene.getGrid(vol.getDensityGrid(), dGrid);
+        Grid::Accessor dAcc = dGrid.createAccessor();
+        const float3 indexPos = mul(vol.data.invTransform, float4(posW, 1.f)).xyz;
+        return max(0.f, vol.data.densityScale * dGrid.lookupStochasticIndex(indexPos, sampleNext3D(sg), dAcc));
+    }
+
     /** Samples one GridVolume's stochastic extinction and optional Direct emission at world position posW. */
     static float sampleVolumeAt<S : ISampleGenerator>(
         const uint volIdx,
@@ -331,8 +349,7 @@ struct PathTracedGridVolume
                 float sumExt = 0.f;
                 for (uint i = 0; i < count; i++)
                 {
-                    float3 _em;
-                    sumExt += sampleVolumeAt(i, posW, sg, _em);
+                    sumExt += sampleDensityAt(i, posW, sg);
                 }
                 transmittance *= max(0.f, 1.f - sumExt * invMajorant);
                 if (transmittance < kRatioTrackingRouletteThreshold)
@@ -375,8 +392,7 @@ struct PathTracedGridVolume
                 float sumExt = 0.f;
                 for (uint i = 0; i < count; i++)
                 {
-                    float3 _em;
-                    sumExt += sampleVolumeAt(i, posW, sg, _em);
+                    sumExt += sampleDensityAt(i, posW, sg);
                 }
                 if (sampleNext1D(sg) * totalMajorant < sumExt) return false;
             }

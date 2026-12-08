@@ -48,8 +48,7 @@ export class GraphicsState {
     getGSO(layout?: GPUPipelineLayout): GraphicsStateObject {
         if (!this.vertexKernel) throw new RuntimeError("GraphicsState: no program kernels bound");
         if (!this.fbo) throw new RuntimeError("GraphicsState: no FBO bound");
-        const key = [
-            this.cacheEpoch,
+        const stateKey = [
             this.fbo.getGpuColorFormats().join(","),
             this.fbo.getGpuDepthFormat() ?? "-",
             this.fbo.sampleCount,
@@ -60,23 +59,32 @@ export class GraphicsState {
             JSON.stringify(this.depthStencilState.desc),
             layout ? "explicit" : "auto",
         ].join("|");
+        const key = `${this.cacheEpoch}|${stateKey}`;
         let gso = this.gsoCache.get(key);
         if (!gso) {
-            gso = new GraphicsStateObject(this.device, {
-                vertexModule: this.vertexKernel.module,
-                vertexEntryPoint: this.vertexKernel.name,
-                fragmentModule: this.fragmentKernel?.module,
-                fragmentEntryPoint: this.fragmentKernel?.name,
-                vertexLayout: this.vao?.vertexLayout ?? null,
-                colorFormats: this.fbo.getGpuColorFormats(),
-                depthFormat: this.fbo.getGpuDepthFormat(),
-                sampleCount: this.fbo.sampleCount,
-                blendState: this.blendState,
-                rasterizerState: this.rasterizerState,
-                depthStencilState: this.depthStencilState,
-                topology: this.vao?.topology ?? Topology.TriangleList,
-                layout,
-            });
+            const create = () =>
+                new GraphicsStateObject(this.device, {
+                    vertexModule: this.vertexKernel!.module,
+                    vertexEntryPoint: this.vertexKernel!.name,
+                    fragmentModule: this.fragmentKernel?.module,
+                    fragmentEntryPoint: this.fragmentKernel?.name,
+                    vertexLayout: this.vao?.vertexLayout ?? null,
+                    colorFormats: this.fbo!.getGpuColorFormats(),
+                    depthFormat: this.fbo!.getGpuDepthFormat(),
+                    sampleCount: this.fbo!.sampleCount,
+                    blendState: this.blendState,
+                    rasterizerState: this.rasterizerState,
+                    depthStencilState: this.depthStencilState,
+                    topology: this.vao?.topology ?? Topology.TriangleList,
+                    layout,
+                });
+            const pm = (this.device as { programManager?: { getOrCreateRenderPipeline<T>(k: string, fn: () => T): T } }).programManager;
+            if (pm) {
+                const deviceKey = `${this.vertexKernel.name}\0${this.vertexKernel.wgsl}\0${this.fragmentKernel?.name ?? ""}\0${this.fragmentKernel?.wgsl ?? ""}\0${stateKey}`;
+                gso = pm.getOrCreateRenderPipeline(deviceKey, create);
+            } else {
+                gso = create();
+            }
             this.gsoCache.set(key, gso);
         }
         return gso;

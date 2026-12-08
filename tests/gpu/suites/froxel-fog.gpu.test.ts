@@ -513,7 +513,7 @@ gpuTest("FroxelFog.envSHAmbientAndMultiScatter", async ({ device }) => {
     try { fPass.setProperties(new Properties({ multiScatterOctaves: 5 })); } catch { rejectedHigh = true; }
     expectEq(rejectedLow && rejectedHigh, true, "multiScatterOctaves rejects out-of-range values");
 
-    const gId = makeSHGraph({ density: 0, multiScatterOctaves: 2, temporal: false }, ["F.dst", "L.color", "F.fog"]);
+    const gId = makeSHGraph({ density: 0, visMode: "RayTraced", multiScatterOctaves: 2, temporal: false }, ["F.dst", "L.color", "F.fog"]);
     const [idDst, idColor, idFog] = (await renderShot(device, scene, gId, kPoseA, 1, ["F.dst", "L.color", "F.fog"]))[0]!;
     expectEq(bitwiseEqual(idDst!, idColor!), true, "density=0 with envIrradianceSH stays bitwise identity");
     expectEq(idFog![0] === 0 && idFog![1] === 0 && idFog![2] === 0 && idFog![3] === 1, true, "density=0 fog output is (0,0,0,1)");

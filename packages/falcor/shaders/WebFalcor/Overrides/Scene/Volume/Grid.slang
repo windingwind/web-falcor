@@ -9,6 +9,109 @@
 #define PNANOVDB_HLSL
 #include "nanovdb/PNanoVDB.h"
 
+/**
+ * WebFalcor (A452): Float-only NanoVDB ReadAccessor lookup avoiding PNanoVDB's
+ * 19-element pnanovdb_grid_type_constants[] table (which Slang copies as a 5 KB
+ * local array into every helper function, causing >1M inlined WGSL lines in PathTracer).
+ * Byte offsets match row PNANOVDB_GRID_TYPE_FLOAT (1) of pnanovdb_grid_type_constants.
+ */
+pnanovdb_address_t pnanovdb_float_readaccessor_get_value_address(
+    pnanovdb_buf_t buf,
+    inout pnanovdb_readaccessor_t acc,
+    const int3 ijk)
+{
+    static const uint kRootOffBackground = 28u;
+    static const uint kRootSize = 64u;
+    static const uint kRootTileOffValue = 20u;
+    static const uint kRootTileSize = 32u;
+    static const uint kUpperOffTable = 8256u;
+    static const uint kLowerOffTable = 1088u;
+    static const uint kLeafOffTable = 96u;
+    static const uint kTableStride = 8u;
+    static const uint kLeafValueStride = 4u;
+
+    const int dirty = pnanovdb_readaccessor_computedirty(acc, ijk);
+    if (pnanovdb_readaccessor_iscached0(acc, dirty))
+    {
+        return pnanovdb_address_offset(acc.leaf.address, kLeafOffTable + kLeafValueStride * pnanovdb_leaf_coord_to_offset(ijk));
+    }
+
+    bool haveLower = false;
+    bool haveUpper = false;
+    pnanovdb_lower_handle_t lower = acc.lower;
+    pnanovdb_upper_handle_t upper = acc.upper;
+
+    if (pnanovdb_readaccessor_iscached1(acc, dirty))
+    {
+        haveLower = true;
+    }
+    else if (pnanovdb_readaccessor_iscached2(acc, dirty))
+    {
+        haveUpper = true;
+    }
+    else
+    {
+        const uint tileCount = pnanovdb_uint32_as_int32(pnanovdb_root_get_tile_count(buf, acc.root));
+        pnanovdb_root_tile_handle_t tile;
+        tile.address = pnanovdb_address_offset(acc.root.address, kRootSize);
+        const pnanovdb_uint64_t key = pnanovdb_coord_to_key(ijk);
+        bool found = false;
+        for (uint i = 0u; i < tileCount; i++)
+        {
+            if (pnanovdb_uint64_is_equal(key, pnanovdb_root_tile_get_key(buf, tile)))
+            {
+                found = true;
+                break;
+            }
+            tile.address = pnanovdb_address_offset(tile.address, kRootTileSize);
+        }
+        if (!found)
+        {
+            return pnanovdb_address_offset(acc.root.address, kRootOffBackground);
+        }
+        const pnanovdb_int64_t childOff = pnanovdb_root_tile_get_child(buf, tile);
+        if (pnanovdb_int64_is_zero(childOff))
+        {
+            return pnanovdb_address_offset(tile.address, kRootTileOffValue);
+        }
+        upper.address = pnanovdb_address_offset64(acc.root.address, pnanovdb_int64_as_uint64(childOff));
+        acc.upper = upper;
+        acc.key = ijk;
+        haveUpper = true;
+    }
+
+    if (haveUpper)
+    {
+        const uint n = pnanovdb_upper_coord_to_offset(ijk);
+        const pnanovdb_address_t tblAddr = pnanovdb_address_offset(upper.address, kUpperOffTable + kTableStride * n);
+        if (!pnanovdb_upper_get_child_mask(buf, upper, n))
+        {
+            return tblAddr;
+        }
+        lower.address = pnanovdb_address_offset64(upper.address, pnanovdb_int64_as_uint64(pnanovdb_read_int64(buf, tblAddr)));
+        acc.lower = lower;
+        acc.key = ijk;
+        haveLower = true;
+    }
+
+    if (haveLower)
+    {
+        const uint n = pnanovdb_lower_coord_to_offset(ijk);
+        const pnanovdb_address_t tblAddr = pnanovdb_address_offset(lower.address, kLowerOffTable + kTableStride * n);
+        if (!pnanovdb_lower_get_child_mask(buf, lower, n))
+        {
+            return tblAddr;
+        }
+        pnanovdb_leaf_handle_t leaf;
+        leaf.address = pnanovdb_address_offset64(lower.address, pnanovdb_int64_as_uint64(pnanovdb_read_int64(buf, tblAddr)));
+        acc.leaf = leaf;
+        acc.key = ijk;
+        return pnanovdb_address_offset(leaf.address, kLeafOffTable + kLeafValueStride * pnanovdb_leaf_coord_to_offset(ijk));
+    }
+
+    return pnanovdb_address_offset(acc.root.address, kRootOffBackground);
+}
+
 /** Voxel grid based on NanoVDB.
 */
 struct Grid
@@ -76,7 +179,7 @@ struct Grid
     float getMeanValue()
     {
         pnanovdb_root_handle_t root = pnanovdb_tree_get_root(buf, pnanovdb_grid_get_tree(buf, gridHandle()));
-        return pnanovdb_read_float(buf, pnanovdb_root_get_ave_address(PNANOVDB_GRID_TYPE_FLOAT, buf, root));
+        return pnanovdb_read_float(buf, pnanovdb_address_offset(root.address, 40u));
     }
 
     /** Get the stdandard deviation value stored in the grid.
@@ -85,7 +188,7 @@ struct Grid
     float getStdDevValue()
     {
         pnanovdb_root_handle_t root = pnanovdb_tree_get_root(buf, pnanovdb_grid_get_tree(buf, gridHandle()));
-        return pnanovdb_read_float(buf, pnanovdb_root_get_stddev_address(PNANOVDB_GRID_TYPE_FLOAT, buf, root));
+        return pnanovdb_read_float(buf, pnanovdb_address_offset(root.address, 44u));
     }
 
     /** Transform position from world- to index-space.
@@ -170,7 +273,7 @@ struct Grid
     */
     float lookupIndex(const int3 index, inout Accessor accessor)
     {
-        pnanovdb_address_t address = pnanovdb_readaccessor_get_value_address(PNANOVDB_GRID_TYPE_FLOAT, buf, accessor, index);
+        pnanovdb_address_t address = pnanovdb_float_readaccessor_get_value_address(buf, accessor, index);
         return pnanovdb_read_float(buf, address);
     }
 
@@ -216,13 +319,16 @@ struct Grid
         const float3 indexOffset = index - 0.5f;
         const int3 i = floor(indexOffset);
         const float3 f = indexOffset - i;
-        const float x0z0 = lerp(lookupIndex(i + int3(0, 0, 0), accessor), lookupIndex(i + int3(1, 0, 0), accessor), f.x);
-        const float x1z0 = lerp(lookupIndex(i + int3(0, 1, 0), accessor), lookupIndex(i + int3(1, 1, 0), accessor), f.x);
-        const float y0 = lerp(x0z0, x1z0, f.y);
-        const float x0z1 = lerp(lookupIndex(i + int3(0, 0, 1), accessor), lookupIndex(i + int3(1, 0, 1), accessor), f.x);
-        const float x1z1 = lerp(lookupIndex(i + int3(0, 1, 1), accessor), lookupIndex(i + int3(1, 1, 1), accessor), f.x);
-        const float y1 = lerp(x0z1, x1z1, f.y);
-        return lerp(y0, y1, f.z);
+        float sum = 0.f;
+        for (uint c = 0u; c < 8u; c++)
+        {
+            const int3 o = int3(int(c & 1u), int((c >> 1u) & 1u), int((c >> 2u) & 1u));
+            const float wx = (c & 1u) != 0u ? f.x : (1.f - f.x);
+            const float wy = (c & 2u) != 0u ? f.y : (1.f - f.y);
+            const float wz = (c & 4u) != 0u ? f.z : (1.f - f.z);
+            sum += (wx * wy * wz) * lookupIndex(i + o, accessor);
+        }
+        return sum;
     }
 
     /** Lookup the grid using tri-linear sampling.

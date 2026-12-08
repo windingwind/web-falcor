@@ -464,18 +464,17 @@ struct Scheduler
         // The primary segment uses the sampled camera's near/far clipping.
         nextHit(path, lightSamplePos, rayTime, primaryRay.tMin, true, primaryRay.tMax);
 #else
+        bool handledPrimary = false;
 #if TRACE_GRID_VOLUMES && defined(SCENE_HAS_ALPHA_BLEND)
         if (PathTracedGridVolume::meetsVolume(path.origin, path.dir, 0.f, kRayTMax))
         {
             const float farT = gScene.camera.getRayClipInterval(path.dir).y;
             nextHit(path, lightSamplePos, rayTime, 0.f, !path.isHit(), farT);
-            while (path.isActive()) nextHit(path, lightSamplePos, rayTime);
-            gPathTracer.writeOutput(path);
-            return;
+            handledPrimary = true;
         }
 #endif
 #ifdef SCENE_HAS_ALPHA_BLEND
-        if (path.isHit() && sampleAlphaBlendPassThrough(path.hit, path.sg, true))
+        if (!handledPrimary && path.isHit() && sampleAlphaBlendPassThrough(path.hit, path.sg, true))
         {
             if (MAX_TRANSPARENT_BOUNCES > 0u)
             {
@@ -486,46 +485,44 @@ struct Scheduler
                 // A null event advances the ray without starting a new camera segment.
                 const float farT = gScene.camera.getRayClipInterval(path.dir).y;
                 nextHit(path, lightSamplePos, rayTime, afterAlphaBlendHit(dot(afterHit - path.origin, path.dir)), false, farT);
-                while (path.isActive()) nextHit(path, lightSamplePos, rayTime);
             }
-#if !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)
-            gPathTracer.writeOutput(path);
-#endif
-            return;
+            else
+            {
+                path.terminate();
+            }
+            handledPrimary = true;
         }
 #endif
 
 #if TRACE_GRID_VOLUMES
         // Camera rays through the medium (with or without a surface behind it) take the volume-aware camera segment.
-        if (PathTracedGridVolume::meetsVolume(path.origin, path.dir, 0.f, kRayTMax))
+        if (!handledPrimary && PathTracedGridVolume::meetsVolume(path.origin, path.dir, 0.f, kRayTMax))
         {
             traceCameraSegmentThroughVolume(path, lightSamplePos, rayTime);
-            while (path.isActive())
-            {
-                nextHit(path, lightSamplePos, rayTime);
-            }
-            gPathTracer.writeOutput(path);
-            return;
+            handledPrimary = true;
         }
 #endif
 
         // Handle primary hit/miss.
-        if (path.isHit())
+        if (!handledPrimary)
         {
+            if (path.isHit())
+            {
 #if defined(DELTA_REFLECTION_PASS)
-            gPathTracer.handleDeltaReflectionHit(path);
+                gPathTracer.handleDeltaReflectionHit(path);
 #elif defined(DELTA_TRANSMISSION_PASS)
-            gPathTracer.handleDeltaTransmissionHit(path);
+                gPathTracer.handleDeltaTransmissionHit(path);
 #else
-            VisibilityQuery vq = createVisibilityQuery(path, rayTime);
-            gPathTracer.handleHit(path, vq, lightSamplePos, rayTime);
+                VisibilityQuery vq = createVisibilityQuery(path, rayTime);
+                gPathTracer.handleHit(path, vq, lightSamplePos, rayTime);
 #endif
-        }
-        else
-        {
-            // Note the primary miss has already been handled by the separate path generation pass
-            // the path tracer runs first. Abort execution here to avoid double work.
-            return;
+            }
+            else
+            {
+                // Note the primary miss has already been handled by the separate path generation pass
+                // the path tracer runs first. Abort execution here to avoid double work.
+                return;
+            }
         }
 #endif
 

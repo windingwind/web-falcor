@@ -398,16 +398,27 @@ struct MaterialSystem : IBsdfLut
     /** Samples layer uvw.z of a bucket array. */
     float4 sampleBucket<L:ITextureSampler>(uint bucket, L lod, SamplerState s, float3 uvw, float2 uvScale)
     {
+#ifndef MATERIAL_SYSTEM_BUCKET_COUNT
+#define MATERIAL_SYSTEM_BUCKET_COUNT 16
+#endif
+#if MATERIAL_SYSTEM_BUCKET_COUNT == 0
+        return float4(0.f);
+#elif MATERIAL_SYSTEM_BUCKET_COUNT == 1
+        return lod.sampleTexture(materialTextures0, s, uvw, uvScale);
+#else
         switch (bucket)
         {
         case 0: return lod.sampleTexture(materialTextures0, s, uvw, uvScale);
         case 1: return lod.sampleTexture(materialTextures1, s, uvw, uvScale);
         case 2: return lod.sampleTexture(materialTextures2, s, uvw, uvScale);
         case 3: return lod.sampleTexture(materialTextures3, s, uvw, uvScale);
+#if MATERIAL_SYSTEM_BUCKET_COUNT > 4
         case 4: return lod.sampleTexture(materialTextures4, s, uvw, uvScale);
         case 5: return lod.sampleTexture(materialTextures5, s, uvw, uvScale);
         case 6: return lod.sampleTexture(materialTextures6, s, uvw, uvScale);
         case 7: return lod.sampleTexture(materialTextures7, s, uvw, uvScale);
+#endif
+#if MATERIAL_SYSTEM_BUCKET_COUNT > 8
         case 8: return lod.sampleTexture(materialTextures8, s, uvw, uvScale);
         case 9: return lod.sampleTexture(materialTextures9, s, uvw, uvScale);
         case 10: return lod.sampleTexture(materialTextures10, s, uvw, uvScale);
@@ -416,8 +427,10 @@ struct MaterialSystem : IBsdfLut
         case 13: return lod.sampleTexture(materialTextures13, s, uvw, uvScale);
         case 14: return lod.sampleTexture(materialTextures14, s, uvw, uvScale);
         case 15: return lod.sampleTexture(materialTextures15, s, uvw, uvScale);
+#endif
         default: return float4(0.f);
         }
+#endif
     }
 
     /** Sample data from a texture at a fixed level of detail.
@@ -494,10 +507,14 @@ struct MaterialSystem : IBsdfLut
         footprint scales with the transform (implicit-derivative samplers follow the transformed UV by themselves). */
     float4 sampleTextureSlot<L:ITextureSampler>(const BasicMaterialData data, const uint slot, TextureHandle handle, SamplerState s, const float2 uv, const float2 uv1, const float4 uniformValue, L lod)
     {
+#if MATERIAL_SYSTEM_BUCKET_COUNT == 0
+        return uniformValue;
+#else
         if (!hasTextureSlotMapping(data)) return sampleTexture(handle, s, uv, uniformValue, lod);
         float footprint;
         const float2 slotUV = getTextureSlotUV(data, slot, uv, uv1, footprint);
         return sampleTexture(handle, s, slotUV, uniformValue, lod, footprint);
+#endif
     }
 
     /** WebFalcor: KHR_materials_specular of a basic material at uv, when its extension record has the section.
@@ -859,6 +876,9 @@ struct MaterialSystem : IBsdfLut
         (ray cones, ray differentials, explicit gradients), used by per-slot UV transforms. */
     float4 sampleTexture<L:ITextureSampler>(TextureHandle handle, SamplerState s, float2 uv, const float4 uniformValue, L lod, const float footprint)
     {
+#if MATERIAL_SYSTEM_BUCKET_COUNT == 0
+        return uniformValue;
+#else
         handle = getResolvedTextureHandle(handle, uv);
         switch (handle.getMode())
         {
@@ -883,6 +903,7 @@ struct MaterialSystem : IBsdfLut
         default:
             return float4(0.f);
         }
+#endif
     }
 
     /** Load displacement mapping data for the given material.
