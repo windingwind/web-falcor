@@ -35,7 +35,7 @@ const st = {
     view: null as View | null, viewMoved: false, white: 1, ev: 0, frames: 0, maxFrames: 512, accumulate: true,
     playing: false, t: 0, lastNow: -1, loading: 0, loadToken: 0, switches: [] as Record<string, unknown>[], errors: [] as string[],
 };
-(window as unknown as { __viewer: unknown }).__viewer = { st, loadScene: (id: string) => selectScene(id), selectView: (name: string) => selectViewByName(name), readMean, compileStats, wgslDigest, canvasProbe: () => new Promise((r) => { probeWaiters.push(r); }), saveNow: () => flushSave() };
+(window as unknown as { __viewer: unknown }).__viewer = { st, loadScene: (id: string) => selectScene(id), selectView: (name: string) => selectViewByName(name), readMean, compileStats, wgslDigest, presentProbe, canvasProbe: () => new Promise((r) => { probeWaiters.push(r); }), saveNow: () => flushSave() };
 
 const status = (s: string) => { $("status").textContent = s; };
 const fmtMB = (b: number) => b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`;
@@ -43,6 +43,24 @@ function compileStats() {
     const pm = st.device?.programManager as unknown as { getCompilationStats(): { programVersionCount: number; programVersionCacheHits: number; programKernelsCount: number; programVersionTotalTime: number }; programCacheSize?: number } | undefined;
     const s = pm?.getCompilationStats();
     return s ? { compiled: s.programVersionCount, cacheHits: s.programVersionCacheHits, kernels: s.programKernelsCount, compileSec: s.programVersionTotalTime, cacheSize: pm?.programCacheSize ?? null } : null;
+}
+
+/** Test hook: runs the display pass into an offscreen texture of the canvas format and reads it back (mean 8-bit RGB). */
+async function presentProbe() {
+    const dev = st.device!, gd = dev.gpuDevice, tex = st.graph?.getOutput(GRAPH.output);
+    if (!tex) return null;
+    const t = gd.createTexture({ size: [W, H], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    present(dev, tex, t.createView());
+    const buf = gd.createBuffer({ size: W * H * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = gd.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture: t }, { buffer: buf, bytesPerRow: W * 4 }, [W, H]);
+    gd.queue.submit([enc.finish()]);
+    await buf.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(buf.getMappedRange()); let a = 0, b = 0, c = 0;
+    for (let i = 0; i < px.length; i += 4) { a += px[i]!; b += px[i + 1]!; c += px[i + 2]!; }
+    const n = W * H, out = { format, mean8: [a / n, b / n, c / n], scale: Math.pow(2, st.ev) / st.white };
+    buf.unmap(); buf.destroy(); t.destroy();
+    return out;
 }
 
 /** Test hook: the displayed canvas pixels, captured right after a present (mean sRGB and a PNG data URL). */
@@ -91,7 +109,7 @@ fn srgb(x: vec3f) -> vec3f {
   return vec4f(srgb(y / (1.0 + y) * 2.0), 1.0);
 }`;
 let ctx: GPUCanvasContext, format: GPUTextureFormat;
-function present(dev: Device, tex: Texture) {
+function present(dev: Device, tex: Texture, target?: GPUTextureView) {
     const gd = dev.gpuDevice;
     if (!presentPipe) {
         const module = gd.createShaderModule({ code: kPresent });
@@ -102,7 +120,7 @@ function present(dev: Device, tex: Texture) {
     const bg = gd.createBindGroup({ layout: presentPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: tex.getSRV(0, 1) }, { binding: 1, resource: { buffer: presentBuf! } }] });
     dev.renderContext.submit();
     const enc = gd.createCommandEncoder();
-    const pass = enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: "store" }] });
+    const pass = enc.beginRenderPass({ colorAttachments: [{ view: target ?? ctx.getCurrentTexture().createView(), loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: "store" }] });
     pass.setPipeline(presentPipe); pass.setBindGroup(0, bg); pass.draw(3); pass.end();
     gd.queue.submit([enc.finish()]);
 }
