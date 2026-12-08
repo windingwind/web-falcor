@@ -630,7 +630,12 @@ function stripeIndex(x: number): number {
 }
 
 /** Ground of emissive stripes (materials 0-2, black base colour) under a glass sheet at kSlabTop (material 3), or `glassMesh`. */
-function stripeScene(device: Device, glass: GlassMaterial, glassMesh?: ReturnType<typeof quad>): Scene {
+function stripeScene(
+    device: Device,
+    glass: GlassMaterial,
+    glassMesh?: ReturnType<typeof quad>,
+    blend?: (materialID: number) => ReturnType<typeof quad>,
+): Scene {
     const materials: Record<string, unknown>[] = kStripeColors.map((color, i) => ({
         name: `stripe${i}`,
         header: { emissive: true },
@@ -655,6 +660,15 @@ function stripeScene(device: Device, glass: GlassMaterial, glassMesh?: ReturnTyp
         );
     }
     meshes.push(glassMesh ?? horizontalQuad(kSlabTop, kGlassHalfSize, kStripeColors.length));
+    if (blend) {
+        // glTF BLEND, base colour alpha 0.5: the one material that switches the scene to SCENE_HAS_ALPHA_BLEND.
+        materials.push({
+            name: "blend",
+            header: { alphaBlend: true, doubleSided: true },
+            basic: { baseColor: new float4(0.4, 0.6, 0.8, 0.5), specular: new float4(0, 1, 0, 0) },
+        });
+        meshes.push(blend(materials.length - 1));
+    }
     const scene = new Scene(device, meshes, materials as never, []);
     setCamera(scene, kSlabCamera);
     return scene;
@@ -1475,4 +1489,52 @@ gpuTest("GlassRefraction.emptyTileClearsReusedReceiverHeader", async ({device}) 
             for (let i=0;i<24;i++) expectEq(words[i],origin === 0 ? header[i] : 0,"reused header "+i);
         }
     } finally { records.destroy(); hits.destroy(); }
+});
+
+// F1 (A77 / A196 follow-up): the glass passes must keep working in a scene that also holds BLEND geometry. A77 kept the
+// 8-hit BLEND loop out of the glass secondary shaders (Scene 20 compile-budget device loss); A196 removed the define, so
+// this runs the whole GlassRefraction chain (trace, receiver and sharp-hit shading) in a SCENE_HAS_ALPHA_BLEND scene.
+const kBlendOffPath = (materialID: number) =>
+    quad([[4, 0.5, 1], [6, 0.5, 1], [6, 0.5, -1], [4, 0.5, -1]], materialID);
+// Under the slab's back face (y = kSlabTop - kSeeThroughThickness = 0.1) and above the stripes: every exit ray crosses it.
+const kBlendOnPath = (materialID: number) => horizontalQuad(0.05, 1.5, materialID);
+
+gpuTest("F1.GlassRefraction.blendInSceneLeavesTransmissionBitIdenticalWhenOffThePath", async ({ device }) => {
+    const options = { thicknessModel: "Slab", thickness: kSeeThroughThickness };
+    const color = unusualImage();
+    const plainScene = stripeScene(device, kSeeThroughGlass);
+    const blendScene = stripeScene(device, kSeeThroughGlass, undefined, kBlendOffPath);
+    expectEq(plainScene.hasAlphaBlend(), false, "control scene has no BLEND");
+    expectEq(blendScene.hasAlphaBlend(), true, "fixture scene has BLEND and transmission");
+    expectEq(blendScene.hasSpecularTransmission(), true, "fixture scene has transmission");
+    const plain = await new GlassFixture(device, plainScene, options).render({ color });
+    const withBlend = await new GlassFixture(device, blendScene, options).render({ color });
+    const glassPixels = glassPixelsOf(withBlend);
+    expectEq(glassPixels.length >= kMinimumGlassPixels, true, `glass covers enough pixels (${glassPixels.length})`);
+    expectEq(withBlend.dst.every(Number.isFinite), true, "finite output");
+    let differing = 0;
+    for (let i = 0; i < kSize * kSize; i++) if (!pixelBitwiseEqual(withBlend.dst, plain.dst, i)) differing++;
+    log(`F1 BLEND off the path: ${glassPixels.length} glass px, ${differing} px differ from the BLEND-free scene`);
+    expectEq(differing, 0, "BLEND geometry that no ray meets does not change any pixel");
+    expectEq(bitwiseEqual(withBlend.transmission, plain.transmission), true, "transmission weights identical");
+    expectEq(bitwiseEqual(withBlend.refractedPixel, plain.refractedPixel), true, "refracted pixels identical");
+});
+
+gpuTest("F1.GlassRefraction.blendOnTheExitPathIsMeasured", async ({ device }) => {
+    const options = { thicknessModel: "Slab", thickness: kSeeThroughThickness };
+    const color = unusualImage();
+    const plain = await new GlassFixture(device, stripeScene(device, kSeeThroughGlass), options).render({ color });
+    const scene = stripeScene(device, kSeeThroughGlass, undefined, kBlendOnPath);
+    const withBlend = await new GlassFixture(device, scene, options).render({ color });
+    const glassPixels = glassPixelsOf(withBlend);
+    let finite = 0, sumPlain = 0, sumBlend = 0, maxRatio = 0, minRatio = Infinity;
+    for (const index of glassPixels) {
+        const a = rgbAt(plain.dst, index), b = rgbAt(withBlend.dst, index);
+        if (b.every(Number.isFinite)) finite++;
+        const lp = a[0] + a[1] + a[2], lb = b[0] + b[1] + b[2];
+        sumPlain += lp; sumBlend += lb;
+        if (lp > 0) { maxRatio = Math.max(maxRatio, lb / lp); minRatio = Math.min(minRatio, lb / lp); }
+    }
+    log(`F1 BLEND on the exit path: ${glassPixels.length} glass px, finite ${finite}, mean luminance ratio ${(sumBlend / sumPlain).toFixed(4)}, per-pixel ratio ${minRatio.toFixed(4)}..${maxRatio.toFixed(4)}`);
+    expectEq(finite, glassPixels.length, "finite in the BLEND scene");
 });
