@@ -143,12 +143,12 @@ Data flows forward only; a pass may read any earlier pass's output:
 2. **Scene edits** (when allowed): \`FrameClock\`, \`LightEdit\`, \`MaterialEdit\`, \`ClayOverride\`, etc.
 3. **Shadows / Visibility / AO**: \`CascadedShadowMap\`, \`ShadowVisibility\`, \`SkyVisibility\`, \`SSAO\`.
 4. **Lighting**: \`DeferredLighting\`, \`ForwardAlphaBlend\`, \`ForwardTranslucency\`, \`PathTracer\` (+ \`AccumulatePass\`), \`MinimalPathTracer\`, \`WhittedRayTracer\`, \`RTXDIPass\`.
-5. **Sky & Volumetrics**: \`PhysicalSky\`, \`EnvPrefilterPass\`, \`FroxelFog\`, \`VolumetricClouds\`, \`WaterSurface\`.
-6. **HDR post (before tone mapping)**: \`Bloom\`, \`DepthOfField\`, \`MotionBlur\`.
-7. **Tone mapping**: \`ToneMapper\` (or \`TonemapAces\` / \`TonemapFilmic\` / \`TonemapReinhard\` / \`Exposure\`) converts HDR linear radiance to display colour.
-8. **Colour grading & NPR (after tone mapping)**: \`ColorBalance\`, \`Curves\`, \`Lut\`, \`StyleShade\`, \`Toon\`, \`Outline\`, \`Sketch\`, \`Halftone\`, \`Hatching\`, \`Kuwahara\`, \`Painterly\`, \`Watercolor\`, \`Pixelate\`, \`Dither\`, \`Posterise\`, \`Palette\`.
-9. **Anti-aliasing**: \`FXAA\`, \`TAA\`.
-10. **Final post**: \`Vignette\`, \`Grain\`, \`ChromaticAberration\`, \`Sharpen\`, \`Blur\`, \`GaussianBlur\`.
+5. **Sky & Volumetrics**: \`PhysicalSky\`, \`AnimeSky\`, \`ProceduralNightSky\`, \`EnvPrefilterPass\`, \`GradientFog\`, \`FroxelFog\`, \`VolumetricClouds\`, \`WaterSurface\`.
+6. **HDR post (before tone mapping)**: \`SelectiveBloom\`, \`DepthOfField\`, \`ApertureBokeh\`, \`MotionBlur\`.
+7. **Tone mapping**: \`ToneMapper\` (with optional \`AutoExposureHistogramPass\` / \`AutoExposureMeanPass\`) converts HDR linear radiance to display colour.
+8. **Colour grading & NPR (after tone mapping)**: \`ColorBalance\`, \`Curves\`, \`Lut\`, \`GradientMap\`, \`StyleShade\`, \`RampShade\`, \`Outline\`, \`Sketch\`, \`Halftone\`, \`Hatching\`, \`Kuwahara\`, \`Painterly\`, \`Watercolor\`, \`PixelateV2\`, \`DitherV2\`, \`Posterise\`, \`PaletteQuant\`.
+9. **Anti-aliasing & temporal**: \`FXAA\`, \`TemporalBlend\`.
+10. **Final post**: \`FilmHalation\`, \`LensFlare\`, \`SensorNoise\`, \`CRT\`, \`VHS\`, \`PaperOverlay\`, \`EdgeAwareFilter\`, \`TiltShift\`, \`DisplayTransform\`.
 
 Rules of thumb:
 - Apply **at most one** tone-mapping pass; chaining two washes out contrast.
