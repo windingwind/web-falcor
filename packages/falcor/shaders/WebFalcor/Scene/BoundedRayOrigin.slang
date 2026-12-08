@@ -68,6 +68,14 @@ float3 offsetTriangleRayOrigin(const ShadingData sd, const float3 direction, con
     return offsetBoundedRayOrigin(sd.posW, sd.faceN, direction, error);
 }
 
+/** Scatter ray origin offset along the oriented geometric face normal (+Ng for reflection, -Ng for transmission),
+    matching Cycles ray_offset(P, ±Ng) with A317 floating-point triangle position error bounds. */
+float3 offsetBoundedScatterOrigin(const ShadingData sd, const bool viewside, const float3 error)
+{
+    const float3 normal = viewside ? sd.getOrientedFaceNormal() : -sd.getOrientedFaceNormal();
+    return offsetBoundedRayOrigin(sd.posW, normal, normal, error);
+}
+
 float3 offsetBoundedRayOrigin(const float3 pos, const float3 faceNormal, const float3 direction, const float3 error)
 {
     const float3 normal = dot(faceNormal, direction) >= 0.f ? faceNormal : -faceNormal;

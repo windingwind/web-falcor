@@ -647,7 +647,7 @@ struct PathTracer
             else
             {
                 // Compute ray origin for next ray segment.
-                path.origin = sd.computeRayOrigin(false);
+                path.origin = offsetBoundedScatterOrigin(sd, false, trianglePositionError(path.hit));
 
                 // Update interior list and inside volume flag.
                 if (!sd.mtl.isThinSurface())
@@ -939,7 +939,7 @@ struct PathTracer
             {
                 path.rejectedHits++;
                 path.interiorList.handleIntersection(sd.materialID, nestedPriority, sd.frontFacing);
-                path.origin = sd.computeRayOrigin(false);
+                path.origin = offsetBoundedScatterOrigin(sd, false, trianglePositionError(path.hit));
                 path.decrementVertexIndex();
             }
             else
@@ -1271,6 +1271,8 @@ struct PathTracer
         // Preserve exact un-offset shading position (= vertex.pos) for reverse area-light MIS on the next segment.
         lightSamplePos = sd.posW;
 
+        const float3 posError = isTriangleHit ? trianglePositionError(path.hit) : float3(0.f);
+
         // Compute origin for rays traced from this path vertex.
         if (isCurveHit)
         {
@@ -1284,7 +1286,7 @@ struct PathTracer
         }
         else
         {
-            path.origin = sd.computeRayOrigin();
+            path.origin = offsetBoundedScatterOrigin(sd, true, posError);
         }
 
         // Determine if BSDF has non-delta lobes.
@@ -1313,8 +1315,7 @@ struct PathTracer
             else
             {
                 // Setup path vertex.
-                PathVertex vertex = PathVertex(path.getVertexIndex(), sd.posW, sd.faceN, sd.frontFacing,
-                                               trianglePositionError(path.hit));
+                PathVertex vertex = PathVertex(path.getVertexIndex(), sd.posW, sd.faceN, sd.frontFacing, posError);
 
                 const bool canNeeSampleSphere = isCurveHit || isCurvePolyTubeHit;
                 // Determine if upper/lower hemispheres need to be sampled.

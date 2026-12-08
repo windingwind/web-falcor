@@ -315,7 +315,7 @@ float3 evalDirectAnalytic(const HitInfo hit, const ShadingData sd, const IMateri
 }
 
 /** Sample a scatter event. Transmission spends its own counter only at secondary hits. */
-bool generateScatterRay(const ShadingData sd, const IMaterialInstance mi, bool isCurveHit, float3 rayOrigin, bool isPrimary, inout ScatterRayData rayData)
+bool generateScatterRay(const ShadingData sd, const IMaterialInstance mi, bool isCurveHit, float3 rayOrigin, float3 posError, bool isPrimary, inout ScatterRayData rayData)
 {
     BSDFSample bsdfSample;
     if (mi.sample(sd, rayData.sg, bsdfSample, kUseImportanceSampling))
@@ -329,7 +329,7 @@ bool generateScatterRay(const ShadingData sd, const IMaterialInstance mi, bool i
         rayData.origin = rayOrigin;
         if (!isCurveHit && isTransmission)
         {
-            rayData.origin = sd.computeRayOrigin(false);
+            rayData.origin = offsetBoundedScatterOrigin(sd, false, posError);
         }
         rayData.direction = bsdfSample.wo;
         rayData.thp *= bsdfSample.weight;
@@ -372,6 +372,7 @@ void handleHit(const HitInfo hit, inout ScatterRayData rayData)
     }
 
     // Compute ray origin for new rays spawned from the hit.
+    const float3 posError = trianglePositionError(hit);
     float3 rayOrigin;
     if (isCurveHit)
     {
@@ -380,7 +381,7 @@ void handleHit(const HitInfo hit, inout ScatterRayData rayData)
     }
     else
     {
-        rayOrigin = sd.computeRayOrigin();
+        rayOrigin = offsetBoundedScatterOrigin(sd, true, posError);
     }
 
     // Analytic light at a scatter hit is indirect, including the first scatter hit.
@@ -393,7 +394,7 @@ void handleHit(const HitInfo hit, inout ScatterRayData rayData)
 
     // Generate scatter ray for the next path segment (checked against its lobe's budget before it is traced).
     // The raygen shader will continue the path based on the returned payload.
-    if (!generateScatterRay(sd, mi, isCurveHit, rayOrigin, false, rayData))
+    if (!generateScatterRay(sd, mi, isCurveHit, rayOrigin, posError, false, rayData))
     {
         rayData.terminated = true;
         return;
@@ -456,6 +457,7 @@ float3 tracePath(const uint2 pixel, const uint2 frameDim)
         let mi = gScene.materials.getMaterialInstance(sd, lod);
 
         // Compute ray origin for new rays spawned from the G-buffer.
+        const float3 posError = trianglePositionError(hit);
         float3 rayOrigin;
         if (isCurveHit)
         {
@@ -464,7 +466,7 @@ float3 tracePath(const uint2 pixel, const uint2 frameDim)
         }
         else
         {
-            rayOrigin = sd.computeRayOrigin();
+            rayOrigin = offsetBoundedScatterOrigin(sd, true, posError);
         }
 
         if (kComputeDirect)
@@ -482,7 +484,7 @@ float3 tracePath(const uint2 pixel, const uint2 frameDim)
         rayData.transparentBounces = transparentBounces;
 
         // Generate scatter ray.
-        if (!generateScatterRay(sd, mi, isCurveHit, rayOrigin, true, rayData))
+        if (!generateScatterRay(sd, mi, isCurveHit, rayOrigin, posError, true, rayData))
             rayData.terminated = true;
 
         while (!rayData.terminated) traceScatterRay(rayData);

@@ -1,4 +1,5 @@
-import { ComputePass, ResourceBindFlags, Scene, float2, float3, float4, float4x4, type Device } from "@web-falcor/falcor";
+import { ComputePass, EnvMap, Properties, RenderGraph, ResourceBindFlags, Scene, float2, float3, float4, float4x4, type Device } from "@web-falcor/falcor";
+import { MinimalPathTracer, PathTracer, VBufferRT } from "@web-falcor/render-passes";
 import { expectClose, expectEq, gpuTest } from "../harness/registry.js";
 
 type Point2 = readonly [number, number];
@@ -330,6 +331,109 @@ gpuTest("WatertightShadow.fusedFmaProductTail", async ({ device }) => {
     } finally {
         rays.destroy();
         results.destroy();
+        scene.destroy();
+    }
+});
+
+gpuTest("WatertightShadow.boundedScatterReflectionOriginCavity", async ({ device }) => {
+    // A455: at y = 128, legacy sd.computeRayOrigin() steps 256 ULPs (~3.9e-3), jumping past
+    // a 0.001-tall cavity ceiling straight into the unit white sky (mean ~1.0). Bounded
+    // triangle position error stays inside the cavity (mean << 0.02, matching Cycles).
+    const baseY = 128;
+    const ceilingGap = 0.001;
+    const halfSize = 1;
+    const makePlane = (y: number, ny: number, materialID: number) => ({
+        materialID,
+        vertices: [
+            [-halfSize, -halfSize],
+            [halfSize, -halfSize],
+            [halfSize, halfSize],
+            [-halfSize, halfSize],
+        ].map(([x, z]) => ({
+            position: new float3(x!, y, z!),
+            normal: new float3(0, ny, 0),
+            tangent: new float4(1, 0, 0, 1),
+            texCrd: new float2(0, 0),
+        })),
+        indices: ny > 0 ? new Uint32Array([0, 2, 1, 0, 3, 2]) : new Uint32Array([0, 1, 2, 0, 2, 3]),
+    });
+
+    const scene = new Scene(
+        device,
+        [
+            makePlane(baseY, 1, 0),                   // White diffuse floor
+            makePlane(baseY + ceilingGap, -1, 1),     // Black opaque lid 0.001 above floor
+        ],
+        [
+            { basic: { baseColor: new float4(1, 1, 1, 1), specular: new float4(0, 1, 0, 0) } },
+            { basic: { baseColor: new float4(0, 0, 0, 1), specular: new float4(0, 1, 0, 0) } },
+        ],
+    );
+    scene.setEnvMap(
+        EnvMap.createFromDecoded(device, {
+            image: { width: 1, height: 1, data: new Float32Array([1, 1, 1, 1]) },
+            bytes: new Uint8Array(),
+            isExr: false,
+            path: "a455-unit-sky",
+        }),
+    );
+    scene.camera.setPosition(new float3(0, baseY + 0.0005, 0));
+    scene.camera.setTarget(new float3(0, baseY, 0));
+    scene.camera.setUpVector(new float3(0, 0, -1));
+    scene.camera.nearPlane = 1e-5;
+    scene.camera.farPlane = 0.2;
+
+    const W = 32;
+    const H = 32;
+    const renderMean = async (tracer: "PathTracer" | "MinimalPathTracer") => {
+        const g = new RenderGraph(device, `A455Cavity_${tracer}`);
+        g.setScene(scene);
+        g.addPass(new VBufferRT(device, new Properties({ samplePattern: "Center" })), "V");
+        if (tracer === "PathTracer") {
+            g.addPass(
+                new PathTracer(
+                    device,
+                    new Properties({
+                        maxSurfaceBounces: 1,
+                        maxDiffuseBounces: 1,
+                        maxSpecularBounces: 1,
+                        maxTransmissionBounces: 1,
+                        samplesPerPixel: 8,
+                        useNEE: false,
+                        useRussianRoulette: false,
+                    }),
+                ),
+                "PT",
+            );
+            g.addEdge("V.vbuffer", "PT.vbuffer");
+            g.markOutput("PT.color");
+        } else {
+            g.addPass(
+                new MinimalPathTracer(
+                    device,
+                    new Properties({ maxBounces: 1, computeDirect: false }),
+                ),
+                "PT",
+            );
+            g.addEdge("V.vbuffer", "PT.vbuffer");
+            g.markOutput("PT.color");
+        }
+        g.compile(W, H);
+        const rc = device.renderContext;
+        g.execute(rc);
+        const rgba = new Float32Array((await rc.readTextureSubresource(g.getOutput("PT.color")!)).buffer);
+        let sum = 0;
+        for (let i = 0; i < W * H; i++) sum += rgba[i * 4]!;
+        return sum / (W * H);
+    };
+
+    try {
+        const ptMean = await renderMean("PathTracer");
+        const mptMean = await renderMean("MinimalPathTracer");
+        console.error(`# A455_CAVITY ptMean=${ptMean.toFixed(6)} mptMean=${mptMean.toFixed(6)}`);
+        expectEq(ptMean < 0.02, true, `PathTracer cavity reflection does not leak sky (got ${ptMean})`);
+        expectEq(mptMean < 0.02, true, `MinimalPathTracer cavity reflection does not leak sky (got ${mptMean})`);
+    } finally {
         scene.destroy();
     }
 });
