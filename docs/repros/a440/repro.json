@@ -1,0 +1,88 @@
+{
+  "scene": "docs/repros/a440/analytic-slabs.glb",
+  "views": [
+    {
+      "name": "analytic-slabs",
+      "camera": {
+        "choice": "analytic",
+        "origin": [
+          0,
+          0,
+          9
+        ],
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          1,
+          0
+        ],
+        "fov": 45,
+        "depthRange": [
+          0.0001,
+          30
+        ]
+      }
+    }
+  ],
+  "graph": {
+    "json": {
+      "edges": [
+        "V.vbuffer -> PT.vbuffer",
+        "PT.color -> Accum.input"
+      ],
+      "outputs": [
+        "Accum.output"
+      ],
+      "passes": [
+        {
+          "id": "V",
+          "type": "VBufferRT",
+          "params": {
+            "samplePattern": "Center",
+            "useAlphaTest": true
+          }
+        },
+        {
+          "id": "PT",
+          "type": "PathTracer",
+          "params": {
+            "maxDiffuseBounces": 3,
+            "maxSpecularBounces": 3,
+            "maxSurfaceBounces": 16,
+            "maxTransmissionBounces": 10,
+            "maxTransparentBounces": 16,
+            "sampleClampDirect": 0,
+            "sampleClampIndirect": 0,
+            "samplesPerPixel": 1,
+            "useNEE": false,
+            "useRussianRoulette": false
+          }
+        },
+        {
+          "id": "Accum",
+          "type": "AccumulatePass",
+          "params": {
+            "precisionMode": "SingleCompensated"
+          }
+        }
+      ]
+    }
+  },
+  "render": {
+    "width": 256,
+    "height": 256,
+    "frames": 512,
+    "warmup": 0,
+    "rawOut": true,
+    "sky": [
+      0,
+      0,
+      0
+    ]
+  },
+  "atlasFileDriver": true
+}

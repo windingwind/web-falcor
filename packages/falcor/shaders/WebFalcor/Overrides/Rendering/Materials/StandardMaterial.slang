@@ -77,8 +77,8 @@ struct StandardMaterial : MaterialBase, IMaterial
     {
         SamplerState s = ms.getTextureSampler(header.getDefaultTextureSamplerID());
 
-        float specularScale = 1.f; // WebFalcor: KHR_materials_specular weight
-        StandardBSDFData d; // WebFalcor: '= {}' rejected by newer Slang
+        float4 transmissionSpecular = float4(1.f);
+        StandardSurfaceData d; // WebFalcor: '= {}' rejected by newer Slang
 
         float16_t IoR = header.getIoR();
         d.eta = sd.frontFacing ? (sd.IoR / IoR) : (IoR / sd.IoR);
@@ -126,14 +126,14 @@ struct StandardMaterial : MaterialBase, IMaterial
             if (hasDiffuseTransmissionExtension) d.diffuseTransmission *= (1.f - spec.b); // the dielectric share only, as the glTF mix
             // KHR_materials_specular as Blender imports it into the Principled BSDF (IOR Level = weight / 2, Specular
             // Tint = colour) and Cycles renders it: F0 = saturate(F0(ior) * weight * colour) with F90 = 1, and no
-            // dielectric specular lobe at all for weight 0 (the material instance's specularScale).
+            // dielectric specular lobe at all for weight 0 (the material instance's reflection scale).
             float specularWeight;
             float3 specularColor;
             if (ms.getSpecularExtension(data, s, sd.uv, sd.uv1, lod, specularWeight, specularColor))
             {
                 lobeDielectricF0 = saturate(float3(F0) * specularWeight * specularColor);
                 d.specular = lerp(lobeDielectricF0, baseColor, spec.b);
-                specularScale = specularWeight > 0.f ? 1.f : spec.b;
+                transmissionSpecular = float4(specularColor, specularWeight);
             }
             else
             {
@@ -200,10 +200,9 @@ struct StandardMaterial : MaterialBase, IMaterial
             emission = emissiveTex * data.emissiveFactor;
         }
 
-        d.volumeAnsiotropy = data.volumeAnisotropy;
-        d.volumeScattering = data.volumeScattering;
+        d.scatterXAndAnisotropy = (data.volBits0 >> 16) | ((data.volBits4 & 0xffff) << 16);
+        d.scatterYZ = data.volBits1;
         d.hasEntryPointVolumeProperties = data.getHasEntryPointVolumeProperties();
-        d.hasSigmaSGreaterZero = (any(data.volumeScattering) > 0.f);
 
         // WebFalcor: KHR_materials_clearcoat layer (coat normal from its own map, else the geometric shading frame).
         float coatWeight, coatRoughness;
@@ -242,7 +241,7 @@ struct StandardMaterial : MaterialBase, IMaterial
         flipStandardShadingNormal(sd, coatFrame);
         coatFrame.N = ensureValidSpecularReflection(sd.getOrientedFaceNormal(), sd.V, coatFrame.N);
         const StandardEnergyTerms energy = evalEnergyTerms(ms, sd, sf, coatFrame, lobeMetallic, lobeBase, lobeDielectricF0, d.roughness, coatWeight, coatRoughness, sheenColor, sheenRoughness, iridescenceFactor, iridescenceIor, iridescenceThickness);
-        return StandardMaterialInstance(sf, d, emission, specularScale, coatWeight, coatRoughness, coatFrame, sheenColor, sheenRoughness, anisotropyStrength, anisotropyDirection, energy, iridescenceFactor, iridescenceIor, iridescenceThickness, dispersion);
+        return StandardMaterialInstance(sf, d, emission, coatWeight, coatRoughness, coatFrame, sheenColor, sheenRoughness, anisotropyStrength, anisotropyDirection, energy, iridescenceFactor, iridescenceIor, iridescenceThickness, dispersion, transmissionSpecular);
     }
 
     /** WebFalcor (A211): the unified BSDF's energy terms at the view direction, from MaterialSystem's BSDF energy
@@ -335,7 +334,7 @@ struct StandardMaterial : MaterialBase, IMaterial
     {
         SamplerState s = ms.getTextureSampler(header.getDefaultTextureSamplerID());
 
-        StandardBSDFData d; // WebFalcor: '= {}' rejected by newer Slang
+        StandardSurfaceData d; // WebFalcor: '= {}' rejected by newer Slang
 
         uint hashIndex = hashFunction(sd.threadID, gSceneGradients.getHashSize(GradientType::Material));
         GradientIOWrapper gradIO = GradientIOWrapper(GradientType::Material, sd.materialGradOffset, hashIndex);
@@ -508,7 +507,12 @@ struct StandardMaterial : MaterialBase, IMaterial
             metallicAD = adMetallic;
             dielectricF0AD += dF0[0] * dIoR;
         }
-        StandardMaterialInstance mi = StandardMaterialInstance(sf, d, emission, 1.f, 0.f, 0.f, sf, float3(0.f), 0.f, 0.f, float2(1.f, 0.f), energy);
+        d.scatterXAndAnisotropy = 0;
+        d.scatterYZ = 0;
+        d.hasEntryPointVolumeProperties = false;
+        // Texture/factor inputs are constants for the differentiable BSDF data.
+        StandardMaterialInstance mi = StandardMaterialInstance(sf, d, emission, 0.f, 0.f, sf, float3(0.f),
+            0.f, 0.f, float2(1.f, 0.f), energy, 0.f, 1.3f, 0.f, 0.f, float4(specExtColor, specExtFactor));
         diffData.sf = sf;
 
         // The data layout below follows the `StandardBSDFData` struct, which is different from the layout of `StandardMaterial`.

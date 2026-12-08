@@ -10,7 +10,7 @@
  *  - base: the parallel mixture of the metallic and dielectric lobes (one multiscatter GGX specular lobe with
  *    F0 = lerp(F0_d, baseColor, metallic), scaled by 1 + Fms (1 - E) / E), the Lambertian diffuse reflection and
  *    transmission layered under the dielectric specular by 1 - max_c E_d(n.v), and upstream's specular transmission lobe
- *    (SpecularMicrofacetBSDF: Fresnel-coupled reflection/refraction, delta lobes, eta, InteriorList) unchanged (A186).
+ *    (SpecularMicrofacetBSDF: Fresnel-coupled reflection/refraction, delta lobes, eta, InteriorList).
  * Every view-dependent table lookup (E, Eavg, the Schlick albedo interpolants, the sheen LTC) happens once in
  * StandardMaterial.setupMaterialInstance (MaterialSystem's BSDF energy tables, BsdfEnergyLut.slangh) and arrives here as
  * StandardEnergyTerms, so this BSDF reads no tables. Multiscatter is always on.
@@ -267,12 +267,53 @@ struct BSDFComponents : IDifferentiable
 
 /** Falcor's standard surface BSDF with the WebFalcor layers above (f * cos in every method).
  */
+// Keep the already-FP16 volume coefficients packed inside the material instance.
+struct StandardSurfaceData : IDifferentiable
+{
+    float3 diffuse;
+    float3 specular;
+    float roughness;
+    float metallic;
+    float eta;
+    float3 transmission;
+    float diffuseTransmission;
+    float specularTransmission;
+    no_diff uint scatterXAndAnisotropy;
+    no_diff uint scatterYZ;
+    no_diff bool hasEntryPointVolumeProperties;
+
+    [Differentiable]
+    __init(const DiffMaterialData diffData)
+    {
+        uint offset = 0;
+        diffData.read(diffuse, offset);
+        diffData.read(specular, offset);
+        roughness = diffData.read(offset);
+        metallic = diffData.read(offset);
+        eta = diffData.read(offset);
+        diffData.read(transmission, offset);
+        diffuseTransmission = diffData.read(offset);
+        specularTransmission = diffData.read(offset);
+        scatterXAndAnisotropy = 0;
+        scatterYZ = 0;
+        hasEntryPointVolumeProperties = false;
+    }
+
+    float3 volumeScattering()
+    {
+        return float3(f16tof32(scatterXAndAnisotropy & 0xffff), f16tof32(scatterYZ & 0xffff),
+                      f16tof32(scatterYZ >> 16));
+    }
+
+    float volumeAnisotropy() { return f16tof32(scatterXAndAnisotropy >> 16); }
+};
+
 struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
 {
     ShadingFrame sf;            ///< Shading frame in world space.
-    StandardBSDFData data;      ///< BSDF parameters.
+    StandardSurfaceData data;      ///< BSDF parameters.
     float3 emission;            ///< Radiance emitted in the incident direction (wi).
-    float specularScale;        ///< WebFalcor: scale of the specular reflection lobe (KHR_materials_specular weight).
+    float4 transmissionSpecular; ///< glTF Fresnel color (RGB) and strength (A), independent of refraction IOR.
     float coatWeight;           ///< WebFalcor: clearcoat factor; 0 = no coat.
     float coatAlpha;            ///< WebFalcor: clearcoat GGX alpha (roughness^2, clamped to kMinGGXAlpha).
     float3 coatN;               ///< WebFalcor: clearcoat shading normal in world space (the isotropic coat lobe needs no
@@ -287,12 +328,12 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
     float dispersion;           ///< WebFalcor (A408): KHR_materials_dispersion (20 / Abbe number); 0 = off.
     StandardEnergyTerms energy; ///< WebFalcor (A211): energy terms at the view direction.
 
-    __init(const ShadingFrame sf, const StandardBSDFData data, const float3 emission, const float specularScale, const float coatWeight, const float coatRoughness, const ShadingFrame coatFrame, const float3 sheenColor, const float sheenRoughness, const float anisotropyStrength, const float2 anisotropyDirection, const StandardEnergyTerms energy, const float iridescenceFactor = 0.f, const float iridescenceIor = 1.3f, const float iridescenceThickness = 0.f, const float dispersion = 0.f)
+    __init(const ShadingFrame sf, const StandardSurfaceData data, const float3 emission, const float coatWeight, const float coatRoughness, const ShadingFrame coatFrame, const float3 sheenColor, const float sheenRoughness, const float anisotropyStrength, const float2 anisotropyDirection, const StandardEnergyTerms energy, const float iridescenceFactor = 0.f, const float iridescenceIor = 1.3f, const float iridescenceThickness = 0.f, const float dispersion = 0.f, const float4 transmissionSpecular = float4(1.f))
     {
         this.sf = sf;
         this.data = data;
         this.emission = emission;
-        this.specularScale = specularScale;
+        this.transmissionSpecular = transmissionSpecular;
         this.coatWeight = coatWeight;
         this.coatAlpha = max(coatRoughness * coatRoughness, kMinGGXAlpha);
         this.coatN = coatFrame.N;
@@ -390,7 +431,43 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         return lobe;
     }
 
-    /// A186: upstream's specular transmission lobe, unchanged (rough interfaces with eta 1 become delta).
+    /// A440: keep the physical IOR and upstream sampling PDF. Reweight the sampled Fresnel
+    /// event to honor KHR_materials_specular. RGB scales F0, strength scales the entire
+    /// Fresnel curve, and transmission takes the complement of the largest reflected channel.
+    [Differentiable]
+    float3 transmissionFresnelRatio(const float eta, const float cosTheta, const bool reflection, const bool sheet)
+    {
+        if (all(transmissionSpecular == float4(1.f))) return float3(1.f);
+        float F = evalFresnelDielectric(eta, cosTheta);
+        // Keep total internal reflection: a transmitted direction does not exist.
+        if (F >= 1.f) return float3(1.f);
+
+        const float r = (eta - 1.f) / (eta + 1.f);
+        const float f0 = r * r;
+        const float grazing = saturate((F - f0) / (1.f - f0));
+        float3 scaled = saturate(transmissionSpecular.a)
+            * lerp(saturate(f0 * transmissionSpecular.rgb), float3(1.f), grazing);
+        if (sheet)
+        {
+            F = 2.f * F / (1.f + F);
+            scaled = 2.f * scaled / (1.f + scaled);
+        }
+        if (reflection) return F > 0.f ? scaled / F : float3(1.f);
+        return (1.f - max(scaled.x, max(scaled.y, scaled.z))) / (1.f - F);
+    }
+
+    [Differentiable]
+    float3 evalTransmissionLobe<S : ISampleGenerator>(const SpecularMicrofacetBSDF lobe,
+        const float3 wi, const float3 wo, inout S sg)
+    {
+        const float3 result = lobe.eval(wi, wo, sg, BSDFContext());
+        if (all(transmissionSpecular == float4(1.f)) || !any(result > 0.f)) return result;
+        const bool reflection = wo.z > 0.f;
+        const float3 h = normalize(wo + wi * (reflection ? 1.f : lobe.eta));
+        return result * transmissionFresnelRatio(lobe.eta, dot(wi, h) * sign(h.z), reflection, false);
+    }
+
+    /// A186: upstream's specular transmission lobe (rough interfaces with eta 1 become delta).
     SpecularMicrofacetBSDF specularTransmissionLobeWithEta(const ShadingData sd, const float eta)
     {
         SpecularMicrofacetBSDF lobe;
@@ -440,7 +517,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
             if ((lobeType & (uint)LobeType::Delta) != 0)
             {
                 const float3 channelMask = float3(ch == 0u ? 3.f : 0.f, ch == 1u ? 3.f : 0.f, ch == 2u ? 3.f : 0.f);
-                weight *= channelMask;
+                weight *= channelMask * transmissionFresnelRatio(etas[ch], wi.z, wo.z > 0.f, false);
             }
             return true;
         }
@@ -470,9 +547,13 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
             lobeType = reflectSample ? (uint)LobeType::DeltaReflection : (uint)LobeType::DeltaTransmission;
             weight = reflectSample ? float3(1.f) : lobe.transmissionAlbedo;
             if (!(canReflect && canTransmit)) weight *= eventWeight;
+            weight *= transmissionFresnelRatio(eta, wi.z, reflectSample, true);
             return true;
         }
-        return lobe.sample(wi, wo, pdf, weight, lobeType, sg, BSDFContext());
+        if (!lobe.sample(wi, wo, pdf, weight, lobeType, sg, BSDFContext())) return false;
+        if ((lobeType & (uint)LobeType::Delta) != 0)
+            weight *= transmissionFresnelRatio(lobe.eta, wi.z, wo.z > 0.f, false);
+        return true;
     }
 
     /// Anisotropic GGX reflection f * cos (Fresnel: specularFresnel).
@@ -603,7 +684,8 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
     // ---- Evaluation ----
 
     /// Layer weights of the base lobes (everything the layers above leave to the base is applied by the caller).
-    float specularReflectionWeight() { return (1.f - data.specularTransmission) * specularScale; }
+    float specularReflectionScale() { return transmissionSpecular.a > 0.f ? 1.f : data.metallic; }
+    float specularReflectionWeight() { return (1.f - data.specularTransmission) * specularReflectionScale(); }
     float diffuseReflectionWeight() { return (1.f - data.specularTransmission) * (1.f - data.diffuseTransmission) * energy.diffuseLayerWeight; }
     float diffuseTransmissionWeight() { return (1.f - data.specularTransmission) * data.diffuseTransmission * energy.diffuseLayerWeight; }
     float specularTransmissionWeight() { return data.specularTransmission; }
@@ -643,7 +725,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
     /// table-derived terms (energy: multiscatter, layer weights, Fresnel F0 / metallic, coat and sheen albedos) and the
     /// clearcoat / sheen / anisotropic lobes are constants (no_diff), so they carry no gradient.
     [Differentiable]
-    static BSDFComponents evalLayered<S : ISampleGenerator>(const StandardMaterialInstance mi, const StandardBSDFData d, const float3 multiscatter, const float diffuseLayerWeight, const float specularMetallic, const float3 dielectricF0, const ShadingData sd, const float3 wi, const float3 wo, const float3 wiSpec, const float3 woSpec, const float3 woWorld, const bool sameGeomHemi, const bool oppGeomHemi, inout S sg)
+    static BSDFComponents evalLayered<S : ISampleGenerator>(const StandardMaterialInstance mi, const StandardSurfaceData d, const float3 multiscatter, const float diffuseLayerWeight, const float specularMetallic, const float3 dielectricF0, const ShadingData sd, const float3 wi, const float3 wo, const float3 wiSpec, const float3 woSpec, const float3 woWorld, const bool sameGeomHemi, const bool oppGeomHemi, inout S sg)
     {
         BSDFComponents c;
         c.diffuse = float3(0.f);
@@ -658,7 +740,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         // Base: metallic + dielectric specular (multiscatter, in the glossy frame), diffuse under the dielectric layer (in the
         // diffuse frame), specular transmission. Cycles 4.4.3 conventions as in main: glossy lobes use the
         // ensure_valid_specular_reflection frame (wiSpec / woSpec), diffuse is evaluated on the geometric hemisphere.
-        const float wSpecular = (1.f - specTrans) * mi.specularScale;
+        const float wSpecular = (1.f - specTrans) * no_diff mi.specularReflectionScale();
         if (sameGeomHemi && wSpecular > 0.f && wiSpec.z >= kMinCosTheta && woSpec.z >= kMinCosTheta && (active & (uint)LobeType::SpecularReflection) != 0)
         {
             float3 spec;
@@ -711,7 +793,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
                 lobe.alpha = d.eta == 1.f ? 0.f : alpha;
                 lobe.eta = d.eta;
                 lobe.activeLobes = active;
-                c.specular += specTrans * lobe.eval(wi, wo, sg, BSDFContext());
+                c.specular += specTrans * mi.evalTransmissionLobe(lobe, wi, wo, sg);
             }
         }
 
@@ -740,9 +822,9 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
     {
         const float3 etas = dispersionEtas(sd);
         return float3(
-            specularTransmissionLobeWithEta(sd, etas.x).eval(wi, wo, sg, BSDFContext()).x,
-            specularTransmissionLobeWithEta(sd, etas.y).eval(wi, wo, sg, BSDFContext()).y,
-            specularTransmissionLobeWithEta(sd, etas.z).eval(wi, wo, sg, BSDFContext()).z
+            evalTransmissionLobe(specularTransmissionLobeWithEta(sd, etas.x), wi, wo, sg).x,
+            evalTransmissionLobe(specularTransmissionLobeWithEta(sd, etas.y), wi, wo, sg).y,
+            evalTransmissionLobe(specularTransmissionLobeWithEta(sd, etas.z), wi, wo, sg).z
         );
     }
 #endif
@@ -798,7 +880,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         const float3 wiSpec = specSf.toLocal(sd.V);
         const float3 woSpec = specSf.toLocal(wo);
 
-        const StandardBSDFData dataAD = StandardBSDFData(diffData);
+        const StandardSurfaceData dataAD = StandardSurfaceData(diffData);
         uint offset = 14;
         const float3 multiscatter = diffData.read<3>(offset);
         const float diffuseLayerWeight = diffData.read(offset);
@@ -1034,7 +1116,7 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
         p.specularTransmissionAlbedo = base * specularTransmissionWeight() * data.specular;
 
         // The specular reflectance field (F0) with the KHR_materials_specular scale.
-        p.specularReflectance = data.specular * specularScale;
+        p.specularReflectance = data.specular * specularReflectionScale();
 
         if (data.diffuseTransmission > 0.f || data.specularTransmission > 0.f) p.flags |= (uint)BSDFProperties::Flags::IsTransmissive;
 
@@ -1065,20 +1147,21 @@ struct StandardMaterialInstance : MaterialInstanceBase, IMaterialInstance
     VolumeProperties getVolumeProperties()
     {
         VolumeProperties result;
-        if (data.hasSigmaSGreaterZero)
+        const float3 scattering = data.volumeScattering();
+        if (any(scattering))
         {
             // Convert color to sigmaA. See MxLayeredMaterialInstance fro details
-            const float g = data.volumeAnsiotropy;
+            const float g = data.volumeAnisotropy();
             const float3 c = data.diffuse;
             const float3 s = 4.09712f + 4.20863f*c - sqrt(9.59217f + 41.6808f * c + 17.7126 * c * c);
             const float3 alpha = (1.f - s*s) / (1.f - g * s*s);
 
-            result.sigmaA = select(alpha > 0.f, (1.f - alpha) * (data.volumeScattering) / alpha, 0.f);
+            result.sigmaA = select(alpha > 0.f, (1.f - alpha) * scattering / alpha, 0.f);
         }
         else
             result.sigmaA = 0.f;
 
-        result.sigmaS = data.volumeScattering;
+        result.sigmaS = scattering;
         result.phaseFunction = NullPhaseFunction(); // g is taken from the volume and set in InternalPathTracer
         return result;
 

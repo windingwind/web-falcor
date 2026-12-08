@@ -1,0 +1,44 @@
+[
+  {
+    "name": "slab_0",
+    "x": -2.5,
+    "ior": 1.0,
+    "specular_factor": 1.0,
+    "thick": true
+  },
+  {
+    "name": "slab_1",
+    "x": -1.5,
+    "ior": 1.5,
+    "specular_factor": 1.0,
+    "thick": true
+  },
+  {
+    "name": "slab_2",
+    "x": -0.5,
+    "ior": 2.42,
+    "specular_factor": 1.0,
+    "thick": true
+  },
+  {
+    "name": "slab_3",
+    "x": 0.5,
+    "ior": 2.42,
+    "specular_factor": 0.25,
+    "thick": true
+  },
+  {
+    "name": "slab_4",
+    "x": 1.5,
+    "ior": 1.5,
+    "specular_factor": 1.0,
+    "thick": false
+  },
+  {
+    "name": "slab_5",
+    "x": 2.5,
+    "ior": 1.5,
+    "specular_factor": 0.25,
+    "thick": false
+  }
+]
