@@ -7,7 +7,7 @@ import { read } from "./stylize-helpers.js";
 const kFixtureUrl = "/tests/gpu/assets/batch1-synthetic-rig.gltf";
 
 /** World-position centroid of a visible skin, independent of importer metadata. */
-async function centroid(device: Device, selection: string | null): Promise<[number, number]> {
+async function centroid(device: Device, selection: string | null | undefined): Promise<[number, number]> {
     const scene = await GltfImporter.importFromUrl(device, kFixtureUrl, [], { animationClip: selection });
     scene.camera.setPosition(new float3(0.5, 0.75, 5));
     scene.camera.setTarget(new float3(0.5, 0.75, 0));
@@ -31,8 +31,10 @@ async function centroid(device: Device, selection: string | null): Promise<[numb
 
 gpuTest("GltfAnimationSelection.filtersRenderedSkin", async ({ device }) => {
     const bind = await centroid(device, null);
+    const defaultPose = await centroid(device, undefined);
     const walk = await centroid(device, "Walk");
     const jump = await centroid(device, "Jump");
+    expectEq(Math.abs(defaultPose[0] - walk[0]) < 0.01 && Math.abs(defaultPose[1] - walk[1]) < 0.01, true, "default (omitted animationClip) selects clip 0 (Walk) without Jump overwriting it");
     expectEq(Math.abs(walk[0] - bind[0] - 0.5) < 0.03, true, "Walk applies X translation");
     expectEq(Math.abs(walk[1] - bind[1]) < 0.03, true, "unselected Jump does not leak into Walk");
     expectEq(Math.abs(jump[0] - bind[0]) < 0.03, true, "unselected Walk does not leak into Jump");
