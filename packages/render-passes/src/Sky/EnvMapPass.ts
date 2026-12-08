@@ -25,6 +25,7 @@ import {
     ResourceBindFlags,
     ResourceFormat,
     ResourceType,
+    RuntimeError,
     Sampler,
     TextureAddressingMode,
     TextureFilteringMode,
@@ -92,6 +93,12 @@ export class EnvMapPass extends RenderPass {
     private mEnvFile = "";
     private mLoadedEnv: EnvMap | null = null;
     private mLoadedEnvFile = "";
+    private mReady = false;
+    private mReloadChain: Promise<void> = Promise.resolve();
+    /** Resolves when an asynchronous envFile reload triggered by setProperties() finishes. */
+    reloadPromise: Promise<void> = Promise.resolve();
+    /** Last reload error for the active envFile, if any. */
+    lastReloadError: Error | null = null;
 
     constructor(device: Device, props: Properties) {
         super(device);
@@ -138,24 +145,60 @@ export class EnvMapPass extends RenderPass {
         const envFileChanged = envFile !== this.mEnvFile;
         this.p = { intensity, tint, rotation, backgroundColor, envWidth };
         this.mEnvFile = envFile;
-        if (envFileChanged && !envFile) {
+        if (envFileChanged) {
             this.mLoadedEnv = null;
             this.mLoadedEnvFile = "";
+            this.lastReloadError = null;
+            if (!envFile) {
+                this.reloadPromise = Promise.resolve();
+            } else if (this.mReady) {
+                const target = envFile;
+                const job = this.mReloadChain.then(async () => {
+                    if (this.mEnvFile !== target) return;
+                    await this.loadEnvFile(target);
+                });
+                this.mReloadChain = job.catch(() => {});
+                this.reloadPromise = job;
+            }
         }
         if (envSizeChanged) this.requestRecompile();
     }
 
-    async init(): Promise<void> {
+    override async initAsync(): Promise<void> {
+        this.mReady = true;
         if (!this.mEnvFile) {
             this.mLoadedEnv = null;
             this.mLoadedEnvFile = "";
+            this.lastReloadError = null;
             return;
         }
         if (this.mLoadedEnv && this.mLoadedEnvFile === this.mEnvFile) return;
-        const resolved = await AssetResolver.getDefaultResolver().resolvePath(this.mEnvFile);
-        const url = resolved || this.mEnvFile;
-        this.mLoadedEnv = await EnvMap.createFromUrl(this.device, url);
-        this.mLoadedEnvFile = this.mEnvFile;
+        await this.loadEnvFile(this.mEnvFile);
+    }
+
+    /** Backwards-compatible alias for initAsync(). */
+    async init(): Promise<void> {
+        return this.initAsync();
+    }
+
+    private async loadEnvFile(filename: string): Promise<void> {
+        try {
+            const resolved = await AssetResolver.getDefaultResolver().resolvePath(filename);
+            const url = resolved || filename;
+            const loaded = await EnvMap.createFromUrl(this.device, url);
+            if (this.mEnvFile !== filename) return;
+            this.mLoadedEnv = loaded;
+            this.mLoadedEnvFile = filename;
+            this.lastReloadError = null;
+        } catch (err) {
+            const wrapped = new RuntimeError(`EnvMapPass: failed to load envFile '${filename}': ${(err as Error).message}`);
+            if (this.mEnvFile === filename) {
+                this.mLoadedEnv = null;
+                this.mLoadedEnvFile = "";
+                this.lastReloadError = wrapped;
+            }
+            throw wrapped;
+        }
     }
 
     override renderUI(ui: UIWidgets): void {
@@ -212,7 +255,16 @@ export class EnvMapPass extends RenderPass {
         const envIn = rd.getTexture("envIn");
         validateEnvTextureResource("EnvMapPass", "envIn", envIn, ResourceType.Texture2D, this.device);
 
-        const fileEnv = envIn ? null : (this.mLoadedEnvFile === this.mEnvFile ? this.mLoadedEnv : null);
+        let fileEnv: EnvMap | null = null;
+        if (!envIn && this.mEnvFile) {
+            if (this.lastReloadError) throw this.lastReloadError;
+            if (!this.mLoadedEnv || this.mLoadedEnvFile !== this.mEnvFile) {
+                throw new RuntimeError(
+                    `EnvMapPass: envFile '${this.mEnvFile}' is not loaded yet (await graph.init() or pass.reloadPromise)`,
+                );
+            }
+            fileEnv = this.mLoadedEnv;
+        }
         const sceneEnv = envIn || fileEnv ? null : (this.scene?.getEnvMap() ?? null);
         const activeEnv = fileEnv ?? sceneEnv;
         const sourceTex = envIn ?? activeEnv?.texture ?? null;

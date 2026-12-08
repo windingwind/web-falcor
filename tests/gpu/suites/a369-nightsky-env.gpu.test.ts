@@ -350,3 +350,84 @@ gpuTest("NightSkyEnv.a434SimultaneousEnvMapDstEnvClockAndCameraEdges", async ({ 
     expectEq(diff48 > 1e-3, true, `FrameClock advances ProceduralNightSky animation (maxDiff=${diff48})`);
     expectEq(diffReplay, 0, `ProceduralNightSky replays frame 0 bit-identically after frame 48 (maxDiff=${diffReplay})`);
 });
+
+gpuTest("NightSkyEnv.a450EnvMapPassInitAsyncAndPathTracerEnvMapEdge", async ({ device }) => {
+    // 1. EnvMapPass(envFile) loaded strictly via graph.init() -> PathTracer.envMap (no Scene.envMap set).
+    const renderPtFromEnvFile = async (rotationY: number, tint: [number, number, number]) => {
+        const scene = makeMatteQuadScene(device);
+        const g = new RenderGraph(device, "A450EnvFilePT");
+        g.onResize(W, H);
+        g.addPass(createPass(device, "VBufferRT", {}), "VBuf");
+        g.addPass(
+            createPass(device, "EnvMapPass", {
+                envFile: "/tests/oracle/assets/gradient.hdr",
+                intensity: 1.0,
+                tint,
+                rotation: [0, rotationY, 0],
+                envWidth: 128,
+            }),
+            "Env",
+        );
+        g.addPass(createPass(device, "PathTracer", { samplesPerPixel: 4, fixedSeed: 7 }), "PT");
+        g.addEdge("VBuf.vbuffer", "PT.vbuffer");
+        g.addEdge("Env.env", "PT.envMap");
+        g.markOutput("PT.color");
+        g.setScene(scene);
+        await g.init();
+        g.execute(device.renderContext);
+        expectEq(scene.getEnvMap(), null, "EnvMapPass.env -> PathTracer.envMap does not mutate Scene.envMap");
+        const buf = await readOut(device, g, "PT.color");
+        return { fg: samplePixel(buf, W >> 1, H >> 1), bg: samplePixel(buf, 2, 2) };
+    };
+
+    const redTint = await renderPtFromEnvFile(0, [2.0, 0.2, 0.2]);
+    const blueTint = await renderPtFromEnvFile(180, [0.2, 0.2, 2.0]);
+    expectEq(redTint.bg[0] > 0.05 && redTint.bg[0] > redTint.bg[2] * 3, true, `EnvMapPass envFile via graph.init() drives PT background red (${redTint.bg})`);
+    expectEq(redTint.fg[0] > 0.02 && redTint.fg[0] > redTint.fg[2] * 3, true, `EnvMapPass envFile via graph.init() illuminates PT quad red (${redTint.fg})`);
+    expectEq(blueTint.bg[2] > 0.05 && blueTint.bg[2] > blueTint.bg[0] * 3, true, `EnvMapPass tint+rotation flips PT background blue (${blueTint.bg})`);
+    expectEq(blueTint.fg[2] > 0.02 && blueTint.fg[2] > blueTint.fg[0] * 3, true, `EnvMapPass tint+rotation illuminates PT quad blue (${blueTint.fg})`);
+
+    // 2. ProceduralNightSky.env -> PathTracer.envMap (no Scene.envMap set) drives Cycles-parity path-traced bg + NEE lighting.
+    const renderPtFromNightSky = async (zenithColour: number[], horizonColour: number[]) => {
+        const scene = makeMatteQuadScene(device);
+        const g = new RenderGraph(device, "A450NightPT");
+        g.onResize(W, H);
+        g.addPass(createPass(device, "VBufferRT", {}), "VBuf");
+        g.addPass(
+            createPass(device, "ProceduralNightSky", {
+                mode: "stars+nebula",
+                skyScale: 1.0,
+                starIntensity: 0.1,
+                zenithColour,
+                horizonColour,
+                groundColour: horizonColour,
+                envWidth: 128,
+            }),
+            "Night",
+        );
+        g.addPass(createPass(device, "PathTracer", { samplesPerPixel: 4, fixedSeed: 11 }), "PT");
+        g.addEdge("VBuf.vbuffer", "PT.vbuffer");
+        g.addEdge("Night.env", "PT.envMap");
+        g.markOutput("PT.color");
+        g.setScene(scene);
+        await g.init();
+        g.execute(device.renderContext);
+        expectEq(scene.getEnvMap(), null, "ProceduralNightSky.env -> PathTracer.envMap does not mutate Scene.envMap");
+        const buf = await readOut(device, g, "PT.color");
+        // Average a 4x4 background patch so a single star cannot dominate a 1-pixel probe.
+        const bg: [number, number, number] = [0, 0, 0];
+        for (let py = 2; py < 6; py++) {
+            for (let px = 2; px < 6; px++) {
+                const p = samplePixel(buf, px, py);
+                bg[0] += p[0] / 16; bg[1] += p[1] / 16; bg[2] += p[2] / 16;
+            }
+        }
+        return { fg: samplePixel(buf, W >> 1, H >> 1), bg };
+    };
+
+    const ptBlue = await renderPtFromNightSky([0.1, 0.2, 0.9], [0.1, 0.2, 0.7]);
+    const ptWarm = await renderPtFromNightSky([0.9, 0.15, 0.05], [0.7, 0.15, 0.05]);
+    expectEq(ptBlue.bg[2] > ptBlue.bg[0] * 2, true, `ProceduralNightSky.env drives PT blue background (${ptBlue.bg})`);
+    expectEq(ptBlue.fg[2] > ptBlue.fg[0] * 2, true, `ProceduralNightSky.env illuminates PT quad blue (${ptBlue.fg})`);
+    expectEq(ptWarm.fg[0] > ptWarm.fg[2] * 2, true, `ProceduralNightSky.env illuminates PT quad warm (${ptWarm.fg})`);
+});

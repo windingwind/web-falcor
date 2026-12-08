@@ -22,7 +22,9 @@ import {
     FieldType,
     readFrameClockState,
     bindEnvImportanceMap,
+    buildEnvImportanceMapFromTexture,
     createEnvImportanceSampler,
+    createEnvImportanceSetup,
     EmissivePowerSampler,
     EnvMapSampler,
     LightBVHSampler,
@@ -47,6 +49,8 @@ import {
     SampleGenerator,
     Sampler,
     Texture,
+    TextureAddressingMode,
+    TextureFilteringMode,
     registerRenderPass,
     type CompileData,
     type Device,
@@ -79,6 +83,12 @@ import {
     type MotionBlurShutterPosition,
 } from "./MotionBlurShutter.js";
 import { validateSurfaceWetnessProvenance } from "../Weather/SurfaceWetness.js";
+import {
+    defaultEnvTextureFormat,
+    isSupportedEnvTextureFormat,
+    validateEnvTextureField,
+    validateEnvTextureResource,
+} from "../RasterLighting/EnvPrefilterPass.js";
 import { pathLightBufferSize, readPathLightDistribution, type PathLightSamplerMode } from "./PathLightSampler.js";
 import {
     GridVolumeTracing,
@@ -310,6 +320,10 @@ export class PathTracer extends RenderPass {
     private envMapSampler: EnvMapSampler | null = null;
     private automaticEnvSource: EnvMap | null = null;
     private envImportanceSampler?: Sampler;
+    private hasEnvMapOverride = false;
+    private envOverrideSampler: Sampler | null = null;
+    private envOverrideSetup: ComputePass | null = null;
+    private envOverrideImportanceMap: Texture | null = null;
     private hasLightDistribution = false;
     private lightDistributionMode?: PathLightSamplerMode;
 
@@ -519,6 +533,14 @@ export class PathTracer extends RenderPass {
         r.addInput("environmentImportance", "PathLightSampler environment luminance hierarchy")
             .texture2D(0, 0, 1, 0).format(ResourceFormat.R32Float)
             .bindFlags(ResourceBindFlags.ShaderResource).flags(FieldFlags.Optional);
+        const envFmt = defaultEnvTextureFormat(this.device);
+        const connEnvMap = compileData.connectedResources?.getField("envMap");
+        const envInFmt = connEnvMap && isSupportedEnvTextureFormat(connEnvMap.format_, this.device) ? connEnvMap.format_ : envFmt;
+        r.addInput("envMap", "Optional lat-long HDR environment texture (overrides Scene.envMap, e.g. EnvMapPass.env or ProceduralNightSky.env)")
+            .texture2D(0, 0, 1, 0)
+            .format(envInFmt)
+            .bindFlags(ResourceBindFlags.ShaderResource)
+            .flags(FieldFlags.Optional);
         if (!usesShutterRays) {
             r.addInput("viewW", "World-space view direction (xyz float format)")
                 .bindFlags(ResourceBindFlags.ShaderResource)
@@ -661,6 +683,7 @@ export class PathTracer extends RenderPass {
                 throw new Error("PathTracer: environmentImportance expects a square R32Float mip hierarchy");
             }
         }
+        validateEnvTextureField("PathTracer", "envMap", data.connectedResources?.getField("envMap"), FieldType.Texture2D, this.device);
     }
 
     /** Mirrors PathTracer::getProperties (StaticParams + sampler options). */
@@ -866,7 +889,7 @@ export class PathTracer extends RenderPass {
                 : {}),
             INTERIOR_LIST_SLOT_COUNT: this.maxNestedMaterials,
             GBUFFER_ADJUST_SHADING_NORMALS: this.gbufferAdjustShadingNormals ? 1 : 0,
-            USE_ENV_LIGHT: scene.useEnvLight ? 1 : 0,
+            USE_ENV_LIGHT: (scene.useEnvLight || this.hasEnvMapOverride) ? 1 : 0,
             USE_ANALYTIC_LIGHTS: scene.useAnalyticLights ? 1 : 0,
             USE_EMISSIVE_LIGHTS: scene.useEmissiveLights ? 1 : 0,
             USE_CURVES: scene.hasCurves ? 1 : 0,
@@ -1031,9 +1054,61 @@ export class PathTracer extends RenderPass {
         const vbuffer = renderData.getTexture("vbuffer");
         const lightDistribution = renderData.getBuffer("lightDistribution");
         const envImportance = renderData.getTexture("environmentImportance");
-        if (lightDistribution && this.scene.useEnvLight && !envImportance) {
+        const envMapOverride = renderData.getTexture("envMap");
+        validateEnvTextureResource("PathTracer", "envMap", envMapOverride, ResourceType.Texture2D, this.device);
+        const hasEnvMapOverride = envMapOverride !== undefined;
+        if (this.hasEnvMapOverride !== hasEnvMapOverride) {
+            this.hasEnvMapOverride = hasEnvMapOverride;
+            this.recreatePrograms();
+        }
+        const useEnvLight = this.scene.useEnvLight || hasEnvMapOverride;
+        if (lightDistribution && useEnvLight && !envImportance && !hasEnvMapOverride) {
             throw new Error("PathTracer: weighted environment sampling requires the environmentImportance edge");
         }
+        if (envMapOverride) {
+            this.envOverrideSampler ??= new Sampler(this.device, {
+                magFilter: TextureFilteringMode.Linear,
+                minFilter: TextureFilteringMode.Linear,
+                mipFilter: TextureFilteringMode.Linear,
+                addressModeU: TextureAddressingMode.Wrap,
+                addressModeV: TextureAddressingMode.Clamp,
+                addressModeW: TextureAddressingMode.Clamp,
+            });
+            if (!envImportance) {
+                this.envOverrideSetup ??= createEnvImportanceSetup(this.device);
+                if (!this.envOverrideImportanceMap) {
+                    const dim = 512;
+                    this.envOverrideImportanceMap = new Texture(this.device, {
+                        type: ResourceType.Texture2D,
+                        width: dim,
+                        height: dim,
+                        arraySize: 1,
+                        mipLevels: Math.log2(dim) + 1,
+                        format: ResourceFormat.R32Float,
+                        bindFlags: ResourceBindFlags.ShaderResource | ResourceBindFlags.RenderTarget | ResourceBindFlags.UnorderedAccess,
+                        name: "PathTracer::envOverrideImportanceMap",
+                    });
+                }
+                buildEnvImportanceMapFromTexture(
+                    this.envOverrideSetup,
+                    ctx,
+                    envMapOverride,
+                    this.envOverrideSampler,
+                    this.envOverrideImportanceMap,
+                );
+            }
+        }
+        const bindEnvOverride = (root: ShaderVar) => {
+            if (!envMapOverride) return;
+            const envVar = root["gScene"]["envMap"] as ShaderVar;
+            const data = envVar["data"] as ShaderVar;
+            data["transform"] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+            data["invTransform"] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+            data["tint"] = [1, 1, 1];
+            data["intensity"] = 1;
+            envVar["envMap"] = envMapOverride;
+            envVar["envSampler"] = this.envOverrideSampler!;
+        };
         const lightMode = lightDistribution ? readPathLightDistribution(renderData, lightDistribution, this.scene) : undefined;
         if (this.lightDistributionMode !== lightMode) {
             this.lightDistributionMode = lightMode;
@@ -1276,11 +1351,12 @@ export class PathTracer extends RenderPass {
                 generator["sampleOffset"] = this.sampleOffset!;
             } else {
                 this.scene.bindShaderData(root);
+                bindEnvOverride(root);
                 // GeneratePaths can reflect this binding even when only trace samples it.
                 if (lightDistribution) this.trySet(root, "gPathLightDistribution", lightDistribution);
                 if (this.rtxdi) this.rtxdi.setShaderData(root, mvec);
                 this.bindStats(root, frameDim);
-                if (this.scene.useEnvLight) {
+                if (useEnvLight) {
                     generator["samplingControls"]["sampleClampDirect"] = this.sampleClampDirect;
                 }
                 this.bindPathTracerData(generator, vbuffer, color, frameDim);
@@ -1298,6 +1374,7 @@ export class PathTracer extends RenderPass {
         const trace = (pass: ComputePass) => {
             const root = pass.getRootVar();
             this.scene!.bindShaderData(root);
+            bindEnvOverride(root);
             if (this.rtxdi) this.rtxdi.setShaderData(root, mvec);
             this.bindStats(root, frameDim);
             const block = root["gPathTracer"] as ShaderVar;
@@ -1358,10 +1435,13 @@ export class PathTracer extends RenderPass {
             }
             if (this.lightBVHSampler) this.lightBVHSampler.bindShaderData(block["emissiveSampler"] as ShaderVar);
             const envSampler = block["envMapSampler"] as ShaderVar;
-            if (this.scene!.useEnvLight) {
+            if (useEnvLight) {
                 if (envImportance) {
                     this.envImportanceSampler ??= createEnvImportanceSampler(this.device);
                     bindEnvImportanceMap(envSampler, envImportance, this.envImportanceSampler);
+                } else if (envMapOverride) {
+                    this.envImportanceSampler ??= createEnvImportanceSampler(this.device);
+                    bindEnvImportanceMap(envSampler, this.envOverrideImportanceMap!, this.envImportanceSampler);
                 } else {
                     const env = this.scene!.getEnvMap()!;
                     if (!this.envMapSampler || this.automaticEnvSource !== env) {

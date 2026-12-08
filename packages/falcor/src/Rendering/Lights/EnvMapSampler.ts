@@ -75,11 +75,18 @@ export function createEnvImportanceSetup(device: Device): ComputePass {
     return ComputePass.create(device, { path: kShaderFilenameSetup });
 }
 
-/** Builds the native hierarchy into a caller-owned graph resource. */
-export function buildEnvImportanceMap(setup: ComputePass, ctx: RenderContext, envMap: EnvMap, target: Texture, samples = kDefaultSpp): void {
+/** Builds the native hierarchy from an arbitrary lat-long Texture2D + Sampler into a caller-owned graph resource. */
+export function buildEnvImportanceMapFromTexture(
+    setup: ComputePass,
+    ctx: RenderContext,
+    envTexture: Texture,
+    envSampler: Sampler,
+    target: Texture,
+    samples = kDefaultSpp,
+): void {
     const root = setup.getRootVar();
-    root["gEnvMap"] = envMap.texture;
-    root["gEnvSampler"] = envMap.sampler;
+    root["gEnvMap"] = envTexture;
+    root["gEnvSampler"] = envSampler;
     root["gImportanceMap"] = target;
     const samplesX = Math.max(1, Math.floor(Math.sqrt(samples)));
     const samplesY = Math.floor(samples / samplesX);
@@ -89,6 +96,11 @@ export function buildEnvImportanceMap(setup: ComputePass, ctx: RenderContext, en
     root["CB"]["invSamples"] = 1 / (samplesX * samplesY);
     setup.execute(ctx, target.width, target.height);
     target.generateMips(ctx);
+}
+
+/** Builds the native hierarchy into a caller-owned graph resource. */
+export function buildEnvImportanceMap(setup: ComputePass, ctx: RenderContext, envMap: EnvMap, target: Texture, samples = kDefaultSpp): void {
+    buildEnvImportanceMapFromTexture(setup, ctx, envMap.texture, envMap.sampler, target, samples);
 }
 
 export function bindEnvImportanceMap(var_: ShaderVar, map: Texture, sampler: Sampler): void {

@@ -4,7 +4,7 @@
  *  - EnvMapPass HDRI graph node (`envIn`, `dst`, `env`, intensity/tint/rotation/backgroundColor)
  */
 import { describe, expect, it } from "vitest";
-import { FieldType, Properties, ResourceFormat, type Device, type RenderContext } from "@web-falcor/falcor";
+import { FieldType, Properties, RenderData, RenderPass, RenderPassReflection, ResourceFormat, Texture, type Device, type RenderContext } from "@web-falcor/falcor";
 import {
     ProceduralNightSky,
     kDefaultNightSky,
@@ -12,6 +12,7 @@ import {
 } from "../src/Sky/ProceduralNightSky.js";
 import { EnvMapPass, kDefaultEnvMapPass, kDefaultEnvMapPassWidth } from "../src/Sky/EnvMapPass.js";
 import { EnvPrefilterPass } from "../src/RasterLighting/EnvPrefilterPass.js";
+import { PathTracer } from "../src/PathTracer/PathTracer.js";
 
 const stubDevice = {} as Device;
 const noFloat32FilterDevice = {
@@ -141,5 +142,33 @@ describe("A369: ProceduralNightSky env edge + EnvMapPass HDRI graph node", () =>
         const rt = new EnvMapPass(stubDevice, envPass.getProperties());
         expect(rt.getProperties().get("envFile")).toBe("sky/sunset.hdr");
         expect(rt.params.intensity).toBe(1.5);
+    });
+
+    it("A450: EnvMapPass overrides initAsync, fails closed when envFile is unloaded, and PathTracer accepts optional envMap Texture2D", () => {
+        const envPass = new EnvMapPass(stubDevice, new Properties({ envFile: "sky/sunset.hdr" }));
+        expect(envPass.initAsync).not.toBe(RenderPass.prototype.initAsync);
+
+        // Execute fails closed when envFile is configured without initAsync() having loaded it.
+        const fakeDst = Object.assign(Object.create(Texture.prototype), { width: 8, height: 8 }) as Texture;
+        const rd = new RenderData(new Map([["dst", fakeDst]]), [8, 8]);
+        expect(() => envPass.execute({} as RenderContext, rd)).toThrow(/not loaded yet/i);
+
+        // PathTracer reflects optional envMap Texture2D compatible with EnvMapPass.env / ProceduralNightSky.env.
+        const pt = new PathTracer(stubDevice, new Properties({}));
+        const ptRefl = pt.reflect({ defaultTexDims: [320, 180] });
+        const envField = ptRefl.getField("envMap")!;
+        expect(envField.isInput()).toBe(true);
+        expect(envField.isOptional()).toBe(true);
+        expect(envField.type_).toBe(FieldType.Texture2D);
+
+        const envOut = envPass.reflect({ defaultTexDims: [320, 180] }).getField("env")!;
+        const ptConn = new RenderPassReflection();
+        ptConn.addInput("envMap", "envMap").texture2D(envOut.width, envOut.height).format(envOut.format_);
+        expect(() => pt.compile({} as RenderContext, { defaultTexDims: [320, 180], connectedResources: ptConn })).not.toThrow();
+
+        // Reject TextureCube on PathTracer.envMap.
+        const ptCubeConn = new RenderPassReflection();
+        ptCubeConn.addInput("envMap", "envMap").textureCube(64, 64, 1).format(ResourceFormat.RGBA16Float);
+        expect(() => pt.compile({} as RenderContext, { defaultTexDims: [320, 180], connectedResources: ptCubeConn })).toThrow(/Texture2D/);
     });
 });
