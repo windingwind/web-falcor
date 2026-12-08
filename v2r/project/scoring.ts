@@ -22,6 +22,7 @@ import { resolve } from "node:path";
 import { encodeRgbaFloatToPng } from "./png.js";
 import { parseHeldOutView, type HeldOutView } from "./held-out-view.js";
 import { parseProjectManifest, type ProjectManifest } from "./schema.js";
+import { verifySnapshotHashes } from "./artifacts.mjs";
 import { kScoreAccumulate, kScoreRetryAccumulate, parseAccumulate } from "./render-protocol.mjs";
 
 export const kScoringSchemaVersion = "v2r-d146-scoring/1" as const;
@@ -107,33 +108,69 @@ export function readProgramDir(dir: string): ProgramDir {
 
 export interface SubmittedSnapshot {
     readonly program: ProgramDir;
-    /** `snapshot`: artifacts/rNN/src/ (A462). `live`: the project files, used only while A462 is not on main. */
-    readonly source: "snapshot" | "live";
-    readonly round: string | null;
+    /** Immutable submitted snapshot under `artifacts/rNN/src/`. */
+    readonly source: "snapshot";
+    readonly round: string;
 }
 
 /**
- * Finds the program to score. A462 stores one copy per round in `artifacts/rNN/src/` and `submit {round}`
- * binds a round; this adapter reads that layout. Without a snapshot (A462 not landed) it falls back to the
- * live project files and says so in the output.
+ * Resolves the submitted snapshot to score from `artifacts/submission.json` (or an explicit `round`),
+ * verifying `run.json` eligibility (`ok`, `compliant`, `runnable`) and `srcHashes` integrity.
  */
 export function resolveSubmittedSnapshot(projectDir: string, round?: string | number): SubmittedSnapshot {
     const root = resolve(projectDir);
     const artifacts = resolve(root, "artifacts");
-    const rounds = existsSync(artifacts) ? readdirSync(artifacts).filter((d) => /^r\d+$/.test(d)).sort() : [];
-    const withSrc = rounds.filter((r) => existsSync(resolve(artifacts, r, "src", "graph.ts")));
-    let name: string | null = null;
+    let name: string;
+    let expectedHashes: Record<string, string> | null = null;
+
     if (round !== undefined) {
         name = typeof round === "number" ? `r${String(round).padStart(2, "0")}` : round;
         if (!/^r\d+$/.test(name)) throw new Error(`round must look like r03, got '${name}'`);
-        if (!existsSync(resolve(artifacts, name, "src", "graph.ts"))) {
-            throw new Error(`round ${name} has no snapshot (artifacts/${name}/src/graph.ts)`);
+    } else {
+        const subPath = resolve(artifacts, "submission.json");
+        if (!existsSync(subPath)) {
+            throw new Error(`No submission found at '${subPath}'. Call submit before scoring.`);
         }
-    } else if (withSrc.length > 0) {
-        name = withSrc[withSrc.length - 1]!;
+        let sub: Record<string, unknown>;
+        try {
+            sub = JSON.parse(readFileSync(subPath, "utf8")) as Record<string, unknown>;
+        } catch (e) {
+            throw new Error(`Failed to parse '${subPath}': ${String(e)}`);
+        }
+        if (typeof sub["round"] !== "string" || !/^r\d+$/.test(sub["round"])) {
+            throw new Error(`submission.json has invalid round '${String(sub["round"])}'; expected 'rNN'.`);
+        }
+        if (sub["compliant"] !== true || sub["runnable"] !== true) {
+            throw new Error(`submission.json round '${sub["round"]}' is not compliant and runnable.`);
+        }
+        name = sub["round"];
+        if (sub["srcHashes"] && typeof sub["srcHashes"] === "object" && !Array.isArray(sub["srcHashes"])) {
+            expectedHashes = sub["srcHashes"] as Record<string, string>;
+        }
     }
-    if (name === null) return { program: readProgramDir(root), source: "live", round: null };
-    return { program: readProgramDir(resolve(artifacts, name, "src")), source: "snapshot", round: name };
+
+    const runJsonPath = resolve(artifacts, name, "run.json");
+    if (existsSync(runJsonPath)) {
+        const runData = JSON.parse(readFileSync(runJsonPath, "utf8")) as Record<string, unknown>;
+        if (runData["ok"] !== true || runData["compliant"] !== true || runData["runnable"] !== true) {
+            throw new Error(`round '${name}' is not eligible for scoring (ok=${runData["ok"] === true}, compliant=${runData["compliant"] === true}, runnable=${runData["runnable"] === true}).`);
+        }
+        if (!expectedHashes && runData["srcHashes"] && typeof runData["srcHashes"] === "object" && !Array.isArray(runData["srcHashes"])) {
+            expectedHashes = runData["srcHashes"] as Record<string, string>;
+        }
+    }
+
+    const snapDir = resolve(artifacts, name, "src");
+    if (!existsSync(resolve(snapDir, "graph.ts"))) {
+        throw new Error(`round ${name} has no snapshot (artifacts/${name}/src/graph.ts)`);
+    }
+    if (expectedHashes) {
+        const hashErrors = verifySnapshotHashes(snapDir, expectedHashes);
+        if (hashErrors.length > 0) {
+            throw new Error(`round ${name} snapshot failed hash verification: ${hashErrors.join("; ")}`);
+        }
+    }
+    return { program: readProgramDir(snapDir), source: "snapshot", round: name };
 }
 
 export interface RenderedImage {
@@ -165,7 +202,7 @@ export interface RendersManifest {
     /** A471: the answer on the first view at both accumulation counts (the old convergence rule), when asked for. */
     readonly convergence?: { readonly view: number; readonly frame: number; readonly low: ConvergenceImage; readonly high: ConvergenceImage };
     readonly startValidMax: number;
-    readonly snapshot: { readonly source: "snapshot" | "live"; readonly round: string | null };
+    readonly snapshot: { readonly source: "snapshot"; readonly round: string };
     readonly bundleSha256: string;
     readonly programs: Readonly<Partial<Record<ScoringProgram, RenderedProgram>>>;
 }

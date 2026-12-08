@@ -450,14 +450,15 @@ if (cmd === "list") {
             ...(sequence ? { sequence } : {}),
             listPorts,
         }),
-    }).catch((error) => new Response(JSON.stringify({ error: String(error) }), { status: 503 }));
+    }).catch((error) => new Response(JSON.stringify({ error: String(error), infraError: true }), { status: 503 }));
     const rawText = await resp.text();
     let body = {};
     try {
         body = rawText ? JSON.parse(rawText) : {};
     } catch {
-        body = { error: `Driver HTTP ${resp.status}: non-JSON response: ${rawText.slice(0, 2000)}` };
+        body = { error: `Driver HTTP ${resp.status}: non-JSON response: ${rawText.slice(0, 2000)}`, infraError: resp.status >= 500 };
     }
+    const infraError = Boolean(body.infraError || (!resp.ok && resp.status >= 500));
     const out = body.out ?? {};
     const errors = Array.isArray(out.errors) ? [...out.errors] : [];
     const structuredErrors = Array.isArray(out.structuredErrors) ? [...out.structuredErrors] : [];
@@ -478,7 +479,7 @@ if (cmd === "list") {
     const diagnosed = addFixHints(structuredErrors, sourcePaths);
     if (listPorts) {
         const ok = Boolean(resp.ok && out.ok && errors.length === 0);
-        console.log(JSON.stringify({ ok, ports: out.ports ?? [], errors, structuredErrors: diagnosed }, null, 2));
+        console.log(JSON.stringify({ ok, ...(infraError ? { infraError: true } : {}), ports: out.ports ?? [], errors, structuredErrors: diagnosed }, null, 2));
         if (!ok) process.exit(1);
         process.exit(0);
     }
@@ -527,6 +528,7 @@ if (cmd === "list") {
     const summary = {
         schema: "v2r-run/1",
         ok,
+        ...(infraError ? { infraError: true } : {}),
         compliant: true,
         runnable: ok,
         mode,

@@ -177,7 +177,7 @@ export async function submitRound(rootDir, manifest, roundName) {
             if (!existsSync(runJsonPath)) continue;
             try {
                 const runData = JSON.parse(readFileSync(runJsonPath, "utf8"));
-                if (runData.ok && runData.compliant !== false && runData.runnable !== false) {
+                if (runData.ok === true && runData.compliant === true && runData.runnable === true) {
                     chosenRound = r;
                     break;
                 }
@@ -193,8 +193,8 @@ export async function submitRound(rootDir, manifest, roundName) {
         }
     }
 
-    if (!/^(r|preview_)\d+$/.test(chosenRound)) {
-        return fail("submit", "INVALID_ROUND", `Invalid round identifier '${chosenRound}'; expected 'rNN'.`);
+    if (!/^r\d+$/.test(chosenRound)) {
+        return fail("submit", "INVALID_ROUND", `Invalid round identifier '${chosenRound}'; expected 'rNN' (previews cannot be submitted).`);
     }
 
     const roundDir = resolve(artRoot, chosenRound);
@@ -210,33 +210,40 @@ export async function submitRound(rootDir, manifest, roundName) {
         return fail("submit", "ROUND_CORRUPT", `Failed to parse artifacts/${chosenRound}/run.json: ${String(e)}`);
     }
 
-    if (!runData.ok || runData.compliant === false || runData.runnable === false) {
+    if (runData.ok !== true || runData.compliant !== true || runData.runnable !== true) {
         return fail(
             "submit",
             "ROUND_NOT_ELIGIBLE",
-            `Round '${chosenRound}' is not compliant and runnable (ok=${Boolean(runData.ok)}, compliant=${runData.compliant !== false}).`,
-            ["Submit a round whose run.json has ok=true and compliant=true."],
+            `Round '${chosenRound}' is not compliant and runnable (ok=${runData.ok === true}, compliant=${runData.compliant === true}, runnable=${runData.runnable === true}).`,
+            ["Submit a round whose run.json has ok=true, compliant=true, and runnable=true."],
         );
     }
 
-    const snapshotRel = runData.snapshotDir ?? `artifacts/${chosenRound}/src`;
+    const snapshotRel = `artifacts/${chosenRound}/src`;
     const snapshotAbs = resolve(rootDir, snapshotRel);
     if (!existsSync(resolve(snapshotAbs, "graph.ts"))) {
         return fail("submit", "SNAPSHOT_MISSING", `Round '${chosenRound}' is missing snapshot '${snapshotRel}/graph.ts'.`);
     }
 
-    if (runData.srcHashes) {
-        const hashErrors = verifySnapshotHashes(snapshotAbs, runData.srcHashes);
-        if (hashErrors.length > 0) {
-            return {
-                ok: false,
-                status: "FAIL",
-                error: hashErrors[0],
-                errors: hashErrors,
-                structuredErrors: hashErrors.map((t) => makeStructuredError("submit", t, "SNAPSHOT_TAMPERED")),
-                fixes: ["Re-run cleanly without modifying files inside artifacts/."],
-            };
-        }
+    if (!runData.srcHashes || typeof runData.srcHashes !== "object" || Object.keys(runData.srcHashes).length === 0) {
+        return fail(
+            "submit",
+            "SNAPSHOT_HASHES_MISSING",
+            `Round '${chosenRound}' run.json is missing srcHashes; cannot verify snapshot integrity.`,
+            ["Re-run cleanly so run.json records srcHashes for the snapshot."],
+        );
+    }
+
+    const hashErrors = verifySnapshotHashes(snapshotAbs, runData.srcHashes);
+    if (hashErrors.length > 0) {
+        return {
+            ok: false,
+            status: "FAIL",
+            error: hashErrors[0],
+            errors: hashErrors,
+            structuredErrors: hashErrors.map((t) => makeStructuredError("submit", t, "SNAPSHOT_TAMPERED")),
+            fixes: ["Re-run cleanly without modifying files inside artifacts/."],
+        };
     }
 
     // Re-run the shared rule check directly on the immutable snapshot directory against the project's baseline.

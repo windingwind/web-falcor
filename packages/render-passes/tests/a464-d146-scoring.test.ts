@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -19,7 +20,31 @@ afterEach(() => {
 const view = { origin: [0, 1, 4], target: [0, 0, 0], up: [0, 1, 0], fovY: 40 };
 const bundleJson = { schema: "v2r-d146-scoring/1", scorer: "effect-score/3", views: [view, { ...view, origin: [3, 1, 3] }] };
 
-function makeItem(opts: { base?: boolean } = {}): { project: string; bundle: string; out: string } {
+function writeRound(project: string, round: string, graphContent: string, opts: { ok?: boolean; compliant?: boolean; runnable?: boolean; submit?: boolean } = {}): string {
+    const ok = opts.ok ?? true;
+    const compliant = opts.compliant ?? true;
+    const runnable = opts.runnable ?? true;
+    const snap = resolve(project, "artifacts", round, "src");
+    mkdirSync(snap, { recursive: true });
+    writeFileSync(resolve(snap, "graph.ts"), graphContent, "utf8");
+    const hash = createHash("sha256").update(graphContent, "utf8").digest("hex");
+    const srcHashes = { "graph.ts": hash };
+    writeFileSync(
+        resolve(project, "artifacts", round, "run.json"),
+        JSON.stringify({ ok, compliant, runnable, round, snapshotDir: `artifacts/${round}/src`, srcHashes }),
+        "utf8",
+    );
+    if (opts.submit) {
+        writeFileSync(
+            resolve(project, "artifacts", "submission.json"),
+            JSON.stringify({ schema: "v2r-submission/1", round, compliant, runnable, snapshotDir: `artifacts/${round}/src`, srcHashes }),
+            "utf8",
+        );
+    }
+    return snap;
+}
+
+function makeItem(opts: { base?: boolean; withSubmission?: boolean } = {}): { project: string; bundle: string; out: string; submittedDir: string } {
     const root = mkdtempSync(resolve(tmpdir(), "a464-"));
     dirs.push(root);
     const project = resolve(root, "item");
@@ -30,7 +55,10 @@ function makeItem(opts: { base?: boolean } = {}): { project: string; bundle: str
         writeFileSync(resolve(bundle, p, "graph.ts"), `// ${p}\nexport const buildGraph = () => null;\n`);
     }
     writeFileSync(resolve(bundle, "scoring.json"), JSON.stringify(bundleJson));
-    return { project, bundle, out: resolve(root, "out") };
+    const submittedDir = opts.withSubmission === false
+        ? resolve(project, "artifacts", "r00", "src")
+        : writeRound(project, "r00", readFileSync(resolve(project, "graph.ts"), "utf8"), { submit: true });
+    return { project, bundle, out: resolve(root, "out"), submittedDir };
 }
 
 /** Stub driver: one float RGBA image per request; records requests. */
@@ -71,20 +99,20 @@ describe("A464 D146 scoring contract", () => {
         expect(kD146TaskText).not.toMatch(/Recover/);
     });
 
-    it("binds the submitted round to its snapshot and falls back to the live files only without one", () => {
-        const { project } = makeItem();
-        const live = resolveSubmittedSnapshot(project);
-        expect(live.source).toBe("live");
-        for (const r of ["r00", "r01"]) {
-            const src = resolve(project, "artifacts", r, "src");
-            mkdirSync(src, { recursive: true });
-            writeFileSync(resolve(src, "graph.ts"), `// ${r}\n`);
-        }
-        mkdirSync(resolve(project, "artifacts", "r02"), { recursive: true }); // a round without a snapshot
-        expect(resolveSubmittedSnapshot(project)).toMatchObject({ source: "snapshot", round: "r01" });
+    it("binds the submitted round from submission.json, rejects missing submission, and verifies hashes", () => {
+        const { project } = makeItem({ withSubmission: false });
+        expect(() => resolveSubmittedSnapshot(project)).toThrow(/No submission found/);
+        writeRound(project, "r00", "// r00\n", { submit: true });
+        // A newer non-compliant round must NOT override submission.json.
+        writeRound(project, "r01", "// r01 bad\n", { ok: false, compliant: false, runnable: false });
+        mkdirSync(resolve(project, "artifacts", "r02"), { recursive: true });
+        expect(resolveSubmittedSnapshot(project)).toMatchObject({ source: "snapshot", round: "r00" });
         expect(resolveSubmittedSnapshot(project, 0)).toMatchObject({ round: "r00" });
-        expect(resolveSubmittedSnapshot(project, "r00").program.sha256).not.toBe(resolveSubmittedSnapshot(project, "r01").program.sha256);
+        expect(() => resolveSubmittedSnapshot(project, "r01")).toThrow(/not eligible/);
         expect(() => resolveSubmittedSnapshot(project, "r02")).toThrow(/no snapshot/);
+        // Tampering with snapshot graph.ts fails hash verification.
+        writeFileSync(resolve(project, "artifacts", "r00", "src", "graph.ts"), "// tampered\n", "utf8");
+        expect(() => resolveSubmittedSnapshot(project)).toThrow(/hash verification/);
     });
 
     it("renders answer, answer replay, start and the submitted snapshot on every held-out view", async () => {
@@ -100,15 +128,14 @@ describe("A464 D146 scoring contract", () => {
         }
         expect(requests.map((r) => (r["view"] as { origin: number[] }).origin[0])).toEqual([0, 3, 0, 3, 0, 3, 0, 3]);
         expect(m.programs.submitted!.runnable).toBe(true);
-        expect(m.snapshot.source).toBe("live");
+        expect(m.snapshot).toEqual({ source: "snapshot", round: "r00" });
         expect(m.programs.answer!.sha256).toBe(m.programs.answer_replay!.sha256);
         expect(existsSync(resolve(out, "answer/v1_f0.png"))).toBe(true);
         expect(JSON.parse(readFileSync(resolve(out, "renders.json"), "utf8")).schema).toBe("v2r-d146-renders/1");
     });
 
     it("uses the base program when the bundle has one, and counts NaN pixels of the submission", async () => {
-        const { project, bundle, out } = makeItem({ base: true });
-        const submittedDir = resolve(project);
+        const { project, bundle, out, submittedDir } = makeItem({ base: true });
         const { fetchFn } = stubDriver({ nan: (req) => req["projectDir"] === submittedDir });
         const m = await renderScoringSet({ projectDir: project, bundleDir: bundle, outDir: out, fetchFn });
         expect(m.programs.base).toBeDefined();
@@ -116,8 +143,8 @@ describe("A464 D146 scoring contract", () => {
     });
 
     it("marks a submission that fails to build as not runnable and keeps the error text", async () => {
-        const { project, bundle, out } = makeItem();
-        const { fetchFn } = stubDriver({ fail: (req) => req["projectDir"] === resolve(project) });
+        const { project, bundle, out, submittedDir } = makeItem();
+        const { fetchFn } = stubDriver({ fail: (req) => req["projectDir"] === submittedDir });
         const m = await renderScoringSet({ projectDir: project, bundleDir: bundle, outDir: out, fetchFn });
         expect(m.programs.submitted!.runnable).toBe(false);
         expect(m.programs.submitted!.errors[0]).toMatch(/build failed/);

@@ -513,7 +513,7 @@ export class ProjectWorkspace {
         });
 
         const warnings = params.outputs.flatMap((o) => pictureWarnings(o.name, pictureChecks(o.rgba, o.width, o.height), undefined));
-        const compliant = params.compliant ?? true;
+        const compliant = params.compliant === true;
         const structuredErrors = addFixHints(params.structuredErrors ?? [], Object.keys(snap.srcHashes));
         const summary: RunArtifactSummary = {
             schema: "v2r-run/1",

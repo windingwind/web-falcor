@@ -560,11 +560,16 @@ describe("D146 unified item format (v2r-project/1)", () => {
             expect(savedSub.round).toBe("r00");
             expect(savedSub.programSha256).toBe(r00.json["programSha256"]);
 
-            // 6. submit r01 (non-runnable) rejected cleanly.
+            // 6. submit r01 (non-runnable) and submit preview_00 (preview) rejected cleanly.
             const subBad = await runCli(dir, ["submit", "r01"]);
             expect(subBad.code).toBe(1);
             expect(subBad.json["ok"]).toBe(false);
             expect((subBad.json["structuredErrors"] as { code: string }[])[0]!.code).toBe("ROUND_NOT_ELIGIBLE");
+
+            const subPreview = await runCli(dir, ["submit", "preview_00"]);
+            expect(subPreview.code).toBe(1);
+            expect(subPreview.json["ok"]).toBe(false);
+            expect((subPreview.json["structuredErrors"] as { code: string }[])[0]!.code).toBe("INVALID_ROUND");
 
             // 7. Tampering with r00 snapshot caught by submit hash verification.
             writeFileSync(resolve(dir, "artifacts/r00/src/graph.ts"), "// tampered\n", "utf8");
