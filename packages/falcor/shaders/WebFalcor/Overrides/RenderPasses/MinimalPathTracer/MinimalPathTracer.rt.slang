@@ -434,7 +434,9 @@ float3 tracePath(const uint2 pixel, const uint2 frameDim)
         const ShadingData sd = loadShadingData(hit, primaryRayOrigin, primaryRayDir);
         const float3 normal = dot(sd.faceN, primaryRayDir) >= 0.f ? sd.faceN : -sd.faceN;
         const float3 afterHit = computeRayOrigin(sd.posW, normal);
-        const Ray ray = Ray(primaryRayOrigin, primaryRayDir, afterAlphaBlendHit(dot(afterHit - primaryRayOrigin, primaryRayDir)), kRayTMax);
+        const float farT = gScene.camera.getRayClipInterval(primaryRayDir).y;
+        const float afterT = afterAlphaBlendHit(dot(afterHit - primaryRayOrigin, primaryRayDir));
+        const Ray ray = Ray(primaryRayOrigin, primaryRayDir, afterT, farT);
         SceneRayQuery<1> query;
         float hitT;
         if (!query.traceAlphaScatter(ray, MAX_TRANSPARENT_BOUNCES, transparentBounces, sg, hit, hitT, true)) return float3(0.f);

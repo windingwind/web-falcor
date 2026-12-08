@@ -727,6 +727,33 @@ gpuTest("GltfKhrMaterials.blendFiftyPercentQuadEqualsMix", async ({ device }) =>
     expectEq(b2.every((v, i) => Object.is(v, l2[i])), true, "no-BLEND scene: ForwardAlphaBlend.dst is bitwise identical to Light.color");
 });
 
+gpuTest("GltfKhrMaterials.blendKeepsCameraFarClip", async ({ device }) => {
+    const manager = new TextureManager();
+    const materials = await buildGltfMaterials([
+        { pbrMetallicRoughness: { baseColorFactor: [1, 0, 0, 1] }, extensions: { KHR_materials_unlit: {} } },
+        { alphaMode: "BLEND", pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 0] } },
+    ], [], manager);
+    const background = panel();
+    const separator = panel();
+    separator.materialID = 1;
+    separator.vertices = separator.vertices.map(v => ({ ...v, position: new float3(v.position.x, v.position.y, 0.5) }));
+    const scene = await sceneWith(device, [background, separator], materials, [], manager);
+    scene.setEnvMap(new EnvMap(device, { width: 1, height: 1, data: new Float32Array([0, 0, 0, 1]) } as never));
+    scene.camera.setPosition(new float3(0, 0, 3));
+    scene.camera.setTarget(new float3(0, 0, 0));
+    scene.camera.setAspectRatio(1);
+    for (const tracer of ["PathTracer", "MinimalPathTracer"]) {
+        const graph = buildGraph(device, scene, [[tracer, "PT"]], [["G.vbuffer", "PT.vbuffer"]],
+            ["PT.color"], kSize, kSize);
+        scene.camera.setDepthRange(0.1, 4);
+        graph.execute(device.renderContext);
+        expectClose((await readOutput(device, graph, "PT.color"))[kCenter]!, 1, 1e-4, `${tracer} sees the panel through BLEND`);
+        scene.camera.setDepthRange(0.1, 2.75);
+        graph.execute(device.renderContext);
+        expectClose((await readOutput(device, graph, "PT.color"))[kCenter]!, 0, 1e-4, `${tracer} clips the panel beyond BLEND`);
+    }
+});
+
 gpuTest("GltfKhrMaterials.blendShadowTransmittance", async ({ device }) => {
     // render-fix step 11 (I10 BLEND): a 50% alpha BLEND blocker between a directional light and an opaque white
     // receiver transmits (1 - alpha) = 0.5 of the light in both RayTraced and ShadowMap modes (not 0 as opaque).

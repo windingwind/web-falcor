@@ -382,8 +382,8 @@ struct Scheduler
         logTraceRay(PixelStatsRayType::ClosestHit);
         Ray ray = path.getScatterRay();
         ray.tMin = max(ray.tMin, tMin);
-#if PT_CAMERA_SHUTTER
         ray.tMax = tMax;
+#if PT_CAMERA_SHUTTER
         const bool hasPreviousScatter = advanceVertex && path.getVertexIndex() > 1;
 #else
         const bool hasPreviousScatter = advanceVertex;
@@ -467,7 +467,8 @@ struct Scheduler
 #if TRACE_GRID_VOLUMES && defined(SCENE_HAS_ALPHA_BLEND)
         if (PathTracedGridVolume::meetsVolume(path.origin, path.dir, 0.f, kRayTMax))
         {
-            nextHit(path, lightSamplePos, rayTime, 0.f, !path.isHit());
+            const float farT = gScene.camera.getRayClipInterval(path.dir).y;
+            nextHit(path, lightSamplePos, rayTime, 0.f, !path.isHit(), farT);
             while (path.isActive()) nextHit(path, lightSamplePos, rayTime);
             gPathTracer.writeOutput(path);
             return;
@@ -482,7 +483,9 @@ struct Scheduler
                 const ShadingData sd = loadShadingData(path.hit, path.origin, path.dir);
                 const float3 normal = dot(sd.faceN, path.dir) >= 0.f ? sd.faceN : -sd.faceN;
                 const float3 afterHit = computeRayOrigin(sd.posW, normal);
-                nextHit(path, lightSamplePos, rayTime, afterAlphaBlendHit(dot(afterHit - path.origin, path.dir)), false);
+                // A null event advances the ray without starting a new camera segment.
+                const float farT = gScene.camera.getRayClipInterval(path.dir).y;
+                nextHit(path, lightSamplePos, rayTime, afterAlphaBlendHit(dot(afterHit - path.origin, path.dir)), false, farT);
                 while (path.isActive()) nextHit(path, lightSamplePos, rayTime);
             }
 #if !defined(DELTA_REFLECTION_PASS) && !defined(DELTA_TRANSMISSION_PASS)

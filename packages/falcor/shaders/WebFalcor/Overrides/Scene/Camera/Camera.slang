@@ -18,6 +18,13 @@ struct Camera
     float4x4 getViewProj() { return data.viewProjMat; }
     bool isOrthographic() { return data.projMat[3][3] != 0.f; }
 
+    /** Convert the camera's view-depth planes to distances along its normalized ray. */
+    float2 getRayClipInterval(const float3 rayDir)
+    {
+        const float invCos = isOrthographic() ? 1.f : 1.f / dot(normalize(data.cameraW), rayDir);
+        return float2(data.nearZ, data.farZ) * invCos;
+    }
+
     /** Computes a camera ray for a given pixel assuming a pinhole (or orthographic) camera model.
         The camera jitter is taken into account to compute the sample position on the image plane.
         \param[in] pixel Pixel coordinates with origin in top-left.
@@ -46,9 +53,9 @@ struct Camera
         ray.origin = data.posW;
         ray.dir = normalize(computeNonNormalizedRayDirPinhole(pixel, frameDim, applyJitter));
 
-        float invCos = 1.f / dot(normalize(data.cameraW), ray.dir);
-        ray.tMin = data.nearZ * invCos;
-        ray.tMax = data.farZ * invCos;
+        const float2 clip = getRayClipInterval(ray.dir);
+        ray.tMin = clip.x;
+        ray.tMax = clip.y;
 
         return ray;
     }
@@ -106,9 +113,9 @@ struct Camera
         ray.origin += data.apertureRadius * (apertureSample.x * normalize(data.cameraU) + apertureSample.y * normalize(data.cameraV));
         ray.dir = normalize(rayTarget - ray.origin);
 
-        float invCos = 1.f / dot(normalize(data.cameraW), ray.dir);
-        ray.tMin = data.nearZ * invCos;
-        ray.tMax = data.farZ * invCos;
+        const float2 clip = getRayClipInterval(ray.dir);
+        ray.tMin = clip.x;
+        ray.tMax = clip.y;
 
         return ray;
     }
