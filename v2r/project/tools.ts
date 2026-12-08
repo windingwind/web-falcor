@@ -232,6 +232,7 @@ export class ProjectWorkspace {
         const entries: FileEntry[] = [];
         const walk = (dir: string) => {
             for (const item of readdirSync(dir, { withFileTypes: true })) {
+                if (item.name.startsWith(".")) continue;
                 const abs = resolve(dir, item.name);
                 if (item.isDirectory()) {
                     walk(abs);

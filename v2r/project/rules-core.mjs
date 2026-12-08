@@ -179,6 +179,80 @@ export function checkTypeScriptSource(relPath, source, scope) {
     return { ok: errors.length === 0, errors, fixes };
 }
 
+const kAllowedManifestKeys = new Set([
+    "schema",
+    "id",
+    "description",
+    "scene",
+    "width",
+    "height",
+    "frameRate",
+    "frames",
+    "outputs",
+    "refs",
+    "editableScope",
+    "budgets",
+]);
+const kAllowedScopeKeys = new Set([
+    "mode",
+    "editablePassIds",
+    "editableParams",
+    "allowedNodeTypes",
+    "deniedNodeTypes",
+    "allowedPassFiles",
+    "maxEmbeddedNumbers",
+]);
+const kValidScopeModes = new Set(["params_only", "graph", "graph_and_passes"]);
+
+/** Strict project.json validator shared by CLI and browser/Node tooling. */
+export function validateManifestStrict(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        throw new Error("project.json must be a JSON object.");
+    }
+    for (const k of Object.keys(raw)) {
+        if (!kAllowedManifestKeys.has(k)) {
+            throw new Error(`project.json has unknown key '${k}'.`);
+        }
+    }
+    if (raw.schema !== "v2r-project/1") {
+        throw new Error(`project.json schema must be 'v2r-project/1', got '${String(raw.schema)}'.`);
+    }
+    if (typeof raw.id !== "string" || !raw.id.trim()) {
+        throw new Error("project.json 'id' must be a non-empty string.");
+    }
+    if (typeof raw.scene !== "string" || !raw.scene.trim()) {
+        throw new Error("project.json 'scene' must be a non-empty string.");
+    }
+    if (!Number.isInteger(raw.width) || raw.width < 1 || !Number.isInteger(raw.height) || raw.height < 1) {
+        throw new Error("project.json 'width' and 'height' must be positive integers.");
+    }
+    if (!Array.isArray(raw.outputs) || raw.outputs.length === 0) {
+        throw new Error("project.json 'outputs' must be a non-empty array.");
+    }
+    const scope = raw.editableScope;
+    if (!scope || typeof scope !== "object" || Array.isArray(scope)) {
+        throw new Error("project.json 'editableScope' must be an object.");
+    }
+    for (const k of Object.keys(scope)) {
+        if (!kAllowedScopeKeys.has(k)) {
+            throw new Error(`project.json editableScope has unknown key '${k}'.`);
+        }
+    }
+    if (!kValidScopeModes.has(scope.mode)) {
+        throw new Error(`project.json editableScope.mode must be params_only|graph|graph_and_passes, got '${String(scope.mode)}'.`);
+    }
+    return raw;
+}
+
+/** Single canonical node allow/deny policy used by both library generation and rule checks. */
+export function resolveNodePolicy(scope) {
+    const allowed = scope?.allowedNodeTypes ? new Set(scope.allowedNodeTypes) : null;
+    const denied = scope?.deniedNodeTypes !== undefined
+        ? new Set(scope.deniedNodeTypes)
+        : new Set(kDefaultDeniedNodeTypes.filter((t) => !allowed?.has(t)));
+    return { allowed, denied };
+}
+
 /**
  * Verifies allowed/denied node types on the built graph.
  * Camera and geometry nodes (`kDefaultDeniedNodeTypes`) are denied by default
@@ -190,10 +264,7 @@ export function verifyNodeTypePolicy(baseline, candidate, scope, customPassTypes
     const errors = [];
     const fixes = [];
 
-    const explicitAllowed = scope.allowedNodeTypes ? new Set(scope.allowedNodeTypes) : null;
-    const effectiveDenied = scope.deniedNodeTypes !== undefined
-        ? new Set(scope.deniedNodeTypes)
-        : new Set(kDefaultDeniedNodeTypes.filter((t) => !explicitAllowed?.has(t)));
+    const { allowed: explicitAllowed, denied: effectiveDenied } = resolveNodePolicy(scope);
 
     const customSet = scope.mode === "graph_and_passes" ? new Set(customPassTypes) : new Set();
     const basePassTypes = new Map((baseline?.passes ?? []).map((p) => [p.id, p.type]));

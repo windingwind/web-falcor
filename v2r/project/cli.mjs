@@ -40,6 +40,7 @@ import {
 import { addFixHints, attachSkills, readLibraryPass, skillNames } from "./guidance.mjs";
 import { cropPng, decodePngToRgba8, encodeRgbaFloatToPng } from "./png-codec.mjs";
 import { checkProjectRules, checkWritePermission, normalizeProjectRelPath } from "./rules.mjs";
+import { validateManifestStrict } from "./rules-core.mjs";
 
 const kPngSig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const kPreviewMaxDim = 256;
@@ -141,7 +142,13 @@ if (!projectDirArg || !cmd) {
 }
 
 const rootDir = resolve(projectDirArg);
-const manifest = JSON.parse(readFileSync(resolve(rootDir, "project.json"), "utf8"));
+let manifest;
+try {
+    manifest = validateManifestStrict(JSON.parse(readFileSync(resolve(rootDir, "project.json"), "utf8")));
+} catch (e) {
+    console.log(JSON.stringify({ ok: false, error: `Invalid project.json: ${String(e instanceof Error ? e.message : e)}` }));
+    process.exit(1);
+}
 
 if (cmd === "list") {
     const entries = [];
@@ -160,7 +167,16 @@ if (cmd === "list") {
     console.log(JSON.stringify({ ok: true, files: entries.sort((a, b) => a.path.localeCompare(b.path)) }, null, 2));
 } else if (cmd === "read") {
     const rel = normalizeProjectRelPath(rest[0]);
-    console.log(JSON.stringify({ ok: true, path: rel, content: readFileSync(resolve(rootDir, rel), "utf8") }));
+    if (/\.(png|jpg|jpeg|webp|exr|hdr|glb)$/i.test(rel)) {
+        console.log(JSON.stringify({ ok: false, path: rel, error: `'${rel}' is a binary asset; use 'look' for images under artifacts/ or refs/.` }));
+        process.exit(1);
+    }
+    const abs = resolve(rootDir, rel);
+    if (!existsSync(abs)) {
+        console.log(JSON.stringify({ ok: false, path: rel, error: `File not found: '${rel}'.` }));
+        process.exit(1);
+    }
+    console.log(JSON.stringify({ ok: true, path: rel, content: readFileSync(abs, "utf8") }));
 } else if (cmd === "write") {
     const rel = rest[0] ?? "";
     const content = readFileSync(0, "utf8");

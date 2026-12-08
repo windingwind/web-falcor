@@ -22,6 +22,11 @@ export declare function normalizeProjectRelPath(relPath: string): string;
 export declare function checkWritePermission(relPath: string, scope: EditableScopePolicy): CheckResult;
 export declare function countNumericLiterals(source: string): number;
 export declare function checkTypeScriptSource(relPath: string, source: string, scope: EditableScopePolicy): CheckResult;
+export declare function validateManifestStrict(raw: unknown): unknown;
+export declare function resolveNodePolicy(scope?: Partial<EditableScopePolicy>): {
+    readonly allowed: Set<string> | null;
+    readonly denied: Set<string>;
+};
 export declare function verifyNodeTypePolicy(
     baseline: GraphTopologySnapshot | null,
     candidate: GraphTopologySnapshot,

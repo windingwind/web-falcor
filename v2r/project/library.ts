@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { skillNames } from "./guidance.mjs";
-import { kDefaultDeniedNodeTypes } from "./scope.js";
+import { resolveNodePolicy } from "./rules-core.mjs";
 
 /** One reflected I/O port entry from `V2R.catalog()`. */
 export interface CatalogField {
@@ -186,19 +186,16 @@ export function classifyPassStage(type: string): PassStage {
     return "utility";
 }
 
-/** Filters catalog entries according to allowed/denied node type rules. */
+/** Filters catalog entries according to the shared allowed/denied node type policy. */
 export function filterCatalogEntries(
     entries: readonly CatalogEntry[],
     filter?: LibraryNodeFilter,
 ): CatalogEntry[] {
-    const allowed = filter?.allowedNodeTypes ? new Set(filter.allowedNodeTypes) : null;
-    const denied = new Set(filter?.deniedNodeTypes ?? []);
-    if (filter?.denyCameraGeometryByDefault !== false && !allowed) {
-        for (const t of kDefaultDeniedNodeTypes) {
-            denied.add(t);
-        }
-    }
-    // If allowedNodeTypes explicitly includes a default-denied node, honor the explicit allowlist.
+    const { allowed, denied } = resolveNodePolicy(
+        filter?.denyCameraGeometryByDefault === false && filter.deniedNodeTypes === undefined
+            ? { ...filter, deniedNodeTypes: [] }
+            : filter,
+    );
     return entries
         .filter((e) => !e.createError)
         .filter((e) => (allowed ? allowed.has(e.type) : true))

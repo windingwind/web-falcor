@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkProjectRules, ensureBaselineTopology } from "./rules.mjs";
+import { checkProjectRules, ensureBaselineTopology, kBaselineFileRel } from "./rules.mjs";
 
 const kModuleDir = dirname(fileURLToPath(import.meta.url));
 const kRepoRoot = resolve(kModuleDir, "../..");
@@ -246,8 +246,15 @@ export async function submitRound(rootDir, manifest, roundName) {
         };
     }
 
-    // Re-run the shared rule check directly on the immutable snapshot directory against the project's baseline.
-    const baseline = await ensureBaselineTopology(rootDir, manifest);
+    // Re-run the shared rule check directly on the immutable snapshot directory against the existing baseline.
+    // For params_only projects, require the recorded baseline (never capture a modified graph.ts at submit time).
+    const baselinePath = resolve(rootDir, kBaselineFileRel);
+    let baseline = null;
+    if (existsSync(baselinePath)) {
+        baseline = JSON.parse(readFileSync(baselinePath, "utf8"));
+    } else if (manifest.editableScope?.mode !== "params_only") {
+        baseline = await ensureBaselineTopology(rootDir, manifest);
+    }
     const ruleCheck = await checkProjectRules(snapshotAbs, manifest, { baseline });
     if (!ruleCheck.ok) {
         return {

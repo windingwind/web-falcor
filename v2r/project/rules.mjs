@@ -366,16 +366,21 @@ export async function checkProjectRules(rootDir, manifest, options = {}) {
         fixes.push(...nodeCheck.fixes);
     }
 
-    if (scope.mode === "params_only" && baseline) {
-        const topoCheck = verifyParamsOnlyTopology(
-            baseline,
-            candidate,
-            scope.editablePassIds,
-            scope.editableParams,
-        );
-        if (!topoCheck.ok) {
-            errors.push(...topoCheck.errors);
-            fixes.push(...topoCheck.fixes);
+    if (scope.mode === "params_only") {
+        if (!baseline) {
+            errors.push(`Params-only baseline topology is missing (${kBaselineFileRel}).`);
+            fixes.push("Initialize the project baseline topology before editing or submitting a params_only project.");
+        } else {
+            const topoCheck = verifyParamsOnlyTopology(
+                baseline,
+                candidate,
+                scope.editablePassIds,
+                scope.editableParams,
+            );
+            if (!topoCheck.ok) {
+                errors.push(...topoCheck.errors);
+                fixes.push(...topoCheck.fixes);
+            }
         }
     }
 
