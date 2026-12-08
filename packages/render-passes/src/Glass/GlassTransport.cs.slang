@@ -63,6 +63,7 @@ cbuffer CB
     float gBackgroundDistance;///< Distance behind the surface assumed for the background without background positions.
     float gRoughnessBlur;     ///< Blur standard deviation in pixels at roughness 1.
     uint gOffscreen;          ///< kOffscreen* above.
+    uint gBlendFrame;         ///< Frame clock of the stochastic BLEND pass-through (GLASS_BLEND_STOCHASTIC).
     float gStrength;          ///< Multiplies the transmission weight; 0 = bypass.
     uint gEnvReflection;      ///< 1 = reflect the env map when no reflection input is bound.
     float gEnvLodScale;       ///< Env map lod = roughness * scale (as DeferredLighting).

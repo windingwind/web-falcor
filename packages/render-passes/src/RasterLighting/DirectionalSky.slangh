@@ -135,6 +135,36 @@ struct SkyRayResult
     float3 toHit;
 };
 
+#if defined(GLASS_BLEND_STOCHASTIC) && defined(SCENE_HAS_ALPHA_BLEND) && defined(GLASS_RAY_QUERIES)
+/**
+ * A485: a glTF BLEND surface met by a glass closest-hit ray is passed with probability 1 - alpha (a null event, as Cycles'
+ * transparent closure, Mitsuba's mask BSDF and pbrt's stochastic alpha test; unbiased: E = alpha * hit + (1 - alpha) * behind)
+ * and otherwise is the hit. alpha 0 always passes and alpha 1 never does, so those are exact. The draw hashes the ray, the
+ * layer and the frame clock gBlendFrame, so accumulated frames decorrelate. Returns true when the ray continues; rayOrigin
+ * then sits just behind the surface. Non-BLEND hits consume no draw.
+ */
+bool skyBlendNullEvent(TriangleHit hit, float hitT, float3 direction, uint layer, inout float3 rayOrigin)
+{
+    const uint materialID = gScene.getMaterialID(hit.instanceID);
+    const MaterialHeader header = gScene.materials.getMaterialHeader(materialID);
+    if (!header.isAlphaBlend()) return false;
+    const VertexData vertex = gScene.getVertexData(hit);
+    const float alpha = gScene.materials.getBaseColorAlpha(vertex, materialID, ExplicitLodTextureSampler(0.f));
+    uint h = skyHash(gBlendFrame * 2654435761u + layer * 40503u + 0x2545f491u);
+    h = skyHash(h ^ asuint(rayOrigin.x));
+    h = skyHash(h ^ asuint(rayOrigin.y));
+    h = skyHash(h ^ asuint(rayOrigin.z));
+    h = skyHash(h ^ asuint(direction.x));
+    h = skyHash(h ^ asuint(direction.y));
+    h = skyHash(h ^ asuint(direction.z));
+    const float u = float(h >> 8u) * (1.f / 16777216.f); // [0, 1)
+    if (u < alpha) return false;
+    const float3 stepN = dot(vertex.faceNormalW, direction) >= 0.f ? vertex.faceNormalW : -vertex.faceNormalW;
+    rayOrigin = computeRayOrigin(rayOrigin + direction * hitT, stepN);
+    return true;
+}
+#endif
+
 SkyRayResult skyPathTransmittance(Ray ray, SkyPathFilter filter, bool anyHit, uint flags)
 {
     SkyRayResult result;
@@ -145,6 +175,7 @@ SkyRayResult skyPathTransmittance(Ray ray, SkyPathFilter filter, bool anyHit, ui
     result.t = 0.f;
     result.toSky = result.toHit = float3(0.f);
     float3 throughput = float3(1.f);
+    float passed = 0.f; // distance already walked through passed BLEND surfaces (stochastic glass queries)
     for (uint layer = 0u; layer < kSkyMaxInterfaces; ++layer)
     {
         uint instance, primitive;
@@ -152,7 +183,7 @@ SkyRayResult skyPathTransmittance(Ray ray, SkyPathFilter filter, bool anyHit, ui
         float hitT;
         const bool found = traverseBvhFiltered(ray, anyHit, filter, instance, primitive, barycentrics, hitT,
                                                defaultFrameMotionTime(), flags);
-        result.t = hitT;
+        result.t = passed + hitT;
         if (!found)
         {
             result.toSky = throughput;
@@ -164,6 +195,15 @@ SkyRayResult skyPathTransmittance(Ray ray, SkyPathFilter filter, bool anyHit, ui
         hit.barycentrics = barycentrics;
         if (filter.query != SkyRayQuery::SkyPath)
         {
+#if defined(GLASS_BLEND_STOCHASTIC) && defined(SCENE_HAS_ALPHA_BLEND) && defined(GLASS_RAY_QUERIES)
+            if ((filter.query == SkyRayQuery::Closest || filter.query == SkyRayQuery::ClosestOpaque)
+                && skyBlendNullEvent(hit, hitT, ray.dir, layer, ray.origin))
+            {
+                ray.tMax = max(ray.tMax - hitT, 0.f);
+                passed += hitT;
+                continue;
+            }
+#endif
             result.hit = hit;
             result.found = true;
             return result;

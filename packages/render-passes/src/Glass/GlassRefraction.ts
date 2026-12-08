@@ -151,6 +151,14 @@ export enum GlassThicknessModel {
     Slab = 2,
 }
 
+/** How a glTF BLEND (alpha < 1) surface met by a traced glass ray is treated. Values mirror GLASS_BLEND_STOCHASTIC in the shader. */
+export enum GlassAlphaBlendRays {
+    /** The ray passes the surface with probability 1 - alpha (a null event, as Cycles' transparent closure, Mitsuba's mask and pbrt's alpha test) and otherwise hits it; unbiased, needs accumulated frames. */
+    Stochastic = 0,
+    /** The surface is an opaque hit whatever its alpha (alpha-test cut-outs still apply): the behaviour before A485. */
+    Cutout = 1,
+}
+
 /** ScreenSpace only: what a refracted ray shows when its background sample leaves the frame. Values mirror kOffscreen* in the shader. */
 export enum OffscreenFallback {
     /** The nearest pixel on the frame edge. */
@@ -175,6 +183,9 @@ abstract class GlassSettings extends RenderPass {
     protected mBackgroundDistance = kDefaultBackgroundDistance;
     protected mRoughnessBlur = kDefaultRoughnessBlur;
     protected mOffscreen = OffscreenFallback.Clamp;
+    protected mAlphaBlendRays = GlassAlphaBlendRays.Stochastic;
+    /** Frame clock of the stochastic BLEND pass-through draws; advances per traced execution so accumulated frames decorrelate. */
+    protected mBlendFrame = 0;
     protected mEnvReflection = true;
     /** Shadow rays of traced hits pass glass (true) or stop there (false, as DeferredLighting and PathTracer). */
     protected mShadowsThroughGlass = false;
@@ -214,6 +225,7 @@ abstract class GlassSettings extends RenderPass {
         );
         const roughnessBlur = reader.number("roughnessBlur", this.mRoughnessBlur, 0, kMaximumRoughnessBlur);
         const offscreen = reader.enumeration("offscreen", this.mOffscreen, OffscreenFallback);
+        const alphaBlendRays = reader.enumeration("alphaBlendRays", this.mAlphaBlendRays, GlassAlphaBlendRays);
         const envReflection = reader.boolean("envReflection", this.mEnvReflection);
         const shadowsThroughGlass = reader.boolean("shadowsThroughGlass", this.mShadowsThroughGlass);
         const skyVisibility = reader.boolean("skyVisibility", this.mSkyVisibility);
@@ -241,7 +253,8 @@ abstract class GlassSettings extends RenderPass {
         this.legacyDiffuseDirections = legacyDiffuseDirections;
         this.skyGridSize = skyGridSize;
         this.requirePrefiltered = requirePrefiltered;
-        if (roughRays !== this.mRoughRays || backgroundSource !== this.mBackgroundSource) this.requestRecompile();
+        if (roughRays !== this.mRoughRays || backgroundSource !== this.mBackgroundSource || alphaBlendRays !== this.mAlphaBlendRays) this.requestRecompile();
+        this.mAlphaBlendRays = alphaBlendRays;
         this.mBackgroundSource = backgroundSource;
         this.mReflectionSource = reflectionSource;
         this.mRoughRays = roughRays;
@@ -273,6 +286,7 @@ abstract class GlassSettings extends RenderPass {
             backgroundDistance: this.mBackgroundDistance,
             roughnessBlur: this.mRoughnessBlur,
             offscreen: OffscreenFallback[this.mOffscreen]!,
+            alphaBlendRays: GlassAlphaBlendRays[this.mAlphaBlendRays]!,
             envReflection: this.mEnvReflection,
             shadowsThroughGlass: this.mShadowsThroughGlass,
             skyVisibility: this.mSkyVisibility,
@@ -689,6 +703,7 @@ class GlassTransport extends GlassSettings {
             ...(envPair && { ENV_PREFILTERED_INPUT: 1 }),
             USE_ENV_MAP:(envPair?.active ?? !!environmentMap) ? 1 : 0,
             TRACE_SCENE:tracesScene ? 1 : 0,
+            ...(this.mAlphaBlendRays === GlassAlphaBlendRays.Stochastic && { GLASS_BLEND_STOCHASTIC: 1 }),
             ...(clip && tracesScene && { INSTANCE_CLIP:1 }),
             ROUGH_BLUR: screenSpace ? 0 : 1,
             is_valid_gBackgroundPosW: backgroundPosition ? 1 : 0,
@@ -714,6 +729,7 @@ class GlassTransport extends GlassSettings {
         constants["gBackgroundDistance"] = this.mBackgroundDistance;
         constants["gRoughnessBlur"] = this.mRoughnessBlur;
         constants["gOffscreen"] = this.mOffscreen;
+        constants["gBlendFrame"] = this.mBlendFrame++ >>> 0;
         constants["gEnvReflection"] = this.mEnvReflection ? 1 : 0;
         // As DeferredLighting: roughness 1 reads the env map's coarsest mip.
         constants["gEnvLodScale"] = envPair ? envPair.cube.mipCount - 1 : (environmentMap?.texture.mipCount ?? 1) - 1;

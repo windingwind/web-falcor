@@ -41,7 +41,7 @@ import {
     slabLateralShift,
     type GlassVector3,
 } from "@web-falcor/render-passes";
-import { gpuTest, expectEq, SkipError } from "../harness/registry.js";
+import { gpuTest, expectEq } from "../harness/registry.js";
 import { coldVsConsecutive } from "./fx-helpers.js";
 import { bitwiseEqual, camInfo, kSize, log, read } from "./stylize-helpers.js";
 
@@ -1523,64 +1523,105 @@ gpuTest("F1.GlassRefraction.blendInSceneLeavesTransmissionBitIdenticalWhenOffThe
 
 // glTF BLEND on the exit path (every exit ray crosses the quad): alpha 0 passes the ray through, alpha 0.5 mixes half the quad's
 // radiance with half of what lies behind it (Cycles 4.4.3: Mix(Transparent, surface, alpha); an unlit quad shows 0.5 x the
-// backdrop, an emissive one 0.5 (E + backdrop)). The engine currently treats a BLEND hit as an opaque cut-out (alpha 0 passes,
-// alpha 0.5 and 1 are identical), so the alpha 0.5 expectation fails: that part is a KNOWN FAILURE (the test then reports SKIP with
-// the numbers) and the test turns into a plain PASS as soon as the glass secondary shading blends.
+// backdrop, an emissive one 0.5 (E + backdrop)). A485: with alphaBlendRays "Stochastic" (default) a glass ray passes a BLEND hit
+// with probability 1 - alpha, so single frames are binary per pixel and the expectation is reached by accumulating frames
+// (A471: 16 while solving). F1 pinned the opaque cut-out as a KNOWN FAILURE; this is the fixed expectation.
+const kBlendFrames = 16;
+const kBlendEmission = new float3(0.5, 0.5, 0.5);
+const blendQuadMaterial = (alpha: number, blend: boolean, emissive: boolean): Record<string, unknown> => ({
+    name: "blend",
+    header: { ...(blend ? { alphaBlend: true } : {}), ...(emissive ? { emissive: true } : {}), doubleSided: true },
+    basic: {
+        baseColor: emissive ? new float4(0, 0, 0, alpha) : new float4(0.4, 0.6, 0.8, alpha),
+        // getBaseColorAlpha multiplies the constant alpha in only with this flag (as a410-shadow-visibility's BlendHalf): without it every
+        // BLEND quad reads alpha 1, which made the pre-A485 F1 numbers (alpha 0.5 == alpha 1) a test-setup artefact.
+        applyBaseColorFactor: true,
+        specular: new float4(0, 1, 0, 0),
+        ...(emissive ? { emissive: kBlendEmission } : {}),
+    },
+});
+/** kBlendFrames executions of one fixture, averaged (the pass advances its BLEND frame clock per execution). */
+async function renderBlendMean(device: Device, color: Float32Array, properties: Record<string, unknown>, material?: Record<string, unknown>): Promise<GlassFrame> {
+    const scene = material
+        ? stripeScene(device, kSeeThroughGlass, undefined, kBlendOnPath, material)
+        : stripeScene(device, kSeeThroughGlass);
+    const fixture = new GlassFixture(device, scene, properties);
+    let first: GlassFrame | undefined;
+    const sum = new Float64Array(kSize * kSize * 4);
+    for (let f = 0; f < kBlendFrames; f++) {
+        const frame = await fixture.render({ color });
+        first ??= frame;
+        for (let i = 0; i < sum.length; i++) sum[i] += frame.dst[i]!;
+    }
+    return { ...first!, dst: Float32Array.from(sum, v => v / kBlendFrames) };
+}
+const meanGlassLuminance = (frame: GlassFrame, glassPixels: number[]): number => {
+    let sum = 0;
+    for (const index of glassPixels) {
+        const c = rgbAt(frame.dst, index);
+        expectEq(c.every(Number.isFinite), true, "finite output");
+        sum += c[0] + c[1] + c[2];
+    }
+    return sum / glassPixels.length;
+};
+
 gpuTest("F1.GlassRefraction.blendOnTheExitPathPassesThroughAtHalfAlpha", async ({ device }) => {
     const options = { thicknessModel: "Slab", thickness: kSeeThroughThickness };
     const color = unusualImage();
-    const kEmission = new float3(0.5, 0.5, 0.5);
-    const quadMaterial = (alpha: number, blend: boolean, emissive: boolean): Record<string, unknown> => ({
-        name: "blend",
-        header: { ...(blend ? { alphaBlend: true } : {}), ...(emissive ? { emissive: true } : {}), doubleSided: true },
-        basic: {
-            baseColor: emissive ? new float4(0, 0, 0, alpha) : new float4(0.4, 0.6, 0.8, alpha),
-            specular: new float4(0, 1, 0, 0),
-            ...(emissive ? { emissive: kEmission } : {}),
-        },
-    });
-    const render = async (material?: Record<string, unknown>) => {
-        const scene = material
-            ? stripeScene(device, kSeeThroughGlass, undefined, kBlendOnPath, material)
-            : stripeScene(device, kSeeThroughGlass);
-        return new GlassFixture(device, scene, options).render({ color });
-    };
-    const plain = await render();
+    const plain = await renderBlendMean(device, color, options);
     const glassPixels = glassPixelsOf(plain);
     expectEq(glassPixels.length >= kMinimumGlassPixels, true, `glass covers enough pixels (${glassPixels.length})`);
-    const meanLuminance = (frame: GlassFrame): number => {
-        let sum = 0;
-        for (const index of glassPixels) {
-            const c = rgbAt(frame.dst, index);
-            expectEq(c.every(Number.isFinite), true, "finite output");
-            sum += c[0] + c[1] + c[2];
-        }
-        return sum / glassPixels.length;
-    };
-    const lPlain = meanLuminance(plain);
-    const lOpaqueEmissive = meanLuminance(await render(quadMaterial(1, false, true)));
-    const lBlendZero = meanLuminance(await render(quadMaterial(0, true, false)));
-    const lUnlitHalf = meanLuminance(await render(quadMaterial(0.5, true, false)));
-    const lEmissiveHalf = meanLuminance(await render(quadMaterial(0.5, true, true)));
-    const lEmissiveFull = meanLuminance(await render(quadMaterial(1, true, true)));
+    const lum = (frame: GlassFrame) => meanGlassLuminance(frame, glassPixels);
+    const lPlain = lum(plain);
+    const lOpaqueEmissive = lum(await renderBlendMean(device, color, options, blendQuadMaterial(1, false, true)));
+    const lBlendZero = lum(await renderBlendMean(device, color, options, blendQuadMaterial(0, true, false)));
+    const lUnlitHalf = lum(await renderBlendMean(device, color, options, blendQuadMaterial(0.5, true, false)));
+    const lUnlitFull = lum(await renderBlendMean(device, color, options, blendQuadMaterial(1, true, false)));
+    const lEmissiveHalf = lum(await renderBlendMean(device, color, options, blendQuadMaterial(0.5, true, true)));
+    const lEmissiveFull = lum(await renderBlendMean(device, color, options, blendQuadMaterial(1, true, true)));
+    const emissiveExpected = 0.5 * (lOpaqueEmissive + lPlain);
     log(
-        `F1 BLEND exit path, ${glassPixels.length} glass px (all crossed by the quad): plain ${lPlain.toFixed(5)}, ` +
-            `alpha0 unlit ${(lBlendZero / lPlain).toFixed(4)}x, alpha0.5 unlit ${(lUnlitHalf / lPlain).toFixed(4)}x (expect 0.5), ` +
-            `emissive alpha0.5 ${lEmissiveHalf.toFixed(5)} (expect ${(0.5 * (lOpaqueEmissive + lPlain)).toFixed(5)}), ` +
+        `A485 BLEND exit path, ${glassPixels.length} glass px (all crossed by the quad), ${kBlendFrames} frames: plain ${lPlain.toFixed(5)}, ` +
+            `alpha0 unlit ${(lBlendZero / lPlain).toFixed(4)}x (1), alpha1 unlit ${(lUnlitFull / lPlain).toFixed(4)}x (0), ` +
+            `alpha0.5 unlit ${(lUnlitHalf / lPlain).toFixed(4)}x (0.5), emissive alpha0.5 ${lEmissiveHalf.toFixed(5)} (expect ${emissiveExpected.toFixed(5)}), ` +
             `emissive alpha1 ${lEmissiveFull.toFixed(5)} vs opaque ${lOpaqueEmissive.toFixed(5)}`,
     );
-    // Holds today: a fully transparent BLEND quad is invisible, a fully opaque emissive one equals the opaque control.
+    // alpha 0 always passes and alpha 1 never does: exact in every frame.
     expectEq(Math.abs(lBlendZero / lPlain - 1) < 1e-4, true, "alpha 0 BLEND quad passes the ray through");
+    expectEq(lUnlitFull / lPlain < 1e-4, true, "alpha 1 unlit BLEND quad is an opaque black hit");
     expectEq(Math.abs(lEmissiveFull / lOpaqueEmissive - 1) < 1e-4, true, "alpha 1 emissive BLEND quad equals the opaque control");
-    // Expected (Cycles / glTF), 2% tolerance on the glass-pixel mean.
-    const kTolerance = 0.02;
-    const unlitOk = Math.abs(lUnlitHalf / lPlain - 0.5) < kTolerance * 0.5;
-    const emissiveExpected = 0.5 * (lOpaqueEmissive + lPlain);
-    const emissiveOk = Math.abs(lEmissiveHalf / emissiveExpected - 1) < kTolerance;
-    if (!unlitOk || !emissiveOk) {
-        throw new SkipError(
-            `KNOWN FAILURE (F1): glass exit rays treat a BLEND hit as opaque, alpha 0.5 is not blended ` +
-                `(unlit ${(lUnlitHalf / lPlain).toFixed(4)}x vs 0.5, emissive ${lEmissiveHalf.toFixed(5)} vs ${emissiveExpected.toFixed(5)})`,
-        );
-    }
+    // alpha 0.5: Bernoulli(0.5) per glass pixel and frame; the mean over ~6000 pixels x 16 frames has a standard error of about
+    // 0.0016 x the plain luminance, so the 0.01 (unlit) / 2% (emissive) tolerances are about six standard errors.
+    expectEq(Math.abs(lUnlitHalf / lPlain - 0.5) < 0.01, true, `alpha 0.5 unlit shows half the backdrop (${(lUnlitHalf / lPlain).toFixed(4)}x)`);
+    expectEq(Math.abs(lEmissiveHalf / emissiveExpected - 1) < 0.02, true, `alpha 0.5 emissive = 0.5 x (quad + backdrop) (${lEmissiveHalf.toFixed(5)} vs ${emissiveExpected.toFixed(5)})`);
+});
+
+gpuTest("A485.GlassRefraction.alphaBlendRaysCutoutKeepsTheOpaqueHit", async ({ device }) => {
+    const options = { thicknessModel: "Slab", thickness: kSeeThroughThickness, alphaBlendRays: "Cutout" };
+    const color = unusualImage();
+    const plain = await renderBlendMean(device, color, options);
+    const glassPixels = glassPixelsOf(plain);
+    const lum = (frame: GlassFrame) => meanGlassLuminance(frame, glassPixels);
+    const lPlain = lum(plain);
+    const lOpaqueEmissive = lum(await renderBlendMean(device, color, options, blendQuadMaterial(1, false, true)));
+    const lUnlitHalf = lum(await renderBlendMean(device, color, options, blendQuadMaterial(0.5, true, false)));
+    const lEmissiveHalf = lum(await renderBlendMean(device, color, options, blendQuadMaterial(0.5, true, true)));
+    log(`A485 Cutout: unlit alpha0.5 ${(lUnlitHalf / lPlain).toFixed(4)}x, emissive alpha0.5 ${lEmissiveHalf.toFixed(5)} vs opaque ${lOpaqueEmissive.toFixed(5)}`);
+    expectEq(lUnlitHalf / lPlain < 1e-4, true, "Cutout: a half-alpha unlit BLEND quad is an opaque black hit (the pre-A485 behaviour)");
+    expectEq(Math.abs(lEmissiveHalf / lOpaqueEmissive - 1) < 1e-4, true, "Cutout: a half-alpha emissive BLEND quad equals the opaque control");
+});
+
+gpuTest("A485.GlassRefraction.stochasticBlendIsReproducibleAndDecorrelatedAcrossFrames", async ({ device }) => {
+    const options = { thicknessModel: "Slab", thickness: kSeeThroughThickness };
+    const color = unusualImage();
+    const material = blendQuadMaterial(0.5, true, true);
+    const make = () => new GlassFixture(device, stripeScene(device, kSeeThroughGlass, undefined, kBlendOnPath, material), options);
+    const a = make(), b = make();
+    const framesA: GlassFrame[] = [], framesB: GlassFrame[] = [];
+    for (let f = 0; f < 3; f++) { framesA.push(await a.render({ color })); framesB.push(await b.render({ color })); }
+    for (let f = 0; f < 3; f++) expectEq(bitwiseEqual(framesA[f]!.dst, framesB[f]!.dst), true, `frame ${f} repeats bit for bit`);
+    let differing = 0;
+    for (let i = 0; i < kSize * kSize; i++) if (!pixelBitwiseEqual(framesA[0]!.dst, framesA[1]!.dst, i)) differing++;
+    log(`A485 stochastic BLEND: ${differing} px differ between frame 0 and frame 1`);
+    expectEq(differing > 100, true, "consecutive frames draw different pass-through decisions");
 });

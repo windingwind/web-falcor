@@ -65,6 +65,7 @@ graph.addEdge("L.color", "Glass.color");
 | backgroundDistance | 0.001–10 000 / 2 | `ScreenSpace`: without `backgroundPosW`, the background is assumed this far behind the surface along the view ray |
 | roughnessBlur | 0–64 px / 8 | Standard deviation of the background blur at roughness 1 (`ScreenSpace`: 5 × 5 bilinear taps; `RayTraced`: dense gather over the traced background of glass pixels) |
 | offscreen | Clamp, EnvMap / Clamp | `ScreenSpace`: a refracted sample outside the frame takes the nearest edge pixel, or the env map along the ray (Clamp without an env map) |
+| alphaBlendRays | Stochastic, Cutout / Stochastic | A glTF BLEND surface (alpha < 1) met by a traced glass ray (refracted, mirror, body rays): Stochastic = the ray passes it with probability 1 - alpha (a null event as in Cycles' transparent closure, Mitsuba's `mask` and pbrt's alpha test) and otherwise hits it, so the mean over accumulated frames is the linear blend (alpha 0 and 1 are exact; single frames are noisy). Cutout = an opaque hit whatever the alpha (the behaviour before A485) |
 | envReflection | bool / true | Reflect the scene env map where the reflection sees no geometry (every pixel in `EnvMap` mode); false = black there |
 | strength | 0–1 / 1 | Multiplies every material's transmission weight; 0 = bypass (`dst = color` bit for bit) |
 

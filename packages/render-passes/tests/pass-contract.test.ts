@@ -108,6 +108,7 @@ const kContractCases: readonly PassContractCase[] = [
             backgroundDistance: 5,
             roughnessBlur: 0.2,
             offscreen: "Clamp",
+            alphaBlendRays: "Cutout",
             envReflection: false,
             shadowsThroughGlass: true,
             skyVisibility: false,

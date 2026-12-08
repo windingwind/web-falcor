@@ -177,6 +177,7 @@ describe("GlassRefraction properties", () => {
             backgroundDistance: 2,
             roughnessBlur: 8,
             offscreen: "Clamp",
+            alphaBlendRays: "Stochastic",
             envReflection: true,
 
             shadowsThroughGlass: false,
@@ -191,6 +192,15 @@ describe("GlassRefraction properties", () => {
         expect(changed.get("backgroundSource")).toBe("ScreenSpace");
         pass.setProperties(changed);
         expect(pass.getProperties().toJSON()).toEqual(changed.toJSON());
+    });
+
+    it("alphaBlendRays is a validated enum: Stochastic (default) or Cutout (A485)", () => {
+        const pass = new GlassRefraction(kNoDevice, new Properties({}));
+        expect(pass.getProperties().get("alphaBlendRays")).toBe("Stochastic");
+        pass.setProperties(new Properties({ alphaBlendRays: "Cutout" }));
+        expect(pass.getProperties().get("alphaBlendRays")).toBe("Cutout");
+        expect(() => pass.setProperties(new Properties({ alphaBlendRays: "Blend" }))).toThrow(/alphaBlendRays/);
+        expect(pass.getProperties().get("alphaBlendRays")).toBe("Cutout");
     });
 
     it("rejects an invalid update as a whole and names the property", () => {
