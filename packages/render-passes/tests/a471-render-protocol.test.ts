@@ -240,6 +240,18 @@ describe("A471 scoring side: 512 frames, convergence pair", () => {
         tempDirs.push(root);
         const project = resolve(root, "item");
         cpSync(kSampleDir, project, { recursive: true });
+        const snapDir = resolve(project, "artifacts/r00/src");
+        mkdirSync(snapDir, { recursive: true });
+        const graphSrc = readFileSync(resolve(project, "graph.ts"), "utf8");
+        writeFileSync(resolve(snapDir, "graph.ts"), graphSrc, "utf8");
+        writeFileSync(
+            resolve(project, "artifacts/r00/run.json"),
+            JSON.stringify({ ok: true, compliant: true, runnable: true, round: "r00", snapshotDir: "artifacts/r00/src" }),
+        );
+        writeFileSync(
+            resolve(project, "artifacts/submission.json"),
+            JSON.stringify({ schema: "v2r-submission/1", round: "r00", compliant: true, runnable: true, snapshotDir: "artifacts/r00/src" }),
+        );
         const bundle = resolve(root, "item.scoring");
         for (const p of ["start", "answer"]) {
             mkdirSync(resolve(bundle, p), { recursive: true });
