@@ -13,7 +13,9 @@
  * `card` and `skill` are thin read-only shortcuts over `library/`.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
+import { skillNames } from "./guidance.mjs";
 import { kDefaultDeniedNodeTypes } from "./scope.js";
 
 /** One reflected I/O port entry from `V2R.catalog()`. */
@@ -491,6 +493,38 @@ export interface GeneratedLibrarySummary {
     readonly files: readonly string[];
 }
 
+// Source discovery is confined to the two public engine source trees.
+const kSourceRoots = ["../../packages/render-passes/src/", "../../packages/falcor/src/"];
+
+function indexPassSources(): Map<string, string> {
+    const byType = new Map<string, string>();
+    const ambiguous = new Set<string>();
+    const walk = (dir: string) => {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            const path = resolve(dir, entry.name);
+            if (entry.isDirectory()) walk(path);
+            if (!entry.isFile() || !entry.name.endsWith(".ts")) continue;
+            const source = readFileSync(path, "utf8");
+            for (const [, literal, variable] of source.matchAll(/\bregisterRenderPass\(\s*(?:["'](\w+)["']|(\w+))\s*,/g)) {
+                const type = literal ?? source.match(new RegExp(`\\bconst ${variable}\\s*=\\s*["'](\\w+)["']`))?.[1];
+                if (!type) continue;
+                if (byType.has(type) && byType.get(type) !== source) ambiguous.add(type);
+                byType.set(type, source);
+            }
+        }
+    };
+    for (const root of kSourceRoots) walk(fileURLToPath(new URL(root, import.meta.url)));
+    for (const type of ambiguous) byType.delete(type);
+    return byType;
+}
+
+// Scan only library payloads at generation. Do not copy item files into this directory.
+function checkLibraryPayload(content: string): void {
+    if (/(?:^|[/"'` ])[\w.-]*(?:held[-_]?out[-_]?refs|v2r_heldout_manifests)(?:[/"'` ]|$)|(?:fx[\\/]private|graph\.ir\.json)/im.test(content)) {
+        throw new Error("Generated library contains a private or legacy workspace reference.");
+    }
+}
+
 /**
  * Generates the read-only `library/` directory under `projectDir` from `V2R.catalog()` entries.
  * Removes stale card files so `library/cards/` always mirrors the filtered catalog exactly.
@@ -502,18 +536,22 @@ export function generateLibrary(
 ): GeneratedLibrarySummary {
     const libraryDir = resolve(projectDir, "library");
     const cardsDir = resolve(libraryDir, "cards");
+    const sourcesDir = resolve(libraryDir, "sources");
+    const skillsDir = resolve(libraryDir, "skills");
     const templateDir = resolve(libraryDir, "template");
     if (existsSync(cardsDir)) rmSync(cardsDir, { recursive: true, force: true });
+    rmSync(sourcesDir, { recursive: true, force: true });
+    rmSync(skillsDir, { recursive: true, force: true });
     mkdirSync(cardsDir, { recursive: true });
+    mkdirSync(sourcesDir, { recursive: true });
+    mkdirSync(skillsDir, { recursive: true });
     mkdirSync(templateDir, { recursive: true });
 
     const filtered = filterCatalogEntries(catalogEntries, filter);
     const files: string[] = [];
 
-    const writeRel = (rel: string, content: string) => {
-        writeFileSync(resolve(projectDir, rel), content, "utf8");
-        files.push(rel);
-    };
+    const payloads = new Map<string, string>();
+    const writeRel = (rel: string, content: string) => payloads.set(rel, content);
 
     writeRel("library/INDEX.md", formatLibraryIndex(filtered));
     writeRel("library/TROUBLESHOOTING.md", kTroubleshootingDoc);
@@ -521,8 +559,19 @@ export function generateLibrary(
     writeRel("library/template/ChannelMixExample.ts", kTemplateTs);
     writeRel("library/template/ChannelMixExample.cs.slang", kTemplateSlang);
 
+    for (const name of skillNames) {
+        writeRel(`library/skills/${name}.md`, readFileSync(new URL(`./skills/${name}.md`, import.meta.url), "utf8"));
+    }
+    const sources = indexPassSources();
     for (const entry of filtered) {
         writeRel(`library/cards/${entry.type}.txt`, formatNodeCard(entry));
+        const source = sources.get(entry.type);
+        if (source !== undefined) writeRel(`library/sources/${entry.type}.ts`, source);
+    }
+    for (const content of payloads.values()) checkLibraryPayload(content);
+    for (const [rel, content] of payloads) {
+        writeFileSync(resolve(projectDir, rel), content, "utf8");
+        files.push(rel);
     }
 
     return {
@@ -569,6 +618,7 @@ export interface SkillShortcutResult {
 }
 
 const kSkillMap: Readonly<Record<string, string>> = {
+    ...Object.fromEntries(skillNames.map((name) => [name, `library/skills/${name}.md`])),
     index: "library/INDEX.md",
     troubleshooting: "library/TROUBLESHOOTING.md",
     template: "library/template/README.md",

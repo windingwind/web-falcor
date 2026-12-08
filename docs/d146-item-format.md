@@ -40,7 +40,11 @@ Exposed as both a typed library (`v2r/project/index.ts`) and a JSON CLI (`node v
 
 - **Edit files (`list`, `read`, `write`, `edit`):** path-jailed to `<project>/`, enforces `editableScope` and `params_only` topology invariance on write, returning `PASS`/`FAIL` with actionable `fix:` diagnostics.
 - **`run`:** executes `scene/` + `graph.ts` (+ `passes/*.ts`) via `v2r/driver.mjs` (`POST /project/run` -> `window.V2R.runProject`), writing rendered outputs, optional `inspect` port previews, and `run.json` to `artifacts/rNN/`.
-- **`look`:** views own artifacts/previews (`artifacts/rNN/*.png`) and reference images (`refs/*.png`).
+- **`read_pass <Type>`:** reads TypeScript source for library nodes indexed from the engine's public pass registries. It only reads sources present in this project's filtered library.
+- **`inspect [--driver URL]`:** build the graph and list reflected output ports without executing it or allocating a render round. Pass a listed texture port to `run --inspect Pass.port` to capture it.
+- Failed render rounds include fix hints for known program errors and up to two relevant skill packs. A pack from either of the preceding two render rounds is not repeated. The seven packs are also available through `skill`. Slang diagnostics name the authored file, line and column when the compiler location matches a file in `passes/`.
+- **`look <path> [--crop x,y,width,height]`:** views own artifacts/previews (`artifacts/rNN/*.png`) and reference images (`refs/*.png`).
+  - Crop coordinates are integer pixels from the top left. Crops affect the returned view only.
   - **Standing rule:** `look` **never** computes any comparison metric (no L1, no PSNR, no diff) against `refs/`. For `artifacts/**` it returns single-image stats of the agent's **own** output (`finite`, `minRgb`, `maxRgb`, `meanRgb`, `meanLuminance`); for `refs/**` it returns view-only metadata (`width`, `height`, `path`).
 
 ## 4. Sample Project

@@ -91,6 +91,7 @@ createServer(async (req, res) => {
                 frameRate: q.frameRate ?? 24,
                 outputs: q.outputs ?? [],
                 inspect: q.inspect ?? [],
+                listPorts: q.listPorts === true,
                 ...(q.view !== undefined ? { view: q.view } : {}),
                 ...(q.accumulate !== undefined ? { accumulate: q.accumulate } : {}),
                 ...(q.sequence !== undefined ? { sequence: q.sequence } : {}),

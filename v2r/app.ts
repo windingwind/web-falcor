@@ -621,6 +621,7 @@ const V2R = {
         frameRate?: number;
         outputs?: readonly string[];
         inspect?: readonly string[];
+        listPorts?: boolean;
         /** A464 scoring only: held-out camera that replaces the program's own camera nodes. */
         view?: unknown;
         /** A471: executions of the graph per output frame (an accumulating graph converges over them); default 1. */
@@ -651,6 +652,7 @@ const V2R = {
             else if (stage === "pass_import") code = "PASS_IMPORT_ERROR";
             else if (stage === "graph_import") code = "GRAPH_IMPORT_ERROR";
             else if (stage === "validation") code = "WEBGPU_VALIDATION_ERROR";
+            else if (/Slang compilation failed|error\[E\d+\]/i.test(raw)) code = "SHADER_COMPILE_ERROR";
             else if (stage === "readback") code = "READBACK_ERROR";
             else if (/unknown property|unexpected property/i.test(raw)) code = "UNKNOWN_PROPERTY";
             else if (/slang|wgsl|shader|compile/i.test(raw)) code = "SHADER_COMPILE_ERROR";
@@ -690,6 +692,18 @@ const V2R = {
             for (const port of req.outputs ?? []) g.markOutput(port);
             for (const port of req.inspect ?? []) g.markOutput(port);
             g.setScene(activeScene);
+            if (req.listPorts) {
+                return {
+                    ok: true,
+                    ports: g.getAvailableOutputs().sort(),
+                    wallMs: performance.now() - t0,
+                    outputs: outputImages,
+                    inspect: inspectImages,
+                    logs: [...logs],
+                    errors: errs,
+                    structuredErrors,
+                };
+            }
             if (req.view !== undefined && req.view !== null) {
                 applyHeldOutView(g, activeScene, parseHeldOutView(req.view, "view"));
             }
@@ -735,6 +749,7 @@ const V2R = {
 
         return {
             ok: errs.length === 0,
+            ports: undefined,
             wallMs: performance.now() - t0,
             outputs: outputImages,
             inspect: inspectImages,

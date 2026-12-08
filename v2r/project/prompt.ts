@@ -172,9 +172,11 @@ Rules of thumb:
 
 - \`list [subdir]\`, \`read <path>\`, \`write <path>\`, \`edit <path>\`: inspect and edit project files.
 - \`card <Type>\`: read \`library/cards/<Type>.txt\`.
+- \`read_pass <Type>\`: read the source of a catalogued library node.
+- \`inspect\`: list graph output ports without rendering.
 - \`skill [name]\`: list or read \`library/\` docs (\`index\`, \`troubleshooting\`, \`template\`, \`template-ts\`, \`template-slang\`).
 - \`run [--check | --preview] [--frame N] [--inspect Pass.port,...]\`: compile/validate or render a round into \`artifacts/rNN/\`.
-- \`look <path>\`: inspect an image under \`artifacts/\` (returns image + own-output stats) or \`refs/\` (returns image + dimensions only; never comparison metrics).
+- \`look <path> [--crop x,y,width,height]\`: inspect an image under \`artifacts/\` (returns image + own-output stats) or \`refs/\` (returns image + dimensions only; never comparison metrics).
 - \`submit [round]\`: submit a compliant, runnable round as your final answer.
 ${budgetLine}
 

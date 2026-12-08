@@ -9,6 +9,10 @@ export interface StructuredRunError {
     readonly stage: string;
     readonly code: string;
     readonly text: string;
+    readonly hint?: string;
+    readonly file?: string;
+    readonly line?: number;
+    readonly column?: number;
 }
 
 export interface SourceSnapshotInfo {

@@ -6,7 +6,9 @@
  *  - `look` image attachment for API-called models + delivery logging (`artifacts/look-log.jsonl`)
  */
 import { describe, it, expect, afterEach } from "vitest";
-import { execFileSync } from "node:child_process";
+import { createServer } from "node:http";
+import { promisify } from "node:util";
+import { execFile, execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
@@ -19,6 +21,7 @@ import {
     kSystemPromptVersion,
     type CatalogEntry,
 } from "../../../v2r/project/index.js";
+import { decodePngToRgba8, encodeRgba8ToPng } from "../../../v2r/project/png.js";
 
 const kTestsDir = dirname(fileURLToPath(import.meta.url));
 const kRepoRoot = resolve(kTestsDir, "../../..");
@@ -140,6 +143,79 @@ describe("A463 D146 library/, prompt, and look API attachment", () => {
         expect(allowedSummary.nodeTypes).toEqual(["CameraEdit", "GBufferRaster"]);
         expect(existsSync(resolve(dir, "library/cards/DeferredLighting.txt"))).toBe(false);
         expect(existsSync(resolve(dir, "library/cards/CameraEdit.txt"))).toBe(true);
+    });
+
+    it("reads only catalogued sources and scans generated payloads", () => {
+        const dir = makeTempProject();
+        generateLibrary(dir, kMockCatalog);
+        const ws = new ProjectWorkspace(dir);
+        expect(ws.readPass("ToneMapper").content).toContain('registerRenderPass("ToneMapper"');
+        expect(ws.readPass("../graph").ok).toBe(false);
+        expect(ws.readPass("CameraEdit").ok).toBe(false);
+        expect(ws.skill("slang-binding").ok).toBe(true);
+        const raw = execFileSync(process.execPath, [kCliPath, dir, "read_pass", "ToneMapper"], { encoding: "utf8" });
+        expect(JSON.parse(raw)).toEqual(ws.readPass("ToneMapper"));
+        expect(() => generateLibrary(dir, [{ type: "Generic", desc: "fx/private/example" }])).toThrow(/private/);
+    });
+
+    it("maps compiler diagnostics and limits skill delivery across rounds", () => {
+        const dir = makeTempProject();
+        generateLibrary(dir, kMockCatalog);
+        writeFileSync(resolve(dir, "passes/Example.cs.slang"), "// example");
+        const ws = new ProjectWorkspace(dir);
+        const shader = {
+            stage: "execute",
+            code: "SHADER_COMPILE_ERROR",
+            text: "error[E30015]: undefined identifier\n --> Plugins/Example/Example.cs.slang:1:4",
+        };
+        const round = (errors: typeof shader[]) => ws.recordRunArtifacts({
+            ok: false, wallMs: 1, outputs: [], structuredErrors: errors,
+        });
+        const first = round([shader, { ...shader, code: "WEBGPU_VALIDATION_ERROR" }, { ...shader, code: "SCENE_LOAD_ERROR" }]);
+        expect(first.structuredErrors[0]).toMatchObject({ file: "passes/Example.cs.slang", line: 1, column: 4, hint: expect.any(String) });
+        expect(first.skills.map(({ name }) => name)).toEqual(["slang-binding", "ports-wiring"]);
+        expect(round([shader]).skills).toEqual([]);
+        expect(round([{ ...shader, code: "ARGS_INVALID" }]).skills).toEqual([]);
+        expect(round([shader]).skills[0]?.name).toBe("slang-binding");
+    });
+
+    it("crops CLI and API views to the same pixels without modifying the reference", () => {
+        const dir = makeTempProject();
+        const rel = "refs/crop.png";
+        const original = encodeRgba8ToPng(new Uint8Array([9, 8, 7, 255, 1, 2, 3, 4]), 2, 1);
+        writeFileSync(resolve(dir, rel), original);
+        const ws = new ProjectWorkspace(dir);
+        const api = ws.look(rel, { crop: [1, 0, 1, 1], attachImage: true });
+        const cli = JSON.parse(execFileSync(process.execPath, [kCliPath, dir, "look", rel, "--crop", "1,0,1,1", "--attach"], { encoding: "utf8" }));
+        expect(api).toMatchObject({ ok: true, width: 1, height: 1, image: cli.image });
+        expect(cli.stats).toBeUndefined();
+        expect([...decodePngToRgba8(Buffer.from(cli.image.data, "base64")).data]).toEqual([1, 2, 3, 4]);
+        expect(readFileSync(resolve(dir, rel))).toEqual(original);
+        expect(ws.look(rel, { crop: [2, 0, 1, 1] }).ok).toBe(false);
+    });
+
+    it("asks the driver to list ports without producing a round", async () => {
+        const dir = makeTempProject();
+        let request: Record<string, unknown> | undefined;
+        const server = createServer(async (req, res) => {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            request = JSON.parse(Buffer.concat(chunks).toString());
+            res.end(JSON.stringify({ out: { ok: true, ports: ["Grade.dst"] } }));
+        });
+        await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+        try {
+            const address = server.address();
+            if (!address || typeof address === "string") throw new Error("Missing driver socket");
+            const { stdout } = await promisify(execFile)(process.execPath, [
+                kCliPath, dir, "inspect", "--driver", `http://127.0.0.1:${address.port}`,
+            ]);
+            expect(request?.listPorts).toBe(true);
+            expect(JSON.parse(stdout)).toMatchObject({ ok: true, ports: ["Grade.dst"] });
+            expect(existsSync(resolve(dir, "artifacts/r01"))).toBe(false);
+        } finally {
+            server.close();
+        }
     });
 
     it("builds a clean D146 system prompt from the old core without JSON-IR remnants", () => {

@@ -15,7 +15,9 @@ import {
     type CardShortcutResult,
     type SkillShortcutResult,
 } from "./library.js";
-import { computeOwnImageStats, decodePngToRgba8, encodeRgbaFloatToPng, type OwnImageStats } from "./png.js";
+import { addFixHints, attachSkills, readLibraryPass, type SkillAttachment } from "./guidance.mjs";
+import { type CropRect } from "./png-codec.mjs";
+import { cropPng, computeOwnImageStats, decodePngToRgba8, encodeRgbaFloatToPng, type OwnImageStats } from "./png.js";
 import { parseProjectManifest, type ProjectManifest } from "./schema.js";
 import { pictureChecks, pictureWarnings, type PictureWarning } from "./picture-checks.mjs";
 import {
@@ -49,6 +51,7 @@ export interface EditToolResult {
 }
 
 export interface LookOptions {
+    readonly crop?: CropRect;
     /** Attach base64-encoded PNG data for API-called vision models. */
     readonly attachImage?: boolean;
     /** Optional tool call ID recorded in `artifacts/look-log.jsonl`. */
@@ -186,6 +189,7 @@ export interface RunArtifactSummary {
     readonly logs: readonly string[];
     readonly errors: readonly string[];
     readonly structuredErrors: readonly StructuredRunError[];
+    readonly skills: readonly SkillAttachment[];
 }
 
 export type GraphTopologyValidator = (graphSource: string) => Promise<GraphTopologySnapshot> | GraphTopologySnapshot;
@@ -324,6 +328,10 @@ export class ProjectWorkspace {
         return readCardShortcut(this.rootDir, passType);
     }
 
+    readPass(passType: string): CardShortcutResult {
+        return readLibraryPass(this.rootDir, passType);
+    }
+
     /** Thin `skill [name]` shortcut listing or reading docs from the read-only `library/` directory. */
     skill(name?: string): SkillShortcutResult {
         return readSkillShortcut(this.rootDir, name);
@@ -361,8 +369,14 @@ export class ProjectWorkspace {
             return { ok: false, error: `'look' currently supports PNG images, got '${norm}'.` };
         }
 
-        const pngBytes = readFileSync(abs);
-        const decoded = decodePngToRgba8(pngBytes);
+        const original = readFileSync(abs);
+        let decoded: ReturnType<typeof decodePngToRgba8> | ReturnType<typeof cropPng>;
+        try {
+            decoded = options?.crop ? cropPng(original, options.crop) : decodePngToRgba8(original);
+        } catch (e) {
+            return { ok: false, error: String(e instanceof Error ? e.message : e) };
+        }
+        const pngBytes = "bytes" in decoded ? decoded.bytes : original;
         const attached = Boolean(options?.attachImage);
         const shouldLog = options?.recordLog ?? attached;
         let delivery: LookDeliveryRecord | undefined;
@@ -414,7 +428,7 @@ export class ProjectWorkspace {
 
         // A460: prefer pre-conversion float32 stats recorded in sibling run.json so NaN/Inf pixels
         // clamped to black in the 8-bit PNG are still reported accurately by look.
-        const recordedStats = this.lookupRecordedArtifactStats(norm, abs);
+        const recordedStats = options?.crop ? undefined : this.lookupRecordedArtifactStats(norm, abs);
 
         return {
             ok: true,
@@ -500,6 +514,7 @@ export class ProjectWorkspace {
 
         const warnings = params.outputs.flatMap((o) => pictureWarnings(o.name, pictureChecks(o.rgba, o.width, o.height), undefined));
         const compliant = params.compliant ?? true;
+        const structuredErrors = addFixHints(params.structuredErrors ?? [], Object.keys(snap.srcHashes));
         const summary: RunArtifactSummary = {
             schema: "v2r-run/1",
             roundDir: `artifacts/${roundName}`,
@@ -526,7 +541,8 @@ export class ProjectWorkspace {
             inspect: savedInspect,
             logs: params.logs ?? [],
             errors: params.errors ?? [],
-            structuredErrors: params.structuredErrors ?? [],
+            structuredErrors,
+            skills: attachSkills(this.rootDir, structuredErrors, roundName),
         };
 
         writeFileSync(resolve(roundDir, "run.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8");

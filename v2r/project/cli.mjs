@@ -8,8 +8,10 @@
  *   node v2r/project/cli.mjs <projectDir> write <relPath>           (reads new content from stdin)
  *   node v2r/project/cli.mjs <projectDir> edit <relPath> [--target <str> --replacement <str>]
  *                                                                   (or JSON {target, replacement} on stdin)
- *   node v2r/project/cli.mjs <projectDir> look <relPath> [--attach] [--tool-call-id <id>] [--log]
+ *   node v2r/project/cli.mjs <projectDir> look <relPath> [--crop x,y,width,height] [--attach] [--tool-call-id <id>] [--log]
  *   node v2r/project/cli.mjs <projectDir> card <PassType>
+ *   node v2r/project/cli.mjs <projectDir> read_pass <PassType>
+ *   node v2r/project/cli.mjs <projectDir> inspect [--driver URL]
  *   node v2r/project/cli.mjs <projectDir> skill [index|troubleshooting|template|template-ts|template-slang]
  *   node v2r/project/cli.mjs <projectDir> run [--check | --preview [--width N --height N]]
  *                                             [--driver http://127.0.0.1:8765] [--frame 0] [--inspect Pass.port,...]
@@ -27,7 +29,6 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
-import { deflateSync, inflateSync } from "node:zlib";
 import { buildContactSheet, pictureChecks, pictureWarnings } from "./picture-checks.mjs";
 import { effectiveWarmup, kPreviewAccumulate, kSolveAccumulate, parseAccumulate, parseFrameRange, parseSequence } from "./render-protocol.mjs";
 import {
@@ -36,6 +37,8 @@ import {
     submitRound,
     writeSourceSnapshot,
 } from "./artifacts.mjs";
+import { addFixHints, attachSkills, readLibraryPass, skillNames } from "./guidance.mjs";
+import { cropPng, decodePngToRgba8, encodeRgbaFloatToPng } from "./png-codec.mjs";
 import { checkProjectRules, checkWritePermission, normalizeProjectRelPath } from "./rules.mjs";
 
 const kPngSig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -57,40 +60,7 @@ async function validateAndWrite(rootDir, manifest, relPath, content) {
     return { ok: true, status: "PASS", path: norm, errors: [], fixes: [] };
 }
 
-const kCrc = (() => {
-    const t = new Uint32Array(256);
-    for (let n = 0; n < 256; n++) {
-        let c = n;
-        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-        t[n] = c >>> 0;
-    }
-    return t;
-})();
-function crc32(buf) {
-    let c = 0xffffffff;
-    for (let i = 0; i < buf.length; i++) c = kCrc[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-    return (c ^ 0xffffffff) >>> 0;
-}
-function chunk(type, data) {
-    const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0);
-    const tb = Buffer.from(type, "ascii");
-    const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([tb, data])), 0);
-    return Buffer.concat([len, tb, data, crc]);
-}
-function encodeFloatPng(f32, w, h) {
-    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 6;
-    const raw = Buffer.alloc((w * 4 + 1) * h);
-    const cb = (v) => (!Number.isFinite(v) || v <= 0 ? 0 : v >= 1 ? 255 : Math.round(v * 255));
-    for (let y = 0; y < h; y++) {
-        const ro = y * (w * 4 + 1); raw[ro] = 0;
-        for (let x = 0; x < w; x++) {
-            const s = (y * w + x) * 4, d = ro + 1 + x * 4;
-            raw[d] = cb(f32[s]); raw[d + 1] = cb(f32[s + 1]); raw[d + 2] = cb(f32[s + 2]); raw[d + 3] = 255;
-        }
-    }
-    return Buffer.concat([kPngSig, chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
-}
-function computeFloatStats(f32, width, height) {
+function computeFloatStats(f32, width, height, scale = 1) {
     const pixelCount = Math.max(1, width * height);
     let nonFiniteCount = 0;
     let minR = Infinity, minG = Infinity, minB = Infinity;
@@ -98,7 +68,7 @@ function computeFloatStats(f32, width, height) {
     let sumR = 0, sumG = 0, sumB = 0;
     let validPixels = 0;
     for (let i = 0; i < f32.length; i += 4) {
-        const r = f32[i], g = f32[i + 1], b = f32[i + 2];
+        const r = f32[i] * scale, g = f32[i + 1] * scale, b = f32[i + 2] * scale;
         if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) {
             nonFiniteCount++;
             continue;
@@ -138,42 +108,8 @@ function decodePngDimsAndStats(buf, includeStats) {
     const width = buf.readUInt32BE(16), height = buf.readUInt32BE(20), depth = buf[24], colorType = buf[25];
     if (!includeStats) return { width, height };
     if (depth !== 8 || (colorType !== 2 && colorType !== 6)) return { width, height };
-    const idats = [];
-    let off = 8;
-    while (off + 8 <= buf.length) {
-        const len = buf.readUInt32BE(off), type = buf.toString("ascii", off + 4, off + 8);
-        if (type === "IDAT") idats.push(buf.subarray(off + 8, off + 8 + len));
-        if (type === "IEND") break;
-        off += 12 + len;
-    }
-    const bpp = colorType === 6 ? 4 : 3, stride = width * bpp, raw = inflateSync(Buffer.concat(idats));
-    const recon = new Uint8Array(height * stride);
-    for (let y = 0; y < height; y++) {
-        const f = raw[y * (stride + 1)], ir = y * (stride + 1) + 1, or = y * stride;
-        for (let x = 0; x < stride; x++) {
-            const v = raw[ir + x], a = x >= bpp ? recon[or + x - bpp] : 0, b = y > 0 ? recon[or - stride + x] : 0, c = x >= bpp && y > 0 ? recon[or - stride + x - bpp] : 0;
-            let o = v;
-            if (f === 1) o = (v + a) & 255;
-            else if (f === 2) o = (v + b) & 255;
-            else if (f === 3) o = (v + ((a + b) >> 1)) & 255;
-            else if (f === 4) { const p = a + b - c; const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); o = (v + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 255; }
-            recon[or + x] = o;
-        }
-    }
-    let minR = 1, minG = 1, minB = 1, maxR = 0, maxG = 0, maxB = 0, sR = 0, sG = 0, sB = 0;
-    const n = Math.max(1, width * height);
-    for (let i = 0; i < recon.length; i += bpp) {
-        const r = recon[i] / 255, g = recon[i + 1] / 255, b = recon[i + 2] / 255;
-        if (r < minR) minR = r; if (g < minG) minG = g; if (b < minB) minB = b;
-        if (r > maxR) maxR = r; if (g > maxG) maxG = g; if (b > maxB) maxB = b;
-        sR += r; sG += g; sB += b;
-    }
-    const meanRgb = [sR / n, sG / n, sB / n];
-    return {
-        width,
-        height,
-        stats: { width, height, finite: true, nonFiniteCount: 0, minRgb: [minR, minG, minB], maxRgb: [maxR, maxG, maxB], meanRgb, meanLuminance: 0.2126 * meanRgb[0] + 0.7152 * meanRgb[1] + 0.0722 * meanRgb[2] },
-    };
+    const { data } = decodePngToRgba8(buf);
+    return { width, height, stats: computeFloatStats(data, width, height, 1 / 255) };
 }
 
 function allocateRoundDir(rootDir, preview = false) {
@@ -304,6 +240,10 @@ if (cmd === "list") {
     const result = await validateAndWrite(rootDir, manifest, norm, updated);
     console.log(JSON.stringify(result));
     if (!result.ok) process.exit(1);
+} else if (cmd === "read_pass") {
+    const result = readLibraryPass(rootDir, rest[0] ?? "");
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exit(1);
 } else if (cmd === "card") {
     const typeName = String(rest[0] ?? "").trim();
     if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(typeName)) {
@@ -319,6 +259,7 @@ if (cmd === "list") {
     console.log(JSON.stringify({ ok: true, type: typeName, path: rel, content: readFileSync(abs, "utf8") }, null, 2));
 } else if (cmd === "skill") {
     const kSkillMap = {
+        ...Object.fromEntries(skillNames.map((name) => [name, `library/skills/${name}.md`])),
         index: "library/INDEX.md",
         troubleshooting: "library/TROUBLESHOOTING.md",
         template: "library/template/README.md",
@@ -354,9 +295,20 @@ if (cmd === "list") {
     const logFlag = rest.includes("--log");
     const callIdx = rest.indexOf("--tool-call-id");
     const toolCallId = callIdx >= 0 && callIdx + 1 < rest.length ? rest[callIdx + 1] : undefined;
-    const pngBytes = readFileSync(abs);
+    let pngBytes = readFileSync(abs);
+    const cropIdx = rest.indexOf("--crop");
+    const crop = cropIdx === -1 ? undefined : (rest[cropIdx + 1] ?? "").split(",");
+    if (crop) {
+        try {
+            if (crop.some((value) => !/^\d+$/.test(value))) throw new Error("Expected --crop x,y,width,height.");
+            pngBytes = cropPng(pngBytes, crop.map(Number)).bytes;
+        } catch (e) {
+            console.log(JSON.stringify({ ok: false, error: e.message }));
+            process.exit(1);
+        }
+    }
     // Standing rule (A432): NEVER compute metrics against refs/. Stats only for own artifacts.
-    const recordedStats = isArtifact ? lookupRecordedStats(rel, abs) : null;
+    const recordedStats = isArtifact && !crop ? lookupRecordedStats(rel, abs) : null;
     const info = decodePngDimsAndStats(pngBytes, isArtifact && !recordedStats);
     if (isArtifact && recordedStats) info.stats = recordedStats;
     const shouldLog = attach || logFlag;
@@ -391,16 +343,17 @@ if (cmd === "list") {
         }
     }
     console.log(JSON.stringify({ ok: true, kind: isRef ? "ref" : "artifact", path: rel, absolutePath: abs, ...info, ...(delivery ? { delivery } : {}), ...(image ? { image } : {}) }, null, 2));
-} else if (cmd === "run") {
+} else if (cmd === "run" || cmd === "inspect") {
     const hasFlag = (name) => rest.includes(name);
     const flag = (name, def) => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] : def; };
+    const listPorts = cmd === "inspect";
     const isCheckOnly = hasFlag("--check");
     const isPreview = hasFlag("--preview");
     const mode = isCheckOnly ? "check" : isPreview ? "preview" : "run";
 
     // A461/A462: enforce the shared rule check before touching the GPU driver.
     const ruleCheck = await checkProjectRules(rootDir, manifest);
-    if (isCheckOnly) {
+    if (isCheckOnly || (listPorts && !ruleCheck.ok)) {
         const structuredErrors = ruleCheck.errors.map((t) => makeStructuredError("rules", t, "RULE_VIOLATION"));
         const out = {
             ok: ruleCheck.ok,
@@ -477,9 +430,8 @@ if (cmd === "list") {
     const inspect = (flag("--inspect", "") || "").split(",").map((s) => s.trim()).filter(Boolean);
     const passDir = resolve(rootDir, "passes");
     const passes = existsSync(passDir) ? readdirSync(passDir).filter((f) => f.endsWith(".ts")).map((f) => `passes/${f}`) : [];
-    const { roundName, roundDir } = allocateRoundDir(rootDir, isPreview);
-    const snap = writeSourceSnapshot(rootDir, roundDir, `artifacts/${roundName}`);
-
+    const roundInfo = listPorts ? null : allocateRoundDir(rootDir, isPreview);
+    const snap = roundInfo && writeSourceSnapshot(rootDir, roundInfo.roundDir, `artifacts/${roundInfo.roundName}`);
     const resp = await fetch(`${driverUrl}/project/run`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -496,8 +448,9 @@ if (cmd === "list") {
             inspect,
             accumulate,
             ...(sequence ? { sequence } : {}),
+            listPorts,
         }),
-    });
+    }).catch((error) => new Response(JSON.stringify({ error: String(error) }), { status: 503 }));
     const rawText = await resp.text();
     let body = {};
     try {
@@ -521,6 +474,15 @@ if (cmd === "list") {
         errors.push(msg);
         structuredErrors.push(makeStructuredError("driver", msg, "DRIVER_HTTP_ERROR"));
     }
+    const sourcePaths = Object.keys(snap?.srcHashes ?? {});
+    const diagnosed = addFixHints(structuredErrors, sourcePaths);
+    if (listPorts) {
+        const ok = Boolean(resp.ok && out.ok && errors.length === 0);
+        console.log(JSON.stringify({ ok, ports: out.ports ?? [], errors, structuredErrors: diagnosed }, null, 2));
+        if (!ok) process.exit(1);
+        process.exit(0);
+    }
+    const { roundName, roundDir } = roundInfo;
     const logs = Array.isArray(out.logs) && out.logs.length > 0
         ? out.logs
         : (Array.isArray(body.console) ? body.console : []);
@@ -537,7 +499,7 @@ if (cmd === "list") {
         const f32 = decodeImage(img);
         const stats = computeFloatStats(f32, img.w, img.h);
         const fn = `${prefix}_${safeName(name)}${suffix}.png`;
-        writeFileSync(resolve(roundDir, fn), encodeFloatPng(f32, img.w, img.h));
+        writeFileSync(resolve(roundDir, fn), encodeRgbaFloatToPng(f32, img.w, img.h));
         warnings.push(...pictureWarnings(name, pictureChecks(f32, img.w, img.h), checkFrame));
         return { name, path: `artifacts/${roundName}/${fn}`, width: img.w, height: img.h, stats };
     });
@@ -555,7 +517,7 @@ if (cmd === "list") {
             if (images.length === 0) continue;
             const sheet = buildContactSheet(images.map(decodeImage), images[0].w, images[0].h);
             const fn = `sheet_${safeName(name)}.png`;
-            writeFileSync(resolve(roundDir, fn), encodeFloatPng(sheet.f32, sheet.width, sheet.height));
+            writeFileSync(resolve(roundDir, fn), encodeRgbaFloatToPng(sheet.f32, sheet.width, sheet.height));
             sheets.push({ name, path: `artifacts/${roundName}/${fn}`, columns: sheet.columns, scale: sheet.scale, frames: out.frames.map((fr) => fr.frameIndex) });
         }
         warnings.sort((a, b) => (a.frame ?? -1) - (b.frame ?? -1));
@@ -584,7 +546,8 @@ if (cmd === "list") {
         inspect: inspectSaved,
         logs,
         errors,
-        structuredErrors,
+        structuredErrors: diagnosed,
+        skills: attachSkills(rootDir, diagnosed, roundName),
     };
     writeFileSync(resolve(roundDir, "run.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8");
     console.log(JSON.stringify(summary, null, 2));
