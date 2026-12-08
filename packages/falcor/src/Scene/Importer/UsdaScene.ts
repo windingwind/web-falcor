@@ -251,6 +251,16 @@ function lightIntensity(body: string): float3 {
     return new float3(k * blackbody[0]! * color[0]!, k * blackbody[1]! * color[1]!, k * blackbody[2]! * color[2]!);
 }
 
+/** UsdLuxLightAPI inputs:normalize (Blender 4.4 USD exporter writes bool inputs:normalize = 1 on Rect/Disk/Sphere/Distant lights). */
+function isLightNormalized(body: string): boolean {
+    const v = attr(body, ["inputs:normalize", "normalize"]);
+    return v === "true" || v === "1";
+}
+
+function scaleIntensity(i: float3, k: number): float3 {
+    return new float3(i.x * k, i.y * k, i.z * k);
+}
+
 /** Cameras, analytic lights and the dome light of a USD layer's text. */
 export function extractUsdCamerasAndLights(text: string): { cameras: UsdaCamera[]; lights: AnalyticLight[]; domeLight: UsdaDomeLight | null } {
     const info = usdaStageInfo(text);
@@ -286,7 +296,13 @@ export function extractUsdCamerasAndLights(text: string): { cameras: UsdaCamera[
             }
             case "DistantLight": {
                 const angle = attrNumber(b, ["inputs:angle", "angle"], 0);
-                lights.push({ type: LightType.Distant, name: p.name, intensity: lightIntensity(b), dirW: normalize3(transformVector(p.world, new float3(0, 0, -1))), angularDiameterDeg: checkAngularDiameterDeg(angle) });
+                const baseI = lightIntensity(b);
+                let intensity = baseI;
+                if (isLightNormalized(b) && angle > 0) {
+                    const solidAngle = 2 * Math.PI * (1 - Math.cos(0.5 * angle * deg));
+                    if (solidAngle > 0) intensity = scaleIntensity(baseI, 1 / solidAngle);
+                }
+                lights.push({ type: LightType.Distant, name: p.name, intensity, dirW: normalize3(transformVector(p.world, new float3(0, 0, -1))), angularDiameterDeg: checkAngularDiameterDeg(angle) });
                 break;
             }
             case "SphereLight": {
@@ -297,7 +313,9 @@ export function extractUsdCamerasAndLights(text: string): { cameras: UsdaCamera[
                 const focus = focusAttr !== undefined ? Math.max(0, attrNumber(b, ["inputs:shaping:focus", "shaping:focus"], 0)) : 0;
                 const hasShaping = (coneAngleDeg !== undefined && coneAngleDeg < 180) || coneSoftnessAttr !== undefined || focus > 0;
                 const treatAsPoint = attr(b, ["treatAsPoint"]) === "true" || attr(b, ["treatAsPoint"]) === "1";
+                const normalize = isLightNormalized(b);
                 const r = treatAsPoint ? 0 : Math.max(0, attrNumber(b, ["inputs:radius", "radius"], 0.5));
+                const baseI = lightIntensity(b);
                 if (hasShaping) {
                     // A443: UsdLuxShapingAPI (Blender USD exporter maps spot_size/2 -> cone:angle deg, spot_blend -> cone:softness [0,1]).
                     // Uses SpotFalloff.Falcor (smoothstep over penumbraAngle = openingAngle * softness) + shaping:focus exponent.
@@ -308,35 +326,71 @@ export function extractUsdCamerasAndLights(text: string): { cameras: UsdaCamera[
                     const sy = length3(transformVector(p.world, new float3(0, 1, 0)));
                     const sz = length3(transformVector(p.world, new float3(0, 0, 1)));
                     const rWorld = r > 0 ? r * ((sx + sy + sz) / 3) : 0;
-                    const baseI = lightIntensity(b);
-                    // Preserve SphereLight radiance L when packedLightView divides by (pi * rWorld^2) for sized point/spot lights.
-                    const areaScale = rWorld > 0 ? Math.PI * rWorld * rWorld : 1;
+                    // When inputs:normalize = 1, L = baseI / (4*pi*r^2), so far-field intensity I = L * (pi*r^2) = baseI / 4.
+                    // When inputs:normalize = 0, L = baseI, so I = baseI * (pi*r^2) for sized spot lights.
+                    const scale = normalize ? 0.25 : (rWorld > 0 ? Math.PI * rWorld * rWorld : 1);
                     lights.push({
                         type: LightType.Point,
                         name: p.name,
                         posW: transformPoint(p.world, new float3(0, 0, 0)),
                         dirW: normalize3(transformVector(p.world, new float3(0, 0, -1))),
-                        intensity: new float3(baseI.x * areaScale, baseI.y * areaScale, baseI.z * areaScale),
+                        intensity: scaleIntensity(baseI, scale),
                         openingAngle,
                         penumbraAngle,
                         spotFalloff: SpotFalloff.Falcor,
                         ...(focus > 0 ? { spotFocus: focus } : {}),
                         ...(rWorld > 0 ? { radius: checkLightRadius(rWorld) } : {}),
                     });
+                } else if (treatAsPoint || r === 0) {
+                    // A451: Blender exports shadow_soft_size == 0 POINT lights as SphereLight { radius = 0, treatAsPoint = 1, normalize = 1 }.
+                    lights.push({
+                        type: LightType.Point,
+                        name: p.name,
+                        posW: transformPoint(p.world, new float3(0, 0, 0)),
+                        dirW: normalize3(transformVector(p.world, new float3(0, 0, -1))),
+                        intensity: scaleIntensity(baseI, normalize ? 0.25 : 1),
+                    });
                 } else {
-                    lights.push({ type: LightType.Sphere, name: p.name, intensity: lightIntensity(b), transMat: mulMat(p.world, matrixFromScaling(new float3(r, r, r))) });
+                    const transMat = mulMat(p.world, matrixFromScaling(new float3(r, r, r)));
+                    let intensity = baseI;
+                    if (normalize) {
+                        const rx = length3(transformVector(transMat, new float3(1, 0, 0)));
+                        const ry = length3(transformVector(transMat, new float3(0, 1, 0)));
+                        const rz = length3(transformVector(transMat, new float3(0, 0, 1)));
+                        const area = 4 * Math.PI * Math.pow((Math.pow(rx * ry, 1.6) + Math.pow(ry * rz, 1.6) + Math.pow(rx * rz, 1.6)) / 3, 1 / 1.6);
+                        if (area > 0) intensity = scaleIntensity(baseI, 1 / area);
+                    }
+                    lights.push({ type: LightType.Sphere, name: p.name, intensity, transMat });
                 }
                 break;
             }
             case "RectLight": {
                 const w = attrNumber(b, ["inputs:width", "width"], 1);
                 const h = attrNumber(b, ["inputs:height", "height"], 1);
-                lights.push({ type: LightType.Rect, name: p.name, intensity: lightIntensity(b), transMat: mulMat(p.world, matrixFromScaling(new float3(-w / 2, h / 2, -1))) });
+                const transMat = mulMat(p.world, matrixFromScaling(new float3(-w / 2, h / 2, -1)));
+                const baseI = lightIntensity(b);
+                let intensity = baseI;
+                if (isLightNormalized(b)) {
+                    const rx = length3(transformVector(transMat, new float3(1, 0, 0)));
+                    const ry = length3(transformVector(transMat, new float3(0, 1, 0)));
+                    const area = 4 * rx * ry;
+                    if (area > 0) intensity = scaleIntensity(baseI, 1 / area);
+                }
+                lights.push({ type: LightType.Rect, name: p.name, intensity, transMat });
                 break;
             }
             case "DiskLight": {
                 const r = attrNumber(b, ["inputs:radius", "radius"], 0.5);
-                lights.push({ type: LightType.Disc, name: p.name, intensity: lightIntensity(b), transMat: mulMat(p.world, matrixFromScaling(new float3(-r, r, -1))) });
+                const transMat = mulMat(p.world, matrixFromScaling(new float3(-r, r, -1)));
+                const baseI = lightIntensity(b);
+                let intensity = baseI;
+                if (isLightNormalized(b)) {
+                    const rx = length3(transformVector(transMat, new float3(1, 0, 0)));
+                    const ry = length3(transformVector(transMat, new float3(0, 1, 0)));
+                    const area = Math.PI * rx * ry;
+                    if (area > 0) intensity = scaleIntensity(baseI, 1 / area);
+                }
+                lights.push({ type: LightType.Disc, name: p.name, intensity, transMat });
                 break;
             }
             case "DomeLight": {
