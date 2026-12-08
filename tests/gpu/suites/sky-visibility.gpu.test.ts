@@ -283,7 +283,8 @@ gpuTest("SkyVisibility.sunlitWallBouncesOntoGround", async ({ device }) => {
     scene.camera.setPosition(new float3(-1.5, 2.2, 0));
     scene.camera.setTarget(new float3(0.6, 0, 0));
     scene.camera.setAspectRatio(1.0);
-    const r = await renderLighting(device, scene, { analyticLights: true, shadowMode: "RayTraced" }, ["diffuse"]);
+    // The oracle below is direct + exactly ONE wall bounce, so the sky-visibility node runs one bounce explicitly (A414: its default is 3).
+    const r = await renderLighting(device, scene, { analyticLights: true, shadowMode: "RayTraced" }, ["diffuse"], true, undefined, { bounces: 1 });
     const camPos = [-1.5, 2.2, 0];
     const Ls = [-sunDir[0]!, -sunDir[1]!, -sunDir[2]!]; // towards the sun
     // Wall radiance towards ground point p from wall point w (N = -x): Lambert * dw + GGX * multiscatter, times E cos.
