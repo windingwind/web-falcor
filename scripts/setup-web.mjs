@@ -30,7 +30,7 @@
  *
  * What this does NOT fetch: media/test scenes (see scripts/download-scenes.mjs).
  *
- * Usage: node scripts/setup-web.mjs [--skip-slang] [--skip-shaders] [--skip-nrd] [--skip-pyodide-packages]
+ * Usage: node scripts/setup-web.mjs [--skip-slang] [--skip-shaders] [--skip-test-data] [--skip-nrd] [--skip-pyodide-packages]
  */
 
 import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, readdirSync, statSync, copyFileSync } from "node:fs";
@@ -100,6 +100,52 @@ const kRuntimeDataFiles = [
     "data/framework/fonts/dejavu-sans-mono-14.dds",
     ...["BSDFViewer", "MinimalPathTracer", "PathTracer", "PathTracerNRD", "RTXDI", "SceneDebugger", "WARDiffPathTracer"].map((n) => `scripts/${n}.py`),
 ];
+
+/** Upstream FalcorTest data files under Falcor/data/tests/ (~8.5 MB, 51 files). */
+const kTestDataFiles = [
+    ...[
+        "BC1Unorm", "BC1UnormSrgb",
+        "BC2Unorm", "BC2UnormSrgb", "BC2UnormSrgbTiny",
+        "BC3Unorm", "BC3UnormAlpha", "BC3UnormAlphaTiny", "BC3UnormSrgb", "BC3UnormSrgbOdd", "BC3UnormSrgbTiny",
+        "BC4Unorm",
+        "BC5Unorm", "BC5UnormTiny",
+        "BC6HU16",
+        "BC7Unorm", "BC7UnormOdd", "BC7UnormSrgb", "BC7UnormTiny",
+    ].flatMap((n) => [`data/tests/${n}.dds`, `data/tests/${n}-ref.png`]),
+    "data/tests/BC7UnormBroken.dds",
+    "data/tests/pbrt_hair_bsdf.dat",
+    ...[1, 2, 3, 4, 5, 6].map((i) => `data/tests/texture${i}.png`),
+    "data/tests/texture7.exr",
+    "data/tests/texture8.exr",
+    ...[0, 1, 2].map((i) => `data/tests/tiny_mip${i}.png`),
+];
+
+async function fetchTestData() {
+    const jobs = kTestDataFiles
+        .map((f) => ({ dest: join(repoRoot, "Falcor", f), url: `${FALCOR_RAW}/${f}` }))
+        .filter(({ dest }) => !existsSync(dest));
+    if (jobs.length === 0) {
+        console.log("Falcor/data/tests fixtures already present — skipping");
+        return;
+    }
+    console.log(`Fetching ${jobs.length} Falcor/data/tests fixtures @ ${FALCOR_COMMIT.slice(0, 8)}`);
+    const failures = [];
+    await pool(jobs, async ({ dest, url }) => {
+        try {
+            const bytes = await fetchBuffer(url);
+            mkdirSync(dirname(dest), { recursive: true });
+            writeFileSync(dest, bytes);
+        } catch (err) {
+            failures.push(`${url}: ${err.message}`);
+        }
+    });
+    if (failures.length > 0) {
+        console.error(`\n${failures.length} test data file(s) failed to fetch (first 5):`);
+        for (const f of failures.slice(0, 5)) console.error(`  ${f}`);
+        throw new Error("Falcor/data/tests fetch incomplete — see errors above");
+    }
+    console.log("  Falcor/data/tests fixtures ready under Falcor/data/tests/");
+}
 
 async function fetchShaders() {
     const manifest = readManifest();
@@ -276,6 +322,7 @@ if (!args.has("--skip-shaders")) {
     await fetchShaders();
     await fetchExternalHeaders();
 }
+if (!args.has("--skip-test-data")) await fetchTestData();
 if (!args.has("--skip-slang")) {
     await fetchSlangWasm(SLANG_VERSION, "tools/slang-wasm");
     await fetchSlangWasm(SLANG_AUTODIFF_VERSION, `tools/slang-wasm-${SLANG_AUTODIFF_VERSION}`);
