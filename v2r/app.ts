@@ -634,14 +634,31 @@ const V2R = {
         let g: RenderGraph | null = null;
         let outputImages: Record<string, unknown> = {};
         let inspectImages: Record<string, unknown> = {};
+        const structuredErrors: { stage: string; code: string; text: string }[] = [];
+        const classifyError = (stage: string, raw: string): { stage: string; code: string; text: string } => {
+            let code = "EXECUTION_ERROR";
+            if (stage === "scene_load") code = "SCENE_LOAD_ERROR";
+            else if (stage === "pass_import") code = "PASS_IMPORT_ERROR";
+            else if (stage === "graph_import") code = "GRAPH_IMPORT_ERROR";
+            else if (stage === "validation") code = "WEBGPU_VALIDATION_ERROR";
+            else if (stage === "readback") code = "READBACK_ERROR";
+            else if (/unknown property|unexpected property/i.test(raw)) code = "UNKNOWN_PROPERTY";
+            else if (/slang|wgsl|shader|compile/i.test(raw)) code = "SHADER_COMPILE_ERROR";
+            else if (stage === "graph_build") code = "GRAPH_BUILD_ERROR";
+            return { stage, code, text: raw };
+        };
+        let stage = "scene_load";
         const ctx = device.renderContext;
         try {
             await V2R.loadSceneAny(req.sceneUrl, null, width / height);
             const activeScene = scene!;
 
+            stage = "pass_import";
             for (const pUrl of req.passUrls ?? []) {
                 await import(/* @vite-ignore */ `${pUrl}${cacheBust}`);
             }
+
+            stage = "graph_import";
             const graphMod = (await import(/* @vite-ignore */ `${req.graphUrl}${cacheBust}`)) as {
                 buildGraph?: (ctx: { device: Device; scene: Scene; width: number; height: number; frameIndex: number; frameRate: number }) => RenderGraph;
                 default?: (ctx: { device: Device; scene: Scene; width: number; height: number; frameIndex: number; frameRate: number }) => RenderGraph;
@@ -651,6 +668,7 @@ const V2R = {
                 throw new Error(`D146 graph.ts at '${req.graphUrl}' must export buildGraph(ctx) or default(ctx)`);
             }
 
+            stage = "graph_build";
             g = builder({ device, scene: activeScene, width, height, frameIndex, frameRate });
             g.onResize(width, height);
             for (const port of req.outputs ?? []) g.markOutput(port);
@@ -662,7 +680,9 @@ const V2R = {
 
             device.gpuDevice.pushErrorScope("validation");
             try {
+                stage = "execute";
                 g.execute(ctx);
+                stage = "readback";
                 const outNames = req.outputs && req.outputs.length > 0 ? [...req.outputs] : g.getOutputNames();
                 const inspectNames = [...(req.inspect ?? [])];
                 outputImages = await readGraphOutputs(g, outNames);
@@ -671,10 +691,16 @@ const V2R = {
                 }
             } finally {
                 const ve = await device.gpuDevice.popErrorScope();
-                if (ve) errs.push(`WebGPU validation: ${ve.message.slice(0, 2000)}`);
+                if (ve) {
+                    const msg = `WebGPU validation: ${ve.message.slice(0, 2000)}`;
+                    errs.push(msg);
+                    structuredErrors.push(classifyError("validation", msg));
+                }
             }
         } catch (e) {
-            errs.push(String((e as Error)?.stack ?? e).slice(0, 60000));
+            const msg = String((e as Error)?.stack ?? e).slice(0, 60000);
+            errs.push(msg);
+            structuredErrors.push(classifyError(stage, msg));
         } finally {
             if (g) g.releaseResources(ctx);
         }
@@ -686,6 +712,7 @@ const V2R = {
             inspect: inspectImages,
             logs: [...logs],
             errors: errs,
+            structuredErrors,
         };
     },
 };

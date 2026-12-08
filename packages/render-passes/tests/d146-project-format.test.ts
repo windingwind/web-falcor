@@ -447,4 +447,133 @@ describe("D146 unified item format (v2r-project/1)", () => {
             await new Promise<void>((res) => server.close(() => res()));
         }
     });
+
+    it("A462: run --check, run --preview, per-round src snapshots + provenance, structured build errors, and submit [round]", async () => {
+        const dir = makeTempProject("graph");
+        // Set larger manifest resolution to verify --preview downscales to <= 256 preserving aspect ratio.
+        const manifestPath = resolve(dir, "project.json");
+        const mRaw = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+        mRaw["width"] = 1024;
+        mRaw["height"] = 512;
+        writeFileSync(manifestPath, JSON.stringify(mRaw, null, 2), "utf8");
+
+        // 1. run --check: zero GPU, no artifacts/r00 created, returns built topology.
+        const checkOk = await runCli(dir, ["run", "--check"]);
+        expect(checkOk.code).toBe(0);
+        expect(checkOk.json["ok"]).toBe(true);
+        expect(checkOk.json["mode"]).toBe("check");
+        expect((checkOk.json["outputs"] as string[])).toEqual(["Grade.dst"]);
+        expect(() => readFileSync(resolve(dir, "artifacts/r00/run.json"), "utf8")).toThrow();
+
+        // Mock driver capturing requested payloads.
+        const seenPayloads: Record<string, unknown>[] = [];
+        let driverMode: "ok" | "build_error" = "ok";
+        const server = createServer(async (req, res) => {
+            let body = "";
+            for await (const chunk of req) body += chunk;
+            const q = JSON.parse(body) as Record<string, unknown>;
+            seenPayloads.push(q);
+            if (driverMode === "build_error") {
+                res.writeHead(200, { "content-type": "application/json" }).end(
+                    JSON.stringify({
+                        wallMs: 3.2,
+                        out: {
+                            ok: false,
+                            outputs: {},
+                            inspect: {},
+                            logs: [],
+                            errors: ["ToneMapper: unknown property 'bad'"],
+                            structuredErrors: [{ stage: "graph_build", code: "UNKNOWN_PROPERTY", text: "ToneMapper: unknown property 'bad'" }],
+                        },
+                    }),
+                );
+                return;
+            }
+            const f32 = new Float32Array([0.4, 0.5, 0.6, 1.0]);
+            const b64 = Buffer.from(f32.buffer).toString("base64");
+            res.writeHead(200, { "content-type": "application/json" }).end(
+                JSON.stringify({
+                    wallMs: 11.0,
+                    out: {
+                        ok: true,
+                        outputs: { "Grade.dst": { w: 1, h: 1, b64 } },
+                        inspect: {},
+                        logs: ["ok"],
+                        errors: [],
+                        structuredErrors: [],
+                    },
+                }),
+            );
+        });
+        await new Promise<void>((res) => server.listen(0, "127.0.0.1", () => res()));
+        const port = (server.address() as { port: number }).port;
+        const driverUrl = `http://127.0.0.1:${port}`;
+        try {
+            // 2. run --preview: clamps 1024x512 -> 256x128, saves under artifacts/preview_00/ with src snapshot.
+            const prev = await runCli(dir, ["run", "--preview", "--driver", driverUrl]);
+            expect(prev.code).toBe(0);
+            expect(prev.json["ok"]).toBe(true);
+            expect(prev.json["mode"]).toBe("preview");
+            expect(prev.json["round"]).toBe("preview_00");
+            expect(seenPayloads[0]!["width"]).toBe(256);
+            expect(seenPayloads[0]!["height"]).toBe(128);
+            expect(readFileSync(resolve(dir, "artifacts/preview_00/src/graph.ts"), "utf8")).toBe(
+                readFileSync(resolve(dir, "graph.ts"), "utf8"),
+            );
+
+            // 3. Full run r00: records src snapshot, srcHashes, programSha256, engine, frameIndex, resolution.
+            const r00 = await runCli(dir, ["run", "--frame", "12", "--driver", driverUrl]);
+            expect(r00.code).toBe(0);
+            expect(r00.json["round"]).toBe("r00");
+            expect(r00.json["mode"]).toBe("run");
+            expect(r00.json["snapshotDir"]).toBe("artifacts/r00/src");
+            expect(r00.json["frameIndex"]).toBe(12);
+            expect(r00.json["resolution"]).toEqual({ width: 1024, height: 512 });
+            expect(String(r00.json["programSha256"])).toMatch(/^[0-9a-f]{64}$/);
+            expect((r00.json["srcHashes"] as Record<string, string>)["graph.ts"]).toMatch(/^[0-9a-f]{64}$/);
+            expect((r00.json["engine"] as { packageVersion: string | null }).packageVersion).toBeTruthy();
+
+            // 4. Failing run r01 with structured build error.
+            driverMode = "build_error";
+            const r01 = await runCli(dir, ["run", "--driver", driverUrl]);
+            expect(r01.code).toBe(0);
+            expect(r01.json["round"]).toBe("r01");
+            expect(r01.json["ok"]).toBe(false);
+            expect(r01.json["runnable"]).toBe(false);
+            const sErr = (r01.json["structuredErrors"] as { stage: string; code: string; text: string }[])[0]!;
+            expect(sErr.stage).toBe("graph_build");
+            expect(sErr.code).toBe("UNKNOWN_PROPERTY");
+            expect(sErr.text).toContain("bad");
+
+            // 5. submit (default): skips failing r01, selects last compliant runnable round r00, writes submission.json.
+            const subDefault = await runCli(dir, ["submit"]);
+            expect(subDefault.code).toBe(0);
+            expect(subDefault.json["ok"]).toBe(true);
+            expect(subDefault.json["round"]).toBe("r00");
+            expect(subDefault.json["snapshotDir"]).toBe("artifacts/r00/src");
+            const savedSub = JSON.parse(readFileSync(resolve(dir, "artifacts/submission.json"), "utf8")) as {
+                schema: string;
+                round: string;
+                programSha256: string;
+            };
+            expect(savedSub.schema).toBe("v2r-submission/1");
+            expect(savedSub.round).toBe("r00");
+            expect(savedSub.programSha256).toBe(r00.json["programSha256"]);
+
+            // 6. submit r01 (non-runnable) rejected cleanly.
+            const subBad = await runCli(dir, ["submit", "r01"]);
+            expect(subBad.code).toBe(1);
+            expect(subBad.json["ok"]).toBe(false);
+            expect((subBad.json["structuredErrors"] as { code: string }[])[0]!.code).toBe("ROUND_NOT_ELIGIBLE");
+
+            // 7. Tampering with r00 snapshot caught by submit hash verification.
+            writeFileSync(resolve(dir, "artifacts/r00/src/graph.ts"), "// tampered\n", "utf8");
+            const subTampered = await runCli(dir, ["submit", "r00"]);
+            expect(subTampered.code).toBe(1);
+            expect(subTampered.json["ok"]).toBe(false);
+            expect((subTampered.json["structuredErrors"] as { code: string }[])[0]!.code).toBe("SNAPSHOT_TAMPERED");
+        } finally {
+            await new Promise<void>((res) => server.close(() => res()));
+        }
+    });
 });

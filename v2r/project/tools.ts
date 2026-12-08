@@ -18,6 +18,14 @@ import {
 import { computeOwnImageStats, decodePngToRgba8, encodeRgbaFloatToPng, type OwnImageStats } from "./png.js";
 import { parseProjectManifest, type ProjectManifest } from "./schema.js";
 import {
+    getEngineProvenance,
+    submitRound,
+    writeSourceSnapshot,
+    type EngineProvenance,
+    type StructuredRunError,
+    type SubmitResult,
+} from "./artifacts.mjs";
+import {
     checkProjectRules,
     checkWritePermission,
     normalizeProjectRelPath,
@@ -151,14 +159,26 @@ export interface RunArtifactOutput {
 }
 
 export interface RunArtifactSummary {
+    readonly schema: "v2r-run/1";
     readonly roundDir: string;
     readonly roundName: string;
+    readonly mode: "run" | "preview";
     readonly ok: boolean;
+    readonly compliant: boolean;
+    readonly runnable: boolean;
     readonly wallMs: number;
+    readonly snapshotDir: string;
+    readonly srcHashes: Readonly<Record<string, string>>;
+    readonly programSha256: string;
+    readonly engine: EngineProvenance;
+    readonly frameIndex: number;
+    readonly frameRate: number;
+    readonly resolution: { readonly width: number; readonly height: number };
     readonly outputs: readonly { readonly name: string; readonly path: string; readonly stats: OwnImageStats }[];
     readonly inspect: readonly { readonly name: string; readonly path: string; readonly stats: OwnImageStats }[];
     readonly logs: readonly string[];
     readonly errors: readonly string[];
+    readonly structuredErrors: readonly StructuredRunError[];
 }
 
 export type GraphTopologyValidator = (graphSource: string) => Promise<GraphTopologySnapshot> | GraphTopologySnapshot;
@@ -256,6 +276,11 @@ export class ProjectWorkspace {
             baseline: this.mBaselineTopology,
             ...(this.mTopologyValidator ? { topologyValidator: this.mTopologyValidator } : {}),
         });
+    }
+
+    /** Submits a compliant runnable round snapshot (default: last compliant runnable `rNN`). */
+    submit(roundName?: string): Promise<SubmitResult> {
+        return submitRound(this.rootDir, this.manifest, roundName);
     }
 
     async editFile(relPath: string, target: string, replacement: string): Promise<EditToolResult> {
@@ -413,7 +438,7 @@ export class ProjectWorkspace {
         }
     }
 
-    /** Persists one `run` round under `artifacts/rNN/` (PNGs + `run.json`, own stats only). */
+    /** Persists one `run` round under `artifacts/rNN/` (src snapshot + PNGs + `run.json`, own stats only). */
     recordRunArtifacts(params: {
         ok: boolean;
         wallMs: number;
@@ -421,15 +446,25 @@ export class ProjectWorkspace {
         inspect?: readonly RunArtifactOutput[];
         logs?: readonly string[];
         errors?: readonly string[];
+        structuredErrors?: readonly StructuredRunError[];
+        compliant?: boolean;
+        mode?: "run" | "preview";
+        frameIndex?: number;
+        width?: number;
+        height?: number;
     }): RunArtifactSummary {
         const artifactsRoot = resolve(this.rootDir, "artifacts");
         mkdirSync(artifactsRoot, { recursive: true });
-        const existing = readdirSync(artifactsRoot).filter((d) => /^r\d+$/.test(d));
-        const nextIdx = existing.length === 0 ? 0 : Math.max(...existing.map((d) => Number(d.slice(1)))) + 1;
-        const roundName = `r${String(nextIdx).padStart(2, "0")}`;
+        const mode = params.mode ?? "run";
+        const prefix = mode === "preview" ? "preview_" : "r";
+        const rx = mode === "preview" ? /^preview_(\d+)$/ : /^r(\d+)$/;
+        const existing = readdirSync(artifactsRoot).filter((d) => rx.test(d));
+        const nextIdx = existing.length === 0 ? 0 : Math.max(...existing.map((d) => Number(rx.exec(d)![1]))) + 1;
+        const roundName = `${prefix}${String(nextIdx).padStart(2, "0")}`;
         const roundDir = resolve(artifactsRoot, roundName);
         mkdirSync(roundDir, { recursive: true });
 
+        const snap = writeSourceSnapshot(this.rootDir, roundDir, `artifacts/${roundName}`);
         const sanitize = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, "_");
 
         const savedOutputs = params.outputs.map((o) => {
@@ -454,15 +489,31 @@ export class ProjectWorkspace {
             };
         });
 
+        const compliant = params.compliant ?? true;
         const summary: RunArtifactSummary = {
+            schema: "v2r-run/1",
             roundDir: `artifacts/${roundName}`,
             roundName,
+            mode,
             ok: params.ok,
+            compliant,
+            runnable: Boolean(params.ok && compliant),
             wallMs: params.wallMs,
+            snapshotDir: snap.snapshotDir,
+            srcHashes: snap.srcHashes,
+            programSha256: snap.programSha256,
+            engine: getEngineProvenance(),
+            frameIndex: params.frameIndex ?? (this.manifest.frames[0] ?? 0),
+            frameRate: this.manifest.frameRate,
+            resolution: {
+                width: params.width ?? this.manifest.width,
+                height: params.height ?? this.manifest.height,
+            },
             outputs: savedOutputs,
             inspect: savedInspect,
             logs: params.logs ?? [],
             errors: params.errors ?? [],
+            structuredErrors: params.structuredErrors ?? [],
         };
 
         writeFileSync(resolve(roundDir, "run.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8");

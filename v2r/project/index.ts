@@ -7,6 +7,20 @@ export {
     type ProjectRuleCheckOptions,
     type ProjectRuleCheckResult,
 } from "./rules.mjs";
+export {
+    getEngineProvenance,
+    makeStructuredError,
+    sha256Buffer,
+    submitRound,
+    verifySnapshotHashes,
+    writeSourceSnapshot,
+    type EngineProvenance,
+    type SourceSnapshotInfo,
+    type StructuredRunError,
+    type SubmitFailureResult,
+    type SubmitResult,
+    type SubmitSuccessResult,
+} from "./artifacts.mjs";
 export * from "./png.js";
 export * from "./library.js";
 export * from "./prompt.js";

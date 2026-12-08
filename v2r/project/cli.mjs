@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * D146 unified item project CLI (`edit files`, `run`, `look`) for `v2r-project/1`.
+ * D146 unified item project CLI (`edit files`, `run`, `look`, `submit`) for `v2r-project/1`.
  *
  * Usage:
  *   node v2r/project/cli.mjs <projectDir> list [subdir]
@@ -11,18 +11,28 @@
  *   node v2r/project/cli.mjs <projectDir> look <relPath> [--attach] [--tool-call-id <id>] [--log]
  *   node v2r/project/cli.mjs <projectDir> card <PassType>
  *   node v2r/project/cli.mjs <projectDir> skill [index|troubleshooting|template|template-ts|template-slang]
- *   node v2r/project/cli.mjs <projectDir> run [--driver http://127.0.0.1:8765] [--frame 0] [--inspect Pass.port,...]
+ *   node v2r/project/cli.mjs <projectDir> run [--check | --preview [--width N --height N]]
+ *                                             [--driver http://127.0.0.1:8765] [--frame 0] [--inspect Pass.port,...]
+ *   node v2r/project/cli.mjs <projectDir> submit [rNN]
  *
  * All responses are JSON on stdout. `look` NEVER computes any comparison metric against `refs/`.
- * Rule checks are shared with the TypeScript library via `./rules.mjs` (A461).
+ * Rule checks are shared with the TypeScript library via `./rules.mjs` (A461);
+ * snapshots, provenance, structured errors, and submission via `./artifacts.mjs` (A462).
  */
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
+import {
+    getEngineProvenance,
+    makeStructuredError,
+    submitRound,
+    writeSourceSnapshot,
+} from "./artifacts.mjs";
 import { checkProjectRules, checkWritePermission, normalizeProjectRelPath } from "./rules.mjs";
 
 const kPngSig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+const kPreviewMaxDim = 256;
 
 async function validateAndWrite(rootDir, manifest, relPath, content) {
     const perm = checkWritePermission(relPath, manifest.editableScope);
@@ -159,19 +169,31 @@ function decodePngDimsAndStats(buf, includeStats) {
     };
 }
 
-function allocateRoundDir(rootDir) {
+function allocateRoundDir(rootDir, preview = false) {
     const artRoot = resolve(rootDir, "artifacts");
     mkdirSync(artRoot, { recursive: true });
-    const rounds = readdirSync(artRoot).filter((d) => /^r\d+$/.test(d));
-    const roundName = `r${String(rounds.length === 0 ? 0 : Math.max(...rounds.map((d) => Number(d.slice(1)))) + 1).padStart(2, "0")}`;
+    const prefix = preview ? "preview_" : "r";
+    const rx = preview ? /^preview_(\d+)$/ : /^r(\d+)$/;
+    const rounds = readdirSync(artRoot).filter((d) => rx.test(d));
+    const roundName = `${prefix}${String(rounds.length === 0 ? 0 : Math.max(...rounds.map((d) => Number(rx.exec(d)[1]))) + 1).padStart(2, "0")}`;
     const roundDir = resolve(artRoot, roundName);
     mkdirSync(roundDir, { recursive: true });
     return { roundName, roundDir };
 }
 
+function computePreviewDims(manifest, explicitW, explicitH) {
+    const reqW = explicitW ? Number(explicitW) : manifest.width;
+    const reqH = explicitH ? Number(explicitH) : manifest.height;
+    const scale = Math.min(1, kPreviewMaxDim / Math.max(1, Math.max(reqW, reqH)));
+    return {
+        width: Math.max(1, Math.round(reqW * scale)),
+        height: Math.max(1, Math.round(reqH * scale)),
+    };
+}
+
 const [, , projectDirArg, cmd, ...rest] = process.argv;
 if (!projectDirArg || !cmd) {
-    console.error("Usage: node v2r/project/cli.mjs <projectDir> <list|read|write|edit|look|run> [args...]");
+    console.error("Usage: node v2r/project/cli.mjs <projectDir> <list|read|write|edit|look|run|submit> [args...]");
     process.exit(2);
 }
 
@@ -363,20 +385,63 @@ if (cmd === "list") {
     }
     console.log(JSON.stringify({ ok: true, kind: isRef ? "ref" : "artifact", path: rel, absolutePath: abs, ...info, ...(delivery ? { delivery } : {}), ...(image ? { image } : {}) }, null, 2));
 } else if (cmd === "run") {
-    // A461: enforce the shared rule check before touching the GPU driver so direct disk edits
-    // (e.g. from native CLI agents) cannot bypass scope, import, node-type, or topology rules.
+    const hasFlag = (name) => rest.includes(name);
+    const flag = (name, def) => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] : def; };
+    const isCheckOnly = hasFlag("--check");
+    const isPreview = hasFlag("--preview");
+    const mode = isCheckOnly ? "check" : isPreview ? "preview" : "run";
+
+    // A461/A462: enforce the shared rule check before touching the GPU driver.
     const ruleCheck = await checkProjectRules(rootDir, manifest);
+    if (isCheckOnly) {
+        const structuredErrors = ruleCheck.errors.map((t) => makeStructuredError("rules", t, "RULE_VIOLATION"));
+        const out = {
+            ok: ruleCheck.ok,
+            compliant: ruleCheck.ok,
+            mode: "check",
+            passes: ruleCheck.topology?.passes ?? [],
+            edges: ruleCheck.topology?.edges ?? [],
+            outputs: ruleCheck.topology?.outputs ?? [],
+            errors: ruleCheck.errors,
+            structuredErrors,
+            fixes: ruleCheck.fixes,
+        };
+        console.log(JSON.stringify(out, null, 2));
+        if (!ruleCheck.ok) process.exit(1);
+        process.exit(0);
+    }
+
+    const frameIndex = Number(flag("--frame", String((manifest.frames ?? [0])[0])));
+    const frameRate = manifest.frameRate ?? 24;
+    const resolution = isPreview
+        ? computePreviewDims(manifest, flag("--width", null), flag("--height", null))
+        : { width: manifest.width, height: manifest.height };
+    const engine = getEngineProvenance();
+
     if (!ruleCheck.ok) {
-        const { roundName, roundDir } = allocateRoundDir(rootDir);
+        const { roundName, roundDir } = allocateRoundDir(rootDir, isPreview);
+        const snap = writeSourceSnapshot(rootDir, roundDir, `artifacts/${roundName}`);
+        const structuredErrors = ruleCheck.errors.map((t) => makeStructuredError("rules", t, "RULE_VIOLATION"));
         const summary = {
+            schema: "v2r-run/1",
             ok: false,
             compliant: false,
+            runnable: false,
+            mode,
             round: roundName,
             wallMs: 0,
+            snapshotDir: snap.snapshotDir,
+            srcHashes: snap.srcHashes,
+            programSha256: snap.programSha256,
+            engine,
+            frameIndex,
+            frameRate,
+            resolution,
             outputs: [],
             inspect: [],
             logs: [],
             errors: ruleCheck.errors,
+            structuredErrors,
             fixes: ruleCheck.fixes,
         };
         writeFileSync(resolve(roundDir, "run.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8");
@@ -384,12 +449,13 @@ if (cmd === "list") {
         process.exit(1);
     }
 
-    const flag = (name, def) => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] : def; };
     const driverUrl = flag("--driver", "http://127.0.0.1:8765");
-    const frameIndex = Number(flag("--frame", String((manifest.frames ?? [0])[0])));
     const inspect = (flag("--inspect", "") || "").split(",").map((s) => s.trim()).filter(Boolean);
     const passDir = resolve(rootDir, "passes");
     const passes = existsSync(passDir) ? readdirSync(passDir).filter((f) => f.endsWith(".ts")).map((f) => `passes/${f}`) : [];
+    const { roundName, roundDir } = allocateRoundDir(rootDir, isPreview);
+    const snap = writeSourceSnapshot(rootDir, roundDir, `artifacts/${roundName}`);
+
     const resp = await fetch(`${driverUrl}/project/run`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -398,11 +464,11 @@ if (cmd === "list") {
             scene: manifest.scene,
             graph: "graph.ts",
             passes,
-            width: manifest.width,
-            height: manifest.height,
+            width: resolution.width,
+            height: resolution.height,
             frameIndex,
-            frameRate: manifest.frameRate ?? 24,
-            outputs: manifest.outputs,
+            frameRate,
+            outputs: isPreview ? manifest.outputs.slice(0, 1) : manifest.outputs,
             inspect,
         }),
     });
@@ -415,17 +481,24 @@ if (cmd === "list") {
     }
     const out = body.out ?? {};
     const errors = Array.isArray(out.errors) ? [...out.errors] : [];
+    const structuredErrors = Array.isArray(out.structuredErrors) ? [...out.structuredErrors] : [];
+    if (structuredErrors.length === 0 && errors.length > 0) {
+        for (const msg of errors) structuredErrors.push(makeStructuredError("execute", msg));
+    }
     if (body.error && !errors.includes(String(body.error))) {
-        errors.push(String(body.error));
+        const msg = String(body.error);
+        errors.push(msg);
+        structuredErrors.push(makeStructuredError(resp.ok ? "execute" : "driver", msg));
     }
     if (!resp.ok && errors.length === 0) {
-        errors.push(`Driver HTTP ${resp.status}${rawText ? `: ${rawText.slice(0, 2000)}` : ""}`);
+        const msg = `Driver HTTP ${resp.status}${rawText ? `: ${rawText.slice(0, 2000)}` : ""}`;
+        errors.push(msg);
+        structuredErrors.push(makeStructuredError("driver", msg, "DRIVER_HTTP_ERROR"));
     }
     const logs = Array.isArray(out.logs) && out.logs.length > 0
         ? out.logs
         : (Array.isArray(body.console) ? body.console : []);
 
-    const { roundName, roundDir } = allocateRoundDir(rootDir);
     const saveMap = (prefix, mapObj) => Object.entries(mapObj ?? {}).map(([name, img]) => {
         if (!img || !img.b64) return { name, path: null };
         const raw = Buffer.from(img.b64, "base64");
@@ -435,18 +508,34 @@ if (cmd === "list") {
         writeFileSync(resolve(roundDir, fn), encodeFloatPng(f32, img.w, img.h));
         return { name, path: `artifacts/${roundName}/${fn}`, width: img.w, height: img.h, stats };
     });
+    const ok = Boolean(resp.ok && out.ok && errors.length === 0);
     const summary = {
-        ok: Boolean(resp.ok && out.ok && errors.length === 0),
+        schema: "v2r-run/1",
+        ok,
         compliant: true,
+        runnable: ok,
+        mode,
         round: roundName,
         wallMs: body.wallMs ?? out.wallMs ?? 0,
+        snapshotDir: snap.snapshotDir,
+        srcHashes: snap.srcHashes,
+        programSha256: snap.programSha256,
+        engine,
+        frameIndex,
+        frameRate,
+        resolution,
         outputs: saveMap("output", out.outputs),
         inspect: saveMap("inspect", out.inspect),
         logs,
         errors,
+        structuredErrors,
     };
     writeFileSync(resolve(roundDir, "run.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8");
     console.log(JSON.stringify(summary, null, 2));
+} else if (cmd === "submit") {
+    const result = await submitRound(rootDir, manifest, rest[0]);
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exit(1);
 } else {
     console.error(`Unknown command: ${cmd}`);
     process.exit(2);
