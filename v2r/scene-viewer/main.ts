@@ -352,7 +352,16 @@ async function main() {
     setAssetBase(BASE);
     if (!navigator.gpu) { status("WebGPU is not available in this browser (use a recent Chrome/Edge, or Safari 26+)."); return; }
     status("starting WebGPU and the shader compiler...");
-    const dev = await Device.create();
+    // Device.create gives up when requestAdapter returns null; that happens transiently while the browser's GPU
+    // process is still starting (seen on a headless Linux node), so retry a few times before giving up.
+    let dev: Device | null = null;
+    for (let i = 0; !dev; i++) {
+        try { dev = await Device.create(); } catch (e) {
+            if (i >= 5 || !/adapter/i.test(String(e))) throw e;
+            status(`waiting for a WebGPU adapter (try ${i + 2})...`);
+            await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
+        }
+    }
     st.device = dev;
     ctx = canvas.getContext("webgpu")!;
     format = navigator.gpu.getPreferredCanvasFormat();
