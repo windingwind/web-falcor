@@ -24,7 +24,7 @@ try {
     const scenes = await V(() => window.__viewer.st.scenes.map((s) => s.id));
     step("scene1", { id: scenes[0], sw: await V(() => window.__viewer.st.switches.at(-1)), mean: await V(() => window.__viewer.readMean()), compile: await V(() => window.__viewer.compileStats()) });
     await page.screenshot({ path: `${out}/01-scene1.png` });
-    const probe = async (name) => { const p = await V(() => window.__viewer.canvasProbe()); writeFileSync(`${out}/canvas-${name}.png`, Buffer.from(p.png.split(",")[1], "base64")); return { canvas: p.meanSrgb8, offscreen: await V(() => window.__viewer.presentProbe()) }; };
+    const probe = async (name) => { const p = await V(() => window.__viewer.canvasProbe()); writeFileSync(`${out}/canvas-${name}.png`, Buffer.from(p.png.split(",")[1], "base64")); const o = await V(() => window.__viewer.presentProbe()); writeFileSync(`${out}/display-${name}.png`, Buffer.from(o.png.split(",")[1], "base64")); delete o.png; return { canvas: p.meanSrgb8, offscreen: o }; };
     step("canvas-probe-scene1", { meanSrgb8: await probe("scene1") });
     for (const [i, id] of scenes.slice(1).entries()) {
         await V((x) => window.__viewer.loadScene(x), id);

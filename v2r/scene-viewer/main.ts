@@ -58,7 +58,12 @@ async function presentProbe() {
     await buf.mapAsync(GPUMapMode.READ);
     const px = new Uint8Array(buf.getMappedRange()); let a = 0, b = 0, c = 0;
     for (let i = 0; i < px.length; i += 4) { a += px[i]!; b += px[i + 1]!; c += px[i + 2]!; }
-    const n = W * H, out = { format, mean8: [a / n, b / n, c / n], scale: Math.pow(2, st.ev) / st.white };
+    const c2 = document.createElement("canvas"); c2.width = W; c2.height = H;
+    const img = new ImageData(W, H); img.data.set(px);
+    if (format === "bgra8unorm") for (let i = 0; i < img.data.length; i += 4) { const r = img.data[i]!; img.data[i] = img.data[i + 2]!; img.data[i + 2] = r; }
+    for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
+    c2.getContext("2d")!.putImageData(img, 0, 0);
+    const n = W * H, out = { format, mean8: [a / n, b / n, c / n], scale: Math.pow(2, st.ev) / st.white, png: c2.toDataURL("image/png") };
     buf.unmap(); buf.destroy(); t.destroy();
     return out;
 }

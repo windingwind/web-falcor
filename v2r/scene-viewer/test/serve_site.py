@@ -34,8 +34,9 @@ class H(SimpleHTTPRequestHandler):
             return self._proxy('PUT')
         self.send_error(405)
 
-    def log_message(self, *a):
-        pass
+    def log_message(self, fmt, *a):
+        if len(a) > 1 and str(a[1]) != '200':
+            print(fmt % a, flush=True)
 
 
 ThreadingHTTPServer(('127.0.0.1', port), partial(H, directory=root)).serve_forever()
