@@ -22,7 +22,7 @@ import {
 } from "@web-falcor/falcor";
 import { WorldParticlePhysics } from "@web-falcor/render-passes";
 import {
-    applyAnimationPolicy, countAnimatedLights, getLightAnimationMode, parseFrameIndex, parseLightAnimationMode, poseScene, restoreLighting,
+    applyAnimationPolicy, attachLightAnimationNode, countAnimatedLights, getLightAnimationMode, parseFrameIndex, parseLightAnimationMode, poseScene, restoreLighting,
     sampleFrame, sampleStillPhysics, snapshotLighting,
 } from "./frame-controls.js";
 import { applyItemCamera, applyPerspectiveFovY, applyShakenItemCamera, createCameraShake, type ItemCamera, type ItemCameraShake } from "./item-camera.js";
@@ -231,6 +231,7 @@ async function renderStill(ir: IR, o: StillOptions, graphName: string) {
         for (const p of graphSpec.passes) g.addPass(createPass(device, p.type, p.params ?? {}), p.id);
         for (const group of graphSpec.tileGroups ?? []) g.addTileGroup(group);
         for (const e of graphSpec.edges) { const [a, b] = parseEdge(e); g.addEdge(a, b); }
+        if (scene && o.withScene !== false) attachLightAnimationNode(g, scene, o.time ?? 0);
         const outs = [...new Set([...graphSpec.outputs, ...(o.readback ?? [])])];
         for (const n of outs) g.markOutput(n);
         if (scene && o.withScene !== false) g.setScene(scene);
@@ -465,6 +466,7 @@ const V2R = {
         else seq = null;
         const t0 = performance.now();
         const g = buildGraph(device, ir, "V2R-seq", o.width, o.height);
+        if (scene && o.withScene !== false) attachLightAnimationNode(g, scene, 0);
         if (o.physics && (!scene || o.withScene === false)) throw new Error("Physics geometry needs a loaded scene.");
         const physics = o.physics ? new PhysicsGeometry(device, o.physics, scene!, g) : undefined;
         clearItemDeformation(scene);

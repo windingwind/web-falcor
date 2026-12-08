@@ -12,7 +12,7 @@ import {
     multiplyQuaternions,
     type FixtureChannel,
 } from "../../../packages/falcor/tests/fixtures/light-animation-gltf.js";
-import { LightAnimationMode, applyAnimationPolicy, poseScene, restoreLighting, snapshotLighting } from "../../../v2r/frame-controls.js";
+import { LightAnimationMode, applyAnimationPolicy, attachLightAnimationNode, poseScene, restoreLighting, snapshotLighting } from "../../../v2r/frame-controls.js";
 
 const kSize = 64;
 const kLightHeight = 2;
@@ -49,7 +49,7 @@ async function loadScene(device: Device, mode: LightAnimationMode): Promise<Scen
     return scene;
 }
 
-/** An independent still as V2R.run() renders it: restore the load-time lighting, pose at `time`, build, execute. */
+/** An independent still as V2R.run() renders it: restore the load-time lighting, pose at `time`, build, attach LightAnimation node, execute. */
 async function renderStill(device: Device, scene: Scene, time: number): Promise<Float32Array> {
     restoreLighting(scene);
     poseScene(scene, time, true);
@@ -59,6 +59,7 @@ async function renderStill(device: Device, scene: Scene, time: number): Promise<
     graph.addPass(createPass(device, "DeferredLighting", { shadowMode: "None", envLighting: false, envBackground: false }), "L");
     graph.addEdge("G.vbuffer", "L.vbuffer");
     graph.addEdge("G.viewW", "L.viewW");
+    attachLightAnimationNode(graph, scene, time);
     graph.markOutput("L.color");
     graph.setScene(scene);
     graph.execute(device.renderContext);
@@ -83,7 +84,7 @@ gpuTest("V2RLightAnimation.explicitTimeFollowsTracks", async ({ device }) => {
     expectEq(Math.abs(light.dirW!.x - Math.sin(kTilt)) < 1e-5, true, "the spot follows its node rotation at t = 1");
     expectEq(bitwiseEqual(start, swept), false, "the swept beam changes the render");
     await renderStill(device, scene, 0.25);
-    expectEq(Math.abs(light.intensity.x - kQuarterIntensity) < 1e-5, true, "intensity follows its pointer track at t = 0.25");
+    expectEq(Math.abs(scene.getLight(0).intensity.x - kQuarterIntensity) < 1e-5, true, "intensity follows its pointer track at t = 0.25");
 });
 
 gpuTest("V2RLightAnimation.repeatedTimeAfterRestoreKeepsAnimatedValues", async ({ device }) => {

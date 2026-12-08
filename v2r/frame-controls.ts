@@ -11,8 +11,8 @@
  * Stack/3.1 adds an optional presentation frame index: passes with a `frameIndex`
  * property (datamosh, impact frames, speed lines) then advance their frame clock.
  */
-import { Properties, float3, type RenderGraph, type RenderPass, type Scene } from "@web-falcor/falcor";
-import { FrameClock, validatePhysicsStep, type PhysicsStepPass } from "@web-falcor/render-passes";
+import { Properties, createPass, float3, type RenderGraph, type RenderPass, type Scene } from "@web-falcor/falcor";
+import { FrameClock, LightAnimation, validatePhysicsStep, type PhysicsStepPass } from "@web-falcor/render-passes";
 
 interface LightingSnapshot { intensities: number[][]; environment: number; }
 interface TimeSampledPass extends RenderPass, Partial<PhysicsStepPass> {
@@ -66,15 +66,50 @@ export function snapshotLighting(scene: Scene): void {
 /**
  * Apply the item renderer's animation policy right after a scene is imported.
  * The camera always keeps its load-time pose: Scene.animate() would otherwise move
- * an animated camera away from the explicit one. Lights keep theirs in LoadPose
- * mode, because re-posing them changes stack/2 renders of scenes with light tracks
- * (BistroExterior, SunTemple, EmeraldSquare); ExplicitTime leaves them animated.
+ * an animated camera away from the explicit one. Per D127/A449, lights also keep
+ * `animated = false` so Scene.animate() never bypasses the render graph; ExplicitTime
+ * is lowered into an explicit `LightAnimation` render-graph node via `attachLightAnimationNode`.
  */
 export function applyAnimationPolicy(scene: Scene, mode: LightAnimationMode): void {
     kLightAnimationModes.set(scene, mode);
     for (const camera of scene.getCameras()) camera.animated = false;
-    const lightsAnimated = mode === LightAnimationMode.ExplicitTime;
-    for (const light of scene.analyticLights) (light as { animated?: boolean }).animated = lightsAnimated;
+    for (const light of scene.analyticLights) (light as { animated?: boolean }).animated = false;
+}
+
+/**
+ * Lowers the legacy `LightAnimationMode.ExplicitTime` load option into an explicit `LightAnimation`
+ * render-graph node (D127 / A449) when the graph does not already contain one. Wires `FrameClock.clock`
+ * (when present) into `LightAnimation.clock` and `LightAnimation.state` into every pass declaring an
+ * unconnected `lightingState` input. Returns true when a node was attached.
+ */
+export function attachLightAnimationNode(graph: RenderGraph, scene: Scene | null | undefined, time = 0): boolean {
+    if (!scene || getLightAnimationMode(scene) !== LightAnimationMode.ExplicitTime || countAnimatedLights(scene) === 0) {
+        return false;
+    }
+    const existing = graph.getPasses();
+    if (existing.some(({ pass }) => pass instanceof LightAnimation)) return false;
+
+    let id = "LightAnimation";
+    let suffix = 0;
+    while (graph.getPass(id)) id = `LightAnimation_${++suffix}`;
+
+    const pass = createPass(graph.device, "LightAnimation", new Properties({ mode: "ExplicitTime", time }));
+    graph.addPass(pass, id);
+
+    const clockPass = existing.find(({ pass: p }) => p instanceof FrameClock);
+    if (clockPass) {
+        graph.addEdge(`${clockPass.name}.clock`, `${id}.clock`);
+    }
+
+    const connectedInputs = new Set(graph.getEdges().map((e) => `${e.dstPass}.${e.dstField}`));
+    const cd = { defaultTexDims: [1, 1] as [number, number], defaultTexFormat: 0 };
+    for (const { name, pass: target } of existing) {
+        const refl = target.reflect(cd);
+        if (refl.getField("lightingState") && !connectedInputs.has(`${name}.lightingState`)) {
+            graph.addEdge(`${id}.state`, `${name}.lightingState`);
+        }
+    }
+    return true;
 }
 
 /** Restore load-time values before constructing an independent graph. */
