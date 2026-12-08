@@ -181,10 +181,12 @@ export class PhysicsMeshWriteback extends RenderPass {
         return new Properties(structuredClone(this.p) as unknown as Record<string, PropertyValue>);
     }
 
-    override reflect(_compileData: CompileData): RenderPassReflection {
+    override reflect(compileData: CompileData): RenderPassReflection {
         const r = new RenderPassReflection();
+        const connBuf = compileData.connectedResources?.getField("buffer");
+        const bufWidth = connBuf?.type_ === FieldType.RawBuffer ? connBuf.width : 0;
         r.addInput("buffer", "Physics solver raw output buffer (e.g. RigidBodies.bodies, XPBDCloth.vertices, XPBDSoftBody.vertices)")
-            .rawBuffer(0)
+            .rawBuffer(bufWidth)
             .bindFlags(ResourceBindFlags.ShaderResource);
         r.addInput("clock", "Optional FrameClock / HitStopClock / MultiClockShutter state (reads resetMotion on cuts)")
             .bindFlags(ResourceBindFlags.ShaderResource)

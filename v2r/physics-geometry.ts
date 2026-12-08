@@ -1,16 +1,14 @@
 import {
     Buffer,
+    Properties,
     RenderGraph,
     createPass,
-    float3,
-    quatf,
-    rotateVector,
     type Device,
+    type PropertyValue,
     type RenderPass,
     type Scene,
-    type VertexPose,
 } from "@web-falcor/falcor";
-import { physicsStepAtTime, validatePhysicsStep, type PhysicsStepPass } from "@web-falcor/render-passes";
+import { PhysicsMeshWriteback, physicsStepAtTime, validatePhysicsStep, type PhysicsStepPass } from "@web-falcor/render-passes";
 import { sampleFrame } from "./frame-controls.js";
 import { readReplayGraph, type ReplayRecipeVersion } from "./replay-recipe-reader.js";
 
@@ -125,7 +123,7 @@ function resolveRenderBindings(spec: PhysicsGeometrySpec, renderGraph?: RenderGr
         return { output, input };
     });
 }
-type ResolvedBinding = MeshPoseBinding & { count: number; local?: Float32Array };
+type ResolvedBinding = MeshPoseBinding & { count: number };
 
 const kMaxPoseVertices = 100000;
 
@@ -161,61 +159,31 @@ function resolveBindings(spec: PhysicsGeometrySpec, scene: Scene): ResolvedBindi
         total += count;
         if (total > kMaxPoseVertices) throw new Error(`Physics geometry exceeds ${kMaxPoseVertices} vertices.`);
         seen.add(mesh);
-        const local =
-            body === undefined
-                ? undefined
-                : Float32Array.from(vertices!.flatMap(({ position }) => [position.x, position.y, position.z]));
-        return { ...binding, count, local };
+        return { ...binding, count };
     });
 }
 
-function unpackPose(bytes: Uint8Array, binding: ResolvedBinding, cut: boolean): VertexPose {
-    const { mesh, count, stride, body, local } = binding;
-    const previousOffset = cut ? 0 : (binding.previous ?? 0);
-    const records = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
-    const current = new Float32Array(3 * count);
-    const previous = new Float32Array(3 * count);
-    const quaternionAt = (offset: number) => {
-        const start = (body ?? 0) * stride + offset;
-        const q = new quatf(records[start]!, records[start + 1]!, records[start + 2]!, records[start + 3]!);
-        if (!Number.isFinite(Math.hypot(q.x, q.y, q.z, q.w))) throw new Error("Nonfinite body rotation.");
-        return q;
-    };
-    const orientation = binding.orientation ? quaternionAt(binding.orientation[0]) : undefined;
-    const previousOrientation = binding.orientation
-        ? cut
-            ? orientation
-            : quaternionAt(binding.orientation[1])
-        : undefined;
-    for (let i = 0; i < count; i++) {
-        const offset = 3 * i;
-        const source =
-            orientation && local ? new float3(local[offset]!, local[offset + 1]!, local[offset + 2]!) : undefined;
-        const moved = orientation && source ? rotateVector(orientation, source).toArray() : undefined;
-        const prior = previousOrientation && source ? rotateVector(previousOrientation, source).toArray() : undefined;
-        const record = (body ?? i) * stride;
-        for (let j = 0; j < 3; j++) {
-            current[offset + j] = records[record + j]! + (moved?.[j] ?? local?.[offset + j] ?? 0);
-            previous[offset + j] = records[record + previousOffset + j]! + (prior?.[j] ?? local?.[offset + j] ?? 0);
-        }
-    }
-    const bits =
-        binding.normalOct === undefined
-            ? undefined
-            : new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
-    const normalOct = bits
-        ? Uint32Array.from({ length: count }, (_, i) => bits[i * stride + binding.normalOct!]!)
-        : undefined;
-    return { mesh, current, previous, normalOct };
-}
-
-/** Executes the solver before scene posing and binds its buffers to mesh poses or display inputs. */
+/**
+ * Executes the solver and writes solved poses directly into Scene GPU vertices via in-graph
+ * `PhysicsMeshWriteback` nodes (D127 / A449 — zero CPU readback, zero `scene.setVertexPoses` bypass).
+ *
+ * When a `renderGraph` is supplied (normal V2R flow), each solver output's `PhysicsMeshWriteback`
+ * node is inserted directly into `renderGraph`, wired to `FrameClock.clock` (if present) and every
+ * unconnected `deformState` input (`GBufferRaster`, `VBufferRT`, `PathTracer`, `CascadedShadowMap`),
+ * and fed the solver's raw output `Buffer` via `renderGraph.setInput(...)`. That keeps the solver
+ * graph purely raw-buffer budgeted while running write-back inside the render graph after outermost
+ * deformation restore and before scene geometry passes.
+ *
+ * When `renderGraph` is omitted (standalone callers), a companion non-budgeted `writebackGraph`
+ * executes the same `PhysicsMeshWriteback` nodes in `sample()`.
+ */
 export class PhysicsGeometry {
     readonly graph: RenderGraph;
     private readonly bindings: ResolvedBinding[];
     private readonly clock?: PhysicsClockSpec;
-    private readonly refitMode: "auto" | "gpu" | "cpu";
     private readonly renderBindings: PhysicsRenderBinding[];
+    private readonly writebackGraph?: RenderGraph;
+    private readonly writebacks: { output: string; wbId: string; pass: PhysicsMeshWriteback }[] = [];
 
     constructor(
         device: Device,
@@ -229,11 +197,73 @@ export class PhysicsGeometry {
             throw new Error("Physics needs at least one mesh or display buffer binding.");
         if (spec.bvh !== undefined && spec.bvh !== "gpu" && spec.bvh !== "cpu")
             throw new Error("Invalid BVH refit mode.");
-        this.refitMode = spec.bvh ?? "auto";
         this.graph = buildPhysicsGraph(device, spec.graph);
         if (spec.clock !== undefined) {
             checkPhysicsClock(this.graph, spec.clock);
             this.clock = { ...spec.clock };
+        }
+        // Lower mesh bindings into GPU PhysicsMeshWriteback nodes (one per solver output).
+        const byOutput = new Map<string, ResolvedBinding[]>();
+        for (const b of this.bindings) {
+            const list = byOutput.get(b.output) ?? [];
+            list.push(b);
+            byOutput.set(b.output, list);
+        }
+        if (byOutput.size > 0) {
+            const targetGraph = this.renderGraph ?? (this.writebackGraph = new RenderGraph(device, "V2R-physics-writeback"));
+            const clockPass = this.renderGraph
+                ? this.renderGraph.getPasses().find(({ pass }) => pass.type === "FrameClock" || pass.constructor.name === "FrameClock")
+                : undefined;
+            const addedIds = new Set<string>();
+            let idx = 0;
+            let prevWbId: string | undefined;
+            for (const [output, group] of byOutput) {
+                let wbId = `PhysicsMeshWriteback_${idx++}`;
+                while (targetGraph.getPass(wbId)) wbId = `PhysicsMeshWriteback_${idx++}`;
+                const wb = createPass(
+                    device,
+                    "PhysicsMeshWriteback",
+                    new Properties({
+                        bindings: group.map(({ mesh, stride, previous, body, orientation, normalOct }) => ({
+                            mesh,
+                            stride,
+                            ...(previous !== undefined ? { previous } : {}),
+                            ...(body !== undefined ? { body } : {}),
+                            ...(orientation !== undefined ? { orientation } : {}),
+                            ...(normalOct !== undefined ? { normalOct } : {}),
+                        })),
+                    } as Record<string, PropertyValue>),
+                ) as PhysicsMeshWriteback;
+                targetGraph.addPass(wb, wbId);
+                addedIds.add(wbId);
+                if (clockPass) targetGraph.addEdge(`${clockPass.name}.clock`, `${wbId}.clock`);
+                if (prevWbId) targetGraph.addEdge(`${prevWbId}.deformState`, `${wbId}.inState`);
+                this.writebacks.push({ output, wbId, pass: wb });
+                prevWbId = wbId;
+            }
+            if (prevWbId) {
+                if (this.renderGraph) {
+                    const edges = this.renderGraph.getEdges();
+                    let wired = false;
+                    for (const { name, pass } of this.renderGraph.getPasses()) {
+                        if (addedIds.has(name)) continue;
+                        let hasDeformInput = false;
+                        try {
+                            hasDeformInput = pass.reflect({ defaultTexDims: [1, 1] }).getField("deformState")?.isInput() ?? false;
+                        } catch {
+                            hasDeformInput = false;
+                        }
+                        if (!hasDeformInput) continue;
+                        if (edges.some((e) => e.dstPass === name && e.dstField === "deformState")) continue;
+                        this.renderGraph.addEdge(`${prevWbId}.deformState`, `${name}.deformState`);
+                        wired = true;
+                    }
+                    if (!wired) this.renderGraph.markOutput(`${prevWbId}.deformState`);
+                } else {
+                    targetGraph.markOutput(`${prevWbId}.deformState`);
+                    targetGraph.setScene(this.scene);
+                }
+            }
         }
     }
 
@@ -245,42 +275,38 @@ export class PhysicsGeometry {
         sampleFrame(this.graph, time, undefined, step);
         const context = this.graph.device.renderContext;
         this.graph.execute(context);
+        const targetGraph = this.renderGraph ?? this.writebackGraph;
+        if (targetGraph && this.writebacks.length > 0) {
+            for (const { output, wbId, pass } of this.writebacks) {
+                const buffer = this.graph.getOutputResource(output);
+                if (!(buffer instanceof Buffer)) throw new Error(`Physics output '${output}' is not a buffer.`);
+                pass.setProperties(new Properties({ resetMotion: cut }));
+                targetGraph.setInput(`${wbId}.buffer`, buffer);
+            }
+            if (this.writebackGraph) {
+                this.writebackGraph.execute(context);
+            }
+        }
         for (const { output, input } of this.renderBindings) {
             const buffer = this.graph.getOutputResource(output);
             if (!(buffer instanceof Buffer)) throw new Error(`Physics display output '${output}' is not a buffer.`);
             this.renderGraph!.setInput(input, buffer);
         }
-        if (this.bindings.length === 0) return;
-        const resources = new Map<string, Buffer>();
-        for (const binding of this.bindings) {
-            const resource = this.graph.getOutputResource(binding.output);
-            const recordBytes = binding.stride * 4;
-            const validSize =
-                resource instanceof Buffer &&
-                (binding.body === undefined
-                    ? resource.size === binding.count * recordBytes
-                    : resource.size % recordBytes === 0 &&
-                      resource.size >= (binding.body + 1) * recordBytes &&
-                      resource.size <= 32 * recordBytes);
-            if (!validSize || !(resource instanceof Buffer)) {
-                throw new Error(`${binding.output} does not match the fixed record layout for mesh ${binding.mesh}.`);
-            }
-            resources.set(binding.output, resource);
-        }
-        const pending = new Map([...resources].map(([name, resource]) => [name, context.readBuffer(resource)]));
-        const poses = await Promise.all(
-            this.bindings.map(async (binding) => unpackPose(await pending.get(binding.output)!, binding, cut)),
-        );
-        this.scene.setVertexPoses(poses, this.refitMode);
     }
 }
 
+/** Schedules a physics action through the pass's validated `setProperties({ actions })` contract (D127 / A449). */
 export function scheduleAction(pass: RenderPass | undefined, step: number, action: unknown): void {
-    const receiver = pass as
-        | (RenderPass & { schedulePhysicsAction?: (step: number, action: unknown) => void })
-        | undefined;
-    if (!receiver?.schedulePhysicsAction) throw new Error("The selected pass does not accept physics actions.");
-    receiver.schedulePhysicsAction(step, action);
+    if (!pass) throw new Error("The selected pass does not accept physics actions.");
+    const receiver = pass as RenderPass & { schedulePhysicsAction?: (step: number, action: unknown) => void };
+    if (!receiver.schedulePhysicsAction) throw new Error("The selected pass does not accept physics actions.");
+    const existing = pass.getProperties().toJSON()["actions"];
+    const prev = Array.isArray(existing) ? existing : [];
+    pass.setProperties(
+        new Properties({
+            actions: [...prev, { step, value: action }],
+        } as unknown as Record<string, PropertyValue>),
+    );
 }
 
 export type PhysicsCheck = {
