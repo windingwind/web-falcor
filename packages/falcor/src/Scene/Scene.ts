@@ -2035,8 +2035,8 @@ export class Scene {
         const packed = encodeMaterialTextureSampler(sampler);
         const offset = id * 4 + 2;
         const old = this.materialTextureInfo[offset]!;
-        if ((old >>> 5) === (packed >>> 5)) return;
         source.sampler = sampler && { ...sampler };
+        if ((old >>> 5) === (packed >>> 5)) return;
         this.materialSamplerFeatures = this.lcTextureManager.samplerFeatures;
         this.materialTextureInfo[offset] = (old & 31) | packed;
         this.texInfoTexture.setSubresourceBlob(0, 0, this.materialTextureInfo);

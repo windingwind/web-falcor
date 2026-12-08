@@ -15,7 +15,7 @@
  * budget, compressed textures fall back to their decoded image.
  */
 
-import { encodeMaterialTextureSampler, MaterialTextureSamplerFeatures, type MaterialTextureSampler } from "./MaterialTextureSampler.js";
+import { encodeMaterialTextureSampler, MaterialTextureSamplerFeatures, usesDefaultMaterialTextureSampler, type MaterialTextureSampler } from "./MaterialTextureSampler.js";
 import type { Device } from "../../Core/API/Device.js";
 import { Texture } from "../../Core/API/Texture.js";
 import { MemoryType, ResourceBindFlags, ResourceType } from "../../Core/API/Types.js";
@@ -120,7 +120,7 @@ export class TextureManager {
     get samplerFeatures(): number {
         let flags = 0;
         for (const { sampler } of this.sources) {
-            if (!sampler) continue;
+            if (!sampler || usesDefaultMaterialTextureSampler(sampler)) continue;
             flags |= MaterialTextureSamplerFeatures.Authored;
             if (sampler.magFilter === "linear" || sampler.minFilter === "linear") flags |= MaterialTextureSamplerFeatures.Linear;
             if (sampler.mipFilter === "linear") flags |= MaterialTextureSamplerFeatures.LinearMip;

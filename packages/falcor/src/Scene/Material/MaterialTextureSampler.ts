@@ -14,9 +14,15 @@ export enum MaterialTextureSamplerFeatures {
     LinearMip = 4,
 }
 
+/** These authored fields match the existing repeat/trilinear hardware path. */
+export function usesDefaultMaterialTextureSampler(sampler: MaterialTextureSampler): boolean {
+    return sampler.magFilter === "linear" && sampler.minFilter === "linear" && sampler.mipFilter === "linear"
+        && sampler.wrapU === "repeat" && sampler.wrapV === "repeat";
+}
+
 // Packed above the five existing bucket/tiling bits in materialTextureUvScale.z.
 export function encodeMaterialTextureSampler(sampler: MaterialTextureSampler | undefined): number {
-    if (!sampler) return 0;
+    if (!sampler || usesDefaultMaterialTextureSampler(sampler)) return 0;
     const address = { repeat: 0, "clamp-to-edge": 1, "mirror-repeat": 2 } as const;
     const mip = { none: 0, nearest: 1, linear: 2 } as const;
     return (
