@@ -42,26 +42,102 @@ async function loadTypeScript() {
     return cachedTs;
 }
 
+function rewriteEsmToCjs(js) {
+    let out = js;
+    // Strip `import type ...` (already erased by stripTypeScriptTypes, defensive).
+    out = out.replace(/^\s*import\s+type\s+[^;\n]+;?/gm, "");
+    // `import { a, b as c } from "spec";`
+    out = out.replace(/^\s*import\s*\{([^}]+)\}\s*from\s*["']([^"']+)["']\s*;?/gm, (_m, names, spec) => {
+        const mapped = names
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .map((s) => {
+                const asM = /^(\w+)\s+as\s+(\w+)$/.exec(s);
+                return asM ? `${asM[1]}: ${asM[2]}` : s;
+            })
+            .join(", ");
+        return `const { ${mapped} } = require(${JSON.stringify(spec)});`;
+    });
+    // `import * as ns from "spec";`
+    out = out.replace(/^\s*import\s+\*\s+as\s+(\w+)\s+from\s*["']([^"']+)["']\s*;?/gm, (_m, ns, spec) =>
+        `const ${ns} = require(${JSON.stringify(spec)});`,
+    );
+    // `import def from "spec";`
+    out = out.replace(/^\s*import\s+(\w+)\s+from\s*["']([^"']+)["']\s*;?/gm, (_m, def, spec) =>
+        `const ${def} = ((m) => (m && m.default !== undefined ? m.default : m))(require(${JSON.stringify(spec)}));`,
+    );
+    // `import "spec";`
+    out = out.replace(/^\s*import\s+["']([^"']+)["']\s*;?/gm, (_m, spec) => `require(${JSON.stringify(spec)});`);
+    // `export default ...;`
+    out = out.replace(/^\s*export\s+default\s+/gm, "exports.default = ");
+    // `export function name(...)` -> keep declaration in scope and export at end.
+    const exportedNames = [];
+    out = out.replace(/^\s*export\s+(async\s+)?function\s+(\w+)/gm, (_m, asyncKw, name) => {
+        exportedNames.push(name);
+        return `${asyncKw ?? ""}function ${name}`;
+    });
+    // `export const/let/var name = ...`
+    out = out.replace(/^\s*export\s+(const|let|var)\s+(\w+)\s*=/gm, (_m, kw, name) => {
+        exportedNames.push(name);
+        return `${kw} ${name} =`;
+    });
+    // `export class Name ...`
+    out = out.replace(/^\s*export\s+class\s+(\w+)/gm, (_m, name) => {
+        exportedNames.push(name);
+        return `class ${name}`;
+    });
+    // `export { a, b };`
+    out = out.replace(/^\s*export\s*\{([^}]+)\}\s*;?/gm, (_m, names) =>
+        names
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .map((s) => {
+                const asM = /^(\w+)\s+as\s+(\w+)$/.exec(s);
+                return asM ? `exports.${asM[2]} = ${asM[1]};` : `exports.${s} = ${s};`;
+            })
+            .join(" "),
+    );
+    if (exportedNames.length > 0) {
+        out += `\n${exportedNames.map((n) => `exports.${n} = ${n};`).join("\n")}\n`;
+    }
+    return out;
+}
+
+async function transpileTsToCjs(source) {
+    const ts = await loadTypeScript();
+    if (ts) {
+        const transpiled = ts.transpileModule(source, {
+            compilerOptions: {
+                module: ts.ModuleKind.CommonJS,
+                target: ts.ScriptTarget.ES2022,
+                esModuleInterop: true,
+            },
+            reportDiagnostics: true,
+        });
+        const syntaxErr = (transpiled.diagnostics ?? []).find((d) => d.category === ts.DiagnosticCategory.Error);
+        if (syntaxErr) {
+            throw new Error(`TypeScript syntax error: ${ts.flattenDiagnosticMessageText(syntaxErr.messageText, "\n")}`);
+        }
+        return transpiled.outputText;
+    }
+    // Zero-dependency fallback on Node >= 22.6 when node_modules/typescript is not installed.
+    const mod = await import("node:module");
+    if (typeof mod.stripTypeScriptTypes !== "function") {
+        throw new Error("TypeScript compiler unavailable for graph topology validation.");
+    }
+    const stripped = mod.stripTypeScriptTypes(source, { mode: "transform" });
+    return rewriteEsmToCjs(stripped);
+}
+
 /**
  * Transpiles `graph.ts` and executes `buildGraph(ctx)` in a sandboxed VM with
  * lightweight `RenderGraph`/`createPass`/`Properties` recorders to extract the
  * built graph topology without requiring a WebGPU device.
  */
 export async function extractGraphTopologyFromSource(source, manifest) {
-    const ts = await loadTypeScript();
-    if (!ts) throw new Error("TypeScript compiler unavailable for graph topology validation.");
-    const transpiled = ts.transpileModule(source, {
-        compilerOptions: {
-            module: ts.ModuleKind.CommonJS,
-            target: ts.ScriptTarget.ES2022,
-            esModuleInterop: true,
-        },
-        reportDiagnostics: true,
-    });
-    const syntaxErr = (transpiled.diagnostics ?? []).find((d) => d.category === ts.DiagnosticCategory.Error);
-    if (syntaxErr) {
-        throw new Error(`TypeScript syntax error: ${ts.flattenDiagnosticMessageText(syntaxErr.messageText, "\n")}`);
-    }
+    const cjsCode = await transpileTsToCjs(source);
 
     class MockProperties {
         constructor(init = {}) {
@@ -140,7 +216,7 @@ export async function extractGraphTopologyFromSource(source, manifest) {
         throw new Error(`Disallowed runtime import '${spec}' during topology validation.`);
     };
     const fn = vm.runInNewContext(
-        `(function(exports, require, module) {\n${transpiled.outputText}\n})`,
+        `(function(exports, require, module) {\n${cjsCode}\n})`,
         { Math, Number, String, Boolean, Array, Object, Map, Set, JSON, Float32Array, Uint32Array, Int32Array, Uint8Array },
         { timeout: 2000 },
     );

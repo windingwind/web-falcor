@@ -660,6 +660,9 @@ const V2R = {
             return { stage, code, text: raw };
         };
         let stage = "request";
+        if (!device) {
+            await V2R.init();
+        }
         const ctx = device.renderContext;
         try {
             accumulate = parseAccumulate(req.accumulate, 1);
